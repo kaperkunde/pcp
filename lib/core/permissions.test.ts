@@ -1254,6 +1254,92 @@ describe("check_permission", () => {
     expect(calls).toHaveLength(1)
   })
 
+  describe("an allowed call whose answer says it failed (#160)", () => {
+    async function allowedWith(answer: CallToolResult) {
+      const { ctx, scope, server } = await setup()
+      const executor: PermissionExecutor = {
+        callTool: async () => answer,
+        syncTools: async () => ({ status: "ok", message: "", toolCount: 3 }),
+      }
+      await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+      const id = await onlyRequestId()
+      await decidePermission(
+        ctx,
+        id,
+        "allow_once",
+        { publicUrl: PUBLIC_URL },
+        executor,
+      )
+
+      return checkPermission(scope, id)
+    }
+
+    it("says it ran but failed, with the error, when the answer was isError", async () => {
+      const checked = await allowedWith({
+        content: [{ type: "text", text: "rate limit reached" }],
+        isError: true,
+      })
+
+      expect(checked.isError).toBe(true)
+      expect(textOf(checked)).toContain("it ran, but it failed")
+      expect(textOf(checked)).toContain("rate limit reached")
+      expect(textOf(checked)).not.toContain("and it ran.")
+    })
+
+    it("says its answer reports a failure when the text is a JSON object with success false", async () => {
+      const checked = await allowedWith({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ success: false, message: "Not logged in" }),
+          },
+        ],
+      })
+
+      expect(textOf(checked)).toContain(
+        "It ran, and its answer reports a failure: Not logged in",
+      )
+    })
+
+    it("reads success false and ok false from structured content too", async () => {
+      const success = await allowedWith({
+        content: [{ type: "text", text: "see structured" }],
+        structuredContent: { success: false, message: "No such chat" },
+      })
+      expect(textOf(success)).toContain(
+        "its answer reports a failure: No such chat",
+      )
+    })
+
+    it("reads ok false, and a failure with no message", async () => {
+      const checked = await allowedWith({
+        content: [{ type: "text", text: JSON.stringify({ ok: false }) }],
+      })
+
+      expect(textOf(checked)).toContain("its answer reports a failure.")
+    })
+
+    it("words a normal success, and one that only mentions success, as before", async () => {
+      const plain = await allowedWith({
+        content: [{ type: "text", text: "sent" }],
+      })
+      expect(textOf(plain)).toBe("The owner allowed it and it ran.\nsent")
+    })
+
+    it("does not flag an answer whose success is true", async () => {
+      const fine = await allowedWith({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ success: true, message: "Sent" }),
+          },
+        ],
+      })
+      expect(textOf(fine)).toContain("The owner allowed it and it ran.")
+      expect(textOf(fine)).not.toContain("reports a failure")
+    })
+  })
+
   it("stops waiting after a while, and when the client goes away", async () => {
     const { scope, server } = await setup()
     await withPermission(scope, call(server, "add_numbers", { a: 1 }))

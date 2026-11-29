@@ -355,20 +355,23 @@ describe.skipIf(!executable)(
       expect(await decideScript(ctx, tokenId, site)).toBe("allowed")
 
       const state = await call("evaluate", { tab, script: "window.appState" })
-      expect(JSON.parse(textOf(state).split("Result (JSON):\n")[1]!)).toEqual({
-        user: "ada",
-        items: [1, 2, 3],
+      expect(state.structuredContent).toMatchObject({
+        tab,
+        result: { user: "ada", items: [1, 2, 3] },
       })
+      expect(JSON.parse(textOf(state).split("\n").slice(1).join("\n"))).toEqual(
+        state.structuredContent,
+      )
       const statements = await call("evaluate", {
         tab,
         script: "const n = await Promise.resolve(20); n + 1",
       })
-      expect(textOf(statements)).toMatch(/Result \(JSON\):\n21$/)
+      expect(statements.structuredContent).toMatchObject({ result: 21 })
       const fn = await call("evaluate", {
         tab,
         script: "async () => location.pathname",
       })
-      expect(textOf(fn)).toMatch(/"\/app"$/)
+      expect(fn.structuredContent).toMatchObject({ result: "/app" })
       const threw = await call("evaluate", {
         tab,
         script: "throw new Error('nope')",
@@ -411,7 +414,7 @@ describe.skipIf(!executable)(
 })()`,
       })
       expect(ran.isError, textOf(ran)).toBeUndefined()
-      const result = JSON.parse(textOf(ran).split("Result (JSON):\n")[1]!)
+      const result = (ran.structuredContent as { result: unknown }).result
       expect(result).toMatchObject({
         same: "ok",
         other: "refused",
@@ -496,7 +499,7 @@ describe.skipIf(!executable)(
         script: "1",
         reach: ["cdn.example.net"],
       })
-      expect(textOf(once)).toContain("Result (JSON):\n1")
+      expect(once.structuredContent).toMatchObject({ result: 1 })
       await owner(
         call("evaluate", { tab, script: "1", reach: ["cdn.example.net"] }),
       )

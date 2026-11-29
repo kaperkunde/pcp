@@ -12,7 +12,8 @@ import type { VaultContext } from "../context"
 import { isPcpSite } from "../fetch/fetch"
 import { siteKey } from "../fetch/rules"
 import { handleOf, type ResultKeeper } from "../tool-results"
-import { familyError, textAnswer } from "../tools/family"
+import { familyError } from "../tools/family"
+import { MAX_STRUCTURED_CHARS } from "../openapi/limits"
 import { makeRedactor } from "../openapi/redact"
 import { heldSecret, heldValues, maskTyped } from "./held"
 import {
@@ -441,16 +442,59 @@ export async function evaluateInTab(
       toolName: "evaluate",
     })
 
-    return textAnswer(
-      [
-        ...lead,
-        `Its result is ${result.text.length.toLocaleString("en")} characters of JSON${cutNote}, kept for you: read it with read_result, or pass the handle where a tool takes text.`,
-        JSON.stringify(handleOf(kept, result.text.slice(0, 200)), null, 2),
-      ].join("\n"),
-    )
+    const answer = {
+      tab: tab.id,
+      site,
+      result: handleOf(kept, result.text.slice(0, 200)),
+      ...(outcome.reached.length > 0 ? { reached: outcome.reached } : {}),
+      ...(result.cut ? { cut: cutNote.trim() } : {}),
+    }
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: [
+            ...lead,
+            `Its result is ${result.text.length.toLocaleString("en")} characters of JSON${cutNote}, kept for you: result is its handle; read it with read_result, or pass the handle where a tool takes text.`,
+          ].join("\n"),
+        },
+        { type: "text", text: JSON.stringify(answer, null, 2) },
+      ],
+      structuredContent: answer,
+    }
   }
 
-  return textAnswer(
-    [...lead, `Result (JSON${cutNote}):`, result.text].join("\n"),
-  )
+  // The answer is JSON, {tab, site, result}, as text and as structured
+  // content, so `keep` can hold one part of the result (#186); the line of
+  // words before it says what ran. The result is the masked text read
+  // back: what was masked or cut stays a string.
+  let parsed: unknown = result.text
+
+  if (!result.cut && result.text !== "undefined") {
+    try {
+      parsed = JSON.parse(result.text) as unknown
+    } catch {
+      parsed = result.text
+    }
+  }
+
+  const answer = {
+    tab: tab.id,
+    site,
+    ...(result.text === "undefined" ? {} : { result: parsed }),
+    ...(outcome.reached.length > 0 ? { reached: outcome.reached } : {}),
+    ...(result.cut ? { cut: cutNote.trim() } : {}),
+  }
+  const json = JSON.stringify(answer, null, 2)
+
+  return {
+    content: [
+      { type: "text", text: lead.join("\n") },
+      { type: "text", text: json },
+    ],
+    ...(json.length <= MAX_STRUCTURED_CHARS
+      ? { structuredContent: answer }
+      : {}),
+  }
 }
