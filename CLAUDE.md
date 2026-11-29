@@ -272,7 +272,9 @@ so in the summary; the bump itself waits for the request.
   storage state, seconds on a site with a big IndexedDB; #190), at once only
   for a cleared check, a hand-over's end, the owner's Browser page as it
   opens (`browserOverview`'s `fresh`, never its refreshes) and the browser's
-  close. An action
+  close; an action waits for a save at most `PROFILE_ACTION_SAVE_WAIT_MS`
+  and the owner's Done or hand-back at most `HANDOVER_SAVE_WAIT_MS`, then
+  gives its turn back while the save goes on (#194). An action
   held more than a second (`HELD_NOTE_MS`) starts its answer with one line,
   `Held 4.2 s: waiting for its turn at <site> under <the setting that decided
 it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
@@ -920,7 +922,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`wrappers.test.ts`).
 - The browser (`lib/core/browser/`) runs Chromium for the vault and keeps
   nothing on disk: its sign-ins are the vault's `browser_profile`,
-  encrypted, saved only while a request holds the key. They come from the
+  encrypted, saved only by a save a request started with its key (one the
+  request stopped waiting for finishes within `PROFILE_SAVE_TIMEOUT_MS`,
+  then lets the key go; never a timer's). They come from the
   browser's use or from the owner's import on the Browser page
   (`sign-in-import.ts`: storage state or a cookie export, checked as
   Chromium takes a cookie, PCP's own site left out, merged per site as
