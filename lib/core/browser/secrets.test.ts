@@ -57,6 +57,20 @@ const LOGIN = `<!doctype html><title>Sign in</title>
 <button onclick="document.title = 'Sent'">Sign in</button>`
 
 /** A field whose value the page repeats where everybody sees it, and in its title. */
+/**
+ * A controlled field as React keeps one: its state follows the input events
+ * alone, and Save sends the state, never the field's value.
+ */
+const CONTROLLED = `<!doctype html><title>Controlled</title>
+<label>Password <input type="password" id="pw"></label>
+<button onclick="document.title = 'Sent ' + state">Save</button>
+<script>
+let state = ""
+document.getElementById("pw").addEventListener("input", (event) => {
+  state = event.target.value
+})
+</script>`
+
 const MIRROR = `<!doctype html><title>Mirror</title>
 <label>Token <input id="token" oninput="document.getElementById('said').textContent = 'You typed ' + this.value; document.title = 'Got ' + this.value"></label>
 <p id="said">Nothing yet</p>`
@@ -139,6 +153,10 @@ beforeEach(async () => {
       return res.end(
         `<!doctype html><title>Framed</title><h1>Framed</h1><iframe src="${framed.origin}/inner"></iframe>`,
       )
+    }
+
+    if (request.url.startsWith("/controlled")) {
+      return res.end(CONTROLLED)
     }
 
     if (request.url.startsWith("/mirror")) {
@@ -245,6 +263,24 @@ async function always(name = "Shop password") {
 }
 
 describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
+  it("fires the input events a controlled field follows, as typing a plain value does", async () => {
+    const { tab, opened } = await open("/controlled")
+    const password = refOf(opened, /textbox "Password"/)
+    const save = refOf(opened, /button "Save"/)
+    await always()
+
+    const typed = await call("type", {
+      tab,
+      ref: password,
+      text: { $secret: "Shop password" },
+    })
+    expect(typed.isError, textOf(typed)).toBeUndefined()
+    await call("click", { tab, ref: save })
+
+    const page = runningBrowser(ctx.vaultId)!.tabs.get(tab)!.page
+    expect(await page.title()).toBe(`Sent ${VALUE}`)
+  })
+
   it("asks the owner first, types it once allowed, and never shows it", async () => {
     const { tab, opened } = await open("/login")
     const password = refOf(opened, /textbox "Password"/)

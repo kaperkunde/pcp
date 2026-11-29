@@ -56,6 +56,7 @@ import {
   MAX_WINDOW_NOTES,
   NAVIGATION_TIMEOUT_MS,
   PROFILE_SAVE_INTERVAL_MS,
+  PROFILE_SAVE_TIMEOUT_MS,
   TITLE_TIMEOUT_MS,
 } from "./limits"
 import { loadProfile, saveProfile } from "./profile"
@@ -835,7 +836,16 @@ export function saveVaultProfile(
   {
     force = false,
     within = PROFILE_SAVE_INTERVAL_MS,
-  }: { force?: boolean; within?: number } = {},
+    waitMs,
+  }: {
+    force?: boolean
+    within?: number
+    /**
+     * Stop waiting for the save after this long: it goes on by itself, and
+     * what asked for it carries on (a turn at a site, the owner's Done).
+     */
+    waitMs?: number
+  } = {},
 ): Promise<void> {
   const save = async () => {
     if (runningBrowser(vault.vaultId) !== vault) {
@@ -847,15 +857,30 @@ export function saveVaultProfile(
     }
 
     vault.lastSavedAt = Date.now()
-    vault.lastSavedHash = await saveProfile(ctx, vault.context, {
-      unless: vault.lastSavedHash,
-    })
+    // A read that never answers must not hold every save behind it.
+    vault.lastSavedHash = await bounded(
+      saveProfile(ctx, vault.context, { unless: vault.lastSavedHash }),
+      PROFILE_SAVE_TIMEOUT_MS,
+      "saving the sign-ins",
+    )
     // The interval runs from when a save ended, not from when it began.
     vault.lastSavedAt = Date.now()
   }
   const saved = vault.saving.then(save, save)
   vault.saving = saved.catch(() => {})
-  return saved
+
+  if (waitMs === undefined) {
+    return saved
+  }
+
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    saved,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs)
+      timer.unref()
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 function newTabId(): string {
