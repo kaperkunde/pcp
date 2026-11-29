@@ -10,6 +10,14 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - "@kaperkunde/*"
 
+# @prisma/adapter-better-sqlite3 still asks for better-sqlite3 ^12.6.0, which
+# does not compile against Electron 45's V8 (the Mac and Windows apps). 13 is
+# built on Node-API, so one binary runs in Node and in every Electron; the
+# adapter only calls its public Database API. Drop this once the adapter's
+# own range takes 13.
+overrides:
+  better-sqlite3: ^13.2.0
+
 allowBuilds:
   "@prisma/engines": true
   better-sqlite3: true

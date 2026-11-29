@@ -19,8 +19,8 @@ RUN corepack disable \
 
 FROM base AS deps
 
-# better-sqlite3 downloads a prebuilt binary when one exists for the
-# platform and compiles from source otherwise. Only this stage has a
+# better-sqlite3 ships prebuilt binaries for the usual platforms and compiles
+# from source otherwise. Only this stage has a
 # toolchain; the runner copies the finished module.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
