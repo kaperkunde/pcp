@@ -1,4 +1,5 @@
 import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
+import { hasRanLead, ranOutcomeLead } from "./call-outcome"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -2316,6 +2317,14 @@ function outcomeOf(view: PermissionView): CallToolResult {
     return text(view.outcome, view.status === "failed")
   }
 
+  // A call that ran and failed, or reports a failure: its outcome says so.
+  if (
+    (view.status === "executed" || view.status === "failed") &&
+    hasRanLead(view.outcome)
+  ) {
+    return text(view.outcome!, view.status === "failed")
+  }
+
   switch (view.status) {
     case "executed":
       return text(`The owner allowed it and it ran.\n${view.outcome ?? ""}`)
@@ -3545,7 +3554,17 @@ export async function decidePermission(
   const texts = result.content.flatMap((part) =>
     part.type === "text" ? [part.text] : [],
   )
-  const stored = storedResultText(texts, undefined, resultNotices(texts))
+  // A call that ran says how: failed (isError), or an answer that reports a
+  // failure itself (#160). Not one that never reached the tool.
+  const lead =
+    kind === "call" && answered.answer && !isConnectResult(result)
+      ? ranOutcomeLead(result)
+      : null
+  const stored = storedResultText(
+    lead ? [lead, ...texts] : texts,
+    undefined,
+    resultNotices(texts),
+  )
   // Allowed once and through: the same token's identical call is answered
   // with this run for a while (reuseExecuted), a program's with its value.
   const reusable = kind === "call" && choice === "allow_once" && !failed

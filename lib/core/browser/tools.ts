@@ -110,6 +110,7 @@ type BrowserToolInput = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   input: z.ZodObject<any>
   rules?: ArgumentRule[]
+  output?: z.ZodType
   annotations: Annotations
   changes: boolean
 }
@@ -954,7 +955,7 @@ const INPUTS: readonly BrowserToolInput[] = [
   {
     name: "evaluate",
     title: "Run JavaScript in the page",
-    description: `Runs JavaScript in the tab's page and answers with its result as JSON: an expression, statements (the last one's value; await works), or a function's text, which is called with nothing. For what the other tools do not reach: a value the page keeps, a canvas app's state. The owner decides per site and is shown the whole script: unless they allowed scripts at the tab's site for this token, it answers "Not done yet" with a link. ${OWNER_LINK_RULE} While it runs the tab reaches its own site's domain (any host under the same registrable domain, like api.example.com from www.example.com) and nothing else: requests to any other site are refused, and the answer names them. If the script needs another domain (a CDN, an API elsewhere), name its hosts in reach and the owner is asked to allow them; they are never allowed by naming them. It is refused while a field holds a secret PCP typed. At most ${EVALUATE_TIMEOUT_MS / 1000} seconds; a long result comes back as a handle to a result PCP keeps for this token.`,
+    description: `Runs JavaScript in the tab's page and answers with {tab, site, result}, the result as JSON (name a part in keep, like result.client_secret, to keep it as a result without reading it): an expression, statements (the last one's value; await works), or a function's text, which is called with nothing. For what the other tools do not reach: a value the page keeps, a canvas app's state. The owner decides per site and is shown the whole script: unless they allowed scripts at the tab's site for this token, it answers "Not done yet" with a link. ${OWNER_LINK_RULE} While it runs the tab reaches its own site's domain (any host under the same registrable domain, like api.example.com from www.example.com) and nothing else: requests to any other site are refused, and the answer names them. If the script needs another domain (a CDN, an API elsewhere), name its hosts in reach and the owner is asked to allow them; they are never allowed by naming them. It is refused while a field holds a secret PCP typed. At most ${EVALUATE_TIMEOUT_MS / 1000} seconds; a long result comes back as result: a handle to a result PCP keeps for this token.`,
     input: z.strictObject({
       tab,
       script: z
@@ -971,6 +972,24 @@ const INPUTS: readonly BrowserToolInput[] = [
         .describe(
           "Hosts of other domains the script needs to reach while it runs, like cdn.example.net: names only, no scheme, path or IP address. Hosts under the tab's own registrable domain need no mention. The owner is asked to allow each; one they did not allow stays refused.",
         ),
+    }),
+    output: z.object({
+      tab: z.string().describe("The tab it ran in."),
+      site: z.string().describe("The site it ran at."),
+      result: z
+        .unknown()
+        .optional()
+        .describe(
+          "The script's value as JSON, what PCP typed as a secret shown as [secret: name]; left out when it is undefined. A part of it can be named in keep, like result.client_secret, to be kept as a result.",
+        ),
+      reached: z
+        .array(z.string())
+        .optional()
+        .describe("Hosts it reached for that were refused while it ran."),
+      cut: z
+        .string()
+        .optional()
+        .describe("Set when the result was cut short, and says so."),
     }),
     annotations: ACTS,
     changes: true,

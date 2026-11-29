@@ -345,6 +345,41 @@ function lastJson(result: CallToolResult): unknown {
 }
 
 describe("keep", () => {
+  it("keeps one part of browser/evaluate's structured result and leaves the rest readable (#186)", async () => {
+    const answer = {
+      tab: "t1",
+      site: "console.example.com",
+      result: {
+        client_id: "abc.apps.example.com",
+        client_secret: "s3cr3t-value",
+      },
+    }
+    const evaluated: CallToolResult = {
+      content: [
+        {
+          type: "text",
+          text: "Tab t1: ran the script at console.example.com.",
+        },
+        { type: "text", text: JSON.stringify(answer, null, 2) },
+      ],
+      structuredContent: answer,
+    }
+    const { kept, shown, passOnly } = await keeping(evaluated, {
+      keep: ["result.client_secret"],
+    })
+    const body = lastJson(shown) as typeof answer & {
+      result: { client_secret: unknown }
+    }
+
+    expect(body.result.client_id).toBe("abc.apps.example.com")
+    expect(body.result.client_secret).toMatchObject({ $result: "r0" })
+    expect(kept.map((entry) => (entry as { text?: string }).text)).toEqual([
+      "s3cr3t-value",
+    ])
+    expect(passOnly).toEqual(["r0"])
+    expect(JSON.stringify(shown)).not.toContain("s3cr3t-value")
+  })
+
   it("keeps the parts asked for as handles, with a note naming them", async () => {
     const { kept, shown } = await keeping(json(invoices), {
       keep: ["data.terms"],
