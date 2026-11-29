@@ -200,8 +200,7 @@ copies) is mirrored in `desktop/scripts/stage.mjs`.
 `pnpm build` is `next build --webpack`, not Next 16's default Turbopack: a
 Turbopack build reaches the packages in `serverExternalPackages` through
 symlinks it makes in `.next/node_modules` whatever the linker, which the
-staged app refuses, and its better-sqlite3 would miss the rebuild for
-Electron. `pnpm dev` is Turbopack.
+staged app refuses. `pnpm dev` is Turbopack.
 
 ```bash
 pnpm install --frozen-lockfile --config.node-linker=hoisted   # flat node_modules: no symlinks in the output
@@ -212,7 +211,7 @@ pnpm dist                      # an installer for this machine, in desktop/dist
 ```
 
 `desktop/README.md` has the details: where the data lives per system, what
-the menu offers, how better-sqlite3 is rebuilt for Electron, why Electron is
+the menu offers, which better-sqlite3 binary the app ships, why Electron is
 pinned to the major it is, and which repository secrets sign and notarize
 the release builds (unsigned without them).
 

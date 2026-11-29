@@ -19,9 +19,9 @@ RUN corepack disable \
 
 FROM base AS deps
 
-# better-sqlite3 ships prebuilt binaries for the usual platforms and compiles
-# from source otherwise. Only this stage has a
-# toolchain; the runner copies the finished module.
+# better-sqlite3 ships prebuilt binaries for linux x64 and arm64, so nothing
+# is compiled for it (pnpm-workspace.yaml). Only this stage has a toolchain,
+# for a native module that has none; the runner copies the finished modules.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
