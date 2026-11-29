@@ -321,6 +321,39 @@ test("the tabs view: a hand-over answered on its tab, old links led there, a sta
   ).toContainText("This tab is closed")
 })
 
+test("the live view: Done on a hand-over's tab answers its request", async ({
+  page,
+  baseURL,
+}) => {
+  await answerEverythingWaiting(page)
+  const opened = toolText(
+    await browse(baseURL!, "tabs", {
+      action: "open",
+      url: `${upstream.browserUrl}/form`,
+    }),
+  )
+  const tab =
+    opened.match(/Opened a new tab: ([^\s.]+)[ .]/)?.[1] ?? tabOf(opened)
+  const asked = toolText(
+    await browse(baseURL!, "hand_over", { tab, message: "Add the photos." }),
+  )
+  const id = asked.match(/\/permissions\/([\w-]+)/)?.[1]
+  expect(id, asked).toBeTruthy()
+
+  await page.goto(`/browser?tab=${tab}`)
+  const live = page.getByRole("region", { name: "Live tab" })
+  const done = live.getByTestId("browser-handover-done")
+  await expect(done).toBeVisible({ timeout: 20_000 })
+  await expect(live.getByRole("button", { name: "Take over" })).toHaveCount(0)
+  await clickHydrated(done)
+  await expect(page.locator(`[data-tab-id="${tab}"]`)).toBeVisible()
+  await expect
+    .poll(async () =>
+      toolText(await callTool(baseURL!, token, "check_permission", { id })),
+    )
+    .toContain(`The owner is done in tab ${tab}`)
+})
+
 test("the live view: Take over and Hand back switch back and forth without a reload", async ({
   page,
   baseURL,

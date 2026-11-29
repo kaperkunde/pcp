@@ -59,6 +59,28 @@ export const PROFILE_SAVE_INTERVAL_MS = 2_000
  */
 export const PROFILE_ACTION_SAVE_INTERVAL_MS = 30_000
 /**
+ * A save reads the whole storage state out of Chromium, and a page that is
+ * busy or stuck can leave that read waiting for good: it is given up after
+ * this long, so the saves queued behind it go on.
+ */
+export const PROFILE_SAVE_TIMEOUT_MS = 60_000
+/**
+ * How long an action waits for the sign-ins to be saved after it: past it
+ * the save carries on by itself, and the action gives its turn at the site
+ * and its place on the tab back (a slow save held both).
+ */
+export const PROFILE_ACTION_SAVE_WAIT_MS = 3_000
+/**
+ * How long the owner's Done (and a hand-back) waits for the sign-ins to be
+ * saved: the request is answered then, and the save goes on.
+ */
+export const HANDOVER_SAVE_WAIT_MS = 5_000
+/**
+ * What a call refused for the tab being the owner's is told: when to ask
+ * again (the owner's own time is theirs, so this is only a pause).
+ */
+export const OWNER_HOLD_RETRY_MS = 30_000
+/**
  * An action that was held longer than this says what held it and for how
  * long, in one line at the start of its answer.
  */

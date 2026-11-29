@@ -112,6 +112,9 @@ import {
   NAVIGATION_TIMEOUT_MS,
   TAB_DEADLINE_MS,
   TAB_IDLE_TTL_MS,
+  HANDOVER_SAVE_WAIT_MS,
+  OWNER_HOLD_RETRY_MS,
+  PROFILE_ACTION_SAVE_WAIT_MS,
 } from "./limits"
 import { bounded, inLane, LaneBusy, LaneGaveUp, pause } from "./queue"
 import { ocrHint, ocrToolFor } from "./ocr"
@@ -389,11 +392,12 @@ function ownerHas(tab: Tab): boolean {
 }
 
 function ownerHolds(tab: Tab): CallToolResult {
-  return text(
+  return familyError(
     tab.handoverSince !== null
       ? `The owner is working in tab ${tab.id} after your hand_over, and the browser tools leave it alone until they are done. On the owner's next message, whatever it says, call check_permission with the id hand_over gave before you ask again; once it is done, take a snapshot.`
       : `The owner has taken over tab ${tab.id} in PCP, and the browser tools leave it alone until they hand it back. Ask them, or use another tab.`,
-    true,
+    "browser_busy",
+    { retryAfterMs: OWNER_HOLD_RETRY_MS },
   )
 }
 
@@ -1287,6 +1291,7 @@ async function savedSignIns(
   await saveVaultProfile(scope.ctx, vault, {
     force,
     within: PROFILE_ACTION_SAVE_INTERVAL_MS,
+    waitMs: PROFILE_ACTION_SAVE_WAIT_MS,
   })
   return { what: "saving the browser's sign-ins", ms: Date.now() - started }
 }
@@ -3974,7 +3979,10 @@ export async function finishHandover(
     setControl(tab, "assistant")
   }
 
-  await saveVaultProfile(ctx, vault, { force: true }).catch((error) =>
+  await saveVaultProfile(ctx, vault, {
+    force: true,
+    waitMs: HANDOVER_SAVE_WAIT_MS,
+  }).catch((error) =>
     console.error("[browser] saving the profile failed", error),
   )
   return true

@@ -591,7 +591,22 @@ export function BrowserTabView({
             </>
           ) : null}
           {holding ? (
-            handover ? null : tokens.length === 0 ? (
+            handover ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={pending}
+                data-testid="browser-handover-done"
+                onClick={() =>
+                  act(
+                    () => handBackTabAction(tabId, view.tokenId ?? ""),
+                    "assistant",
+                  )
+                }
+              >
+                Done
+              </Button>
+            ) : tokens.length === 0 ? (
               <span className="text-[13px] text-muted-foreground">
                 No token can use the browser yet, so there is no one to hand it
                 to.
