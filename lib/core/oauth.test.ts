@@ -173,7 +173,7 @@ describe("connecting an OAuth server", () => {
       }
 
       if (path === "/token") {
-        return json(res, 200, tokenAnswer)
+        return json(res, tokenAnswer.error ? 400 : 200, tokenAnswer)
       }
 
       json(res, 404, { error: "not_found" })
@@ -654,5 +654,166 @@ describe("connecting an OAuth server", () => {
     const url = signInAddress(await startOAuth(ctx, id, HTTP))
     expect(url.searchParams.get("client_id")).toBe("old-client")
     expect(url.searchParams.get("redirect_uri")).toBe(legacy)
+  })
+
+  describe("a client registered under another address", () => {
+    const OLD = "https://old.example.com"
+
+    beforeEach(() => {
+      metadata = { registration_endpoint: `${as.origin}/register` }
+    })
+
+    async function withStoredClient(
+      redirectUri: string | null,
+      connected = false,
+    ) {
+      const id = await oauthServer()
+      const server = await getServer(ctx, id)
+      const provider = new PcpOAuthProvider(ctx, server, {
+        redirectUrl: redirectUri ?? oauthRedirectUrl(OLD),
+        publicUrl: OLD,
+      })
+      await provider.saveClientInformation({
+        client_id: "old-client",
+        ...(redirectUri === null ? {} : { redirect_uris: [redirectUri] }),
+      } as never)
+
+      if (redirectUri === null) {
+        // As a row from before the address was recorded.
+        await (
+          provider as unknown as {
+            updateStore: (
+              change: (store: Record<string, unknown>) => unknown,
+            ) => Promise<void>
+          }
+        ).updateStore(({ clientRegistration: _, ...rest }) => rest)
+      }
+
+      await provider.saveTokens({
+        access_token: "old",
+        token_type: "Bearer",
+      } as never)
+
+      if (!connected) {
+        await db().mcpServer.update({
+          where: { id },
+          data: { oauthConnectedAt: null },
+        })
+      }
+
+      return id
+    }
+
+    it("registers again when it knows the address no longer matches", async () => {
+      const id = await withStoredClient(oauthRedirectUrl(OLD))
+
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(url.searchParams.get("client_id")).toBe("dynamic-client")
+      expect(url.searchParams.get("redirect_uri")).toBe(
+        oauthRedirectUrl(HTTPS.publicUrl),
+      )
+      const registration = as.requests.find((req) => req.url === "/register")!
+      expect(JSON.parse(registration.body).redirect_uris).toEqual([
+        oauthRedirectUrl(HTTPS.publicUrl),
+      ])
+    })
+
+    it("records the address a client registers with, and keeps it while it matches", async () => {
+      metadata = { registration_endpoint: `${as.origin}/register` }
+      // The server answers without echoing the address back.
+      register = (res) =>
+        json(res, 201, { client_id: "no-echo", redirect_uris: [] })
+      const id = await oauthServer()
+      signInAddress(await startOAuth(ctx, id, HTTPS))
+      const again = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(again.searchParams.get("client_id")).toBe("no-echo")
+      expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(
+        1,
+      )
+
+      // Another address for the same install: registered again, once.
+      register = (res, body) =>
+        json(res, 201, { client_id: "second", ...JSON.parse(body) })
+      const moved = signInAddress(
+        await startOAuth(ctx, id, {
+          publicUrl: "https://other.example.com",
+        }),
+      )
+      expect(moved.searchParams.get("client_id")).toBe("second")
+    })
+
+    it("registers again a client from before addresses were recorded, once the server needs connecting", async () => {
+      register = (res, body) =>
+        json(res, 201, { client_id: "fresh", ...JSON.parse(body) })
+      const id = await withStoredClient(null)
+
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(url.searchParams.get("client_id")).toBe("fresh")
+    })
+
+    it("keeps a client from before addresses were recorded while the server is connected", async () => {
+      const id = await withStoredClient(null, true)
+
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(url.searchParams.get("client_id")).toBe("old-client")
+    })
+
+    it("drops the client when the sign-in comes back refusing its address", async () => {
+      const id = await oauthServer()
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+
+      await expect(
+        finishOAuth(
+          ctx,
+          new URLSearchParams({
+            error: "invalid_request",
+            error_description:
+              "redirect_uri is not registered for this client.",
+            state: url.searchParams.get("state")!,
+          }),
+          HTTPS,
+        ),
+      ).rejects.toThrow(/press Connect again/i)
+
+      const next = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(next.searchParams.get("client_id")).toBe("dynamic-client")
+      expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(
+        2,
+      )
+    })
+
+    it("drops the client when the token exchange says it is not one", async () => {
+      const id = await oauthServer()
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+      tokenAnswer = { error: "invalid_client" }
+
+      await expect(
+        finishOAuth(
+          ctx,
+          new URLSearchParams({
+            code: "c",
+            state: url.searchParams.get("state")!,
+          }),
+          HTTPS,
+        ),
+      ).rejects.toThrow(/press Connect again/i)
+    })
+
+    it("never drops the owner's own client", async () => {
+      const id = await oauthServer({ oauthClientId: "owner-client" })
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+
+      await expect(
+        finishOAuth(
+          ctx,
+          new URLSearchParams({
+            error: "invalid_client",
+            state: url.searchParams.get("state")!,
+          }),
+          HTTPS,
+        ),
+      ).rejects.toThrow(/refused the connection/)
+      expect((await getServer(ctx, id)).oauthClientId).toBe("owner-client")
+    })
   })
 })

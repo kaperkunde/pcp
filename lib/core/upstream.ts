@@ -164,6 +164,7 @@ import {
   oauthRedirectUrl,
   registrationMetadata,
   signInDefaults,
+  type RecordedRegistration,
   tokenLifetime,
 } from "./oauth-client"
 import {
@@ -281,6 +282,12 @@ type FlowState = {
 
 type OAuthStore = {
   client?: StoredOAuthClientInformation
+  /**
+   * What PCP sent when it registered `client`: the redirect address. Rows
+   * from before it was recorded have none, and the client is then judged by
+   * what the server echoed back, or not at all.
+   */
+  clientRegistration?: RecordedRegistration
   /**
    * The authorization server the owner's own client was first used with.
    * The SDK refuses to send the client to any other (SEP-2352), so a server
@@ -423,7 +430,54 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       return
     }
 
-    await this.updateStore((store) => ({ ...store, client: clientInformation }))
+    await this.updateStore((store) => ({
+      ...store,
+      client: clientInformation,
+      // Only a new client records the address; the SDK also saves the same
+      // one again to stamp its issuer, which says nothing new about it.
+      clientRegistration:
+        store.client?.client_id === clientInformation.client_id
+          ? store.clientRegistration
+          : { redirectUri: this.options.redirectUrl },
+    }))
+  }
+
+  /** The client PCP registered, and what it recorded with it. */
+  async registration(): Promise<{
+    client: StoredOAuthClientInformation
+    recorded: RecordedRegistration | undefined
+  } | null> {
+    const { client, clientRegistration } = await this.readStore()
+
+    return this.server.oauthClientId || !client
+      ? null
+      : { client, recorded: clientRegistration }
+  }
+
+  /**
+   * Forgets the client PCP registered, and the tokens made with it, so the
+   * next sign-in registers afresh. The owner's own client is never touched.
+   */
+  async forgetRegisteredClient(): Promise<void> {
+    if (this.server.oauthClientId) {
+      return
+    }
+
+    await this.updateStore((store) => {
+      const {
+        client: _client,
+        clientRegistration: _registration,
+        tokens: _tokens,
+        tokensSavedAt: _savedAt,
+        ...rest
+      } = store
+
+      return rest
+    })
+    await db().mcpServer.update({
+      where: { id: this.server.id },
+      data: { oauthConnectedAt: null },
+    })
   }
 
   async tokens(): Promise<StoredOAuthTokens | undefined> {
@@ -612,6 +666,7 @@ export class PcpOAuthProvider implements OAuthClientProvider {
         !this.server.oauthClientId
       ) {
         delete next.client
+        delete next.clientRegistration
       }
 
       return next
