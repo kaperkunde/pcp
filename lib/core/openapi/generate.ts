@@ -842,7 +842,14 @@ function planBody(
   const description = shorten(ownString(body, "description"), 1000)
 
   // An upload: a file the assistant hands over as a kept result's handle.
-  const upload = pick ? null : planUpload(doc, content, budget)
+  // A form that names a file field is an upload too, though it says
+  // urlencoded: FastAPI declares `file: Annotated[UploadFile, Form()]`
+  // that way (Speaches), and a file cannot travel in a urlencoded body.
+  const upload =
+    !pick ||
+    pick[0].toLowerCase().startsWith("application/x-www-form-urlencoded")
+      ? planUpload(doc, content, budget, pick ? pick : null)
+      : null
 
   if (upload) {
     if (!arg) {
@@ -953,13 +960,15 @@ function planUpload(
   doc: OpenApiDocument,
   content: Array<[string, unknown]>,
   budget: RefBudget,
+  form: [string, unknown] | null = null,
 ): {
   plan: Pick<BodyPlan, "contentType" | "encoding" | "files">
   schema: JsonObject
 } | null {
-  const multipart = content.find(([type]) =>
-    type.toLowerCase().startsWith("multipart/form-data"),
-  )
+  const multipart =
+    content.find(([type]) =>
+      type.toLowerCase().startsWith("multipart/form-data"),
+    ) ?? form
 
   if (multipart) {
     const declared = own(multipart[1], "schema")
