@@ -582,6 +582,73 @@ describe("unsupported features", () => {
     expect(body.properties.extras!.type).toBe("array")
   })
 
+  it("takes a form that names a file field as a multipart upload (FastAPI's Form() file, as Speaches declares it)", () => {
+    const doc = spec({
+      paths: {
+        "/v1/audio/transcriptions": {
+          post: {
+            operationId: "transcribe_file_v1_audio_transcriptions_post",
+            requestBody: {
+              required: true,
+              content: {
+                "application/x-www-form-urlencoded": {
+                  schema: {
+                    $ref: "#/components/schemas/Body_transcribe_file_v1_audio_transcriptions_post",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Body_transcribe_file_v1_audio_transcriptions_post: {
+            type: "object",
+            required: ["model", "file"],
+            properties: {
+              model: { type: "string", minLength: 1, title: "Model" },
+              language: {
+                anyOf: [{ type: "string" }, { type: "null" }],
+                title: "Language",
+              },
+              temperature: { type: "number", default: 0 },
+              file: { type: "string", format: "binary", title: "File" },
+            },
+          },
+        },
+      },
+    })
+    const { tools } = generateTools(doc, OPTIONS)
+    const body = (tools[0]!.inputSchema.properties as Record<string, unknown>)
+      .body as {
+      properties: Record<string, { required?: string[] }>
+      required: string[]
+    }
+
+    expect(tools[0]!.operation.body).toMatchObject({
+      contentType: "multipart/form-data",
+      encoding: "multipart",
+      files: [{ name: "file", many: false }],
+    })
+    expect(body.properties.file!.required).toEqual(["$result"])
+    expect(body.required).toEqual(["model", "file"])
+  })
+
+  it("keeps a urlencoded form with no file field as a form", () => {
+    const { tools } = one({
+      requestBody: {
+        required: true,
+        content: {
+          "application/x-www-form-urlencoded": {
+            schema: { type: "object", properties: { a: { type: "string" } } },
+          },
+        },
+      },
+    })
+    expect(tools[0]!.operation.body).toMatchObject({ encoding: "form" })
+  })
+
   it("skips an operation with its own server, and one with an external reference", () => {
     const own = one({ servers: [{ url: "https://other.example.com" }] })
     expect(own.skipped[0]!.reason).toBe("it uses a server of its own")
