@@ -1996,6 +1996,9 @@ describe("the same program again", () => {
     const program = `await pcp.call("postcards", "slow_send"); return "sent"`
 
     const id = runIdOf((await run(program)).text)
+    // The run answers after 100 ms; on a slow machine its program may not
+    // have reached its call by then. Ask again once the call is under way.
+    await vi.waitFor(() => expect(ran).toHaveLength(1), { timeout: 5_000 })
     const again = await run(program)
 
     expect(again.text).toContain(
