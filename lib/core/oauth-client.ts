@@ -63,6 +63,82 @@ export function chooseRegistration({
   return "needs-client"
 }
 
+/** What PCP recorded when it registered a client: where it said to redirect. */
+export type RecordedRegistration = { redirectUri?: string }
+
+export type RegistrationVerdict = "current" | "stale" | "unknown"
+
+/**
+ * Whether a client PCP registered earlier still matches what PCP would send
+ * now. A metadata-document client is its own address, so it is judged by
+ * that alone. A registered one by the redirect address recorded with it, or
+ * else the ones the server echoed back; with neither it is unknown (a row
+ * from before PCP recorded it). The per-server callback address an older
+ * registration used still counts as current for that server.
+ */
+export function registrationVerdict({
+  client,
+  recorded,
+  redirectUrl,
+  legacyUrl,
+  metadataUrl,
+}: {
+  client: { client_id: string; redirect_uris?: unknown }
+  recorded?: RecordedRegistration
+  redirectUrl: string
+  legacyUrl: string
+  metadataUrl: string | null
+}): RegistrationVerdict {
+  if (isMetadataClientId(client.client_id)) {
+    return metadataUrl !== null && client.client_id === metadataUrl
+      ? "current"
+      : "stale"
+  }
+
+  const echoed = Array.isArray(client.redirect_uris)
+    ? client.redirect_uris.filter((uri) => typeof uri === "string")
+    : []
+  const known = recorded?.redirectUri ? [recorded.redirectUri] : echoed
+
+  if (known.length === 0) {
+    return "unknown"
+  }
+
+  return known.includes(redirectUrl) || known.includes(legacyUrl)
+    ? "current"
+    : "stale"
+}
+
+const METADATA_CLIENT_PATH = "/api/oauth/client-metadata"
+
+/** A client ID that is PCP's client metadata document's address. */
+function isMetadataClientId(clientId: string): boolean {
+  try {
+    const url = new URL(clientId)
+
+    return url.protocol === "https:" && url.pathname === METADATA_CLIENT_PATH
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether an authorization server's error means the client PCP holds, or
+ * the address it redirects to, is not one the server knows: a new
+ * registration is the way out, not another try.
+ */
+export function rejectsRegisteredClient(
+  error: string,
+  description = "",
+): boolean {
+  return (
+    ["invalid_client", "unauthorized_client", "invalid_redirect_uri"].includes(
+      error,
+    ) ||
+    (error === "invalid_request" && /redirect[ _-]?uri/i.test(description))
+  )
+}
+
 function base(publicUrl: string): string {
   return publicUrl.replace(/\/+$/, "")
 }
@@ -88,7 +164,7 @@ export function legacyRedirectUrl(publicUrl: string, serverId: string): string {
  */
 export function clientMetadataUrl(publicUrl: string): string | null {
   return publicUrl.startsWith("https://")
-    ? `${base(publicUrl)}/api/oauth/client-metadata`
+    ? `${base(publicUrl)}${METADATA_CLIENT_PATH}`
     : null
 }
 

@@ -8,6 +8,8 @@ import {
   clientMetadataUrl,
   normalizeAuthorizeParams,
   oauthRedirectUrl,
+  registrationVerdict,
+  rejectsRegisteredClient,
   tokenLifetime,
 } from "./oauth-client"
 
@@ -220,5 +222,92 @@ describe("tokenLifetime", () => {
       renewable: false,
       expiresAt: null,
     })
+  })
+})
+
+describe("registrationVerdict", () => {
+  const redirectUrl = oauthRedirectUrl(HTTPS)
+  const legacyUrl = `${HTTPS}/api/servers/s1/oauth/callback`
+  const metadataUrl = clientMetadataUrl(HTTPS)
+  const verdict = (
+    client: { client_id: string; redirect_uris?: string[] },
+    recorded?: { redirectUri?: string },
+  ) =>
+    registrationVerdict({
+      client,
+      recorded,
+      redirectUrl,
+      legacyUrl,
+      metadataUrl,
+    })
+
+  it("keeps a client registered with the address PCP sends now", () => {
+    expect(verdict({ client_id: "c" }, { redirectUri: redirectUrl })).toBe(
+      "current",
+    )
+    expect(verdict({ client_id: "c", redirect_uris: [redirectUrl] })).toBe(
+      "current",
+    )
+  })
+
+  it("keeps one registered with this server's older callback address", () => {
+    expect(verdict({ client_id: "c", redirect_uris: [legacyUrl] })).toBe(
+      "current",
+    )
+  })
+
+  it("calls a client registered under another host stale", () => {
+    expect(
+      verdict(
+        { client_id: "c" },
+        { redirectUri: "https://pcp.lan:3000/api/oauth/callback" },
+      ),
+    ).toBe("stale")
+    expect(
+      verdict({
+        client_id: "c",
+        redirect_uris: ["http://pcp.lan/api/servers/s1/oauth/callback"],
+      }),
+    ).toBe("stale")
+  })
+
+  it("does not know a client that recorded no address", () => {
+    expect(verdict({ client_id: "c" })).toBe("unknown")
+    expect(verdict({ client_id: "c", redirect_uris: [] })).toBe("unknown")
+  })
+
+  it("takes a metadata-document client by its address alone", () => {
+    expect(verdict({ client_id: metadataUrl! })).toBe("current")
+    expect(
+      verdict({
+        client_id: "https://old.example.com/api/oauth/client-metadata",
+      }),
+    ).toBe("stale")
+    expect(
+      registrationVerdict({
+        client: { client_id: metadataUrl! },
+        redirectUrl,
+        legacyUrl,
+        metadataUrl: null,
+      }),
+    ).toBe("stale")
+  })
+})
+
+describe("rejectsRegisteredClient", () => {
+  it("knows the errors that say the client or its redirect address is wrong", () => {
+    expect(rejectsRegisteredClient("invalid_client")).toBe(true)
+    expect(rejectsRegisteredClient("invalid_redirect_uri")).toBe(true)
+    expect(rejectsRegisteredClient("unauthorized_client")).toBe(true)
+    expect(
+      rejectsRegisteredClient(
+        "invalid_request",
+        "redirect_uri is not registered for this client.",
+      ),
+    ).toBe(true)
+    expect(rejectsRegisteredClient("access_denied", "The owner said no")).toBe(
+      false,
+    )
+    expect(rejectsRegisteredClient("invalid_grant")).toBe(false)
   })
 })
