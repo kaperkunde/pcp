@@ -2132,10 +2132,22 @@ export async function updateServiceOn(
       `${loaded.server.name} runs an image it pulls: it has no commit to build.`,
     )
   } else if (choice.image !== undefined) {
-    definition = {
-      ...definition,
-      image: checkUpdateImage(loaded, choice.image),
+    const image = checkUpdateImage(loaded, choice.image)
+
+    // The image must be had before the definition (and its siblings')
+    // moves to it: a digest the registry lacks leaves everything as it was.
+    if (image !== definition.image) {
+      await engineCall(() =>
+        pullImage(access.host, loaded.engine, image),
+      ).catch((error: Error) => {
+        throw new PcpError(
+          isPcpError(error) ? error.code : "upstream",
+          `${loaded.server.name} was not updated: ${image} could not be pulled, so nothing was changed. Its definition and its running container are as they were. ${error.message}`,
+        )
+      })
     }
+
+    definition = { ...definition, image }
   } else if (definition.source) {
     const source = definition.source
     const image = await engineCall(() =>

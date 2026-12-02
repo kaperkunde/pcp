@@ -1884,6 +1884,33 @@ describe("a running service", { timeout: 30_000 }, () => {
     )
   })
 
+  it("leaves the definition as it was when the image to update to cannot be pulled", async () => {
+    const { service } = await launched()
+    const missing = `ghcr.io/example/docs@sha256:${"c".repeat(64)}`
+    const rowBefore = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: service.id },
+    })
+    const containerBefore = docker.state().containers["pcp-docs"]!.image
+    docker.update((state) => {
+      state.failPull.push(missing)
+    })
+
+    const failure = await updateService(ctx, service.id, FAST, {
+      image: missing,
+    }).catch((error: Error) => error)
+
+    expect((failure as Error).message).toContain(missing)
+    expect((failure as Error).message).toMatch(/nothing was changed/)
+    const rowAfter = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: service.id },
+    })
+    expect(rowAfter.hash).toBe(rowBefore.hash)
+    expect(
+      JSON.parse(openServiceSpec(ctx, rowAfter).definition).image,
+    ).not.toBe(missing)
+    expect(docker.state().containers["pcp-docs"]!.image).toBe(containerBefore)
+  })
+
   it("marks the service failed when its container cannot be made again, and says how to retry", async () => {
     const { service } = await launched()
     docker.update((state) => {
