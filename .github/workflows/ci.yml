@@ -114,10 +114,39 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  desktop-changes:
+    # Whether a pull request touches the desktop app, the one thing that needs
+    # a macOS runner here: those are scarce, and every other change would wait
+    # on one for nothing. A push to develop never runs the keychain job: its
+    # Mac app builds (build-desktop.yml) compile the same module anyway.
+    name: desktop changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.diff.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: diff
+        name: Changed files
+        # The pull request's merge commit: its first parent is the base.
+        run: |
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(desktop/|\.github/workflows/ci\.yml$)'; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "desktop=false" >> "$GITHUB_OUTPUT"
+          fi
+
   keychain:
     # The Touch ID keychain module (desktop/native/keychain) compiles only
-    # on macOS. Releases build it again, for the app (release.yml).
+    # on macOS, so it runs only for a pull request that changes desktop/.
+    # The Mac app builds (build-desktop.yml) build it again, for the app.
     name: Touch ID keychain module
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.desktop == 'true'
     runs-on: macos-latest
     timeout-minutes: 15
     defaults:

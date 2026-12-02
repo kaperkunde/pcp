@@ -45,8 +45,10 @@ a change every app should have goes upstream.
 GitHub Actions runs the checks on pull requests only
 (`.github/workflows/ci.yml`), in four jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
-the browser's); the Playwright suite; and, on a macOS runner, the Touch ID
-keychain module built for both Mac architectures and loaded once. The one
+the browser's); the Playwright suite; and, only for a pull request that
+changes `desktop/`, the Touch ID keychain module built for both Mac
+architectures and loaded once on a macOS runner (a push to develop builds it
+with the Mac apps instead). The one
 thing a push runs is the release workflow, on `main` (below).
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
