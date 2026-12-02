@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { atStep, callClock, timeoutMessage } from "./clock"
 import { pause } from "./queue"
@@ -17,6 +17,21 @@ describe("a call's clock", () => {
     await clock.ended
     expect(clock.expired.aborted).toBe(true)
     expect(clock.left()).toBe(0)
+  })
+
+  it("has nothing left once it rang, though the wall clock lags its timer", async () => {
+    // Timers run on a monotonic clock and Date.now() on the wall clock, so
+    // the timer can fire a millisecond before Date.now() reaches its end.
+    const clock = callClock(20, true)
+    clock.start()
+    await clock.ended
+    const now = Date.now()
+    const lagging = vi.spyOn(Date, "now").mockReturnValue(now - 25)
+    try {
+      expect(clock.left()).toBe(0)
+    } finally {
+      lagging.mockRestore()
+    }
   })
 
   it("lengthens a default limit once for a site's check, and keeps to one the call gave", async () => {

@@ -73,6 +73,9 @@ export function callClock(ms: number, given: boolean): CallClock {
       arm(ms)
     },
     left() {
+      // Rung is over: the timer's monotonic clock can run a millisecond
+      // ahead of Date.now(), which would otherwise leave 1 ms after the end.
+      if (controller.signal.aborted) return 0
       return endsAt === null ? ms : Math.max(0, endsAt - Date.now())
     },
     allowCheck(extra: number) {
