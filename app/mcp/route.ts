@@ -26,6 +26,7 @@ import { loadResourceLimits } from "@/lib/core/resources/state"
 import { runDueSyncs } from "@/lib/core/repos/sync"
 import { ensureSealed } from "@/lib/core/sealing/convert"
 import { catchUpVault } from "@/lib/core/vault-upkeep"
+import { settleIdleBrowser } from "@/lib/core/browser/runtime"
 import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
 
@@ -247,6 +248,9 @@ async function handle(request: Request): Promise<Response> {
       catchUpVault(resolved.ctx),
     ]),
   )
+  // A browser the idle close left open for its persistent profile's
+  // unsaved changes is saved and closed with this request's key (#205).
+  after(() => settleIdleBrowser(resolved.ctx))
   // Services the owner left running whose container stopped are started
   // again the same way, throttled: never on a timer.
   after(() => reconcileServices(resolved.ctx, { publicUrl: scope.publicUrl }))

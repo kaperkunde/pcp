@@ -75,6 +75,21 @@ describe("the browser's temporary folders", () => {
     expect(existsSync(running)).toBe(true)
   })
 
+  it("removes a persistent profile's folder a gone process left, in memory or not (#205)", async () => {
+    const left = folder(`pcp-profile-${GONE}-abcdef`)
+    mkdirSync(path.join(left, "profile", "Default"), { recursive: true })
+    const running = folder(`pcp-profile-${OTHER}-abcdef`)
+    const mine = await makeScratchDir("profile", base)
+
+    expect(
+      await pruneScratchDirs({ base, alive: (pid) => pid === OTHER }),
+    ).toBe(1)
+    expect(existsSync(left)).toBe(false)
+    expect(existsSync(running)).toBe(true)
+    expect(existsSync(mine)).toBe(true)
+    await removeScratchDir(mine)
+  })
+
   it("keeps this process's folders a browser holds, and removes the ones none does", async () => {
     const held = await makeScratchDir("chromium", base)
     const dropped = folder(`pcp-chromium-${process.pid}-qQ1234`)

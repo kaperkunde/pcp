@@ -44,6 +44,7 @@ import {
   modesToTry,
   newBrowserContext,
   openPage,
+  rememberDefaultContext,
   wantedMode,
   type BrowserMode,
 } from "./launch"
@@ -55,11 +56,24 @@ import {
   MAX_TABS,
   MAX_WINDOW_NOTES,
   NAVIGATION_TIMEOUT_MS,
+  PERSISTENT_SAVE_INTERVAL_MS,
   PROFILE_SAVE_INTERVAL_MS,
   PROFILE_SAVE_TIMEOUT_MS,
   TITLE_TIMEOUT_MS,
 } from "./limits"
+import {
+  loadPersistentArchive,
+  markPersistentOverLimit,
+  memoryBase,
+  readPersistentSites,
+  readRunningProfile,
+  restoreCookies,
+  storePersistentArchive,
+} from "./persistent"
+import { usesPersistentProfile, type PersistentSite } from "./persistent-sites"
 import { loadProfile, saveProfile } from "./profile"
+import { writeProfile, type ProfileArchive } from "./profile-archive"
+import { readBrowserRegion, resolveRegion, type ResolvedRegion } from "./region"
 import { makeScratchDir, removeScratchDir } from "./scratch"
 import {
   startBrowserProxy,
@@ -86,6 +100,21 @@ import type { TabControl, TabView } from "./types"
  * from the vault's saved profile (profile.ts) and saved back while a
  * request holds the vault's key. The idle close has no key, so it saves
  * nothing: what a page changed on its own since the last save is lost.
+ *
+ * The sites the owner chose for the persistent profile (#205,
+ * persistent.ts) open in Chromium's own default context instead, a real
+ * profile on a folder in memory (a tmpfs), unpacked from its encrypted
+ * archive as the browser starts and removed as it closes. Chromium is then
+ * started with that folder (launchPersistentContext), and the snapshot
+ * context, the exits' and web_fetch's are made beside it as before: one
+ * Chromium, one proxy, one gate. The blank page Chromium opens in it stays,
+ * never a tab: it keeps the profile's window open, without which Chromium
+ * would quit with its last tab. The address PCP opens in a tab decides its context
+ * (placeTab, persistent-sites.ts); what a page does itself stays in its
+ * tab's. Its archive is saved with the snapshot (saveVaultProfile), and the
+ * idle close leaves a browser whose persistent profile changed since its
+ * last save open, for the next request with the key to save and close
+ * (settleIdleBrowser).
  * Downloads are refused but while a download call waits for one
  * (downloads.ts), whose file is read off the scratch folder and removed
  * before the call answers.
@@ -200,6 +229,8 @@ export type Tab = {
   privateAllowed: boolean
   /** The exit its pages go out through; null for PCP's own address. */
   exit: TabExit | null
+  /** Its pages are in the persistent profile (#205), not the snapshot. */
+  persistent: boolean
   /** Sites the owner allowed once for this tab, open while it is. */
   allowedHosts: Set<string>
   control: TabControl
@@ -280,10 +311,45 @@ export type Solve = {
   documents: DocumentWatch
 }
 
+/**
+ * The persistent profile (#205) while the browser runs: Chromium's own
+ * default context, on a folder in memory, and what changed in it since it
+ * was last saved.
+ */
+export type PersistentContext = {
+  context: BrowserContext
+  /** The folder Chromium runs on as its profile, in memory. */
+  dir: string
+  /** The folder holding it, removed with the browser (scratch.ts). */
+  scratchDir: string
+  /** The owner's sites, as last read or saved. */
+  sites: PersistentSite[]
+  /**
+   * Requests its pages made, pages opened and closed and calls on its
+   * tabs, counted; and the count as of the last save. More since is a
+   * change the archive does not have yet.
+   */
+  changes: number
+  savedChanges: number
+  /** When its archive was last saved (PERSISTENT_SAVE_INTERVAL_MS). */
+  lastSavedAt: number
+}
+
 export type VaultBrowser = {
   vaultId: string
   browser: Browser
+  /** The snapshot context, started from and saved to `browser_profile`. */
   context: BrowserContext
+  /** The persistent profile, when the owner named sites and the machine has a memory folder. */
+  persistent: PersistentContext | null
+  /** Its time zone and languages, as it started (region.ts). */
+  region: ResolvedRegion
+  /**
+   * The idle close came while the persistent profile had changes it has
+   * not saved: the next request with the key saves it and closes the
+   * browser (settleIdleBrowser), unless something happens first.
+   */
+  idleDue: boolean
   proxy: BrowserProxy
   /** Chromium's own sandbox: off when the machine cannot give it one. */
   sandbox: boolean
@@ -405,16 +471,61 @@ export function touch(vaultId: string): void {
     return
   }
 
+  vault.idleDue = false
   waitIdle(vault, {
     delayMs: () => resourceLimits().browserIdleMs,
     holdsOpen: () => handoverWaiting(vault.tabs.values()),
     close: () => {
-      if (runningBrowser(vaultId) !== vault) return
-      void closeBrowser(vaultId).catch((error) =>
-        console.error("[browser] closing after idle failed", error),
-      )
+      closeIfIdle(vaultId, vault)
     },
   })
+}
+
+/** The persistent profile changed since it was last saved. */
+export function persistentUnsaved(vault: VaultBrowser): boolean {
+  const persistent = vault.persistent
+  return persistent !== null && persistent.changes > persistent.savedChanges
+}
+
+/**
+ * The idle close, which has no key: it closes the browser, but not one
+ * whose persistent profile has changes it has not saved, which would be
+ * lost. That one waits for the next request with the key
+ * (settleIdleBrowser). Says which it did.
+ */
+export function closeIfIdle(
+  vaultId: string,
+  vault: VaultBrowser | null = runningBrowser(vaultId),
+): "closed" | "deferred" | "none" {
+  if (!vault || runningBrowser(vaultId) !== vault) return "none"
+
+  if (persistentUnsaved(vault)) {
+    vault.idleDue = true
+    return "deferred"
+  }
+
+  void closeBrowser(vaultId).catch((error) =>
+    console.error("[browser] closing after idle failed", error),
+  )
+  return "closed"
+}
+
+/**
+ * At a request that holds the vault's key (after() from /mcp and the
+ * owner's pages): a browser the idle close left open for its unsaved
+ * persistent profile, and nothing has happened in since, is saved and
+ * closed now. Never a timer's.
+ */
+export async function settleIdleBrowser(ctx: VaultContext): Promise<void> {
+  const vault = runningBrowser(ctx.vaultId)
+
+  if (!vault?.idleDue || runtime().held.has(ctx.vaultId)) {
+    return
+  }
+
+  await closeBrowser(ctx.vaultId, { ctx }).catch((error) =>
+    console.error("[browser] closing after idle failed", error),
+  )
 }
 
 function bareName(hostname: string): string {
@@ -469,6 +580,49 @@ function removeScratch(dir: string): void {
   void removeScratchDir(dir)
 }
 
+/** Chromium's version by its executable, from a browser this process started. */
+const VERSIONS = Symbol.for("pcp.browser.versions")
+
+function knownVersions(): Map<string, string> {
+  const holder = globalThis as unknown as { [VERSIONS]?: Map<string, string> }
+  holder[VERSIONS] ??= new Map()
+  return holder[VERSIONS]
+}
+
+/**
+ * Chromium's version before the persistent profile's start, which takes
+ * its context's options (a headless user agent names the version) with
+ * Chromium itself: from an earlier start, else from a browser started and
+ * closed for it, without a page.
+ */
+async function chromiumVersion(
+  executablePath: string,
+  sandbox: boolean,
+  scratchDir: string,
+): Promise<string> {
+  const known = knownVersions().get(executablePath)
+  if (known) return known
+
+  const { chromium } = await import("patchright-core")
+  const probe = await chromium.launch({
+    ...launchOptions({
+      mode: "headless",
+      executablePath,
+      sandbox,
+      scratchDir,
+      display: null,
+    }),
+    timeout: 30_000,
+  })
+  const version = probe.version()
+  await probe.close().catch(() => {})
+  knownVersions().set(executablePath, version)
+  return version
+}
+
+/** Chromium as it started: with the persistent profile's context, if it has one. */
+type Launched = { browser: Browser; persistent: BrowserContext | null }
+
 async function launch(
   mode: BrowserMode,
   executablePath: string,
@@ -477,10 +631,11 @@ async function launch(
   scratchDir: string,
   display: VirtualDisplay | null,
   renderer: Renderer,
-): Promise<Browser> {
+  region: ResolvedRegion,
+  persistentDir: string | null,
+): Promise<Launched> {
   const { chromium } = await import("patchright-core")
-
-  return chromium.launch({
+  const options = {
     ...launchOptions({
       mode,
       executablePath,
@@ -488,10 +643,39 @@ async function launch(
       scratchDir,
       display,
       renderer,
+      languages: region.languages,
+      lang: region.lang,
     }),
     proxy: { server: `http://127.0.0.1:${proxyPort}`, bypass: "<-loopback>" },
     timeout: 30_000,
+  }
+
+  if (!persistentDir) {
+    const browser = await chromium.launch(options)
+    knownVersions().set(executablePath, browser.version())
+    return { browser, persistent: null }
+  }
+
+  // The same switches, proxy and context options as every other context,
+  // on the profile's folder. Chromium opens one blank page in it, which
+  // stays, never a tab: with no window left, Chromium would quit.
+  const version =
+    mode === "headless"
+      ? await chromiumVersion(executablePath, sandbox, scratchDir)
+      : "0"
+  const persistent = await chromium.launchPersistentContext(persistentDir, {
+    ...options,
+    ...contextOptions(version, mode, process.platform, region.timeZone),
   })
+  const browser = persistent.browser()
+
+  if (!browser) {
+    await persistent.close().catch(() => {})
+    throw new Error("Chromium started without a browser to make contexts in")
+  }
+
+  knownVersions().set(executablePath, browser.version())
+  return { browser, persistent }
 }
 
 /**
@@ -505,7 +689,9 @@ async function launchFirst(
   scratchDir: string,
   display: VirtualDisplay | null,
   renderer: Renderer,
-): Promise<{ browser: Browser; mode: BrowserMode; sandbox: boolean }> {
+  region: ResolvedRegion,
+  persistentDir: string | null,
+): Promise<Launched & { mode: BrowserMode; sandbox: boolean }> {
   let failure: unknown = new Error("No mode to start Chromium in.")
 
   for (const [index, mode] of modes.entries()) {
@@ -518,16 +704,18 @@ async function launchFirst(
         scratchDir,
         display,
         renderer,
+        region,
+        persistentDir,
       )
     const sandbox = sandboxSetting() !== "off"
 
     try {
       try {
-        return { browser: await attempt(sandbox), mode, sandbox }
+        return { ...(await attempt(sandbox)), mode, sandbox }
       } catch (error) {
         // An unprivileged container, or root, has no sandbox to give.
         if (!sandbox || sandboxSetting() === "on") throw error
-        return { browser: await attempt(false), mode, sandbox: false }
+        return { ...(await attempt(false)), mode, sandbox: false }
       }
     } catch (error) {
       failure = error
@@ -590,6 +778,54 @@ export async function ensureBrowser(
   return vault
 }
 
+/** The persistent profile's folder before Chromium starts on it. */
+type PreparedProfile = {
+  scratchDir: string
+  dir: string
+  sites: PersistentSite[]
+  cookies: ProfileArchive["cookies"]
+  /** Chromium did not start on it: the browser runs without it. */
+  failed: boolean
+}
+
+/**
+ * The persistent profile's folder, made in memory and filled from its
+ * archive with the request's key: null when the owner named no sites, or
+ * the machine has no memory folder (persistent.ts memoryBase). An archive
+ * that does not open (changed, another vault's) starts it empty.
+ */
+async function preparePersistent(
+  ctx: VaultContext,
+): Promise<PreparedProfile | null> {
+  const sites = await readPersistentSites(ctx)
+  if (sites.length === 0) return null
+
+  const base = await memoryBase()
+  if (!base) return null
+
+  const scratchDir = await makeScratchDir("profile", base)
+  const dir = path.join(scratchDir, "profile")
+
+  try {
+    const archive = await loadPersistentArchive(ctx)
+    await writeProfile(dir, archive ?? { entries: [] })
+    return {
+      scratchDir,
+      dir,
+      sites,
+      cookies: archive?.cookies ?? [],
+      failed: false,
+    }
+  } catch (error) {
+    removeScratch(scratchDir)
+    console.error(
+      "[browser] the persistent profile could not be unpacked; the browser starts without it",
+      error,
+    )
+    return null
+  }
+}
+
 async function start(
   ctx: VaultContext,
   publicUrl: string | null,
@@ -618,24 +854,53 @@ async function start(
   const display = screen?.display ?? null
   // The machine's GPU on the virtual display, when the container has one.
   const renderer: Renderer = display ? await displayRenderer() : "software"
-  let browser: Browser
-  let mode: BrowserMode
-  let sandbox: boolean
+  const region = resolveRegion(await readBrowserRegion(ctx))
+  // The persistent profile's folder, in memory, filled from its archive.
+  const profile = await preparePersistent(ctx)
+  const modes = modesToTry(
+    // A virtual display that did not start leaves the browser headless.
+    wanted === "virtual" && !display ? "headless" : wanted,
+  )
+  let launched: Awaited<ReturnType<typeof launchFirst>>
 
   try {
-    ;({ browser, mode, sandbox } = await launchFirst(
-      // A virtual display that did not start leaves the browser headless.
-      modesToTry(wanted === "virtual" && !display ? "headless" : wanted),
-      executable,
-      proxy.port,
-      scratchDir,
-      display,
-      renderer,
-    ))
+    try {
+      launched = await launchFirst(
+        modes,
+        executable,
+        proxy.port,
+        scratchDir,
+        display,
+        renderer,
+        region,
+        profile?.dir ?? null,
+      )
+    } catch (error) {
+      if (!profile) throw error
+      // A profile Chromium will not start on leaves the browser without
+      // it, rather than without a browser; its archive stays as it was.
+      console.error(
+        "[browser] Chromium did not start with the persistent profile; it starts without it",
+        error,
+      )
+      removeScratch(profile.scratchDir)
+      profile.failed = true
+      launched = await launchFirst(
+        modes,
+        executable,
+        proxy.port,
+        scratchDir,
+        display,
+        renderer,
+        region,
+        null,
+      )
+    }
   } catch (error) {
     screen?.release()
     await proxy.close()
     removeScratch(scratchDir)
+    if (profile) removeScratch(profile.scratchDir)
     console.error("[browser] Chromium did not start", error)
     throw new PcpError(
       "state",
@@ -643,8 +908,16 @@ async function start(
     )
   }
 
-  // The display is given back however the browser ends.
-  browser.on("disconnected", () => screen?.release())
+  const { browser, mode, sandbox } = launched
+  const persistentContext =
+    profile && !profile.failed ? launched.persistent : null
+
+  // The display is given back however the browser ends, and the persistent
+  // profile's folder goes with it.
+  browser.on("disconnected", () => {
+    screen?.release()
+    if (profile) removeScratch(profile.scratchDir)
+  })
 
   let downloads: Downloads
 
@@ -684,14 +957,46 @@ async function start(
   }
 
   const context = await newBrowserContext(browser, mode, {
-    ...contextOptions(browser.version(), mode),
+    ...contextOptions(
+      browser.version(),
+      mode,
+      process.platform,
+      region.timeZone,
+    ),
     storageState: (await loadProfile(ctx)) ?? undefined,
   })
+  let persistent: PersistentContext | null = null
+
+  if (profile && persistentContext) {
+    if (mode === "window") {
+      await rememberDefaultContext(browser, persistentContext)
+    }
+
+    // The cookie jar as it was saved, newer than Chromium's database.
+    await restoreCookies(persistentContext, profile.cookies).catch((error) =>
+      console.error(
+        "[browser] the persistent profile's cookies could not be restored",
+        error,
+      ),
+    )
+    persistent = {
+      context: persistentContext,
+      dir: profile.dir,
+      scratchDir: profile.scratchDir,
+      sites: profile.sites,
+      changes: 0,
+      savedChanges: 0,
+      lastSavedAt: 0,
+    }
+  }
 
   vault = {
     vaultId: ctx.vaultId,
     browser,
     context,
+    persistent,
+    region,
+    idleDue: false,
     proxy,
     sandbox,
     mode,
@@ -715,7 +1020,7 @@ async function start(
   }
 
   const self = vault
-  context.on("page", (page) => {
+  const onPage = (page: Page) => {
     // A page the browser opened itself (a popup, target=_blank): a tab of
     // the one that opened it, if there is room. Until then the gate decides
     // its pages by that tab (judge), so it has loaded nothing else.
@@ -723,7 +1028,21 @@ async function start(
     void withVault(self, () => adoptPopup(self, page)).catch(() =>
       closePopupPage(self, page, "it could not be made a tab"),
     )
-  })
+  }
+  context.on("page", onPage)
+
+  if (persistent) {
+    const changed = () => {
+      persistent.changes++
+    }
+    persistent.context.on("page", (page) => {
+      changed()
+      page.on("close", changed)
+      onPage(page)
+    })
+    persistent.context.on("requestfinished", changed)
+    persistent.context.on("requestfailed", changed)
+  }
   browser.on("disconnected", () => {
     if (runtime().vaults.get(self.vaultId) === self) {
       void forget(self)
@@ -774,6 +1093,9 @@ export async function closeBrowser(
 
     const closed = forget(vault)
     await vault.browser.close().catch(() => {})
+    // The persistent profile's folder goes with the browser, before this
+    // answers (the browser's own end removes it too, after a crash).
+    if (vault.persistent) await removeScratchDir(vault.persistent.scratchDir)
     await closed
   }
 
@@ -863,6 +1185,11 @@ export function saveVaultProfile(
       PROFILE_SAVE_TIMEOUT_MS,
       "saving the sign-ins",
     )
+    await bounded(
+      savePersistent(ctx, vault, { force }),
+      PROFILE_SAVE_TIMEOUT_MS,
+      "saving the persistent profile",
+    )
     // The interval runs from when a save ended, not from when it began.
     vault.lastSavedAt = Date.now()
   }
@@ -881,6 +1208,55 @@ export function saveVaultProfile(
       timer.unref()
     }),
   ]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Saves the persistent profile's archive (#205), with the request's key:
+ * when it changed since the last save, or always when forced (a close
+ * with the key, the owner's page, a hand-over's end). One over the limit
+ * is not saved: the last one stays, marked, and the Browser page says so.
+ */
+async function savePersistent(
+  ctx: VaultContext,
+  vault: VaultBrowser,
+  { force }: { force: boolean },
+): Promise<void> {
+  const persistent = vault.persistent
+
+  if (
+    !persistent ||
+    (!force &&
+      (!persistentUnsaved(vault) ||
+        Date.now() - persistent.lastSavedAt < PERSISTENT_SAVE_INTERVAL_MS))
+  ) {
+    return
+  }
+
+  persistent.lastSavedAt = Date.now()
+
+  // What changes while it is read is for the next save.
+  const as = persistent.changes
+  const read = await readRunningProfile(
+    vault.browser,
+    persistent.context,
+    persistent.dir,
+  )
+
+  if (read.kind === "over_limit") {
+    console.error(
+      `[browser] the persistent profile was not saved: ${read.message}`,
+    )
+    await markPersistentOverLimit(ctx)
+    return
+  }
+
+  // Closed while it was read: a restore may have written since.
+  if (runningBrowser(vault.vaultId) !== vault) {
+    return
+  }
+
+  await storePersistentArchive(ctx, read.archive)
+  persistent.savedChanges = Math.max(persistent.savedChanges, as)
 }
 
 function newTabId(): string {
@@ -932,7 +1308,13 @@ async function exitContextFor(
   const context = newBrowserContext(
     vault.browser,
     vault.mode,
-    exitContextOptions(vault.browser.version(), vault.mode, proxy.port),
+    exitContextOptions(
+      vault.browser.version(),
+      vault.mode,
+      proxy.port,
+      process.platform,
+      vault.region.timeZone,
+    ),
   ).then((made) => {
     // A popup of one of its tabs is a tab of the same exit (adoptPopup).
     made.on("page", (page) => {
@@ -975,9 +1357,17 @@ export function renewExit(
 /** The context a tab's pages are in. */
 async function tabContext(
   vault: VaultBrowser,
-  tab: Pick<Tab, "exit">,
+  tab: Pick<Tab, "exit" | "persistent">,
 ): Promise<BrowserContext> {
-  if (!tab.exit) return vault.context
+  if (!tab.exit) {
+    if (!tab.persistent) return vault.context
+    if (vault.persistent) return vault.persistent.context
+    throw new PcpError(
+      "state",
+      "The persistent profile is closed. Open a new tab.",
+    )
+  }
+
   const entry = vault.exitContexts.get(tab.exit.id)
 
   if (!entry) {
@@ -1479,6 +1869,7 @@ async function attach(
   meta: Pick<Tab, "openedBy" | "tokenId" | "rules" | "privateAllowed"> & {
     allowedHosts?: Iterable<string>
     exit?: TabExit | null
+    persistent?: boolean
     run?: TabRun | null
   },
 ): Promise<Tab> {
@@ -1491,6 +1882,7 @@ async function attach(
     rules: meta.rules,
     privateAllowed: meta.privateAllowed,
     exit: meta.exit ?? null,
+    persistent: meta.persistent ?? false,
     allowedHosts: new Set(meta.allowedHosts ?? []),
     control: "assistant",
     handoverSince: null,
@@ -1568,6 +1960,8 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
     privateAllowed: parent.privateAllowed,
     allowedHosts: parent.allowedHosts,
     exit: parent.exit,
+    // A window opens in its opener's context, whichever site it goes to.
+    persistent: parent.persistent,
     run: parent.run,
   })
   tab.control = parent.control
@@ -1580,13 +1974,30 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
 }
 
 /**
- * A new, empty tab, through `exit` when given (in that exit's context).
- * Call it under withVault.
+ * Whether PCP opens this address in the persistent profile (#205): one of
+ * the owner's sites, while the browser runs with the profile. Never through
+ * an exit.
+ */
+export function wantsPersistent(
+  vault: VaultBrowser,
+  address: string | URL,
+): boolean {
+  return (
+    vault.persistent !== null &&
+    usesPersistentProfile(vault.persistent.sites, address)
+  )
+}
+
+/**
+ * A new, empty tab, through `exit` when given (in that exit's context), else
+ * in the persistent profile with `persistent` (wantsPersistent of the
+ * address it is opened for). Call it under withVault.
  */
 export async function openTab(
   vault: VaultBrowser,
   meta: Pick<Tab, "openedBy" | "tokenId" | "rules" | "privateAllowed"> & {
     run?: TabRun | null
+    persistent?: boolean
   },
   exit?: TabExit & { dialer: ExitDialer },
 ): Promise<Tab> {
@@ -1597,12 +2008,19 @@ export async function openTab(
     )
   }
 
-  const context = exit ? await exitContextFor(vault, exit) : vault.context
+  const persistent =
+    !exit && meta.persistent === true && vault.persistent !== null
+  const context = exit
+    ? await exitContextFor(vault, exit)
+    : persistent
+      ? vault.persistent!.context
+      : vault.context
   const page = await openPage(context, vault.mode)
 
   try {
     return await attach(vault, page, {
       ...meta,
+      persistent,
       exit: exit ? { id: exit.id, name: exit.name, label: exit.label } : null,
     })
   } catch (error) {
@@ -1671,6 +2089,62 @@ export function reopenTab(vault: VaultBrowser, tab: Tab): Promise<Reopened> {
   return tab.reopening
 }
 
+/**
+ * Puts a tab in the context the address PCP is about to open in it belongs
+ * to (#205): a tab in the snapshot context that is to open one of the
+ * persistent profile's sites moves there, and the reverse. A move closes
+ * its page and opens a blank one in the other context in its place, as a
+ * reset does: the tab keeps its id, its token and the sites allowed for
+ * it; what the page held (its history, a form) is gone. A tab with an exit
+ * never moves. Call it in the tab's turn (or with the owner holding it),
+ * right before the address is opened. Says whether it moved, and where.
+ */
+export async function placeTab(
+  vault: VaultBrowser,
+  tab: Tab,
+  address: string | URL,
+): Promise<"persistent" | "snapshot" | null> {
+  if (tab.exit) return null
+  const want = wantsPersistent(vault, address)
+  if (want === tab.persistent) return null
+
+  noteTrail(tab, "moved", String(address))
+  const old = tab.page
+  tab.persistent = want
+  const page = await openPage(await tabContext(vault, tab), vault.mode)
+
+  try {
+    Object.assign(tab, await pageParts(vault, page), { dialog: null })
+    await listen(vault, tab, page)
+  } catch (error) {
+    tab.persistent = !want
+    await page.close().catch(() => {})
+    throw error
+  }
+
+  await bounded(old.close(), ACTION_TIMEOUT_MS, "page.close").catch(() => {})
+  if (vault.persistent) vault.persistent.changes++
+  return want ? "persistent" : "snapshot"
+}
+
+/** Marks a call on a tab of the persistent profile: a change to save. */
+export function notePersistentUse(vault: VaultBrowser, tab: Tab): void {
+  if (tab.persistent && vault.persistent) vault.persistent.changes++
+}
+
+/**
+ * The owner's sites changed on the Browser page while the browser runs with
+ * the persistent profile: tabs open from now on follow them. The tabs
+ * already open stay where they are.
+ */
+export function updatePersistentSites(
+  vaultId: string,
+  sites: PersistentSite[],
+): void {
+  const persistent = runningBrowser(vaultId)?.persistent
+  if (persistent) persistent.sites = sites
+}
+
 /** Whether the gate lets a page read for web_fetch open an address. */
 export function solveMayOpen(
   vault: VaultBrowser,
@@ -1698,7 +2172,12 @@ function fetchContext(vault: VaultBrowser): Promise<BrowserContext> {
   vault.fetchContext ??= newBrowserContext(
     vault.browser,
     vault.mode,
-    contextOptions(vault.browser.version(), vault.mode),
+    contextOptions(
+      vault.browser.version(),
+      vault.mode,
+      process.platform,
+      vault.region.timeZone,
+    ),
   ).then((context) => {
     // A page read for web_fetch opens no windows: the gate refuses what a
     // popup would load, and the window is closed.
@@ -1922,12 +2401,15 @@ export type BrowserStatus = {
    * running.
    */
   display: BrowserMode | null
+  /** It runs with the persistent profile (#205). */
+  persistent: boolean
 }
 
 export function browserStatus(vaultId: string): BrowserStatus {
   const vault = runningBrowser(vaultId)
 
   return {
+    persistent: vault?.persistent != null,
     running: vault !== null,
     sandbox: vault?.sandbox ?? null,
     tabs: vault?.tabs.size ?? 0,

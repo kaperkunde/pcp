@@ -42,6 +42,7 @@ model Vault {
   fileLinks          FileLink[]
   uploadLinks        UploadLink[]
   browserProfile     BrowserProfile?
+  browserPersistent  BrowserPersistentProfile?
   oauthCredentials   OAuthCredential[]
   repos              Repo[]
   serverDefinitions  ServerDefinition[]
@@ -1671,6 +1672,35 @@ model BrowserProfile {
   savedAt    DateTime @map("saved_at")
 
   @@map("browser_profile")
+}
+
+/// The browser's persistent profile (lib/core/browser/persistent.ts, #205):
+/// the sites the owner chose to open in a real Chromium profile rather than
+/// the snapshot above, and that profile's folder, kept between runs. Only
+/// the owner's Browser page writes the sites. While the browser runs, the
+/// folder is in memory (a tmpfs) and nowhere else; here it is sealed. Never
+/// exported, and removed with the vault (wipeVault).
+model BrowserPersistentProfile {
+  vaultId   String    @id @map("vault_id")
+  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// The sites, as JSON, AES-256-GCM under the vault's data key with
+  /// "browser_persistent_profile:<vaultId>:sites" as associated data; null
+  /// for none.
+  sites     Bytes?
+  /// The profile's folder, packed and gzipped (profile-archive.ts),
+  /// AES-256-GCM under the vault's data key with
+  /// "browser_persistent_profile:<vaultId>" as associated data; null until
+  /// the first save, and once the owner forgets it.
+  archive   Bytes?
+  /// For the Browser page, without decrypting: the bytes and files packed.
+  size      Int       @default(0)
+  files     Int       @default(0)
+  /// The last save was refused for being over the limit (limits.ts): what
+  /// is kept is older than what the browser holds.
+  overLimit Boolean   @default(false) @map("over_limit")
+  savedAt   DateTime? @map("saved_at")
+
+  @@map("browser_persistent_profile")
 }
 
 /// What PCP's authorization server (lib/core/oauth-server/) hands an

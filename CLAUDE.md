@@ -938,16 +938,40 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`basis`). Add a test for each new field an assistant can set
   (`wrappers.test.ts`).
 - The browser (`lib/core/browser/`) runs Chromium for the vault and keeps
-  nothing on disk: its sign-ins are the vault's `browser_profile`,
-  encrypted, saved only by a save a request started with its key (one the
-  request stopped waiting for finishes within `PROFILE_SAVE_TIMEOUT_MS`,
-  then lets the key go; never a timer's). They come from the
-  browser's use or from the owner's import on the Browser page
+  no sign-in on disk in the clear: its sign-ins are the vault's
+  `browser_profile`, encrypted, saved only by a save a request started with
+  its key (one the request stopped waiting for finishes within
+  `PROFILE_SAVE_TIMEOUT_MS`, then lets the key go; never a timer's). They
+  come from the browser's use or from the owner's import on the Browser page
   (`sign-in-import.ts`: storage state or a cookie export, checked as
   Chromium takes a cookie, PCP's own site left out, merged per site as
-  previewed, with the browser closed); never a tool. Its languages are
-  Chromium's own switches from the host's locale (`--lang`,
-  `--accept-lang`), never Playwright's `locale`. Every connection goes
+  previewed, with the browser closed); never a tool. The one exception is
+  the persistent profile (#205, `persistent.ts`): the sites the owner lists
+  on the Browser page (only there: no tool, argument or linked repository
+  sets them; `persistent-sites.ts`, a host or its subdomains by
+  `siteCovers`'s rule) open in Chromium's own default context, a real
+  profile (`launchPersistentContext`, one Chromium, the same proxy, gate,
+  address checks and downloads policy). While the browser runs, that
+  profile is plaintext in a folder of kind `profile` (`scratch.ts`, mode 0700) under a folder in memory (`memoryBase`: a tmpfs, the container's
+  `/tmp` or `/dev/shm`; none on a Mac, and then there is no persistent
+  profile), removed when it closes and by the cleanup after a crash. At
+  rest it is `browser_persistent_profile`: the sites and the folder as an
+  archive (`profile-archive.ts`: caches, history and sessions left out, the
+  cookie jar beside it, bounded by `MAX_PERSISTENT_PROFILE_BYTES`), each
+  sealed under the vault key with the vault id, saved only as the snapshot
+  is (`saveVaultProfile`), with Chromium's processes stopped while the
+  folder is read; in `wipeVault`, never exported. The address PCP opens in
+  a tab (navigate, tabs open, the owner's Open) decides its context
+  (`placeTab`, which moves the tab as a reset does); what a page does
+  itself stays in its tab's; an exit's tab never uses it. The idle close
+  never closes a browser whose persistent profile has unsaved changes
+  (`closeIfIdle`): the next request with the key saves and closes it
+  (`settleIdleBrowser`, `after()` from `/mcp` and the owner's pages). A
+  close without a key (PCP stopping, a crash) loses what changed since the
+  last save. Its languages are Chromium's own switches (`--lang`,
+  `--accept-lang`, and `LANG` where the owner chose one), never
+  Playwright's `locale`, and its time zone the contexts' `timezoneId`:
+  the owner's on the Browser page (`region.ts`), else the host's. Every connection goes
   through its proxy (`proxy.ts`), which checks the address it dials as web
   fetch does, and every page a tab's main frame opens passes the gate in
   `runtime.ts`: the driving token's web fetch site lines, a site the owner

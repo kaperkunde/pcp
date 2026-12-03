@@ -13,10 +13,15 @@ import path from "node:path"
  * cleanup (lib/core/cleanup/) removes the folders of a process that is gone,
  * and this process's own that no browser or display holds any more.
  *
- * Sign-ins are not among them: the browser's contexts are off the record
- * (launch.ts), so their cookies and storage stay in memory, and the vault's
- * are saved encrypted (profile.ts). What a crash can leave is a download,
- * the crash reporter's files and the display's cookie.
+ * Sign-ins are not among them, but for the persistent profile's: the
+ * browser's other contexts are off the record (launch.ts), so their cookies
+ * and storage stay in memory, and the vault's are saved encrypted
+ * (profile.ts). The persistent profile (#205, persistent.ts) is a folder of
+ * kind "profile" under a folder in memory (a tmpfs: the container's /tmp,
+ * or /dev/shm), never on a disk; it is removed when its browser closes, and
+ * one a crashed PCP left is removed here like the others, from that folder
+ * too. What a crash can leave is a download, the crash reporter's files,
+ * the display's cookie and, in memory, the persistent profile.
  *
  * Playwright's own folders beside them (`playwright_chromiumdev_profile-…`,
  * `playwright-artifacts-…`) are not PCP's and stay as they are; in the
@@ -24,10 +29,10 @@ import path from "node:path"
  * nothing outlives.
  */
 
-export type ScratchKind = "chromium" | "display"
+export type ScratchKind = "chromium" | "display" | "profile"
 
 /** A folder of this scheme: its kind, the process's id, mkdtemp's six. */
-const NAME = /^pcp-(chromium|display)-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/
+const NAME = /^pcp-(chromium|display|profile)-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/
 /** A folder from before the id was in the name. */
 const LEGACY = /^pcp-(chromium|display)-[A-Za-z0-9]{6}$/
 /**
