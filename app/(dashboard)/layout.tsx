@@ -10,6 +10,7 @@ import { listPendingRequests } from "@/lib/core/permissions"
 import { runDueSyncs } from "@/lib/core/repos/sync"
 import { ensureSealed } from "@/lib/core/sealing/convert"
 import { catchUpVault } from "@/lib/core/vault-upkeep"
+import { settleIdleBrowser } from "@/lib/core/browser/runtime"
 import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
 import { availableUpdate } from "@/lib/core/updates/state"
 import { getVault } from "@/lib/core/vault"
@@ -53,6 +54,9 @@ export default async function DashboardLayout({
       catchUpVault(ctx),
     ]),
   )
+  // A browser the idle close left open for its persistent profile's
+  // unsaved changes is saved and closed with this request's key (#205).
+  after(() => settleIdleBrowser(ctx))
   // Services you left running whose container stopped (the SSH server
   // restarted) are started again the same way, throttled.
   after(() => reconcileServices(ctx, { publicUrl }))

@@ -16,7 +16,8 @@ import {
 // its tools and is told how it works; the first page at a site asks the
 // owner; the assistant reads and acts on the page by refs; a link to
 // another site stops; the sign-ins outlast the browser and are forgotten
-// on request; the tabs view settles a hand-over on its tab, takes the old
+// on request; the owner's sites for the persistent profile open in it, and
+// it is kept and forgotten, and the time zone and language set; the tabs view settles a hand-over on its tab, takes the old
 // links there and closes a tab nobody needs; a secret for the browser is
 // asked for with its login name and a password PCP makes, and its sites
 // changed on request. The fake upstream is on
@@ -246,6 +247,77 @@ test("the sign-ins outlast the browser, and are gone once forgotten", async ({
   await expect(page.getByTestId("browser-profile")).toContainText(
     "Kept for 1 site (1 cookie)",
   )
+})
+
+test("the persistent profile: the owner's sites open in it, kept when the browser closes and forgotten on request; the time zone and language set", async ({
+  page,
+  baseURL,
+}) => {
+  await page.goto("/browser")
+  test.skip(
+    await page.getByText("This machine has no folder in memory").isVisible(),
+    "no folder in memory on this machine",
+  )
+  const sites = page.getByRole("list", { name: "Persistent profile sites" })
+
+  await page.getByRole("button", { name: "Add Google sign-in" }).click()
+  await expect(sites).toContainText("google.com and its subdomains")
+  await expect(sites).toContainText("youtube.com and its subdomains")
+
+  await page.getByLabel("Add a site").fill("127.0.0.1")
+  await page.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(sites).toContainText("127.0.0.1")
+
+  // An assistant's page at one of them opens in the persistent profile.
+  const opened = await browse(baseURL!, "tabs", {
+    action: "open",
+    url: `${upstream.browserUrl}/cookie`,
+  })
+  expect(toolText(opened)).toContain(
+    "Opened a new tab in the browser's persistent profile",
+  )
+
+  // Closed from here, with your key: it is kept.
+  await page.reload()
+  await page.getByRole("button", { name: "Close the browser" }).click()
+  await expect(page.getByText(/Not running/)).toBeVisible()
+  await expect(page.getByTestId("browser-persistent-saved")).toContainText(
+    "Kept:",
+  )
+
+  page.once("dialog", (dialog) => void dialog.accept())
+  await page.getByRole("button", { name: "Forget it" }).click()
+  await expect(page.getByTestId("browser-persistent-saved")).toContainText(
+    "Nothing kept yet.",
+  )
+
+  await page.getByRole("button", { name: "Remove 127.0.0.1" }).click()
+  await expect(sites).not.toContainText("127.0.0.1")
+  await expect(sites).toContainText("google.com and its subdomains")
+
+  // The browser's time zone and language, then back to the machine's.
+  const region = page.getByRole("region", { name: "Time zone and language" })
+  await region.getByRole("textbox", { name: "Time zone" }).fill("Mars/Olympus")
+  await region.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByText(/not a time zone PCP knows/)).toBeVisible()
+  await page
+    .getByRole("textbox", { name: "Time zone" })
+    .fill("Europe/Amsterdam")
+  await region.getByRole("textbox", { name: "Language" }).fill("nl-NL")
+  await region.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByText(/Saved\. The browser starts with it/),
+  ).toBeVisible()
+  await page.reload()
+  await expect(region.getByRole("textbox", { name: "Time zone" })).toHaveValue(
+    "Europe/Amsterdam",
+  )
+  await region.getByRole("textbox", { name: "Time zone" }).fill("")
+  await region.getByRole("textbox", { name: "Language" }).fill("")
+  await region.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByText(/Saved\. The browser starts with it/),
+  ).toBeVisible()
 })
 
 test("the tabs view: a hand-over answered on its tab, old links led there, a stale tab closed", async ({

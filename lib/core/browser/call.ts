@@ -128,7 +128,9 @@ import {
   ensureBrowser,
   findPopup,
   mayOpen,
+  notePersistentUse,
   openTab,
+  placeTab,
   recomputePrivate,
   renewExit,
   reopenTab,
@@ -138,6 +140,7 @@ import {
   tabTitle,
   tabView,
   touch,
+  wantsPersistent,
   withVault,
   type PopupNote,
   type Reopened,
@@ -993,6 +996,7 @@ async function newTab(
   vault: VaultBrowser,
   exit?: Awaited<ReturnType<BrowserExits["open"]>>,
   notes: string[] = [],
+  persistent = false,
 ): Promise<Tab | CallToolResult> {
   if (vault.tabs.size >= MAX_TABS) {
     notes.push(
@@ -1022,6 +1026,7 @@ async function newTab(
       rules: null,
       privateAllowed: false,
       run: callRun(scope.runId, scope.signal),
+      persistent,
     },
     exit,
   )
@@ -1210,6 +1215,8 @@ async function onLane(
       )
     }
 
+    // A call on a tab of the persistent profile is a change to save.
+    notePersistentUse(vault, tab)
     return work()
   }
 }
@@ -1518,7 +1525,14 @@ export async function performNavigate(
     try {
       opened = await withVault(
         vault,
-        () => newTab(scope, vault, exit, swept),
+        () =>
+          newTab(
+            scope,
+            vault,
+            exit,
+            swept,
+            !exit && wantsPersistent(vault, url),
+          ),
         waitBounds(scope),
       )
     } catch (error) {
@@ -1546,7 +1560,9 @@ export async function performNavigate(
         ? `There is no tab ${ask.tabId} (it was closed, or the browser has closed since), so the page opened in a new tab: ${tab.id} (${usage}). Name ${tab.id} as tab in the calls that follow.`
         : exit
           ? `Opened a new tab through the exit ${exit.name}: ${tab.id} (${usage}). It is signed in to nothing, and every page of it comes from the exit. Name ${tab.id} as tab in the calls that follow.`
-          : `Opened a new tab: ${tab.id} (${usage}). Name ${tab.id} as tab in the calls that follow.`,
+          : tab.persistent
+            ? `Opened a new tab in the browser's persistent profile, which the owner keeps for ${siteKey(url)}: ${tab.id} (${usage}). Name ${tab.id} as tab in the calls that follow.`
+            : `Opened a new tab: ${tab.id} (${usage}). Name ${tab.id} as tab in the calls that follow.`,
     )
   }
 
@@ -1603,6 +1619,18 @@ export async function performNavigate(
     }
 
     current.lastBlocked = null
+    // The address decides the tab's context (#205): a tab in the other one
+    // moves first, its page blank in the right one.
+    const moved = await placeTab(vault, current, url)
+
+    if (moved) {
+      first.push(
+        moved === "persistent"
+          ? `Tab ${current.id} moved into the browser's persistent profile, which the owner keeps for ${siteKey(url)}: its earlier page and history are gone.`
+          : `Tab ${current.id} moved out of the browser's persistent profile, which the owner keeps for other sites: its earlier page and history are gone.`,
+      )
+    }
+
     const since = Date.now()
     atStep(scope.clock, `loading ${siteKey(url)} in tab ${current.id}`, true)
     const go = () =>

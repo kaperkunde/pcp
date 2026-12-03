@@ -1,4 +1,7 @@
+import os from "node:os"
+
 import { pruneAllowances } from "../allowances"
+import { memoryBase } from "../browser/persistent"
 import { pruneScratchDirs } from "../browser/scratch"
 import { pruneCallRecords } from "../calls/guard"
 import { pruneEmbeddingVectors } from "../embeddings/index"
@@ -106,8 +109,15 @@ const PARTS: Part[] = [
     // What a browser or virtual display that did not close left in the
     // system's temporary folder: a crashed or killed PCP's, by its process
     // id (browser/scratch.ts); one from before the id was in the name once
-    // it has not changed for a day.
-    run: () => pruneScratchDirs(),
+    // it has not changed for a day. The persistent profile's folder is in
+    // memory (#205), which may be another folder than the temporary one.
+    run: async () => {
+      const base = await memoryBase()
+      const removed = await pruneScratchDirs()
+      return base && base !== os.tmpdir()
+        ? removed + (await pruneScratchDirs({ base }))
+        : removed
+    },
   },
   {
     key: "logDays",
