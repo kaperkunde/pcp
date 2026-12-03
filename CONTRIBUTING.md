@@ -3,7 +3,7 @@
 ## Setup
 
 Node 24 (`nvm use` reads `.nvmrc`) and pnpm 10. The desktop app runs the
-server on the Node inside Electron (24 in Electron 42), so `.nvmrc`, the
+server on the Node inside Electron (24 in Electron 45), so `.nvmrc`, the
 Docker image and `engines` follow Electron's Node major: what CI tests is
 what both ship. `.npmrc` has `engine-strict`, so an older Node stops the
 install rather than half-working.
@@ -45,8 +45,10 @@ a change every app should have goes upstream.
 GitHub Actions runs the checks on pull requests only
 (`.github/workflows/ci.yml`), in four jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
-the browser's); the Playwright suite; and, on a macOS runner, the Touch ID
-keychain module built for both Mac architectures and loaded once. The one
+the browser's); the Playwright suite; and, only for a pull request that
+changes `desktop/`, the Touch ID keychain module built for both Mac
+architectures and loaded once on a macOS runner (a push to develop builds it
+with the Mac apps instead). The one
 thing a push runs is the release workflow, on `main` (below).
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
@@ -200,8 +202,7 @@ copies) is mirrored in `desktop/scripts/stage.mjs`.
 `pnpm build` is `next build --webpack`, not Next 16's default Turbopack: a
 Turbopack build reaches the packages in `serverExternalPackages` through
 symlinks it makes in `.next/node_modules` whatever the linker, which the
-staged app refuses, and its better-sqlite3 would miss the rebuild for
-Electron. `pnpm dev` is Turbopack.
+staged app refuses. `pnpm dev` is Turbopack.
 
 ```bash
 pnpm install --frozen-lockfile --config.node-linker=hoisted   # flat node_modules: no symlinks in the output
@@ -212,7 +213,7 @@ pnpm dist                      # an installer for this machine, in desktop/dist
 ```
 
 `desktop/README.md` has the details: where the data lives per system, what
-the menu offers, how better-sqlite3 is rebuilt for Electron, why Electron is
+the menu offers, which better-sqlite3 binary the app ships, why Electron is
 pinned to the major it is, and which repository secrets sign and notarize
 the release builds (unsigned without them).
 

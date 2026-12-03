@@ -22,7 +22,7 @@ import { storeTools, type SyncResult } from "./catalogue"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
 import { db } from "./db"
-import { admitSecretUse, findTypableSecret } from "./browser-secrets"
+import { admitSecretUse } from "./browser-secrets"
 import { callBrowserTool } from "./browser/call"
 import { syncBrowserTools } from "./browser/server"
 import { isOwnerNeeded, type SecretTyper } from "./browser/types"
@@ -70,6 +70,7 @@ import { browserExits } from "./exits/use"
 import { callSshTool, sshTarget, syncSshTools } from "./ssh/hosts"
 import {
   EXIT_PUBLISH_ADDRESS,
+  serviceOrigin,
   type ServiceDefinition,
 } from "./services/definition"
 import type {
@@ -85,7 +86,12 @@ import {
   loadService,
   prepareLaunch,
   reconcileServicesWith,
+  failedWords,
+  publishedWords,
+  KeptFailedLaunch,
   recreateServiceOn,
+  relaunchFailedOn,
+  saveFailedService,
   removeServiceOn,
   serviceActionOn,
   serviceBehind,
@@ -105,7 +111,31 @@ import {
   type ServiceStatus,
   type ServiceUpdateChoice,
 } from "./services/services"
+import { settleLaunch } from "./services/proposals"
 import { newerImageOn, type NewerImage } from "./services/updates"
+import {
+  bindGeneratedEnv,
+  dropGeneratedSecrets,
+  dropUnusedGeneratedSecrets,
+  generatedSecretsOf,
+  makeGeneratedSecrets,
+  type MadeSecret,
+} from "./services/generated"
+import { SIGNIN_CALL_TIMEOUT_MS } from "./services/limits"
+import {
+  checkSigninCode,
+  finishProblem,
+  signinTools,
+  readSignin,
+  scrubCode,
+  signinTarget,
+  statusReadable,
+  startSignin,
+  type SigninCall,
+  type SigninStart,
+  type SigninState,
+  type SigninTarget,
+} from "./services/signin"
 import {
   AddressBlockedError,
   isOwnAddress,
@@ -134,6 +164,7 @@ import {
   oauthRedirectUrl,
   registrationMetadata,
   signInDefaults,
+  type RecordedRegistration,
   tokenLifetime,
 } from "./oauth-client"
 import {
@@ -145,6 +176,7 @@ import {
   writeManagedSecret,
 } from "./secrets"
 import {
+  clearAlertAfterSuccess,
   extraAuthHeaders,
   isCalendarKind,
   isMailKind,
@@ -158,6 +190,7 @@ import {
 import { noteExitUsed, noteSecretTyped } from "./request-log"
 import { resolveHandles } from "./result-handles"
 import type { BytesKeeper, ResultKeeper, ResultOpener } from "./tool-results"
+import { TOOL_NAME_SELECT, toolName } from "./tool-rows"
 import { isToolName } from "./tools/define"
 import { familyError } from "./tools/family"
 import {
@@ -167,7 +200,18 @@ import {
 } from "./tools/limits"
 import { applyPendingAccess } from "./proposed-access"
 import { PCP_VERSION } from "./version"
+import { googleEndpoints, googleFetch } from "./google/endpoints"
+import {
+  RECONNECT_MESSAGE,
+  requireGoogleAccountById,
+  syncBoundServers,
+  writeGoogleAccount,
+  type GoogleAccount,
+} from "./google/meta"
 import { syncWrapperTools } from "./wrappers/catalogue"
+import type { WebSearchConfig } from "./websearch/config"
+import { authOf, PROVIDER_INFO, searxngSearchUrl } from "./websearch/providers"
+import type { PreparedSearch } from "./websearch/request"
 import {
   findPlaceholders,
   matchGrant,
@@ -176,6 +220,7 @@ import {
   type SecretGrant,
 } from "./wrappers/placeholders"
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
+import { resolveSecretRef } from "./secret-refs"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
 
 /**
@@ -218,7 +263,10 @@ export function managedSecretName(server: Pick<OpenServer, "id">): string {
 export function needsConnecting(
   server: Pick<OpenServer, "authType" | "oauthConnectedAt">,
 ): boolean {
-  return server.authType === "oauth" && server.oauthConnectedAt === null
+  return (
+    (server.authType === "oauth" || server.authType === "google") &&
+    server.oauthConnectedAt === null
+  )
 }
 
 /** Where the owner's browser starts connecting an OAuth server. */
@@ -234,6 +282,12 @@ type FlowState = {
 
 type OAuthStore = {
   client?: StoredOAuthClientInformation
+  /**
+   * What PCP sent when it registered `client`: the redirect address. Rows
+   * from before it was recorded have none, and the client is then judged by
+   * what the server echoed back, or not at all.
+   */
+  clientRegistration?: RecordedRegistration
   /**
    * The authorization server the owner's own client was first used with.
    * The SDK refuses to send the client to any other (SEP-2352), so a server
@@ -376,7 +430,54 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       return
     }
 
-    await this.updateStore((store) => ({ ...store, client: clientInformation }))
+    await this.updateStore((store) => ({
+      ...store,
+      client: clientInformation,
+      // Only a new client records the address; the SDK also saves the same
+      // one again to stamp its issuer, which says nothing new about it.
+      clientRegistration:
+        store.client?.client_id === clientInformation.client_id
+          ? store.clientRegistration
+          : { redirectUri: this.options.redirectUrl },
+    }))
+  }
+
+  /** The client PCP registered, and what it recorded with it. */
+  async registration(): Promise<{
+    client: StoredOAuthClientInformation
+    recorded: RecordedRegistration | undefined
+  } | null> {
+    const { client, clientRegistration } = await this.readStore()
+
+    return this.server.oauthClientId || !client
+      ? null
+      : { client, recorded: clientRegistration }
+  }
+
+  /**
+   * Forgets the client PCP registered, and the tokens made with it, so the
+   * next sign-in registers afresh. The owner's own client is never touched.
+   */
+  async forgetRegisteredClient(): Promise<void> {
+    if (this.server.oauthClientId) {
+      return
+    }
+
+    await this.updateStore((store) => {
+      const {
+        client: _client,
+        clientRegistration: _registration,
+        tokens: _tokens,
+        tokensSavedAt: _savedAt,
+        ...rest
+      } = store
+
+      return rest
+    })
+    await db().mcpServer.update({
+      where: { id: this.server.id },
+      data: { oauthConnectedAt: null },
+    })
   }
 
   async tokens(): Promise<StoredOAuthTokens | undefined> {
@@ -565,6 +666,7 @@ export class PcpOAuthProvider implements OAuthClientProvider {
         !this.server.oauthClientId
       ) {
         delete next.client
+        delete next.clientRegistration
       }
 
       return next
@@ -896,6 +998,410 @@ export async function forgetOAuthTokens(
   })
 }
 
+// ---- Google account -------------------------------------------------------
+
+/**
+ * The vault's Google sign-in (lib/core/google/): the tokens are a managed
+ * secret, read here and nowhere else, and the client's secret is the one
+ * the owner picked on the Google page. Every Google server bound to the
+ * account sends its access token as a bearer header; the token is renewed
+ * here, one renewal at a time, and a refusal of the refresh token (revoked,
+ * or the client changed) marks the account as needing the owner and the
+ * bound servers as not connected.
+ */
+
+type GoogleTokens = {
+  access_token: string
+  refresh_token?: string
+  /** When the access token runs out, ms since the epoch. */
+  expires_at: number
+  /** Space-separated scopes it carries, as Google said. */
+  scope: string
+  /** When it was obtained, ms since the epoch. */
+  obtained_at: number
+}
+
+const GOOGLE_TOKEN_TIMEOUT_MS = 20_000
+/** A token newer than this is not renewed again because a call was refused. */
+const GOOGLE_FRESH_MS = 5_000
+
+const googleRenewals = new Map<string, Promise<GoogleTokens>>()
+
+async function readGoogleTokens(
+  ctx: VaultContext,
+  account: Pick<GoogleAccount, "tokensId">,
+): Promise<GoogleTokens | null> {
+  if (!account.tokensId) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(
+      await revealSecret(ctx, account.tokensId),
+    ) as Partial<GoogleTokens>
+
+    return typeof parsed.access_token === "string" && parsed.access_token
+      ? {
+          access_token: parsed.access_token,
+          ...(typeof parsed.refresh_token === "string" && parsed.refresh_token
+            ? { refresh_token: parsed.refresh_token }
+            : {}),
+          expires_at: Number(parsed.expires_at) || 0,
+          scope: typeof parsed.scope === "string" ? parsed.scope : "",
+          obtained_at: Number(parsed.obtained_at) || 0,
+        }
+      : null
+  } catch {
+    return null
+  }
+}
+
+async function storeGoogleTokens(
+  ctx: VaultContext,
+  account: GoogleAccount,
+  tokens: GoogleTokens,
+): Promise<void> {
+  const { id } = await writeManagedSecret(ctx, {
+    name: `google/${account.id}`,
+    description: "Tokens PCP holds for your Google sign-in.",
+    value: JSON.stringify(tokens),
+  })
+
+  if (account.tokensId !== id) {
+    await writeGoogleAccount(ctx, account.id, { tokensId: id })
+  }
+}
+
+/** Google refused the sign-in: the owner connects it again. */
+async function googleNeedsReconnect(
+  ctx: VaultContext,
+  account: GoogleAccount,
+): Promise<never> {
+  if (account.tokensId) {
+    await deleteManagedSecret(ctx, account.tokensId)
+  }
+
+  await writeGoogleAccount(ctx, account.id, {
+    status: "needs_reconnect",
+    tokensId: null,
+  })
+  await syncBoundServers(ctx, account.id, {
+    connected: false,
+    message: RECONNECT_MESSAGE,
+  })
+
+  throw new UnauthorizedError("Google needs to be connected in PCP.")
+}
+
+type GoogleAnswer = {
+  access_token?: unknown
+  refresh_token?: unknown
+  expires_in?: unknown
+  scope?: unknown
+  error?: unknown
+  error_description?: unknown
+}
+
+/**
+ * A request to Google's token address with the owner's client. The answer's
+ * tokens are never echoed in a message: an error says what Google called
+ * the problem, in its short words.
+ */
+async function googleTokenRequest(
+  ctx: VaultContext,
+  account: GoogleAccount,
+  params: Record<string, string>,
+): Promise<GoogleAnswer & { access_token: string; expires_in: number }> {
+  if (!account.clientId || !account.clientSecretId) {
+    throw new PcpError(
+      "state",
+      "Google needs its client ID and secret on its page in PCP.",
+    )
+  }
+
+  const secret = await readSecretValue(ctx, account.clientSecretId)
+  const redact = makeRedactor([secret, ...Object.values(params)])
+  let response: Response
+
+  try {
+    response = await googleFetch()(googleEndpoints().token, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "application/json",
+      },
+      body: new URLSearchParams({
+        client_id: account.clientId,
+        client_secret: secret,
+        ...params,
+      }).toString(),
+      signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new PcpError(
+      "upstream",
+      redact.text(
+        `Google could not be reached to sign in: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    )
+  }
+
+  let body: GoogleAnswer = {}
+
+  try {
+    body = (await response.json()) as GoogleAnswer
+  } catch {
+    // Not JSON: only the status is said.
+  }
+
+  if (!response.ok) {
+    const code = typeof body.error === "string" ? body.error : ""
+    const description =
+      typeof body.error_description === "string" ? body.error_description : ""
+    const throttle = httpThrottle(response.status, response.headers, "Google")
+
+    // The refresh token or the code is no longer good: nothing the owner
+    // did not do, or a code used twice. Not a throttle, not a failure to
+    // reach Google.
+    if (code === "invalid_grant" || code === "invalid_client") {
+      throw Object.assign(
+        new PcpError(
+          "unauthorized",
+          redact.text(
+            `Google refused PCP's sign-in (${code}${description ? `: ${description.slice(0, 200)}` : ""}).`,
+          ),
+        ),
+        { googleCode: code },
+      )
+    }
+
+    throw withThrottle(
+      new PcpError(
+        "upstream",
+        redact.text(
+          `Google refused the sign-in request (HTTP ${response.status}${code ? `: ${code}` : ""}${description ? `, ${description.slice(0, 200)}` : ""}).`,
+        ),
+      ),
+      throttle,
+    )
+  }
+
+  if (typeof body.access_token !== "string" || !body.access_token) {
+    throw new PcpError("upstream", "Google's answer had no access token.")
+  }
+
+  return {
+    ...body,
+    access_token: body.access_token,
+    expires_in: Number(body.expires_in) > 0 ? Number(body.expires_in) : 3600,
+  }
+}
+
+function googleTokensFrom(
+  answer: Awaited<ReturnType<typeof googleTokenRequest>>,
+  previous: GoogleTokens | null,
+  now = Date.now(),
+): GoogleTokens {
+  const refresh =
+    typeof answer.refresh_token === "string" && answer.refresh_token
+      ? answer.refresh_token
+      : previous?.refresh_token
+
+  return {
+    access_token: answer.access_token,
+    ...(refresh ? { refresh_token: refresh } : {}),
+    expires_at: now + answer.expires_in * 1000,
+    scope:
+      typeof answer.scope === "string" ? answer.scope : (previous?.scope ?? ""),
+    obtained_at: now,
+  }
+}
+
+/**
+ * The sign-in's last step: the code Google sent back, exchanged for tokens
+ * (kept as a managed secret), and the account's email when Google says it.
+ * A new sign-in that brings no refresh token keeps the old one.
+ */
+export async function exchangeGoogleCode(
+  ctx: VaultContext,
+  accountId: string,
+  {
+    code,
+    verifier,
+    redirectUri,
+  }: { code: string; verifier: string; redirectUri: string },
+): Promise<{ granted: string[]; email: string | null }> {
+  const account = await requireGoogleAccountById(ctx, accountId)
+  const previous = await readGoogleTokens(ctx, account)
+  const answer = await googleTokenRequest(ctx, account, {
+    grant_type: "authorization_code",
+    code,
+    code_verifier: verifier,
+    redirect_uri: redirectUri,
+  })
+  const tokens = googleTokensFrom(answer, previous)
+
+  if (!tokens.refresh_token) {
+    throw new PcpError(
+      "upstream",
+      "Google did not give PCP a way to stay signed in (no refresh token). Remove PCP under your Google account's third-party access and connect again.",
+    )
+  }
+
+  await storeGoogleTokens(ctx, account, tokens)
+
+  let email: string | null = null
+
+  try {
+    const reply = await googleFetch()(googleEndpoints().userinfo, {
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+      signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
+    })
+    const info = reply.ok
+      ? ((await reply.json()) as { email?: unknown })
+      : undefined
+
+    email =
+      typeof info?.email === "string" && info.email.length <= 320
+        ? info.email
+        : null
+  } catch {
+    // The email is a nicety: the sign-in stands without it.
+  }
+
+  return { granted: tokens.scope.split(/\s+/).filter(Boolean), email }
+}
+
+/**
+ * The access token a Google server's call carries. Renewed first when it is
+ * about to run out, or when a call was refused with it (`renew`); concurrent
+ * renewals share one request, and a token Google gave a moment ago is not
+ * renewed again for a refusal. Without a sign-in, or one Google no longer
+ * honours, the account needs connecting (UnauthorizedError).
+ */
+export async function googleAccessToken(
+  ctx: VaultContext,
+  accountId: string | null,
+  { renew = false }: { renew?: boolean } = {},
+): Promise<{ access: string; refresh: string | undefined }> {
+  const signIn = "Google needs to be connected in PCP."
+
+  if (!accountId) {
+    throw new UnauthorizedError(signIn)
+  }
+
+  const account = await requireGoogleAccountById(ctx, accountId)
+
+  if (account.status !== "connected") {
+    throw new UnauthorizedError(signIn)
+  }
+
+  const held = await readGoogleTokens(ctx, account)
+
+  if (!held) {
+    return googleNeedsReconnect(ctx, account)
+  }
+
+  const usable = (tokens: GoogleTokens) =>
+    tokens.expires_at - RENEW_MARGIN_MS > Date.now()
+
+  if (!renew && usable(held)) {
+    return { access: held.access_token, refresh: held.refresh_token }
+  }
+
+  if (
+    renew &&
+    usable(held) &&
+    Date.now() - held.obtained_at < GOOGLE_FRESH_MS
+  ) {
+    return { access: held.access_token, refresh: held.refresh_token }
+  }
+
+  let flight = googleRenewals.get(account.id)
+
+  if (!flight) {
+    flight = (async () => {
+      if (!held.refresh_token) {
+        return googleNeedsReconnect(ctx, account)
+      }
+
+      try {
+        const answer = await googleTokenRequest(ctx, account, {
+          grant_type: "refresh_token",
+          refresh_token: held.refresh_token,
+        })
+        // Rotated refresh tokens are kept; the usual answer has none.
+        const tokens = googleTokensFrom(answer, held)
+        await storeGoogleTokens(ctx, account, tokens)
+
+        return tokens
+      } catch (error) {
+        if (
+          error instanceof PcpError &&
+          (error as { googleCode?: string }).googleCode !== undefined
+        ) {
+          return googleNeedsReconnect(ctx, account)
+        }
+
+        throw error
+      }
+    })().finally(() => googleRenewals.delete(account.id))
+    googleRenewals.set(account.id, flight)
+  }
+
+  const tokens = await flight
+
+  return { access: tokens.access_token, refresh: tokens.refresh_token }
+}
+
+/**
+ * Ends PCP's sign-in: Google is asked to revoke it (best effort: PCP's copy
+ * goes either way), the tokens are deleted, and the account and its servers
+ * read as not connected.
+ */
+export async function revokeGoogleSignIn(
+  ctx: VaultContext,
+  accountId: string,
+): Promise<{ revoked: boolean }> {
+  const account = await requireGoogleAccountById(ctx, accountId)
+  const held = await readGoogleTokens(ctx, account)
+  let revoked = false
+
+  if (held) {
+    try {
+      const reply = await googleFetch()(googleEndpoints().revoke, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          token: held.refresh_token ?? held.access_token,
+        }).toString(),
+        signal: AbortSignal.timeout(GOOGLE_TOKEN_TIMEOUT_MS),
+      })
+      revoked = reply.ok
+    } catch {
+      // Revoking is Google's to do; PCP lets go of its copy regardless.
+    }
+  }
+
+  if (account.tokensId) {
+    await deleteManagedSecret(ctx, account.tokensId)
+  }
+
+  await writeGoogleAccount(ctx, account.id, {
+    status: "disconnected",
+    connectedAt: null,
+    tokensId: null,
+    granted: [],
+    email: null,
+  })
+  await syncBoundServers(ctx, account.id, {
+    connected: false,
+    message: "Google is not connected: open Google in PCP and choose Connect.",
+  })
+
+  return { revoked }
+}
+
 /**
  * What PCP sends to authenticate to a server: the headers its secrets go in
  * (the first on the server row, any further ones after it), and the values
@@ -924,6 +1430,19 @@ async function credential(
 ): Promise<Credential> {
   if (server.authType === "basic") {
     return basicCredential(ctx, server)
+  }
+
+  // A Google server sends the access token of the vault's Google sign-in,
+  // renewed here; the SDK's OAuth is not involved.
+  if (server.authType === "google") {
+    const token = await googleAccessToken(ctx, server.accountId, { renew })
+    const value = `Bearer ${token.access}`
+
+    return {
+      headers: { Authorization: value },
+      redact: [token.access, value, ...(token.refresh ? [token.refresh] : [])],
+      login: null,
+    }
   }
 
   // An MCP server's OAuth token is the SDK transport's to send; an API
@@ -1127,6 +1646,7 @@ export async function embeddingProvider(
       request = {
         url: embeddingsUrl(config.url),
         style: "openai",
+        inputType: config.inputType,
         model: config.model,
         ...(config.secretId
           ? await bearerFromTextSecret(ctx, config.secretId)
@@ -1153,6 +1673,7 @@ export async function embeddingProvider(
       request = {
         url: embeddingsUrl(server.url),
         style: "openai",
+        inputType: config.inputType,
         model: config.model,
         headers,
         redact,
@@ -1174,6 +1695,8 @@ export async function embeddingProvider(
       config.provider === "endpoint" ? config.serverId : "",
       request.url,
       config.model,
+      // Another input_type setting is another vector space: embedded again.
+      ...(request.inputType ? ["input_type"] : []),
     ].join("\n"),
     async embed(texts, input, signal) {
       const paced = await paceEmbeddings(ctx, pace, {
@@ -1200,6 +1723,154 @@ export async function embeddingProvider(
         return requestEmbeddings(request, texts, input, signal)
       }
     },
+  }
+}
+
+/**
+ * web_search's provider, as the owner set it on Settings → Web search: the
+ * key read from its text secret here and made into the header's value
+ * (never a value the assistant, a log or an error holds), and the
+ * addresses it may reach: a hosted provider at its own public address
+ * only; a search the owner runs at the address they typed, public or on
+ * their own network, never PCP's own. The header goes to requestSearch
+ * and nowhere else.
+ */
+export async function webSearchProvider(
+  ctx: VaultContext,
+  config: WebSearchConfig,
+  publicUrl = "",
+): Promise<PreparedSearch> {
+  const info = PROVIDER_INFO[config.provider]
+  const notOwn = (address: string, port: number) => !isOwnAddress(address, port)
+  let key: string | null = null
+  const redact: string[] = []
+
+  if (config.secretId) {
+    const row = await db().secret.findFirst({
+      where: { id: config.secretId, vaultId: ctx.vaultId },
+      select: { kind: true },
+    })
+
+    if (row?.kind !== "text") {
+      throw new PcpError(
+        "state",
+        "The web search provider's API key is gone. The owner can choose it again on Settings → Web search.",
+      )
+    }
+
+    const value = await readSecretValue(ctx, config.secretId)
+    const token = value.trim()
+
+    if (!token || /[\u0000-\u001f\u007f\s]/.test(token)) {
+      throw new PcpError(
+        "state",
+        "The web search provider's API key is empty or has a character a header cannot carry.",
+      )
+    }
+
+    key = `${authOf(config.provider).prefix}${token}`
+    redact.push(token, key, value)
+  }
+
+  if (info.ownAddress && config.service !== undefined) {
+    return searchService(ctx, config, config.service, publicUrl, key, redact)
+  }
+
+  if (info.ownAddress) {
+    if (!config.url) {
+      throw new PcpError("state", "The web search address is missing.")
+    }
+
+    const url = searxngSearchUrl(config.url)
+
+    return {
+      provider: config.provider,
+      host: url.host,
+      label: url.host,
+      fingerprint: `${config.provider}\n${url.origin}${url.pathname}`,
+      base: config.url,
+      key,
+      redact,
+      sendOptions: { publicOnly: true, addressCheck: notOwn },
+    }
+  }
+
+  return {
+    provider: config.provider,
+    host: info.host!,
+    label: info.title,
+    fingerprint: config.provider,
+    key,
+    redact,
+    sendOptions: { publicOnly: true },
+  }
+}
+
+/**
+ * web_search at a search server run as one of the owner's services (a
+ * SearXNG container on an SSH server PCP holds): reached only through the
+ * SSH connection (a channel to the port it publishes there, on a pinned
+ * host, with the key a request handed in), never from PCP's machine, so
+ * its address needs no public-only exception. The port is the one the
+ * definition's health check names, else its first. The place pacing and the
+ * gate keep is the service. Started again once when a request finds its
+ * container stopped and the owner left it running (wake).
+ */
+async function searchService(
+  ctx: VaultContext,
+  config: WebSearchConfig,
+  id: string,
+  publicUrl: string,
+  key: string | null,
+  redact: string[],
+): Promise<PreparedSearch> {
+  const loaded = await loadService(ctx, id).catch(() => null)
+
+  if (!loaded || !loaded.server.enabled) {
+    throw new PcpError(
+      "state",
+      "The web search service is gone or turned off. The owner can choose it again on Settings → Web search.",
+    )
+  }
+
+  if (loaded.reach !== "tunnel") {
+    throw new PcpError(
+      "state",
+      `${loaded.server.name} was launched before PCP reached services through SSH. The owner updates it on its page, and web_search can use it.`,
+    )
+  }
+
+  const { health, ports } = loaded.definition
+  const port = health.kind === "http" ? health.port : ports[0]?.container
+  const { dial, sshHost } = await tunnelToService(
+    ctx,
+    loaded,
+    loaded.server.name,
+    publicUrl,
+  )
+  const origin =
+    port === undefined
+      ? null
+      : serviceOrigin(loaded.publish, sshHost, port, "tunnel")
+
+  if (!origin) {
+    throw new PcpError(
+      "state",
+      `${loaded.server.name} publishes no port PCP can search at. The owner can check its page.`,
+    )
+  }
+
+  return {
+    provider: config.provider,
+    host: `service.${loaded.server.id}`,
+    label: loaded.server.name,
+    fingerprint: `${config.provider}\nservice:${loaded.server.id}\n${origin}`,
+    base: origin,
+    key,
+    redact,
+    sendOptions: { dial },
+    wake: async () =>
+      (await wakeLoaded(ctx, loaded, publicUrl))?.started === true,
   }
 }
 
@@ -1341,7 +2012,7 @@ async function failureSecrets(
 export async function openUpstream(
   ctx: VaultContext,
   server: OpenServer,
-  { publicUrl }: { publicUrl: string },
+  { publicUrl, renew = false }: { publicUrl: string; renew?: boolean },
 ): Promise<UpstreamConnection> {
   const provider =
     server.authType === "oauth"
@@ -1351,7 +2022,7 @@ export async function openUpstream(
         })
       : null
 
-  const { headers, redact } = await credential(ctx, server)
+  const { headers, redact } = await credential(ctx, server, { renew })
   const sent = await oauthTokens(provider)
   const secrets = async () => [
     ...redact,
@@ -2324,12 +2995,18 @@ async function callBrowser(
 
   // A wrapper's or a flow's call carries one only where the owner's
   // approval of it says so.
+  // The secret that place was approved for, by id: the scope's gate is
+  // passed only for that very secret, never for one that took its name.
+  let boundSecretId: string | undefined
+
   if (options.secrets !== undefined) {
     for (const binding of matchGrant(
       found,
       options.secrets,
       `${server.slug}/${toolName}`,
     )) {
+      boundSecretId = binding.secretId
+
       if (binding.url !== server.url) {
         throw invalid(
           `${server.name}'s address has changed since the owner allowed the secret "${binding.name}" there, so the call was not made.`,
@@ -2352,7 +3029,9 @@ async function callBrowser(
     async value(use) {
       if (part === "username") {
         // Refused before the owner is asked when there is none to type.
-        const named = await findTypableSecret(ctx, name)
+        const named = await resolveSecretRef(ctx, name, {
+          kind: "browser_type",
+        })
         if (named) await readTypedLogin(ctx, named.id)
       }
 
@@ -2362,6 +3041,8 @@ async function callBrowser(
         name,
         use,
         part,
+        // A wrapper's or flow's place for it, which matchGrant found above.
+        ...(boundSecretId ? { boundSecretId } : {}),
       })
 
       // The login name is no secret from the assistant (the page's sign-in
@@ -2494,8 +3175,25 @@ async function dispatchCall(
   options: CallOptions,
   placed: string[],
 ): Promise<CallToolResult> {
+  const startedAt = new Date()
+
   try {
-    return await dispatchKind(ctx, server, toolName, args, options, placed)
+    const result = await dispatchKind(
+      ctx,
+      server,
+      toolName,
+      args,
+      options,
+      placed,
+    )
+
+    // It went well: an alert about the server (its credentials were
+    // rejected, it could not be reached) is over.
+    if (!result.isError) {
+      await clearAlertAfterSuccess(ctx, server, startedAt)
+    }
+
+    return result
   } catch (error) {
     if (!isPcpError(error) || error.code !== "upstream") {
       throw error
@@ -2556,6 +3254,8 @@ async function dispatchKind(
     timeoutMs,
   }: CallOptions,
   placed: string[],
+  /** A Google server's call again, with its token renewed first. */
+  googleRenewed = false,
 ): Promise<CallToolResult> {
   if (server.kind === "wrapper") {
     throw new PcpError(
@@ -2702,7 +3402,10 @@ async function dispatchKind(
   let connection: UpstreamConnection | null = null
 
   try {
-    connection = await openUpstream(ctx, server, { publicUrl })
+    connection = await openUpstream(ctx, server, {
+      publicUrl,
+      renew: googleRenewed,
+    })
     const result = await connection.client.callTool(
       { name: toolName, arguments: resolved },
       // A moment past the gate's limit, so the gate answers first and the
@@ -2714,6 +3417,39 @@ async function dispatchKind(
     // quoting the request) must not hand its credential to the assistant.
     return scrubResult(result, await connection.secrets())
   } catch (error) {
+    // Google took the access token it was sent for one that has run out: it
+    // is renewed once and the call made again (a second refusal is its own).
+    if (
+      server.authType === "google" &&
+      !googleRenewed &&
+      SdkHttpError.isInstance(error) &&
+      error.data?.status === 401
+    ) {
+      await connection?.close()
+      connection = null
+
+      return dispatchKind(
+        ctx,
+        server,
+        toolName,
+        args,
+        {
+          publicUrl,
+          tokenId,
+          keep,
+          keepBytes,
+          open,
+          signal,
+          deadline,
+          runId,
+          pace,
+          timeoutMs,
+        },
+        placed,
+        true,
+      )
+    }
+
     // The server answered, with a JSON-RPC error: it is up, and the call
     // got there and was turned down. A tool error in its words, never "could
     // not be reached", and nothing about the server's state changes.
@@ -2828,9 +3564,11 @@ function describeFailure(
     return {
       status: "auth_required",
       message:
-        server.authType === "oauth"
-          ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
-          : `${server.name} rejected the credentials PCP sent.`,
+        server.authType === "google"
+          ? RECONNECT_MESSAGE
+          : server.authType === "oauth"
+            ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
+            : `${server.name} rejected the credentials PCP sent.`,
     }
   }
 
@@ -2897,6 +3635,14 @@ function refusedMessage(server: OpenServer, said: string): string {
     return `${server.name} refused the secret PCP sent (${said}). Check the secret under Advanced on its page, then choose Refresh tools.`
   }
 
+  if (server.authType === "google" && said.startsWith("HTTP 401")) {
+    return `${server.name} did not accept the sign-in PCP sent (${said}). Open Google in PCP and connect it again.`
+  }
+
+  if (server.authType === "google") {
+    return `${server.name} refused PCP's request although PCP is signed in to Google (${said}). Enable both this product's API and its MCP API (${new URL(server.url).hostname}) in the Google Cloud project your client belongs to (APIs & Services, then Library), and check that its permission was granted on Google's page in PCP. Then choose Refresh tools.`
+  }
+
   if (server.authType !== "oauth") {
     return `${server.name} refused PCP's request (${said}). It may need a secret or a sign-in: set one under Advanced on its page.`
   }
@@ -2925,6 +3671,13 @@ export type ServiceOptions = {
    * the reconcile pass leave it off.
    */
   byOwner?: boolean
+  /**
+   * The way in may make the container again (a start, a restart, a remake,
+   * an update, the reconcile pass): a generated variable its definition
+   * gained gets its value first. Never on a read (status, logs, a newer
+   * image, a failure's reason) or a removal.
+   */
+  bindGenerated?: boolean
 }
 
 /**
@@ -3035,16 +3788,20 @@ async function serviceEnv(
 /** What the services module needs for a service; null once its SSH server is gone. */
 async function serviceAccess(
   ctx: VaultContext,
-  loaded: LoadedService,
-  { publicUrl, timing, byOwner = false }: ServiceOptions,
+  given: LoadedService,
+  { publicUrl, timing, byOwner = false, bindGenerated = false }: ServiceOptions,
 ): Promise<ServiceAccess | null> {
-  if (!loaded.host) {
+  if (!given.host) {
     return null
   }
 
+  // A generated variable its definition gained since it launched gets its
+  // value before the container is made again with its variables.
+  const loaded = bindGenerated ? await bindGeneratedEnv(ctx, given) : given
+
   const registers = loaded.definition.registers
 
-  const connection = await serviceConnection(ctx, loaded.host, { publicUrl })
+  const connection = await serviceConnection(ctx, given.host, { publicUrl })
   const exitAuth =
     loaded.definition.registers.kind === "exit" &&
     loaded.definition.registers.auth
@@ -3137,11 +3894,29 @@ async function serviceTunnel(
   }
 
   const loaded = await loadService(ctx, spec.serverId)
+  const { dial } = await tunnelToService(ctx, loaded, server.name, publicUrl)
 
+  return { dial }
+}
+
+/**
+ * The SSH channel to a loaded service's published ports (services.ts
+ * serviceDial), with PCP's key decrypted here and a pinned host only, and
+ * the host the SSH server is addressed as (for the origin of a URL).
+ */
+async function tunnelToService(
+  ctx: VaultContext,
+  loaded: LoadedService,
+  name: string,
+  publicUrl: string,
+): Promise<{
+  dial: NonNullable<SendOptions["dial"]>
+  sshHost: string
+}> {
   if (!loaded.host) {
     throw new PcpError(
       "upstream",
-      `${server.name} runs as the service ${loaded.server.name}, whose SSH server is no longer in PCP, so PCP cannot reach it.`,
+      `${name} runs as the service ${loaded.server.name}, whose SSH server is no longer in PCP, so PCP cannot reach it.`,
     )
   }
 
@@ -3153,6 +3928,7 @@ async function serviceTunnel(
       connection.host.address,
       connection.forward,
     ),
+    sshHost: connection.host.address,
   }
 }
 
@@ -3183,9 +3959,9 @@ export async function launchService(
   input: ServiceLaunchInput,
   options: ServiceOptions,
 ): Promise<LaunchResult & { message: string }> {
-  const prepared = await prepareLaunch(ctx, input)
-  const connection = await serviceConnection(ctx, prepared.host, options)
-  const registers = prepared.definition.registers
+  const asked = await prepareLaunch(ctx, input)
+  const connection = await serviceConnection(ctx, asked.host, options)
+  const registers = asked.definition.registers
   // An exit's proxy gets a login of its own, made here for this instance:
   // a random password the container reads among its variables and the
   // exit signs in with; launchServiceOn keeps it as a managed secret.
@@ -3196,20 +3972,64 @@ export async function launchService(
           password: randomBytes(24).toString("base64url"),
         }
       : undefined
-  const access: ServiceAccess = {
-    host: connection.host,
-    forward: connection.forward,
-    env: await serviceEnv(ctx, prepared.definition, prepared.env, {
-      typed: prepared.values,
-      proxyAuth,
-    }),
-    ...(registers.kind === "exit"
-      ? { loopback: connection.loopback, ...(proxyAuth ? { proxyAuth } : {}) }
-      : {}),
-    ...(options.timing ? { timing: options.timing } : {}),
+  let result: LaunchResult
+  let prepared = asked
+  // The values made for its generated variables: taken back, every one
+  // this launch made so far, when anything after fails.
+  const made: MadeSecret[] = []
+
+  try {
+    // The variables PCP makes a value for (generated): a secret each,
+    // bound like one the owner chose.
+    // services.ts takes a generated secret only for the variables named in
+    // generatedEnv (its launch checks), and the server it registers sends
+    // it as such.
+    const generated = await makeGeneratedSecrets(ctx, {
+      service: asked.name,
+      definition: asked.definition,
+      bindings: asked.env,
+      made,
+    })
+    prepared = {
+      ...asked,
+      env: generated.bindings,
+      generatedEnv: [
+        ...new Set([...asked.generatedEnv, ...generated.generated]),
+      ],
+    }
+    const access: ServiceAccess = {
+      host: connection.host,
+      forward: connection.forward,
+      env: await serviceEnv(ctx, prepared.definition, prepared.env, {
+        typed: prepared.values,
+        proxyAuth,
+      }),
+      ...(registers.kind === "exit"
+        ? {
+            loopback: connection.loopback,
+            ...(proxyAuth ? { proxyAuth } : {}),
+          }
+        : {}),
+      ...(options.timing ? { timing: options.timing } : {}),
+    }
+    result = await launchServiceOn(ctx, prepared, access)
+  } catch (error) {
+    // A failed launch PCP kept still takes the values it made, and its page
+    // is where the owner goes on: the link is last.
+    if (error instanceof KeptFailedLaunch) {
+      throw new KeptFailedLaunch(
+        error.code,
+        `${error.message}\nThe service's page: ${markdownLink(`Open ${prepared.name}'s page in PCP`, `${options.publicUrl.replace(/\/+$/, "")}/servers/${error.serviceId}`)}`,
+        error.serviceId,
+      )
+    }
+
+    await dropGeneratedSecrets(ctx, made)
+    throw error
   }
-  const result = await launchServiceOn(ctx, prepared, access)
-  let message = `${prepared.name} is running on ${prepared.host.name}.`
+
+  let message =
+    `${prepared.name} is running on ${prepared.host.name}. ${publishedWords(result.publish ?? { address: prepared.publish.address, ports: [] })}`.trim()
 
   if (result.exitId && prepared.exit) {
     message += ` Its exit ${prepared.exit.name} is ready: allow it for a token on the token's page.`
@@ -3232,7 +4052,180 @@ export async function launchService(
     }
   }
 
+  // Its sign-in calls tools of what it registered: say so when one is not
+  // there, rather than on the owner's sign-in page later.
+  const signin = prepared.definition.signin
+
+  if (signin && result.registeredId) {
+    const served = await db().mcpTool.findMany({
+      where: { serverId: result.registeredId },
+      select: TOOL_NAME_SELECT,
+    })
+    const names = new Set(served.map((tool) => toolName(ctx, tool)))
+    const missing = signinTools(signin).filter((name) => !names.has(name))
+
+    if (served.length > 0 && missing.length > 0) {
+      message += ` Its sign-in names ${missing.join(", ")}, which it does not serve: signing in to its account will not work until its definition names its own tools.`
+    } else if (missing.length === 0) {
+      message += " Sign in to its account on its page to use it."
+    }
+  }
+
   return { ...result, message }
+}
+
+/**
+ * The owner's change to a service whose launch failed (its host ports,
+ * plain values, secrets) and, with `launch`, its launch again: the same
+ * launch, on the rows PCP kept. A second failure keeps it failed.
+ */
+export async function relaunchService(
+  ctx: VaultContext,
+  id: string,
+  input: Parameters<typeof saveFailedService>[2],
+  options: ServiceOptions & { launch?: boolean },
+): Promise<(LaunchResult & { message: string }) | null> {
+  const loaded = await saveFailedService(ctx, id, input)
+
+  if (!options.launch) {
+    return null
+  }
+
+  const access = await requireAccess(ctx, loaded, {
+    ...options,
+    byOwner: true,
+    bindGenerated: true,
+  })
+  const carry = loaded.carry
+  const result = await relaunchFailedOn(loaded, access)
+  const registers = loaded.definition.registers
+  let message =
+    `${loaded.server.name} is running on ${loaded.host?.name ?? "its SSH server"}. ${publishedWords(result.publish ?? loaded.publish)}`.trim()
+
+  if (result.registeredId && registers.kind === "mcp") {
+    const registered = await findServer(ctx, { id: result.registeredId })
+
+    if (registered) {
+      const sync = await syncServerTools(ctx, registered, {
+        publicUrl: options.publicUrl,
+        byOwner: true,
+      })
+
+      if (sync.status !== "ok") {
+        message += ` PCP could not read its tools yet: ${sync.message}`
+      }
+    }
+  }
+
+  // A service an assistant proposed: its token gets what the owner chose
+  // when they agreed to it, now that it runs.
+  if (carry) {
+    const levels = await settleLaunch(ctx, {
+      tokenId: carry.tokenId,
+      serviceId: result.id,
+      registeredId: result.registeredId,
+      access: carry.access,
+    }).catch(() => "")
+
+    if (levels) {
+      message += ` ${levels}`
+    }
+  }
+
+  return { ...result, message }
+}
+
+// ---- Signing in to a service's account (services/signin.ts) -----------------
+
+/**
+ * How the sign-in reaches the server a service registered: callServerTool,
+ * paced and through the service's tunnel like any call, with no token's
+ * levels: what PCP calls for its own sign-in step, or for the owner's page.
+ */
+export function signinCaller(ctx: VaultContext, publicUrl: string): SigninCall {
+  return (server, tool, args) =>
+    callServerTool(ctx, server, tool, args, {
+      publicUrl,
+      deadline: Date.now() + SIGNIN_CALL_TIMEOUT_MS,
+    })
+}
+
+/** The service that signs in behind this server id, or not found. */
+export async function requireSigninTarget(
+  ctx: VaultContext,
+  serverId: string,
+): Promise<SigninTarget> {
+  const server = await findServer(ctx, { id: serverId, vaultId: ctx.vaultId })
+  const target = server ? await signinTarget(ctx, server) : null
+
+  if (!target) {
+    throw notFound("A service that signs in to an account")
+  }
+
+  return target
+}
+
+/** Whether a service is signed in, for the owner's sign-in page. */
+export async function readServiceSignin(
+  ctx: VaultContext,
+  serverId: string,
+  { publicUrl }: { publicUrl: string },
+): Promise<SigninState> {
+  const target = await requireSigninTarget(ctx, serverId)
+  return readSignin(ctx, target, signinCaller(ctx, publicUrl))
+}
+
+/** Starts a sign-in, for the owner's sign-in page: the provider's address. */
+export async function startServiceSignin(
+  ctx: VaultContext,
+  serverId: string,
+  { publicUrl }: { publicUrl: string },
+): Promise<SigninStart> {
+  const target = await requireSigninTarget(ctx, serverId)
+  return startSignin(target, signinCaller(ctx, publicUrl))
+}
+
+/**
+ * The owner's code, handed to the service's finish tool, then its status
+ * read. The code goes into that one call's arguments here and nowhere
+ * else: never stored, never logged (the owner's page writes no request-log
+ * line), and taken out of whatever error comes back.
+ */
+export async function finishServiceSignin(
+  ctx: VaultContext,
+  serverId: string,
+  pasted: unknown,
+  { publicUrl }: { publicUrl: string },
+): Promise<SigninState> {
+  const code = checkSigninCode(pasted)
+  const target = await requireSigninTarget(ctx, serverId)
+  const call = signinCaller(ctx, publicUrl)
+  let answer: CallToolResult
+
+  try {
+    answer = await call(target.server, target.signin.finish.tool, {
+      [target.signin.finish.argument]: code,
+    })
+  } catch (error) {
+    throw new PcpError(
+      isPcpError(error) ? error.code : "upstream",
+      scrubCode(error instanceof Error ? error.message : String(error), code),
+    )
+  }
+
+  const problem = finishProblem(target, answer, code)
+
+  if (problem) {
+    throw new PcpError("upstream", problem)
+  }
+
+  // Its finish tool took the code. Its status tool, when it is not a Read
+  // tool, is not called: signed in, as whom not known.
+  if (!(await statusReadable(ctx, target))) {
+    return { signedIn: true, who: null }
+  }
+
+  return readSignin(ctx, target, call)
 }
 
 /** The service's state now, read on its SSH server for the owner's page. */
@@ -3284,7 +4277,11 @@ export async function runServiceAction(
   return serviceActionOn(
     loaded,
     action,
-    await requireAccess(ctx, loaded, { ...options, byOwner: true }),
+    await requireAccess(ctx, loaded, {
+      ...options,
+      byOwner: true,
+      bindGenerated: action !== "stop",
+    }),
   )
 }
 
@@ -3297,7 +4294,11 @@ export async function recreateService(
   const loaded = await loadService(ctx, id)
   return recreateServiceOn(
     loaded,
-    await requireAccess(ctx, loaded, { ...options, byOwner: true }),
+    await requireAccess(ctx, loaded, {
+      ...options,
+      byOwner: true,
+      bindGenerated: true,
+    }),
   )
 }
 
@@ -3315,7 +4316,11 @@ export async function updateService(
   const loaded = await loadService(ctx, id)
   return updateServiceOn(
     loaded,
-    await requireAccess(ctx, loaded, { ...options, byOwner: true }),
+    await requireAccess(ctx, loaded, {
+      ...options,
+      byOwner: true,
+      bindGenerated: true,
+    }),
     choice,
   )
 }
@@ -3338,12 +4343,19 @@ export async function removeService(
   options: ServiceOptions,
 ): Promise<string> {
   const loaded = await loadService(ctx, id)
-  return removeServiceOn(
+  const made = await generatedSecretsOf(ctx, loaded.env)
+  const said = await removeServiceOn(
     ctx,
     loaded,
     await serviceAccess(ctx, loaded, options),
     choices,
   )
+
+  // The secrets it made for its generated variables, unless the server it
+  // registered (kept) still sends one.
+  await dropUnusedGeneratedSecrets(ctx, made)
+
+  return said
 }
 
 /**
@@ -3361,9 +4373,20 @@ export async function restartServicesUsingSecret(
   for (const id of await servicesUsingSecret(ctx, secretId)) {
     try {
       const loaded = await loadService(ctx, id)
+
+      // A launch that failed has no container: it takes the new value when
+      // the owner launches it again.
+      if (loaded.failure) {
+        continue
+      }
+
       const status = await recreateServiceOn(
         loaded,
-        await requireAccess(ctx, loaded, { ...options, byOwner: true }),
+        await requireAccess(ctx, loaded, {
+          ...options,
+          byOwner: true,
+          bindGenerated: true,
+        }),
       )
       outcomes.push({
         id,
@@ -3393,12 +4416,27 @@ async function wakeService(
 ): Promise<Awaited<ReturnType<typeof startOnDemand>> | null> {
   try {
     const loaded = await serviceBehind(ctx, server.id)
+    return loaded ? await wakeLoaded(ctx, loaded, publicUrl) : null
+  } catch {
+    return null
+  }
+}
 
-    if (!loaded || loaded.intent === "stopped") {
+/** The same for a service itself (web_search's own search server). */
+async function wakeLoaded(
+  ctx: VaultContext,
+  loaded: LoadedService,
+  publicUrl: string,
+): Promise<Awaited<ReturnType<typeof startOnDemand>> | null> {
+  try {
+    if (loaded.intent === "stopped") {
       return null
     }
 
-    const access = await serviceAccess(ctx, loaded, { publicUrl })
+    const access = await serviceAccess(ctx, loaded, {
+      publicUrl,
+      bindGenerated: true,
+    })
     return access ? await startOnDemand(loaded, access) : null
   } catch {
     return null
@@ -3418,7 +4456,7 @@ export async function reconcileServices(
 ): Promise<ReconcileRun> {
   return reconcileServicesWith(
     ctx,
-    (loaded) => serviceAccess(ctx, loaded, { publicUrl }),
+    (loaded) => serviceAccess(ctx, loaded, { publicUrl, bindGenerated: true }),
     options,
   ).catch(() => ({ started: [] }))
 }
@@ -3465,6 +4503,10 @@ export async function serviceStateLine(
 
     if (!loaded) {
       return null
+    }
+
+    if (loaded.failure) {
+      return failedWords(loaded)
     }
 
     const access = await serviceAccess(ctx, loaded, { publicUrl })

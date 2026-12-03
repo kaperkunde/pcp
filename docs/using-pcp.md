@@ -1,5 +1,41 @@
 # Using PCP
 
+## Talking to Claude
+
+Talking to your assistant is a way to use PCP of its own. Every page in PCP
+still does everything, but anything PCP can do can also be found from the
+conversation: when you ask for something PCP could do but you have not set up,
+the assistant says what it takes ("you just have to sign in here", "I'd launch
+the Whisper service on your server; approve it here") and then does the work,
+asking you first on PCP's page.
+
+1. **Sign up.** Set PCP up with a password, and save the recovery key.
+2. **Add PCP to Claude.** **Connect an assistant** under Assistants: in
+   Claude's apps it is a custom connector with PCP's address, which signs in at
+   PCP; in Claude Code, one command.
+3. **Say what you want.** PCP's Home shows a few things to try:
+   - "I'd like to add my Gmail"
+   - "Can you connect to my printer?"
+   - "I'd like to set up an SSH connection to my server so I can host things"
+
+How it knows: PCP keeps a short list of what it can set up (the browser, PDF
+tools, document conversion, Claude Code sessions, search by meaning, a VPN
+exit, bunq, mail accounts, calendar accounts and SSH servers; Whisper
+transcription is not a ready-made item yet). When the assistant searches with
+your words and it has not got one of them, the answer says what it does, what
+it takes from you and how to go about it, with a link to its page in PCP (the
+common items' are under `/plugins/<name>`). For a mail or calendar account the
+assistant proposes it, a request you approve. For one of PCP's common items it
+hands you the link to its page, where you read it and launch it on your SSH
+server in one click ("I'd launch it on your server; approve it here"). Where
+only you can do it (installing the browser, adding an SSH server, a VPN exit) it
+hands you the link too. What counts as set up is what that assistant can reach:
+one you gave only some servers is told you may have it already, and asks
+whether to give it access rather than set up another. Search by meaning counts
+once you chose a provider on Settings → Search. Its instructions say so too.
+
+## In PCP
+
 1. **Secrets.** Add the API keys and personal access tokens your servers
    need. Each is stored encrypted and can be revealed, rotated or deleted.
 2. **Servers.** Add an MCP server by URL, describe what it is for in a
@@ -27,6 +63,20 @@
    its calls, failures and answer times over the last minute, hour and day.
    An assistant can propose limits; you see them beside its request and
    save them as you leave them.
+
+   For Google Workspace, **Add → Google** signs in to Google once for all of
+   Google's own servers. You make a Google client of your own (the page links
+   Google's page for it and shows the redirect address to give it), tick the
+   products you want (Gmail, Calendar, search, Drive, Docs, Sheets, Slides,
+   Tasks and contacts, and Chat and Classroom if you like) and choose
+   **Connect**: one Google consent covers them all, and PCP keeps a server
+   for each product, signed in through that one sign-in and renewed on its
+   own. Gmail can draft mail but not send it, and Drive can write only the
+   files PCP made or you opened with it. Every tool starts at **Ask you
+   first**. Adding a product later asks Google only for what it lacks;
+   **Disconnect Google** revokes PCP's access at Google. Only you set this up:
+   an assistant that needs it is sent to the page.
+
 3. **API endpoints.** Add an API by giving PCP its OpenAPI 3 schema, as a URL or
    an uploaded JSON or YAML file. PCP turns each operation into a tool, with the
    arguments the schema describes, and tells you what it left out (cookies, for
@@ -127,6 +177,13 @@
    Changing a secret it uses restarts it with the new value. Its tools
    (`status`, `logs`, `start`, `stop`, `restart`) follow your levels; a tool
    of the server it serves, called while it is stopped, says so.
+   A service that works under an account of yours (its definition declares
+   a sign-in, as Claude Code sessions does) has a sign-in page of its
+   own in PCP, reached from the service's page (**Account**), from the plugin page that
+   launched it, or by the link `connect_account` hands an assistant: it
+   shows the provider's address, you sign in there and paste the code it
+   shows you, and PCP hands the code to the service and keeps it nowhere.
+   Running is not signed in: `connect_account` says which.
    **Storage folders** are on them too: **Add a folder** on the SSH server's
    page takes the folder's path (a Samba share, a scans folder), whose files
    it should be, a umask (002 by default, so a group share sees ordinary
@@ -192,17 +249,31 @@ Behind them are PCP's own tools, which `search` finds and the `execute`
 tool of each one's tier runs by name, `{"tool": "check_permission",
 "arguments": {…}}`:
 
-| Tool                    | What it does                                                                                                                                                                                                                                                                                                           |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_tools`            | Lists every tool on one server, with whether it runs at once or asks you first, a page of 200 at a time.                                                                                                                                                                                                               |
-| `check_permission`      | Says how a request went once you have answered it; waits a little if you are still on it. With `ids` (up to 20) and a `mode`, `any` (the default, as soon as one is answered) or `all`, it waits on several together and lists each one's status. Without an id, lists the token's own requests still waiting for you. |
-| `withdraw_request`      | Takes back one of the token's own requests while it still waits for you: it leaves your list, and nothing runs.                                                                                                                                                                                                        |
-| `check_server`          | Says whether a server is connected; waits a little if you are still signing in.                                                                                                                                                                                                                                        |
-| `get_server_limits`     | Reads a server's limits (calls at once, pause, calls a minute, time per call, bytes a day, cool-downs), which are yours and which are PCP's defaults, whether it is cooling down and why, and its calls, errors and answer times over the last minute, hour and day.                                                   |
-| `propose_server_limits` | Proposes new limits for a server, with a note on why; you see them against the ones it has, may change them, and save them.                                                                                                                                                                                            |
-| `read_result`           | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                   |
-| `register_server`       | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, or OAuth; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.             |
-| `propose_tool_access`   | Proposes which tools its token may run, many at once and across servers, and hears which tools would change; you review and save it in PCP.                                                                                                                                                                            |
+| Tool                    | What it does                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `list_tools`            | Lists every tool on one server, with whether it runs at once or asks you first, a page of 200 at a time.                                                                                                                                                                                                                                                                       |
+| `check_permission`      | Says how a request went once you have answered it; waits a little if you are still on it. With `ids` (up to 20) and a `mode`, `any` (the default, as soon as one is answered) or `all`, it waits on several together and lists each one's status. Without an id, lists the token's own requests still waiting for you.                                                         |
+| `withdraw_request`      | Takes back one of the token's own requests while it still waits for you: it leaves your list, and nothing runs.                                                                                                                                                                                                                                                                |
+| `check_server`          | Says whether a server is connected; waits a little if you are still signing in.                                                                                                                                                                                                                                                                                                |
+| `connect_account`       | Says whether a service that signs in to an account of yours (its definition declares a sign-in) is signed in, and as whom; when it is not, hands the assistant a link to the service's sign-in page in PCP for you. The assistant never sees the code.                                                                                                                         |
+| `get_server_limits`     | Reads a server's limits (calls at once, pause, calls a minute, time per call, bytes a day, cool-downs), which are yours and which are PCP's defaults, whether it is cooling down and why, and its calls, errors and answer times over the last minute, hour and day.                                                                                                           |
+| `propose_server_limits` | Proposes new limits for a server, with a note on why; you see them against the ones it has, may change them, and save them.                                                                                                                                                                                                                                                    |
+| `get_version`           | Says which version this PCP runs, its commit and build date, whether a newer one is out on your channel (from the last check, asking GitHub nothing), what changed, whether this PCP can install an update itself, and how the last install went.                                                                                                                              |
+| `update_pcp`            | Asks you to install the newer version the last check found and restart; you see the version and its release notes, and answer Install and restart or Not now, every time; PCP checks again when you agree and installs nothing if a newer one came out since. Where this PCP cannot install it itself, or nothing newer is known, it says so with your steps and asks nothing. |
+| `read_result`           | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                           |
+| `register_server`       | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, or OAuth; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                     |
+| `propose_tool_access`   | Proposes which tools its token may run, many at once and across servers, and hears which tools would change; you review and save it in PCP.                                                                                                                                                                                                                                    |
+| `request_secret`        | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                        |
+| `edit_secret`           | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                          |
+| `rotate_secret`         | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                       |
+| `change_secret_scope`   | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                            |
+| `delete_secret`         | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                    |
+
+A service that signs in to an account of yours is set up once it runs, but
+works only once you have signed in on its page ([SSH servers and
+services](#in-pcp), step 6). `connect_account` says whether it is, and when
+it is not hands the assistant the page's link to give you; a call to the
+service that fails signed out hands over the same link.
 
 A Write or Destructive call an assistant makes again with the same
 arguments within a while (from `execute_*`, a program's `pcp.call` or a
@@ -230,6 +301,7 @@ entries the app lists; the rest are behind `execute`):
 | `memory`                                   | **keep memories**                                   | Keeps notes under `/memories` that last between conversations and follow you from one assistant to the next.                                                                                                |
 | `read_memory`                              | **keep memories**                                   | Reads those notes (`every`, `view`, `search`) and nothing else; `search` with no arguments gives what `every` does.                                                                                         |
 | `web_fetch`                                | **fetch web pages**                                 | Fetches an address and returns the page as Markdown, a part at a time; with a method, headers and a body, other requests too.                                                                               |
+| `web_search`                               | **Search the web** (built-in tools)                 | Searches the web with the provider you chose on Settings → Web search and returns ranked results: title, address, a snippet and a date where there is one.                                                  |
 | `run_read`, `run_write`, `run_destructive` | **run code that calls its tools**                   | Runs a program that calls the token's tools of that tier and below and works on their answers inside PCP.                                                                                                   |
 | `check_run`                                | **run code that calls its tools**                   | Says how one of its runs went, by the run's id: still running, with its calls so far, or how it ended.                                                                                                      |
 | `share_result`                             | **move files to and from its own computer by link** | A link the assistant's own computer downloads a file PCP keeps for it from with curl (a browser download, a mail attachment).                                                                               |
@@ -422,6 +494,59 @@ address. It sends none of your secrets or cookies; it never sends an
 Authorization or Cookie header at all. The sites a token reached are on its
 page, not in the request log.
 
+## Web search, and PCP's own tools in programs
+
+`web_search` is a tool of PCP's, for a token you ticked **Search the web**
+for under **Built-in tools** on its page (or when you made it). PCP has no
+search of its own, so it answers with a link to **Settings → Web search**
+until you choose a provider there. You choose one, give it a key from your
+secrets (or, for a search server of your own, its address), and PCP tries one
+search before it saves. The setting is the vault's, not the machine's.
+
+For SearXNG you can type the address of a server you run, or choose **As a
+service** and pick one of your services (launch SearXNG from PCP's common
+items on one of your SSH servers first). PCP then reaches it through that SSH
+server, at the port its health check names (else its first), and starts it
+again for a search if it stopped while you had left it running. SearXNG needs
+`format=json` switched on in its settings.
+
+| Provider           | What it is                                                     | Key               |
+| ------------------ | -------------------------------------------------------------- | ----------------- |
+| Brave Search API   | Brave's own index, JSON, built for apps; about $5 per 1,000    | yours, from Brave |
+| Tavily             | A search API made for AI agents, an excerpt per result         | yours             |
+| Exa                | Meaning-based search with highlights                           | yours             |
+| Serper             | Google's results as JSON, cheap per search                     | yours             |
+| SearXNG (your own) | A search server you run; free, no account, nothing leaves home | none, or a bearer |
+
+Brave is the one to start with: its own index (no scraping of another
+engine), JSON made for this, a monthly credit and plain per-search pricing.
+Microsoft retired the Bing Search API in August 2025, Google's Programmable
+Search JSON API is closed to new customers and ends on 1 January 2027, and
+DuckDuckGo has no search API (only an answers one; its result pages are not
+offered for automated use), so none of those is offered. There is no
+provider PCP uses without your key: a search someone else pays for, or a
+page scraped against its terms, is not something PCP can promise stays up.
+
+Results are paced and cooled down like any site, by the provider's host; the
+same search made again within five minutes is answered from memory; and the
+query is never written to the request log. A result's address is only text:
+opening it is `web_fetch`'s job, with its own rules per site.
+
+**Built-in tools in programs.** The same box list is what a program may call
+of PCP's own tools: a wrapper's program and a `run_<tier>` program call one as
+`pcp.call("pcp", "web_search", { query })`, and a wrapper lists it in its
+`calls` as `pcp/web_search`. Only these tools can be ticked (each a checkbox,
+none by default): web_search, web_fetch, read_image, convert_document,
+edit_pdf, generate_image, list_folder, find_files, get_file, save_file,
+make_folder and move. Never one of the tools that propose or administer
+(register_server, the secret tools, memory, update_pcp, permissions). A call
+follows the token's levels and its tier (a program of `run_read` cannot call
+a Write tool), the arguments are checked first, a repeat of a Write call is
+held back, and every call has its line in the request log. A wrapper whose
+token lacks the box is refused, naming the setting. A token that is given
+built-in tools may reach no server at all: one with only **Search the web** is
+a token that only searches.
+
 A token made with **Let an assistant with this token run code that calls its
 tools** gets the `run` tools, one per tier (`run_read`,
 `run_write`, `run_destructive`), whose programs call tools of that
@@ -524,14 +649,27 @@ work as for web fetch. Each token sees and drives only its own tabs (the ones
 it opened and the ones you hand it), not another token's or yours, and leaves
 a page alone once its lines no longer let it open the site.
 
+The browser acts at a person's pace by default (a few tenths of a second
+between actions in a page, a little longer before a page opens; **Settings →
+Pacing** moves it, per site too), and an action it was held on for more than a
+second says what held it and for how long. A browser flow may run for up to ten
+minutes.
+
 The browser keeps its cookies, local storage and IndexedDB, encrypted in your
-vault, so a sign-in lasts between conversations; an assistant acts as you
+vault (saved every half minute while it works, and when it closes), so a sign-in lasts between conversations; an assistant acts as you
 where you signed in, but no tool hands back a cookie or local storage. The
 one way an assistant's JavaScript runs in a page is `evaluate`, and it asks you
 per site, showing the whole script: **Run it once**, or **Allow scripts at this
 site** for the token (the token's page lists those, and takes them back). It
 is refused while a field holds a secret PCP typed, and while it runs the tab
-reaches its own site only.
+reaches its own site's domain only (any host under the same registrable domain,
+like `api.example.com` from `www.example.com`, never an IP address or a host
+under a public suffix such as `github.io`) and the other hosts you allowed for
+that site. An assistant that needs another domain names its hosts in `reach`:
+you see them on the request, tick the ones to allow, and **Run it once** lets
+this run reach them while **Allow scripts at this site** keeps them for that
+site's scripts (the token's page lists them). Anything else is refused, and the
+answer names it.
 Files go in and out as results PCP keeps for the token for a day, encrypted,
 never as files on the machine: `download` keeps the file a page offers (a
 download nobody asked for is refused) and `upload_file` puts kept ones, a
@@ -576,4 +714,35 @@ lists its sites and the tokens allowed there, each with a way to end it, as
 does the token's page. `request_secret` asks you for a secret PCP does not
 hold yet: you type it on PCP's page, check its sites and choose how its uses
 go, and the assistant gets its name. The request log names the secret and the
-site of each use, never the value.
+site of each use, never the value. A secret with no site, used anywhere or
+not, is typed only after asking you: for one you have not let be used
+anywhere, you answer **Once** (this time only) or **Always at this site**
+(which adds the site to it). A browser flow you approved types the secrets
+it has a place for at its sites as before.
+
+**Where a secret may be used.** Each secret has a scope, under **Scope** on
+its row: the servers, API endpoints, mail and calendar accounts, services
+and wrappers that may use it, its sites, or **Anywhere**. Whatever uses it
+now is in its scope while it does; you add others, take away one that does
+not use it, or tick Anywhere there. Picking a secret on a server's own page
+is enough to let that server use it. A secret you add with no site starts as
+Anywhere; one made for something (a new server's, a service's, a wrapper's,
+or one an assistant asked for) starts with only that. Secrets from before
+scopes got what used them as their scope, and the ones nothing used are
+Anywhere, so nothing changed for them. When an assistant proposes something
+that uses one of your secrets outside its scope, its request shows **Also
+allow "<secret>" for <what>**, ticked: agreeing adds it to the scope, and
+the request cannot be agreed to with it unticked. A change to a wrapper lists each other wrapper of the same definition too, since they get the same places, and an item from a linked repository asks the same on its review.
+
+**Changes an assistant proposes to a secret.** `edit_secret`,
+`rotate_secret`, `change_secret_scope` and `delete_secret` always ask you,
+whatever the token may do, on a page that shows the secret before and after
+and what uses it, and change only what it shows, and only if the secret has
+not changed since the assistant asked. A new value is typed on that page or
+made by PCP there, never seen by the assistant; everything that uses the
+secret sends the new one, its "rejected the credentials" alerts are cleared,
+and a service that takes it is made again with it. A new name lists the
+wrappers and browser flows that name the secret by its old one. A secret is
+deleted only once nothing uses it: change those on their own pages first.
+PCP's own secrets (an OAuth sign-in, an SSH key, a VPN's proxy password, a
+value PCP made for a service) are not an assistant's to change.

@@ -11,6 +11,7 @@ import type {
   McpServer,
   McpTool,
   Memory,
+  OAuthAccount,
   OpenApiSpec,
   PermissionRequest,
   Repo,
@@ -18,6 +19,7 @@ import type {
   RepoItem,
   Secret,
   SecretBrowserOrigin,
+  SecretScope,
   ServerAuthHeader,
   ServerDefinition,
   ServiceSpec,
@@ -192,6 +194,9 @@ const ApiTokenRow = renamedFrom(
     runCode: z.boolean().default(false),
     manageWrappers: z.boolean().default(false),
     shareFiles: z.boolean().default(false),
+    // PCP's own tools the token's programs may call (a JSON array of
+    // names); an older file's tokens have none.
+    builtinTools: z.string().default("[]"),
     expiresAt: dateOrNull,
     revokedAt: dateOrNull,
     createdAt: date,
@@ -342,8 +347,20 @@ const SecretRow = renamedFrom(
     loginName: bytesOrNull.default(null),
     note: bytesOrNull.default(null),
     totpCompanionId: id.nullable().default(null),
+    // Where it may be used (#162): absent from older files, whose secrets
+    // get their uses as their scope (or anywhere, with none) on the first
+    // request after the restore, as at the migration.
+    scopeAnywhere: z.boolean().nullable().default(null),
   }),
 )
+
+// The servers, services and wrappers a secret's scope names, added with
+// the scope (#162): absent from older files.
+const SecretScopeRow = z.strictObject({
+  secretId: id,
+  serverId: id,
+  createdAt: date,
+})
 
 // The sites a secret is typed at in the browser, added with typed secrets:
 // absent from older files. A token's allowances to have one typed are not
@@ -412,6 +429,8 @@ const McpServerRow = renamedFrom(
     plainOauthTokenUrl: str.nullable(),
     status: str,
     plainStatusMessage: str,
+    // Added after 0.5: when the status was last written with something to say.
+    statusAt: dateOrNull.default(null),
     lastSyncedAt: dateOrNull,
     createdAt: date,
     updatedAt: date,
@@ -455,11 +474,31 @@ const McpServerRow = renamedFrom(
     // The server's own call limits, sealed (lib/core/gate/): absent from
     // older exports, whose servers follow their kind's defaults.
     limits: bytesOrNull.default(null),
+    // The Google sign-in a server sends the token of (lib/core/google/),
+    // added with it: absent from older exports, which had none.
+    accountId: id.nullable().default(null),
     // The sealed values: absent from older files, whose servers hold them in
     // the plain columns until the vault's rows are sealed.
     meta: bytesOrNull.default(null),
   }),
 )
+
+// The vault's Google sign-in (lib/core/google/), added with it: absent from
+// older exports, which had none. Its meta is sealed under the vault's key;
+// the client's secret and its tokens are secret rows of the same file. A
+// sign-in in flight (oauth_account_state) is not exported.
+const OAuthAccountRow = z.strictObject({
+  id,
+  vaultId: id,
+  provider: str,
+  meta: bytes,
+  clientSecretId: id.nullable(),
+  tokensId: id.nullable(),
+  status: str,
+  connectedAt: dateOrNull,
+  createdAt: date,
+  updatedAt: date,
+})
 
 // Definitions, added with the owner's notes: absent from older exports.
 const ServerDefinitionRow = renamedFrom(
@@ -641,6 +680,8 @@ const StorageEntryRow = z.strictObject({
   fileKey: bytesOrNull.default(null),
   meta: bytes,
   storedBytes: z.number().min(0).default(0),
+  // Added with #158: absent from older files.
+  passOnly: z.boolean().default(false),
   createdAt: date,
 })
 
@@ -777,7 +818,9 @@ export const PayloadSchema = z.strictObject({
     skills: z.array(SkillRow).default([]),
     secrets: z.array(SecretRow),
     secretBrowserOrigins: z.array(SecretBrowserOriginRow).default([]),
+    secretScopes: z.array(SecretScopeRow).default([]),
     serverDefinitions: z.array(ServerDefinitionRow).default([]),
+    oauthAccounts: z.array(OAuthAccountRow).default([]),
     servers: z.array(McpServerRow),
     serverAuthHeaders: z.array(ServerAuthHeaderRow),
     tools: z.array(McpToolRow),
@@ -920,6 +963,7 @@ export function checkReferences(payload: ExportPayload): void {
   const tokens = idsOf(tables.apiTokens, "token")
   const secrets = idsOf(tables.secrets, "secret")
   const servers = idsOf(tables.servers, "server")
+  const accounts = idsOf(tables.oauthAccounts, "Google sign-in")
   const definitions = idsOf(tables.serverDefinitions, "server definition")
   idsOf(tables.keyGrants, "key")
   idsOf(tables.tools, "tool")
@@ -1028,7 +1072,13 @@ export function checkReferences(payload: ExportPayload): void {
     }
   }
 
+  for (const account of tables.oauthAccounts) {
+    pointsAt(account.clientSecretId, secrets, "a Google client's secret")
+    pointsAt(account.tokensId, secrets, "a Google sign-in's tokens")
+  }
+
   for (const server of tables.servers) {
+    pointsAt(server.accountId, accounts, "a server's Google sign-in")
     pointsAt(server.authSecretId, secrets, "a server's secret")
     pointsAt(server.oauthClientSecretId, secrets, "a server's client secret")
     pointsAt(server.oauthTokensId, secrets, "a server's OAuth tokens")
@@ -1091,6 +1141,11 @@ export function checkReferences(payload: ExportPayload): void {
 
   for (const site of tables.secretBrowserOrigins) {
     pointsAt(site.secretId, secrets, "a secret's site")
+  }
+
+  for (const scope of tables.secretScopes) {
+    pointsAt(scope.secretId, secrets, "a secret's scope")
+    pointsAt(scope.serverId, servers, "a server in a secret's scope")
   }
 
   for (const item of tables.repoItems) {
@@ -1251,6 +1306,8 @@ export const FORMAT_COVERS_SCHEMA: {
     SecretBrowserOrigin,
     z.output<typeof SecretBrowserOriginRow>
   >
+  secretScope: Covers<SecretScope, z.output<typeof SecretScopeRow>>
+  oauthAccount: Covers<OAuthAccount, z.output<typeof OAuthAccountRow>>
   server: Covers<McpServer, z.output<typeof McpServerRow>>
   serverDefinition: Covers<
     ServerDefinition,
@@ -1288,6 +1345,8 @@ export const FORMAT_COVERS_SCHEMA: {
   skill: true,
   secret: true,
   secretBrowserOrigin: true,
+  secretScope: true,
+  oauthAccount: true,
   server: true,
   serverDefinition: true,
   serverAuthHeader: true,

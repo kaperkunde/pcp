@@ -1,6 +1,7 @@
 import {
   auth,
   discoverOAuthServerInfo,
+  OAuthError,
   RegistrationRejectedError,
   type OAuthDiscoveryState,
 } from "@modelcontextprotocol/client"
@@ -14,6 +15,8 @@ import {
   clientMetadataUrl,
   legacyRedirectUrl,
   oauthRedirectUrl,
+  registrationVerdict,
+  rejectsRegisteredClient,
 } from "./oauth-client"
 import { getServer, setServerStatus } from "./servers"
 import { syncEndpointTools } from "./endpoints"
@@ -57,7 +60,7 @@ export async function startOAuth(
     redirectUrl: oauthRedirectUrl(publicUrl),
     publicUrl,
   })
-  const storedClient = await probe.storedClient()
+  let storedClient = await probe.storedClient()
   const fixed = endpointDiscovery(server)
 
   if (server.kind === "openapi" && !fixed) {
@@ -65,6 +68,30 @@ export async function startOAuth(
       "state",
       `${server.name} has no OAuth sign-in from its schema. Save its settings to read it again.`,
     )
+  }
+
+  // A client PCP registered under another address (or another client
+  // metadata document) than it sends now is refused by the server, so it is
+  // registered again here. One from before the address was recorded can only
+  // be judged once the server needs connecting; a connected one is left.
+  const held = storedClient ? await probe.registration() : null
+
+  if (held) {
+    const verdict = registrationVerdict({
+      client: held.client,
+      recorded: held.recorded,
+      redirectUrl: oauthRedirectUrl(publicUrl),
+      legacyUrl: legacyRedirectUrl(publicUrl, server.id),
+      metadataUrl: clientMetadataUrl(publicUrl),
+    })
+
+    if (
+      verdict === "stale" ||
+      (verdict === "unknown" && server.oauthConnectedAt === null)
+    ) {
+      await probe.forgetRegisteredClient()
+      storedClient = undefined
+    }
   }
 
   // An endpoint's sign-in is the one stored from its schema, which its
@@ -129,7 +156,7 @@ export async function startOAuth(
       throw await needsClient(ctx, server, publicUrl, rejection(error))
     }
 
-    throw error
+    throw await droppedClient(provider, server, error)
   }
 
   if (result === "REDIRECT") {
@@ -184,6 +211,39 @@ function redirectFor(
   return registered.includes(legacy) && !registered.includes(current)
     ? legacy
     : current
+}
+
+/**
+ * An error the authorization server gave for the client PCP registered
+ * (unknown, or not registered with this redirect address): that client is
+ * forgotten, so the next Connect registers afresh, and the owner is told to
+ * press it. Any other error is returned as it is. The owner's own client is
+ * theirs to fix, so it is kept.
+ */
+async function droppedClient(
+  provider: PcpOAuthProvider,
+  server: { name: string; oauthClientId: string | null },
+  error: unknown,
+  said = false,
+): Promise<unknown> {
+  const text = error instanceof Error ? error.message : String(error)
+  const rejected =
+    said ||
+    (error instanceof OAuthError &&
+      rejectsRegisteredClient(error.code, error.message)) ||
+    // The SDK has dropped the client already and has none for the code.
+    /Existing OAuth client information is required/.test(text)
+
+  if (!rejected || server.oauthClientId) {
+    return error
+  }
+
+  await provider.forgetRegisteredClient()
+
+  return new PcpError(
+    "upstream",
+    `${server.name} no longer accepts the client PCP registered with it (${text.slice(0, 200)}). PCP has forgotten it: press Connect again to register afresh.`,
+  )
 }
 
 function rejection(error: RegistrationRejectedError): string {
@@ -259,6 +319,21 @@ export async function finishOAuth(
   if (error) {
     await db().oAuthState.delete({ where: { id: stateId } })
     const description = params.get("error_description") ?? ""
+
+    if (rejectsRegisteredClient(error, description) && !server.oauthClientId) {
+      const provider = new PcpOAuthProvider(ctx, server, {
+        redirectUrl: state.redirectUri,
+        publicUrl,
+      })
+
+      throw await droppedClient(
+        provider,
+        server,
+        new Error(`${error}${description ? `: ${description}` : ""}`),
+        true,
+      )
+    }
+
     throw new PcpError(
       "upstream",
       `${server.name} refused the connection (${error}${description ? `: ${description.slice(0, 200)}` : ""}).`,
@@ -293,6 +368,8 @@ export async function finishOAuth(
     if (result !== "AUTHORIZED") {
       throw new PcpError("upstream", "The sign-in did not complete.")
     }
+  } catch (error) {
+    throw await droppedClient(provider, server, error)
   } finally {
     await db().oAuthState.deleteMany({ where: { id: stateId } })
   }
@@ -388,13 +465,26 @@ export async function disconnectOAuth(
   serverId: string,
 ): Promise<void> {
   const server = await getServer(ctx, serverId)
+
+  if (server.authType === "google") {
+    throw new PcpError(
+      "state",
+      "This server signs in through your Google account: disconnect Google on its page.",
+    )
+  }
+
   await forgetOAuthTokens(ctx, server)
 }
 
 export async function pruneOAuthStates(): Promise<number> {
+  const now = new Date()
   const { count } = await db().oAuthState.deleteMany({
-    where: { expiresAt: { lt: new Date() } },
+    where: { expiresAt: { lt: now } },
+  })
+  // The Google sign-in's unfinished flows go the same way.
+  const google = await db().oAuthAccountState.deleteMany({
+    where: { expiresAt: { lt: now } },
   })
 
-  return count
+  return count + google.count
 }

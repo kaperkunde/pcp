@@ -355,20 +355,23 @@ describe.skipIf(!executable)(
       expect(await decideScript(ctx, tokenId, site)).toBe("allowed")
 
       const state = await call("evaluate", { tab, script: "window.appState" })
-      expect(JSON.parse(textOf(state).split("Result (JSON):\n")[1]!)).toEqual({
-        user: "ada",
-        items: [1, 2, 3],
+      expect(state.structuredContent).toMatchObject({
+        tab,
+        result: { user: "ada", items: [1, 2, 3] },
       })
+      expect(JSON.parse(textOf(state).split("\n").slice(1).join("\n"))).toEqual(
+        state.structuredContent,
+      )
       const statements = await call("evaluate", {
         tab,
         script: "const n = await Promise.resolve(20); n + 1",
       })
-      expect(textOf(statements)).toMatch(/Result \(JSON\):\n21$/)
+      expect(statements.structuredContent).toMatchObject({ result: 21 })
       const fn = await call("evaluate", {
         tab,
         script: "async () => location.pathname",
       })
-      expect(textOf(fn)).toMatch(/"\/app"$/)
+      expect(fn.structuredContent).toMatchObject({ result: "/app" })
       const threw = await call("evaluate", {
         tab,
         script: "throw new Error('nope')",
@@ -411,13 +414,13 @@ describe.skipIf(!executable)(
 })()`,
       })
       expect(ran.isError, textOf(ran)).toBeUndefined()
-      const result = JSON.parse(textOf(ran).split("Result (JSON):\n")[1]!)
+      const result = (ran.structuredContent as { result: unknown }).result
       expect(result).toMatchObject({
         same: "ok",
         other: "refused",
         socket: "refused",
       })
-      expect(textOf(ran)).toContain("It reached for other sites")
+      expect(textOf(ran)).toContain("It reached for sites it may not reach")
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(elsewhere.requests.length).toBe(before)
       expect(sockets.upgrades).toEqual([])
@@ -433,6 +436,72 @@ describe.skipIf(!executable)(
       await new Promise((resolve) => setTimeout(resolve, 600))
       expect(elsewhere.requests.map((request) => request.url)).toContain(
         "/after",
+      )
+    })
+
+    it("does not widen an IP address or localhost to a host of the same machine", async () => {
+      const tab = await open("/app")
+      await writeScriptAccess(ctx, tokenId, new URL(api.origin).host, "allowed")
+      const port = new URL(elsewhere.origin).port
+      const before = elsewhere.requests.length
+
+      const ran = await call("evaluate", {
+        tab,
+        script: `fetch("http://localhost:${port}/leak").then(() => "ok", () => "refused")`,
+      })
+      expect(textOf(ran)).toContain('"refused"')
+      expect(textOf(ran)).toContain(`localhost:${port}`)
+      expect(elsewhere.requests.length).toBe(before)
+    })
+
+    it("takes reach as host names only, never an address or an IP", async () => {
+      const tab = await open("/app")
+      await writeScriptAccess(ctx, tokenId, new URL(api.origin).host, "allowed")
+
+      for (const reach of [
+        ["127.0.0.1"],
+        ["localhost"],
+        ["https://x.example"],
+      ]) {
+        const refused = await call("evaluate", { tab, script: "1", reach })
+        expect(refused.isError).toBe(true)
+        expect(textOf(refused)).toContain("reach names hosts only")
+      }
+    })
+
+    it("asks the owner for the hosts it names in reach, even where scripts are allowed", async () => {
+      const tab = await open("/app")
+      const site = new URL(api.origin).host
+      await writeScriptAccess(ctx, tokenId, site, "allowed")
+
+      const asked = await owner(
+        call("evaluate", {
+          tab,
+          script: "1",
+          reach: ["cdn.example.net", "CDN.example.net"],
+        }),
+      )
+      expect(asked.ask).toMatchObject({
+        kind: "script_use",
+        input: { site, script: "1", reach: ["cdn.example.net"] },
+      })
+
+      // What the owner ticked once lets exactly that call through.
+      allowScriptOnce({
+        tokenId,
+        tabId: tab,
+        site,
+        script: "1",
+        reach: ["cdn.example.net"],
+      })
+      const once = await call("evaluate", {
+        tab,
+        script: "1",
+        reach: ["cdn.example.net"],
+      })
+      expect(once.structuredContent).toMatchObject({ result: 1 })
+      await owner(
+        call("evaluate", { tab, script: "1", reach: ["cdn.example.net"] }),
       )
     })
 

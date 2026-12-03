@@ -10,9 +10,23 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - "@kaperkunde/*"
 
+# @prisma/adapter-better-sqlite3 still asks for better-sqlite3 ^12.6.0, which
+# does not compile against Electron 45's V8 (the Mac and Windows apps). 13 is
+# built on Node-API, so one binary runs in Node and in every Electron; the
+# adapter only calls its public Database API. Drop this once the adapter's
+# own range takes 13.
+overrides:
+  better-sqlite3: ^13.2.0
+
+# better-sqlite3 13 ships its binary for every platform PCP runs on (linux,
+# darwin and win32, x64 and arm64, glibc and musl: prebuilds/), and its install
+# step only runs node-gyp to find that out, which fails where node-gyp cannot
+# read the installed Visual Studio (GitHub's Windows runner, the Windows app).
+# So it is not built; `pnpm rebuild better-sqlite3` compiles it on a platform
+# without one.
 allowBuilds:
   "@prisma/engines": true
-  better-sqlite3: true
+  better-sqlite3: false
   prisma: true
 
 # sharp (run_code's pcp.image, lib/core/code/media.ts) runs as WebAssembly

@@ -1,3 +1,4 @@
+import { OWN_SERVER_ID } from "./program-tools"
 import {
   DEFAULT_HEADER_NAME,
   DEFAULT_VALUE_TEMPLATE,
@@ -32,6 +33,8 @@ import {
   updateServerRow,
   writeServer,
 } from "./server-meta"
+
+export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
   openTools,
@@ -65,7 +68,7 @@ export type AuthType = "none" | "header" | "oauth" | "basic"
  * What a stored server signs in with: an AuthType, or an SSH server's key
  * (PCP's own, in a managed secret), which only the SSH server's page sets.
  */
-export type StoredAuthType = AuthType | "key"
+export type StoredAuthType = AuthType | "key" | "google"
 
 export type ServerKind =
   | "mcp"
@@ -215,6 +218,12 @@ export type ServerInput = {
   authValueTemplate?: string | null
   /** A secret's id, or NEW_SECRET for one typed into the form. */
   authSecretId?: string | null
+  /**
+   * authSecretId is a value PCP made for the variable of a service that
+   * registers this server (secrets.ts createGeneratedSecret): set only by
+   * PCP's own launch (services.ts), never from a form or an assistant.
+   */
+  authSecretGenerated?: boolean
   /** With NEW_SECRET: what to call it; empty names it after the server. */
   authSecretName?: string | null
   /** With NEW_SECRET: its value, saved as a new secret. */
@@ -261,6 +270,8 @@ export type ServerSummary = {
   status: ServerStatus
   statusMessage: string
   lastSyncedAt: Date | null
+  /** When an alert last happened; null while the server is fine. */
+  statusAt: Date | null
   toolCount: number
   connected: boolean
 }
@@ -431,8 +442,15 @@ export async function normalizeHeaderAuth(
     | "authSecretName"
     | "authSecretValue"
     | "authExtraHeaders"
+    | "authSecretGenerated"
   >,
   sender: { name: string },
+  /**
+   * The secret the server sends now, on a change of it: kept as it is, it
+   * may be a value PCP made (a service's generated variable), which the
+   * owner never chooses but keeps when they save the server's page.
+   */
+  kept: string | null = null,
 ): Promise<HeaderAuth> {
   if (!input.authSecretId) {
     throw invalid("Choose the secret to send, or enter a new one.")
@@ -469,7 +487,12 @@ export async function normalizeHeaderAuth(
 
     newSecret = { name, base: `${sender.name} key`, value, description }
   } else {
-    await requireTextSecret(ctx, input.authSecretId)
+    await requireTextSecret(
+      ctx,
+      input.authSecretId,
+      input.authSecretGenerated,
+      input.authSecretId === kept,
+    )
   }
 
   return {
@@ -808,7 +831,12 @@ export function oauthTokensObsolete(
   )
 }
 
-async function normalizeInput(ctx: VaultContext, input: ServerInput) {
+async function normalizeInput(
+  ctx: VaultContext,
+  input: ServerInput,
+  /** The secret the server sends now, on an update (normalizeHeaderAuth). */
+  kept: string | null = null,
+) {
   const { name, description } = normalizeNameAndDescription(input)
   const url = validateServerUrl(input.url)
 
@@ -833,7 +861,7 @@ async function normalizeInput(ctx: VaultContext, input: ServerInput) {
     case "none":
       break
     case "header": {
-      const auth = await normalizeHeaderAuth(ctx, input, { name })
+      const auth = await normalizeHeaderAuth(ctx, input, { name }, kept)
       data.authSecretId = auth.authSecretId
       data.authHeaderName = auth.authHeaderName
       data.authValueTemplate = auth.authValueTemplate
@@ -857,9 +885,27 @@ async function normalizeInput(ctx: VaultContext, input: ServerInput) {
   return { data, authExtraHeaders, newSecret }
 }
 
-async function requireTextSecret(ctx: VaultContext, id: string) {
+/**
+ * A text secret of the owner's, or with `generated`, a value PCP made for
+ * the service variable that registers the server (createGeneratedSecret).
+ */
+async function requireTextSecret(
+  ctx: VaultContext,
+  id: string,
+  generated = false,
+  /** The one it sends now, kept: a text secret or a value PCP made. */
+  unchanged = false,
+) {
   const secret = await db().secret.findFirst({
-    where: { id, vaultId: ctx.vaultId, kind: "text" },
+    where: {
+      id,
+      vaultId: ctx.vaultId,
+      kind: unchanged
+        ? { in: ["text", "generated"] }
+        : generated
+          ? "generated"
+          : "text",
+    },
     select: { id: true },
   })
 
@@ -868,6 +914,11 @@ async function requireTextSecret(ctx: VaultContext, id: string) {
   }
 }
 
+/**
+ * A short name no server gets: "pcp" names PCP's own tools (`pcp/<tool>` in a
+ * wrapper's calls, `pcp.call("pcp", …)`, propose_tool_access), so a server
+ * with it would shadow them. One called "PCP" becomes "pcp-2".
+ */
 export async function uniqueSlug(
   ctx: VaultContext,
   base: string,
@@ -876,7 +927,10 @@ export async function uniqueSlug(
   let slug = base
 
   for (let n = 2; ; n++) {
-    if (!(await serverSlugTaken(ctx, slug, exceptId))) {
+    if (
+      slug !== OWN_SERVER_ID &&
+      !(await serverSlugTaken(ctx, slug, exceptId))
+    ) {
       return slug
     }
 
@@ -899,6 +953,7 @@ function summarize(row: {
   status: string
   statusMessage: string
   lastSyncedAt: Date | null
+  statusAt: Date | null
   oauthConnectedAt: Date | null
   _count: { tools: number }
 }): ServerSummary {
@@ -920,8 +975,11 @@ function summarize(row: {
     status: row.status as ServerStatus,
     statusMessage: row.statusMessage,
     lastSyncedAt: row.lastSyncedAt,
+    statusAt: row.statusAt,
     toolCount: row._count.tools,
-    connected: row.authType !== "oauth" || row.oauthConnectedAt !== null,
+    connected:
+      (row.authType !== "oauth" && row.authType !== "google") ||
+      row.oauthConnectedAt !== null,
   }
 }
 
@@ -1028,7 +1086,18 @@ export async function updateServer(
     )
   }
 
-  const { data, authExtraHeaders, newSecret } = await normalizeInput(ctx, input)
+  if (existing.authType === "google") {
+    throw new PcpError(
+      "state",
+      "This server signs in through your Google account: change it on the Google page.",
+    )
+  }
+
+  const { data, authExtraHeaders, newSecret } = await normalizeInput(
+    ctx,
+    input,
+    existing.authSecretId,
+  )
   const extrasBefore = await extraAuthHeaders(ctx, id)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
   data.publicOnly = input.publicOnly ?? existing.publicOnly
@@ -1077,6 +1146,8 @@ export async function setMcpHeaderCredential(
   id: string,
   credential: { headerName: string; valueTemplate: string; secretId: string },
 ): Promise<boolean> {
+  // The service's own binding, checked when it was made or saved: a text
+  // secret of the owner's, or the value PCP made for that variable.
   const vaultId = ctx.vaultId
   const found = await db().mcpServer.findFirst({
     where: { id, vaultId, kind: "mcp" },
@@ -1100,7 +1171,11 @@ export async function setMcpHeaderCredential(
   }
 
   const secret = await db().secret.findFirst({
-    where: { id: credential.secretId, vaultId, kind: "text" },
+    where: {
+      id: credential.secretId,
+      vaultId,
+      kind: { in: ["text", "generated"] },
+    },
     select: { id: true },
   })
 
@@ -1239,6 +1314,10 @@ export async function renameServerSlug(
     throw invalid(
       "Use lowercase letters, digits and dashes for the short name.",
     )
+  }
+
+  if (cleaned === OWN_SERVER_ID) {
+    throw invalid("pcp is the short name of PCP's own tools. Pick another one.")
   }
 
   if (await serverSlugTaken(ctx, cleaned, id)) {
@@ -1394,6 +1473,8 @@ export async function setServerStatus(
     await writeServer(ctx, serverId, {
       status,
       statusMessage: message.slice(0, 500),
+      // The time an alert last happened; nothing to date while all is well.
+      statusAt: status === "ok" && !message ? null : new Date(),
       ...extra,
     })
   } catch {

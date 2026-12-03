@@ -6,6 +6,58 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## A service's host port left out is one PCP picks
+
+`register_server` for a service: a `publish_ports` entry's `host` is
+optional, and a container port left out of `publish_ports` no longer keeps
+its own number as its host port. PCP picks a free port on the SSH server's
+127.0.0.1 when it launches the service, and the answer says which. Name a
+`host` only when something needs the port to stay the same (and always when
+`publish_address` is not 127.0.0.1): one that is taken is refused before
+anything is made, never moved. A launch that fails now stays as a service
+marked failed on its page, where the owner changes its loopback host ports
+and launches it again; you need no second proposal for a port.
+
+## `update_secret_sites` is PCP's own `change_secret_scope`
+
+Proposing where one of the owner's secrets may be used is PCP's own
+`change_secret_scope` now, run through `execute_write`
+(`{"tool": "change_secret_scope", "arguments": {…}}`). The browser's `add`
+is `add_sites` and its `remove` is `remove_sites`; it also takes
+`add_servers` and `remove_servers` (servers, endpoints, accounts, services
+and wrappers by short name). Beside it are `edit_secret`, `rotate_secret`
+(Write) and `delete_secret` (Destructive, through `execute_destructive`),
+each always asking the owner.
+
+A proposal that names a secret for a server, service or wrapper outside
+its scope (`register_server`, a service's `env_secrets`, a wrapper's
+`secrets`) asks the owner to also allow it there. A secret with no site
+that the owner has not let be used anywhere is still typed only after
+asking them, but their answer is Once or Always at this site (which adds
+the site), never for an hour.
+
+The browser's `update_secret_sites` still works for this release, as an
+alias: the same request, with a note before the link that names the new
+tool. It goes in the next release.
+
+## `request_secret` is PCP's own tool
+
+Asking the owner to store a secret is PCP's own `request_secret` now, run
+through `execute_write` (`{"tool": "request_secret", "arguments": {…}}`),
+no longer only the browser's. It takes the same arguments: `name`,
+`purpose`, `kind` (`text` or `totp`), `username`, `origins` and `generate`.
+`origins` is optional: with no sites yet, the browser types the secret only
+after asking the owner each time it would (Once types it that one time,
+Always at this site adds the site; `change_secret_scope` proposes sites), and
+it goes to a server, a service or a wrapper once the owner approves one that names it
+(`register_server`'s `secret`, `env_secrets`, a wrapper's `secrets`). `generate` takes a `format`:
+`password` (the default, as before), `alphanumeric`, `hex` or `base64url`,
+its `length` in characters.
+
+The browser's `request_secret` still works for this release, as an alias:
+the same request, with a note before the link that names the new tool. It
+goes in the next release.
+
 ## A paced call's code moves to `_meta`, like every tool error's
 
 A call PCP holds back (pacing, or the call gate: a server cooling down, its
@@ -19,6 +71,17 @@ the next. A program's `pcp.call` is unchanged: the Error it throws has
 A call that runs past its server's time limit is now answered with a
 `timeout` tool error naming the server and the limit, for every kind (it
 was the browser's only); what it was asked may still happen there.
+
+## The old entry names are retired
+
+The release after 0.5.1 retires what 0.5.0 and 0.5.1 still answered: a call
+to `describe`, `call_tool_<tier>` or `run_code_<tier>`, or to one of PCP's
+own tools by its own name (`memory`, `check_permission`, …), is refused as
+an unknown tool. Use `search` (with `ref`), `execute_<tier>` and
+`run_<tier>`; PCP's own tools run only through `execute_<tier>` with
+`{"tool": "<name>", "arguments": {…}}`. An assistant whose instructions
+still name the old entries should take the merge PCP offers on the token's
+page (instructions version 7).
 
 ## Seven tools: search, execute_read/write/destructive, run_read/write/destructive
 
@@ -85,17 +148,11 @@ tier in its annotations: `search`, `execute_read` and `run_read` only read
   `search`, `execute_<tier>` and `run_<tier>`. A token whose instructions
   you changed keeps its text, which may still name `describe` and
   `call_tool_<tier>`: accept the merge PCP offers on the token's page
-  before the release after 0.5.0, when those names stop answering (0.5.0 is
-  the first release that still answers them).
+  before the release after 0.5.1, when those names stop answering.
 
-For one release every old name is still answered when a client calls it,
-though no longer listed: `describe`, `call_tool_<tier>` and
-`run_code_<tier>` as the entry that took over, and each of PCP's own tools
-as itself, with one line in front of the answer naming what to call now
-("PCP's tools changed: memory is now run through execute_destructive, as
-{"tool": "memory", "arguments": {…}}. …"). In the release after, the old
-entry names are refused as unknown tools, and PCP's own tools answer only
-through `execute_<tier>`.
+For 0.5.0 and 0.5.1 every old name was still answered when a client called
+it, with one line in front of the answer naming what to call now. The
+release after 0.5.1 refuses them as unknown tools (above).
 
 ## The same Write or Destructive call twice is answered, not run
 

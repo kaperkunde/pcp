@@ -107,12 +107,11 @@ pnpm dist --arch x64         # another arch of this OS
 pnpm dist --dir              # an unpacked app, for a quick look
 ```
 
-`scripts/stage.mjs` writes `./server` and swaps better-sqlite3's native
-binary for one built against Electron's Node (better-sqlite3 publishes one
-per Electron version; it compiles one when there is none). Electron is
-pinned to the newest major those binaries exist for; raising it means
-checking that first (`scripts/stage.mjs` compiles from source when it has
-to, which needs Python and a C++ toolchain).
+`scripts/stage.mjs` writes `./server` and keeps only the better-sqlite3
+binary for the platform and arch being packaged. better-sqlite3 13 is built
+on Node-API, so the binary it ships loads in any Electron's Node and nothing
+is compiled per Electron version. Raising Electron needs no check of the
+database module beyond its Node-API version (10, Electron 38 and later).
 
 This folder is its own pnpm project (`pnpm-workspace.yaml` here makes it
 one) so that `pnpm install` at the root, in the Dockerfile and in CI, never

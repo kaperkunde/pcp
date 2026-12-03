@@ -226,9 +226,15 @@ async function readVault(vaultId: string): Promise<ExportPayloadJson> {
               where: { secret: { vaultId } },
             })
           ).map(rowJson),
+          secretScopes: (
+            await tx.secretScope.findMany({
+              where: { secret: { vaultId } },
+            })
+          ).map(rowJson),
           serverDefinitions: (await tx.serverDefinition.findMany(byVault)).map(
             rowJson,
           ),
+          oauthAccounts: (await tx.oAuthAccount.findMany(byVault)).map(rowJson),
           servers: (await tx.mcpServer.findMany(byVault)).map(rowJson),
           serverAuthHeaders: (await tx.serverAuthHeader.findMany(byServer)).map(
             rowJson,
@@ -591,8 +597,16 @@ async function writeExport(
         await inChunks(tables.serverDefinitions, (data) =>
           tx.serverDefinition.createMany({ data }),
         )
+        // After the secrets they name, before the servers that use them.
+        await inChunks(tables.oauthAccounts, (data) =>
+          tx.oAuthAccount.createMany({ data }),
+        )
         await inChunks(tables.servers, (data) =>
           tx.mcpServer.createMany({ data }),
+        )
+        // After both the secrets and the servers it names.
+        await inChunks(tables.secretScopes, (data) =>
+          tx.secretScope.createMany({ data }),
         )
         // A file from before definitions: each server its own. A sealed row
         // is opened only with the vault's own key (the same vault's file);
@@ -737,6 +751,9 @@ export async function wipeVault(
   // session's): it signs in again after a restore.
   await tx.oAuthCredential.deleteMany(byVault)
   await tx.oAuthState.deleteMany(byServer)
+  // Google's sign-in: the account, its sign-ins in flight, and (below) the
+  // servers bound to it and the secrets it names.
+  await tx.oAuthAccountState.deleteMany({ where: { account: { vaultId } } })
   await tx.openApiSpec.deleteMany(byServer)
   await tx.wrapperSpec.deleteMany(byServer)
   await tx.serviceSpec.deleteMany(byServer)
@@ -748,7 +765,9 @@ export async function wipeVault(
   await tx.exit.deleteMany(byVault)
   await tx.mcpTool.deleteMany(byServer)
   await tx.serverAuthHeader.deleteMany(byServer)
+  await tx.secretScope.deleteMany({ where: { secret: { vaultId } } })
   await tx.mcpServer.deleteMany(byVault)
+  await tx.oAuthAccount.deleteMany(byVault)
   await tx.secretBrowserOrigin.deleteMany({ where: { secret: { vaultId } } })
   await tx.serverDefinition.deleteMany(byVault)
   await tx.secret.deleteMany(byVault)

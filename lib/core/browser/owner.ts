@@ -4,7 +4,11 @@ import { db } from "../db"
 import { PcpError } from "../errors"
 import { isPcpSite } from "../fetch/fetch"
 import { resolvePrivateAccess } from "../fetch/rules"
-import { waitingHandovers, type WaitingHandover } from "../permissions"
+import {
+  decidePermission,
+  waitingHandovers,
+  type WaitingHandover,
+} from "../permissions"
 import { loadSharedFetchRules } from "../web-fetch"
 import { giveTab, pageUrl } from "./call"
 import { chromiumExecutable } from "./executable"
@@ -161,7 +165,10 @@ export async function takeOverTab(
   ctx: VaultContext,
   tabId: string,
 ): Promise<void> {
-  setControl(tabOf(ctx, tabId), "owner")
+  const tab = tabOf(ctx, tabId)
+  // A tab an assistant handed over stays a hand-over: its request is still
+  // open, and the owner's Done (or Hand back) answers it.
+  setControl(tab, "owner", { handover: tab.handoverSince !== null })
 }
 
 export type BrowserToken = { id: string; name: string }
@@ -217,11 +224,21 @@ export async function handBackTab(
 ): Promise<void> {
   const tab = ownersTab(ctx, tabId)
 
-  if (tab.handoverSince !== null) {
-    throw new PcpError(
-      "state",
-      "An assistant handed you this tab: say Done (or Not now) on its request, and it goes back.",
-    )
+  // A tab an assistant handed over goes back by answering its request: Done
+  // here is the same as Done on the request, and what it was handed back to
+  // is the token that asked unless another is chosen.
+  if (tab.handoverRequests.size > 0) {
+    const waiting = await waitingHandovers(ctx, [...tab.handoverRequests])
+
+    for (const handover of waiting) {
+      await decidePermission(ctx, handover.id, "allow_once", {
+        publicUrl: runningBrowser(ctx.vaultId)?.publicUrl ?? "",
+      })
+    }
+
+    if (waiting.length > 0 && tab.tokenId === tokenId) {
+      return
+    }
   }
 
   // Whatever the form said: only a live token of this vault that reaches
@@ -360,7 +377,18 @@ async function overviewTabs(ctx: VaultContext): Promise<OverviewTab[]> {
 
 export async function browserOverview(
   ctx: VaultContext,
+  { fresh = false }: { fresh?: boolean } = {},
 ): Promise<BrowserOverview> {
+  // An assistant's actions save the sign-ins at most every
+  // PROFILE_ACTION_SAVE_INTERVAL_MS (#190), so the page the owner opens saves
+  // them first, with the key their session holds, to show what is kept now.
+  // Not the page's refreshes, which would hold actions every few seconds.
+  const vault = fresh ? runningBrowser(ctx.vaultId) : null
+
+  if (vault) {
+    await saveVaultProfile(ctx, vault, { force: true }).catch(() => {})
+  }
+
   const [server, path, installed, outdated, profile, tabs] = await Promise.all([
     findBrowserServer(ctx),
     chromiumExecutable(),

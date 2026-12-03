@@ -200,7 +200,7 @@ describe("reviewing an item", () => {
     const paced = {
       ...WRAPPER,
       pace: {
-        actions: { min_ms: 20, max_ms: 60 },
+        actions: { min_ms: 10, max_ms: 30 },
         tools: [{ tool: "click", min_ms: 100, max_ms: 200 }],
       },
     } as WrapperDocument
@@ -209,7 +209,7 @@ describe("reviewing an item", () => {
 
     expect(kinds(review.flags)).toEqual(["pace"])
     expect(review.flags[0]!.message).toBe(
-      "Its browser calls would go at a pace of their own: before actions in a page 0.02 to 0.06 s; before click 0.1 to 0.2 s. Outside what you let assistants set without asking: before actions in a page 0.02 to 0.06 s (assistants may set 0.05 to 5 s).",
+      "Its browser calls would go at a pace of their own: before actions in a page 0.01 to 0.03 s; before click 0.1 to 0.2 s. Outside what you let assistants set without asking: before actions in a page 0.01 to 0.03 s (assistants may set 0.02 to 5 s).",
     )
     expect(review.textOnly).toBe(false)
     expect(review.same).toBe(false)
@@ -414,6 +414,25 @@ describe("reviewing a service", () => {
     })
     expect(mcp.flags.map((flag) => flag.message)).toEqual([
       "PCP adds an MCP server at /mcp on port 5001, sending DOCLING_SERVE_API_KEY's secret in Authorization.",
+    ])
+
+    const signin = reviewItem(SERVICE, {
+      ...SERVICE,
+      definition: parseServiceDefinition({
+        ...DOCLING,
+        env: [{ name: "DOCLING_SERVE_API_KEY", generated: true }],
+        signin: {
+          style: "paste_code",
+          status: { tool: "login_status", signed_in: "signed_in" },
+          start: { tool: "login_start", url: "url" },
+          finish: { tool: "login_finish", argument: "code" },
+        },
+      }),
+    })
+    expect(signin.textOnly).toBe(false)
+    expect(signin.flags.map((flag) => flag.message)).toEqual([
+      "Its variables: DOCLING_SERVE_API_KEY (a random value PCP makes at launch).",
+      "It signs in to an account of yours on PCP's sign-in page: PCP calls login_start for the provider's address and login_finish with the code you paste, whatever their tiers, on your own action only, and reads login_status by itself, for any token, only while that tool's tier is Read.",
     ])
 
     const described = reviewItem(SERVICE, {

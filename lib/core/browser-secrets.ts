@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { parse as parseHost } from "tldts"
 
 import { requireToken } from "./api-tokens"
@@ -32,10 +34,11 @@ import {
   secretNameWhere,
 } from "./secret-meta"
 import { openText, sealText, type Sealed } from "./sealed"
+import { resolveSecretRef, type ResolvedSecret } from "./secret-refs"
+import { isAnywhere } from "./secret-scope"
 import {
   checkLoginName,
   createSecret,
-  findOwnerSecretByName,
   isOwnerSecretKind,
   openSecretDetails,
   validateSecretName,
@@ -87,7 +90,7 @@ export const MAX_SECRET_PURPOSE = MAX_SECRET_PURPOSE_CHARS
 
 export type SecretUseLevel = "once" | "hour" | "always"
 
-export type TypableSecret = { id: string; name: string; kind: OwnerSecretKind }
+export type TypableSecret = Omit<ResolvedSecret, "inScope">
 
 /**
  * One of a secret's sites: an origin, and with `subdomains` every origin at
@@ -385,11 +388,11 @@ function allowanceOrigins(ctx: VaultContext, origin: string): string[] {
 }
 
 /** A secret the browser can type, by its name: one the owner entered. */
-export async function findTypableSecret(
+function findTypableSecret(
   ctx: VaultContext,
   name: string,
 ): Promise<TypableSecret | null> {
-  return findOwnerSecretByName(ctx, name)
+  return resolveSecretRef(ctx, name, { kind: "browser_type" })
 }
 
 async function requireTypable(
@@ -442,6 +445,15 @@ export async function isBoundOrigin(
 
 function byOrigin(a: SecretSite, b: SecretSite): number {
   return a.origin < b.origin ? -1 : a.origin > b.origin ? 1 : 0
+}
+
+/** Whether the secret has a site at all. */
+async function hasSites(ctx: VaultContext, secretId: string): Promise<boolean> {
+  return (
+    (await db().secretBrowserOrigin.count({
+      where: { secretId, secret: { vaultId: ctx.vaultId } },
+    })) > 0
+  )
 }
 
 /** A secret's sites, as they are now. */
@@ -582,6 +594,89 @@ export async function unbindOrigin(
       where: { secretId, origin: { in: allowanceOrigins(ctx, origin) } },
     }),
   ])
+  await dropUncoveredAllowances(
+    ctx,
+    secretId,
+    before,
+    await sitesOf(ctx, secretId),
+  )
+}
+
+/**
+ * The writes that add and take away several of a secret's sites, checked
+ * first, for a caller to make in one transaction with its own
+ * (secret-changes.ts); then `settleSites` with what they were before.
+ * Throws, writing nothing, when one would not do.
+ */
+export async function siteChangeWrites(
+  ctx: VaultContext,
+  secretId: string,
+  { add, remove }: { add: ProposedSecretSite[]; remove: string[] },
+): Promise<{ writes: Prisma.PrismaPromise<unknown>[]; before: SecretSite[] }> {
+  await requireTypable(ctx, secretId)
+  const before = await sitesOf(ctx, secretId)
+  const writes: Prisma.PrismaPromise<unknown>[] = []
+  let count = before.length
+
+  for (const origin of remove) {
+    if (before.some((site) => site.origin === origin)) {
+      count -= 1
+    }
+
+    writes.push(
+      db().secretBrowserOrigin.deleteMany({
+        where: { secretId, origin: { in: originKeys(ctx, [origin]) } },
+      }),
+      db().apiTokenSecretAllowance.deleteMany({
+        where: { secretId, origin: { in: allowanceOrigins(ctx, origin) } },
+      }),
+    )
+  }
+
+  for (const site of add) {
+    const [origin] = parseOrigins([site.origin])
+
+    if (!origin) {
+      throw invalid("Enter the site's address, like https://example.com.")
+    }
+
+    if (site.subdomains && !canCoverSubdomains(origin)) {
+      throw invalid(`${origin} cannot stand for its subdomains.`)
+    }
+
+    if (!before.some((known) => known.origin === origin)) {
+      count += 1
+    }
+
+    const sealed = sealedOrigin(ctx, secretId, origin)
+
+    writes.push(
+      db().secretBrowserOrigin.deleteMany({ where: { secretId, origin } }),
+      db().secretBrowserOrigin.upsert({
+        where: { secretId_origin: { secretId, origin: sealed.origin } },
+        create: { secretId, ...sealed, includeSubdomains: site.subdomains },
+        update: { includeSubdomains: site.subdomains },
+      }),
+    )
+  }
+
+  if (count > MAX_SITES_PER_SECRET) {
+    throw invalid(`A secret has at most ${MAX_SITES_PER_SECRET} sites.`)
+  }
+
+  return { writes, before }
+}
+
+/**
+ * After siteChangeWrites: every token's allowance at an origin the sites
+ * no longer cover goes, and so do the sign-in windows.
+ */
+export async function settleSites(
+  ctx: VaultContext,
+  secretId: string,
+  before: SecretSite[],
+): Promise<void> {
+  endSignInWindows(null, secretId)
   await dropUncoveredAllowances(
     ctx,
     secretId,
@@ -811,7 +906,20 @@ async function takeAllowance(
  * again), each window used up by that one other part, so a second sign-in
  * asks the owner again.
  */
-const signInWindows = new Map<string, { part: SecretPart; until: number }>()
+type SignInWindows = Map<string, { part: SecretPart; until: number }>
+
+const WINDOWS = Symbol.for("pcp.browser.signInWindows")
+
+/**
+ * On globalThis: the owner's page (which types the first part when they
+ * answer) and the gateway's route are bundled apart, and each would
+ * otherwise have a map of its own, so the other part asked again.
+ */
+function windows(): SignInWindows {
+  const holder = globalThis as unknown as { [WINDOWS]?: SignInWindows }
+
+  return (holder[WINDOWS] ??= new Map())
+}
 
 function windowKey(
   tokenId: string,
@@ -823,15 +931,15 @@ function windowKey(
 }
 
 function openSignInWindow(key: string, part: SecretPart, now: Date): void {
-  for (const [other, window] of signInWindows) {
-    if (window.until <= now.getTime()) signInWindows.delete(other)
+  for (const [other, window] of windows()) {
+    if (window.until <= now.getTime()) windows().delete(other)
   }
 
-  while (signInWindows.size >= MAX_SECRET_SIGN_IN_WINDOWS) {
-    signInWindows.delete(signInWindows.keys().next().value!)
+  while (windows().size >= MAX_SECRET_SIGN_IN_WINDOWS) {
+    windows().delete(windows().keys().next().value!)
   }
 
-  signInWindows.set(key, {
+  windows().set(key, {
     part,
     until: now.getTime() + SECRET_SIGN_IN_WINDOW_MS,
   })
@@ -839,22 +947,22 @@ function openSignInWindow(key: string, part: SecretPart, now: Date): void {
 
 /** The other part of a sign-in begun on a once allowance, used up if so. */
 function takeSignInWindow(key: string, part: SecretPart, now: Date): boolean {
-  const window = signInWindows.get(key)
+  const window = windows().get(key)
 
   if (!window || window.until <= now.getTime() || window.part === part) {
     return false
   }
 
-  signInWindows.delete(key)
+  windows().delete(key)
   return true
 }
 
 /** Sign-ins begun for these, ended: the owner took the allowance or the site away. */
 function endSignInWindows(tokenId: string | null, secretId: string): void {
-  for (const key of signInWindows.keys()) {
+  for (const key of windows().keys()) {
     const [token, secret] = key.split("\n")
     if (secret === secretId && (tokenId === null || token === tokenId)) {
-      signInWindows.delete(key)
+      windows().delete(key)
     }
   }
 }
@@ -966,6 +1074,7 @@ export async function admitSecretUse(
     name,
     use,
     part = "password",
+    boundSecretId,
   }: {
     tokenId: string
     serverId: string
@@ -973,6 +1082,14 @@ export async function admitSecretUse(
     use: SecretUseContext
     /** The login name goes through the same gate as the value. */
     part?: SecretPart
+    /**
+     * Typed through a wrapper's place at browser/type that the owner
+     * approved (upstream.ts matchGrant): the id of the secret that place is
+     * for. When it is the secret the name finds now, that wrapper uses it,
+     * so it is in its scope and the gate per site is as before; a secret
+     * that took a renamed one's name is not.
+     */
+    boundSecretId?: string
   },
   now = new Date(),
 ): Promise<TypableSecret> {
@@ -995,6 +1112,15 @@ export async function admitSecretUse(
     return secret
   }
 
+  // Its sites are where it may be typed (#162). One with none, not let be
+  // used anywhere and not typed through a wrapper's place for it, is typed
+  // only on the owner's answer to this very use: Once (that call alone) or
+  // Always at this site (which adds the site). Never without asking.
+  const outOfScope =
+    boundSecretId !== secret.id &&
+    !(await hasSites(ctx, secret.id)) &&
+    !(await isAnywhere(ctx, secret.id))
+
   const taken = await takeAllowance(
     ctx,
     { tokenId, secretId: secret.id, origin: use.origin },
@@ -1005,7 +1131,7 @@ export async function admitSecretUse(
     openSignInWindow(key, part, now)
   }
 
-  if (taken) {
+  if (taken === "once" || (taken && !outOfScope)) {
     return secret
   }
 
@@ -1021,6 +1147,7 @@ export async function admitSecretUse(
       field: use.field,
       call: use.call,
       ...(part === "username" ? { part } : {}),
+      ...(outOfScope ? { outOfScope: true as const } : {}),
     },
   })
 }
@@ -1029,17 +1156,24 @@ export async function admitSecretUse(
 
 /**
  * request_secret's arguments, checked before the owner is asked: a name
- * PCP holds already is refused (the browser types that one; nothing an
- * assistant asks for writes over it), and so is a purpose with characters
- * that do not show on screen.
+ * PCP holds already is refused (nothing an assistant asks for writes over
+ * it), and so is a purpose with characters that do not show on screen.
+ * Sites are optional: with none, the browser types it only after asking
+ * the owner each time (admitSecretUse, outOfScope: Once types it that one
+ * time, Always at this site adds the site; change_secret_scope proposes
+ * sites), and a
+ * server, service or wrapper is sent it only once the owner approves one
+ * naming it, which adds that one to its scope (#162).
+ * `serverId` is the browser whose request_secret asked (the alias), or null
+ * for PCP's own tool.
  */
 export async function checkSecretRequest(
   ctx: VaultContext,
-  serverId: string,
+  serverId: string | null,
   args: {
     name: string
     purpose: string
-    origins: string[]
+    origins?: string[]
     kind?: string
     username?: string
     generate?: unknown
@@ -1069,13 +1203,14 @@ export async function checkSecretRequest(
     throw invalid(`Keep the purpose under ${MAX_SECRET_PURPOSE} characters.`)
   }
 
-  const origins = parseOrigins(args.origins)
-
-  if (origins.length === 0) {
-    throw invalid("Name the sites the secret is typed at, in origins.")
-  }
-
+  const origins = parseOrigins(args.origins ?? [])
   const kind = args.kind === "totp" ? "totp" : "text"
+
+  if (kind === "totp" && origins.length === 0) {
+    throw invalid(
+      "One-time codes are typed by the browser only: name the sites they are typed at, in origins.",
+    )
+  }
 
   if (kind === "totp" && (args.username || args.generate)) {
     throw invalid(
@@ -1096,8 +1231,8 @@ export async function checkSecretRequest(
     throw new PcpError(
       "conflict",
       isOwnerSecretKind(existing.kind)
-        ? `The owner already has a secret called "${name}", and PCP never writes over one: type it with text {"$secret": "${name}"}. Its first use at a site where this token may not type it yet asks the owner.`
-        : `There is a secret called "${name}" already, and the browser does not type it. Choose another name.`,
+        ? `The owner already has a secret called "${name}", and PCP never writes over one: name it where a secret is taken (register_server's secret, env_secrets), or type it with text {"$secret": "${name}"}. Its first use at a site where this token may not type it yet asks the owner.`
+        : `There is a secret called "${name}" already, which PCP keeps for one of the owner's servers. Choose another name.`,
     )
   }
 
@@ -1139,7 +1274,7 @@ export async function checkSecretAnswer(
     throw error
   }
 
-  if (parsed.length === 0) {
+  if (parsed.length === 0 && ask.origins.length > 0) {
     return "Leave at least one site where the secret is typed."
   }
 
@@ -1189,6 +1324,7 @@ export async function applySecretRequest(
     level,
     loginName,
     generated = false,
+    fromResult = false,
   }: {
     value?: string
     origins?: string[]
@@ -1197,11 +1333,13 @@ export async function applySecretRequest(
     loginName?: string
     /** The value is one PCP made, on the owner's Generate. */
     generated?: boolean
+    /** The value is the kept result the request named (#174), not typed. */
+    fromResult?: boolean
   },
 ): Promise<string> {
   const origins = parseOrigins(chosen ?? ask.origins)
 
-  if (origins.length === 0) {
+  if (origins.length === 0 && ask.origins.length > 0) {
     throw invalid("Leave at least one site where the secret is typed.")
   }
 
@@ -1238,6 +1376,16 @@ export async function applySecretRequest(
     await grantSecretUse(ctx, { tokenId, secretId: secret.id, origin, level })
   }
 
+  if (origins.length === 0) {
+    return `The owner saved the secret "${secret.name}". It has no sites yet, so the browser types it only after asking the owner each time: Once types it that one time, Always at this site adds the site (change_secret_scope proposes sites). To send it to a server, a service or a wrapper, name it where a secret is taken (register_server's secret or env_secrets, a wrapper's secrets), which the owner approves. You never see its value.${generated ? " PCP made its value itself; the owner can see it on the Secrets page." : fromResult ? " Its value is the kept result you named; you still never see it." : ""}`
+  }
+
+  const made = generated
+    ? " PCP made its value itself (a new password, which the owner can see on the Secrets page); use it where the site asks for a new password."
+    : fromResult
+      ? " Its value is the kept result you named; you still never see it."
+      : ""
+
   const where = origins.join(", ")
   const uses =
     level === "always"
@@ -1246,9 +1394,6 @@ export async function applySecretRequest(
         ? "This token may have it typed there for the next hour; after that each use asks the owner."
         : "This token may have it typed there once; after that each use asks the owner."
 
-  const made = generated
-    ? " PCP made its value itself (a new password, which the owner can see on the Secrets page); use it where the site asks for a new password."
-    : ""
   const withLogin = login
     ? ` Its login name, ${login}, is kept with it: type that with {"$secret": "${secret.name}", "part": "username"}.`
     : ""

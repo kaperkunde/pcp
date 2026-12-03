@@ -48,6 +48,7 @@ model Vault {
   exits              Exit[]
   toolTiers          ToolTier[]
   embeddingVectors   EmbeddingVector[]
+  oauthAccounts      OAuthAccount[]
 
   @@map("vault")
 }
@@ -153,6 +154,12 @@ model ApiToken {
   /// by link (share_result, receive_file; lib/core/file-links.ts), so a
   /// file's bytes never pass through it. Off unless the owner turns it on.
   shareFiles           Boolean   @default(false) @map("share_files")
+  /// The names of PCP's own tools (lib/core/program-tools.ts) the owner let
+  /// this token's programs (run_<tier>'s and its wrappers') call through
+  /// pcp.call("pcp", …), and let it call directly where the tool needs the
+  /// grant (web_search): a JSON array of names, none unless the owner ticks
+  /// some.
+  builtinTools         String    @default("[]") @map("builtin_tools")
   expiresAt            DateTime? @map("expires_at")
   revokedAt            DateTime? @map("revoked_at")
   createdAt            DateTime  @default(now()) @map("created_at")
@@ -442,6 +449,7 @@ model PermissionRequest {
   /// call | register | memory_share | memory_change | access | endpoint_change
   /// | fetch | browse | browser_handover | wrapper_change | skill_change
   /// | repo_change | secret_use | secret_request | note_change | repo_share
+  /// | pcp_update (and the other PermissionKind values, lib/core/constants.ts)
   kind                 String
   serverId             String?    @map("server_id")
   server               McpServer? @relation(fields: [serverId], references: [id], onDelete: Cascade)
@@ -604,6 +612,7 @@ model Secret {
   /// the vault.
   nameKey          String?   @map("name_key")
   /// text | totp | oauth | ssh_key (PCP's own private key for an SSH server)
+  /// | proxy_password | generated (a value PCP made for a service's variable)
   kind             String    @default("text")
   /// nonce || ciphertext || tag, AES-256-GCM under the vault's data key
   /// with the secret id as associated data.
@@ -627,17 +636,47 @@ model Secret {
   totpCompanionId  String?   @map("totp_companion_id")
   totpCompanion    Secret?   @relation("SecretTotpCompanion", fields: [totpCompanionId], references: [id], onDelete: SetNull)
   totpCompanionFor Secret[]  @relation("SecretTotpCompanion")
+  /// Where the owner lets it be used (#162, lib/core/secret-scope.ts): true
+  /// for anywhere (any server, service or wrapper an assistant names it for
+  /// is shown to the owner as usual, and the browser types it at any site
+  /// after asking); false for only the consumers in its scope
+  /// (`secret_scope`), whatever uses it now, and its sites. Null on a row
+  /// from before the scope, until the first request that holds the vault's
+  /// key works it out from its uses (none: anywhere).
+  scopeAnywhere    Boolean?  @default(false) @map("scope_anywhere")
 
-  authFor        McpServer[]               @relation("ServerAuthSecret")
-  authHeaderFor  ServerAuthHeader[]
-  oauthClientFor McpServer[]               @relation("ServerOAuthClientSecret")
-  oauthTokensFor McpServer[]               @relation("ServerOAuthTokens")
-  repos          Repo[]
-  browserOrigins SecretBrowserOrigin[]
-  allowances     ApiTokenSecretAllowance[]
+  authFor          McpServer[]               @relation("ServerAuthSecret")
+  authHeaderFor    ServerAuthHeader[]
+  oauthClientFor   McpServer[]               @relation("ServerOAuthClientSecret")
+  oauthTokensFor   McpServer[]               @relation("ServerOAuthTokens")
+  repos            Repo[]
+  browserOrigins   SecretBrowserOrigin[]
+  allowances       ApiTokenSecretAllowance[]
+  scope            SecretScope[]
+  accountClientFor OAuthAccount[]            @relation("AccountClientSecret")
+  accountTokensFor OAuthAccount[]            @relation("AccountTokens")
 
   @@unique([vaultId, nameKey])
   @@map("secret")
+}
+
+/// A server, endpoint, mail or calendar account, service or wrapper that may
+/// name a secret (#162, lib/core/secret-scope.ts): in a header or sign-in,
+/// a variable, or a wrapper's place for one. Written by the owner (the
+/// Secrets page, or their yes to a request that showed "also allows"),
+/// never by an assistant. Whatever uses a secret now is in its scope too,
+/// whether it has a row or not. Neither id is secret; both go with their
+/// rows.
+model SecretScope {
+  secretId  String    @map("secret_id")
+  secret    Secret    @relation(fields: [secretId], references: [id], onDelete: Cascade)
+  serverId  String    @map("server_id")
+  server    McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@id([secretId, serverId])
+  @@index([serverId])
+  @@map("secret_scope")
 }
 
 /// An origin where the browser may type a secret (lib/core/browser-secrets.ts):
@@ -714,25 +753,31 @@ model McpServer {
   /// optional pre-registered client. Without one PCP registers itself
   /// (dynamically, RFC 7591, or with its client metadata document) when the
   /// server allows it.
-  plainOauthClientId         String?   @map("oauth_client_id")
-  oauthClientSecretId        String?   @map("oauth_client_secret_id")
-  oauthClientSecret          Secret?   @relation("ServerOAuthClientSecret", fields: [oauthClientSecretId], references: [id], onDelete: SetNull)
-  plainOauthScope            String?   @map("oauth_scope")
+  plainOauthClientId         String?       @map("oauth_client_id")
+  oauthClientSecretId        String?       @map("oauth_client_secret_id")
+  oauthClientSecret          Secret?       @relation("ServerOAuthClientSecret", fields: [oauthClientSecretId], references: [id], onDelete: SetNull)
+  plainOauthScope            String?       @map("oauth_scope")
   /// oauth: extra parameters for the sign-in address, as a query string
   /// (lib/core/oauth-client.ts), for providers that only hand out a refresh
   /// token, or anything else, when the sign-in asks for it.
-  plainOauthAuthorizeParams  String?   @map("oauth_authorize_params")
+  plainOauthAuthorizeParams  String?       @map("oauth_authorize_params")
   /// oauth: the managed secret holding PCP's registration with the server
   /// and, once connected, its token set.
-  oauthTokensId              String?   @map("oauth_tokens_id")
-  oauthTokens                Secret?   @relation("ServerOAuthTokens", fields: [oauthTokensId], references: [id], onDelete: SetNull)
+  oauthTokensId              String?       @map("oauth_tokens_id")
+  oauthTokens                Secret?       @relation("ServerOAuthTokens", fields: [oauthTokensId], references: [id], onDelete: SetNull)
   /// oauth: when the current token set was obtained; null until connected.
-  oauthConnectedAt           DateTime? @map("oauth_connected_at")
+  oauthConnectedAt           DateTime?     @map("oauth_connected_at")
+  /// The account whose sign-in this server uses (authType "google": one
+  /// Google sign-in for the vault's Google Workspace servers, lib/core/
+  /// google/). Its oauthConnectedAt follows the account's state. Null for
+  /// every other server; only the owner's Google page sets it.
+  accountId                  String?       @map("account_id")
+  account                    OAuthAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
   /// openapi + oauth: where the owner signs in and where PCP exchanges the
   /// code and renews the token, from the schema's oauth2 flow as the owner
   /// approved it. MCP servers discover theirs instead.
-  plainOauthAuthorizationUrl String?   @map("oauth_authorization_url")
-  plainOauthTokenUrl         String?   @map("oauth_token_url")
+  plainOauthAuthorizationUrl String?       @map("oauth_authorization_url")
+  plainOauthTokenUrl         String?       @map("oauth_token_url")
 
   /// What the last contact with the server found: unknown | ok |
   /// auth_required | client_required (an OAuth server PCP cannot register
@@ -740,6 +785,9 @@ model McpServer {
   /// credentials PCP sent) | error.
   status             String    @default("unknown")
   plainStatusMessage String    @default("") @map("status_message")
+  /// When the status was last written with something to say (an alert's
+  /// "last seen"); null while it is fine.
+  statusAt           DateTime? @map("status_at")
   lastSyncedAt       DateTime? @map("last_synced_at")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
@@ -878,6 +926,8 @@ model McpServer {
   storageEntries     StorageEntry[]
   storagePending     StoragePending[]
   authHeaders        ServerAuthHeader[]
+  /// The secrets whose scope names it (lib/core/secret-scope.ts).
+  secretScopes       SecretScope[]
   toolResults        ToolResult[]
   repoItems          RepoItem[]
   exits              Exit[]                  @relation("ExitHost")
@@ -1250,6 +1300,9 @@ model StorageEntry {
   meta        Bytes
   /// The sealed object's size, what it takes on the backend.
   storedBytes Float     @default(0) @map("stored_bytes")
+  /// Saved from a pass-only kept result (#158): get_file hands it on only
+  /// as a pass-only result again, and no link reads it out.
+  passOnly    Boolean   @default(false) @map("pass_only")
   createdAt   DateTime  @default(now()) @map("created_at")
 
   @@unique([serverId, parentId, nameKey])
@@ -1274,6 +1327,51 @@ model StoragePending {
 
 /// An OAuth authorization in flight: the state parameter sent to the
 /// authorization server and the PKCE verifier to redeem the code with.
+/// A provider sign-in the owner made once for several servers (provider
+/// "google": lib/core/google/). `meta` is JSON under the vault's key
+/// ("oauth_account:<id>"): the owner's OAuth client ID, the products they
+/// chose, the scopes Google granted and the Google account's email when
+/// known. The client's secret is one of the owner's text secrets; the
+/// tokens are a managed secret (kind oauth) that only secrets.ts and
+/// upstream.ts decrypt. Servers bound to it (mcp_server.account_id) send its
+/// access token.
+model OAuthAccount {
+  id             String    @id
+  vaultId        String    @map("vault_id")
+  vault          Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// google
+  provider       String
+  meta           Bytes
+  clientSecretId String?   @map("client_secret_id")
+  clientSecret   Secret?   @relation("AccountClientSecret", fields: [clientSecretId], references: [id], onDelete: SetNull)
+  tokensId       String?   @map("tokens_id")
+  tokens         Secret?   @relation("AccountTokens", fields: [tokensId], references: [id], onDelete: SetNull)
+  /// disconnected | connected | needs_reconnect
+  status         String    @default("disconnected")
+  connectedAt    DateTime? @map("connected_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  servers McpServer[]
+  states  OAuthAccountState[]
+
+  @@unique([vaultId, provider])
+  @@map("oauth_account")
+}
+
+/// A sign-in in flight for an account: the PKCE verifier and what was asked,
+/// encrypted ("oauth_account_state:<id>"), found by the state parameter.
+model OAuthAccountState {
+  id        String       @id
+  accountId String       @map("account_id")
+  account   OAuthAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  data      Bytes
+  createdAt DateTime     @default(now()) @map("created_at")
+  expiresAt DateTime     @map("expires_at")
+
+  @@map("oauth_account_state")
+}
+
 model OAuthState {
   id           String    @id
   serverId     String    @map("server_id")
@@ -1345,11 +1443,17 @@ model ToolResult {
   /// The text or the bytes, AES-256-GCM under the vault's data key with
   /// "tool_result:<id>" as associated data.
   ciphertext Bytes
+  /// A part an assistant named in keep (#149): PCP puts it in a tool's
+  /// arguments as a handle and never reads it out (read_result, pcp.read,
+  /// view_image, links, capabilities). Only the owner's page shows it.
+  passOnly   Boolean    @default(false) @map("pass_only")
   createdAt  DateTime   @default(now()) @map("created_at")
   expiresAt  DateTime   @map("expires_at")
 
   @@index([tokenId, createdAt])
   @@index([expiresAt])
+  /// The live pass-only results a token's answers are masked with (#158).
+  @@index([tokenId, passOnly, expiresAt])
   @@map("tool_result")
 }
 

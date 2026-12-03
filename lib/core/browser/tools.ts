@@ -1,11 +1,7 @@
 import { z } from "zod"
 
 import type { CatalogueTool } from "../catalogue"
-import {
-  MAX_GENERATE_EXCLUDE,
-  MAX_GENERATED_LENGTH,
-  MIN_GENERATED_LENGTH,
-} from "../constants"
+import { recipeArg } from "../secret-request"
 import { nextMessageCheck, OWNER_LINK_RULE } from "../owner-link"
 import type { ToolAnnotations } from "../tools/define"
 import {
@@ -114,6 +110,7 @@ type BrowserToolInput = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   input: z.ZodObject<any>
   rules?: ArgumentRule[]
+  output?: z.ZodType
   annotations: Annotations
   changes: boolean
 }
@@ -850,7 +847,7 @@ const INPUTS: readonly BrowserToolInput[] = [
   {
     name: "request_secret",
     title: "Ask the owner for a secret",
-    description: `Asks the owner to store a secret for the browser to type into pages at the sites you name (a password, or the seed of a sign-in's one-time codes), so it never passes through you or the conversation. Answers "Not done yet" with a link. ${OWNER_LINK_RULE} The owner types the value on PCP's page, or has PCP make a new password there (generate, for a sign-up or a new password: nobody but the owner sees it), checks the login name and the sites, and chooses whether this token may use it once, for an hour, or always without asking. Never ask them for the value in the conversation. ${nextMessageCheck("check_permission with the id it gave")} Once they stored it, type it with type's text {"$secret": "<name>"}, and its login name with {"$secret": "<name>", "part": "username"}. A name PCP already holds is refused: type that one instead, or propose other sites for it with update_secret_sites.`,
+    description: `Asks the owner to store a secret for the browser to type into pages at the sites you name (a password, or the seed of a sign-in's one-time codes), so it never passes through you or the conversation; renamed to PCP's own request_secret (through execute_write, sites optional), and this one goes in the next release. Answers "Not done yet" with a link. ${OWNER_LINK_RULE} The owner types the value on PCP's page, or has PCP make a new password there (generate, for a sign-up or a new password: nobody but the owner sees it), checks the login name and the sites, and chooses whether this token may use it once, for an hour, or always without asking. Never ask them for the value in the conversation. ${nextMessageCheck("check_permission with the id it gave")} Once they stored it, type it with type's text {"$secret": "<name>"}, and its login name with {"$secret": "<name>", "part": "username"}. A name PCP already holds is refused: type that one instead, or propose other sites for it with change_secret_scope.`,
     input: z.strictObject({
       name: z
         .string()
@@ -885,42 +882,9 @@ const INPUTS: readonly BrowserToolInput[] = [
         .describe(
           'The login name (user name or email address) it goes with, kept with the secret for the owner to check: typed with {"$secret": name, "part": "username"}. Not for totp.',
         ),
-      generate: z
-        .strictObject({
-          length: z
-            .number()
-            .int()
-            .min(MIN_GENERATED_LENGTH)
-            .max(MAX_GENERATED_LENGTH)
-            .optional()
-            .describe(
-              `How many characters, ${MIN_GENERATED_LENGTH} to ${MAX_GENERATED_LENGTH}: 24 by default. Keep within the site's maximum.`,
-            ),
-          lowercase: z
-            .boolean()
-            .optional()
-            .describe("Lower-case letters: true by default."),
-          uppercase: z
-            .boolean()
-            .optional()
-            .describe("Capital letters: true by default."),
-          digits: z.boolean().optional().describe("Digits: true by default."),
-          symbols: z
-            .boolean()
-            .optional()
-            .describe(
-              "Symbols such as !#$%&*+-.:;<=>?@^_~: true by default. false for a site that refuses them.",
-            ),
-          exclude: z
-            .string()
-            .max(MAX_GENERATE_EXCLUDE)
-            .optional()
-            .describe("Characters the site refuses, to leave out: <>&."),
-        })
-        .optional()
-        .describe(
-          "Ask PCP to make a new password rather than the owner typing one, for a sign-up or a password change: made on PCP's machine and stored at once; the owner can change the recipe on the page and see the password under Secrets, and you never get it. A password always has a character of every kind it allows. Not for totp.",
-        ),
+      generate: recipeArg(
+        "Ask PCP to make a new password rather than the owner typing one, for a sign-up or a password change: made on PCP's machine and stored at once; the owner can change the recipe on the page and see the password under Secrets, and you never get it. A password always has a character of every kind it allows. Not for totp.",
+      ).optional(),
     }),
     rules: [
       {
@@ -941,7 +905,7 @@ const INPUTS: readonly BrowserToolInput[] = [
   {
     name: "update_secret_sites",
     title: "Propose sites for a secret",
-    description: `Proposes sites for one of the owner's browser secrets: adds or takes away where PCP types it, with a reason (a misspelled site, another subdomain or the domain a sign-in moved to). Always asks the owner, whatever this token may do: answers "Not done yet" with a link. ${OWNER_LINK_RULE} The owner sees its sites now and each change, with sites that look like its own flagged, and ticks which to make; the value never changes or passes through you. ${nextMessageCheck("check_permission with the id it gave")} A site with subdomains: true stands for every host under it within its own domain (example.com for www.example.com and login.example.com), never another domain.`,
+    description: `Proposes sites for one of the owner's browser secrets: adds or takes away where PCP types it, with a reason (a misspelled site, another subdomain or the domain a sign-in moved to); renamed to PCP's own change_secret_scope (through execute_write, add_sites and remove_sites), and this one goes in the next release. Always asks the owner, whatever this token may do: answers "Not done yet" with a link. ${OWNER_LINK_RULE} The owner sees its sites now and each change, with sites that look like its own flagged, and ticks which to make; the value never changes or passes through you. ${nextMessageCheck("check_permission with the id it gave")} A site with subdomains: true stands for every host under it within its own domain (example.com for www.example.com and login.example.com), never another domain.`,
     input: z.strictObject({
       name: z
         .string()
@@ -991,7 +955,7 @@ const INPUTS: readonly BrowserToolInput[] = [
   {
     name: "evaluate",
     title: "Run JavaScript in the page",
-    description: `Runs JavaScript in the tab's page and answers with its result as JSON: an expression, statements (the last one's value; await works), or a function's text, which is called with nothing. For what the other tools do not reach: a value the page keeps, a canvas app's state. The owner decides per site and is shown the whole script: unless they allowed scripts at the tab's site for this token, it answers "Not done yet" with a link. ${OWNER_LINK_RULE} While it runs the tab reaches its own site only: requests to any other are refused. It is refused while a field holds a secret PCP typed. At most ${EVALUATE_TIMEOUT_MS / 1000} seconds; a long result comes back as a handle to a result PCP keeps for this token.`,
+    description: `Runs JavaScript in the tab's page and answers with {tab, site, result}, the result as JSON (name a part in keep, like result.client_secret, to keep it as a result without reading it): an expression, statements (the last one's value; await works), or a function's text, which is called with nothing. For what the other tools do not reach: a value the page keeps, a canvas app's state. The owner decides per site and is shown the whole script: unless they allowed scripts at the tab's site for this token, it answers "Not done yet" with a link. ${OWNER_LINK_RULE} While it runs the tab reaches its own site's domain (any host under the same registrable domain, like api.example.com from www.example.com) and nothing else: requests to any other site are refused, and the answer names them. If the script needs another domain (a CDN, an API elsewhere), name its hosts in reach and the owner is asked to allow them; they are never allowed by naming them. It is refused while a field holds a secret PCP typed. At most ${EVALUATE_TIMEOUT_MS / 1000} seconds; a long result comes back as result: a handle to a result PCP keeps for this token.`,
     input: z.strictObject({
       tab,
       script: z
@@ -1001,6 +965,31 @@ const INPUTS: readonly BrowserToolInput[] = [
         .describe(
           "The JavaScript: an expression (document.title), statements whose last value is the result (await works), or a function's text (() => …), which is called. Its result is answered as JSON; a promise is awaited.",
         ),
+      reach: z
+        .array(z.string().min(1).max(260))
+        .max(10)
+        .optional()
+        .describe(
+          "Hosts of other domains the script needs to reach while it runs, like cdn.example.net: names only, no scheme, path or IP address. Hosts under the tab's own registrable domain need no mention. The owner is asked to allow each; one they did not allow stays refused.",
+        ),
+    }),
+    output: z.object({
+      tab: z.string().describe("The tab it ran in."),
+      site: z.string().describe("The site it ran at."),
+      result: z
+        .unknown()
+        .optional()
+        .describe(
+          "The script's value as JSON, what PCP typed as a secret shown as [secret: name]; left out when it is undefined. A part of it can be named in keep, like result.client_secret, to be kept as a result.",
+        ),
+      reached: z
+        .array(z.string())
+        .optional()
+        .describe("Hosts it reached for that were refused while it ran."),
+      cut: z
+        .string()
+        .optional()
+        .describe("Set when the result was cut short, and says so."),
     }),
     annotations: ACTS,
     changes: true,

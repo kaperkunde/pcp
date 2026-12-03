@@ -1,10 +1,15 @@
 // Stages the server the app runs: the same files the Dockerfile copies into
 // the image (the standalone output, the static assets, public/ and the
-// migrations), with better-sqlite3's native binary swapped for one built for
-// Electron's Node. Nothing of the app changes; the wrapper is a second host
+// migrations), with better-sqlite3's prebuilt binaries cut down to the one for
+// the platform and arch packaged. Nothing of the app changes; the wrapper is a second host
 // for the same build. The image's entry point (docker/start.cjs) is not
 // staged: it picks HOSTNAME, which the wrapper sets itself; what else it does
 // (the peer stamp) is docker/peer-stamp.cjs, staged with server-entry.cjs.
+//
+// The commit and the time of the build (PCP_COMMIT, PCP_BUILT_AT) are in the
+// standalone output already: next.config.ts writes them into the build, from
+// the Dockerfile's build arguments in the image and from build-desktop.yml's
+// Build step here, so nothing of them is staged or set apart.
 //
 // Nor is install.sh, which the image carries only for the Linux installer on
 // the host to read when it updates a container: the app has no installer.
@@ -21,7 +26,6 @@
 // from. The arch defaults to this machine's; a release build passes the one
 // it packages for.
 
-import { execFileSync } from "node:child_process"
 import {
   cpSync,
   existsSync,
@@ -138,14 +142,14 @@ function copyServer() {
 }
 
 /**
- * better-sqlite3 is compiled against Node's ABI, and Electron's Node has a
- * different one. The standalone output carries the binary pnpm installed for
- * the Node that built it; this fetches the one for Electron (better-sqlite3
- * publishes prebuilt binaries per Electron version) and falls back to
- * compiling from source, in a scratch copy so the repository's own install
- * keeps working.
+ * better-sqlite3 13 is built on Node-API, whose ABI is stable across Node and
+ * Electron versions, so the binary the package ships (`prebuilds/<platform>-
+ * <arch>.node`) loads in Electron's Node as it is: nothing is compiled or
+ * fetched per Electron version (12 was built against V8 itself, and stopped
+ * compiling with Electron 45). This checks the staged copy holds the binary
+ * for the platform and arch the app is packaged for, and drops the others.
  */
-function rebuildSqlite({ arch, electronVersion }) {
+function checkSqlite({ arch }) {
   const staged = findPackages(
     path.join(serverDir, "node_modules"),
     "better-sqlite3",
@@ -155,12 +159,11 @@ function rebuildSqlite({ arch, electronVersion }) {
   }
 
   const rootRequire = createRequire(path.join(rootDir, "package.json"))
-  const sourceDir = path.dirname(
-    rootRequire.resolve("better-sqlite3/package.json"),
-  )
   const version = JSON.parse(
-    readFileSync(path.join(sourceDir, "package.json"), "utf8"),
+    readFileSync(rootRequire.resolve("better-sqlite3/package.json"), "utf8"),
   ).version
+  const keep = `${process.platform}-${arch}.node`
+
   for (const dir of staged) {
     const stagedVersion = JSON.parse(
       readFileSync(path.join(dir, "package.json"), "utf8"),
@@ -170,79 +173,18 @@ function rebuildSqlite({ arch, electronVersion }) {
         `The staged better-sqlite3 is ${stagedVersion} but the repository has ${version}; run \`pnpm build\` again.`,
       )
     }
-  }
-
-  const scratch = path.join(
-    desktopDir,
-    ".cache",
-    `better-sqlite3-${version}-electron-${electronVersion}-${process.platform}-${arch}`,
-  )
-  const binary = path.join(scratch, "build", "Release", "better_sqlite3.node")
-
-  if (!existsSync(binary)) {
-    rmSync(scratch, { recursive: true, force: true })
-    mkdirSync(scratch, { recursive: true })
-    for (const name of ["package.json", "binding.gyp", "src", "deps"]) {
-      cpSync(path.join(sourceDir, name), path.join(scratch, name), {
-        recursive: true,
-      })
+    const prebuilds = path.join(dir, "prebuilds")
+    if (!existsSync(path.join(prebuilds, keep))) {
+      throw new Error(
+        `The staged better-sqlite3 ${version} has no prebuilds/${keep}; run \`pnpm build\` again.`,
+      )
     }
-
-    const target = [
-      `--runtime=electron`,
-      `--target=${electronVersion}`,
-      `--arch=${arch}`,
-    ]
-
-    // prebuild-install is better-sqlite3's own install step; it resolves
-    // from the module's directory, wherever pnpm put it.
-    const prebuildInstall = createRequire(
-      path.join(sourceDir, "package.json"),
-    ).resolve("prebuild-install/bin.js")
-    try {
-      execFileSync(
-        process.execPath,
-        [prebuildInstall, ...target, `--platform=${process.platform}`],
-        { cwd: scratch, stdio: "inherit" },
-      )
-    } catch {
-      console.log(
-        `No prebuilt better-sqlite3 ${version} for Electron ${electronVersion} (${process.platform}-${arch}); compiling it.`,
-      )
-      const nodeGyp = createRequire(
-        path.join(desktopDir, "package.json"),
-      ).resolve("node-gyp/bin/node-gyp.js")
-      execFileSync(
-        process.execPath,
-        [
-          nodeGyp,
-          "rebuild",
-          "--release",
-          ...target,
-          "--dist-url=https://electronjs.org/headers",
-          "--build-from-source",
-        ],
-        { cwd: scratch, stdio: "inherit" },
-      )
+    for (const name of readdirSync(prebuilds)) {
+      if (name !== keep) rmSync(path.join(prebuilds, name), { force: true })
     }
   }
 
-  if (!existsSync(binary)) {
-    throw new Error(`Expected ${binary} after the rebuild.`)
-  }
-
-  for (const dir of staged) {
-    const destination = path.join(
-      dir,
-      "build",
-      "Release",
-      "better_sqlite3.node",
-    )
-    mkdirSync(path.dirname(destination), { recursive: true })
-    cpSync(binary, destination)
-  }
-
-  return { version, binary, staged }
+  return { version, binary: keep, staged }
 }
 
 function copyIcon() {
@@ -257,7 +199,7 @@ function main() {
   const electronVersion = options.electronVersion ?? installedElectronVersion()
 
   copyServer()
-  const sqlite = rebuildSqlite({ arch: options.arch, electronVersion })
+  const sqlite = checkSqlite({ arch: options.arch })
   copyIcon()
 
   const size = (dir) => {
@@ -270,7 +212,7 @@ function main() {
   }
 
   console.log(
-    `Staged ${path.relative(process.cwd(), serverDir) || "."} (${Math.round(size(serverDir) / 1024 / 1024)} MB) for Electron ${electronVersion} ${process.platform}-${options.arch}; better-sqlite3 ${sqlite.version} replaced in ${sqlite.staged.length} place(s).`,
+    `Staged ${path.relative(process.cwd(), serverDir) || "."} (${Math.round(size(serverDir) / 1024 / 1024)} MB) for Electron ${electronVersion} ${process.platform}-${options.arch}; better-sqlite3 ${sqlite.version} (${sqlite.binary}) in ${sqlite.staged.length} place(s).`,
   )
 }
 

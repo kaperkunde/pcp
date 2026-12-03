@@ -27,6 +27,7 @@ import {
   sealedRuleKey,
   sealRuleRows,
 } from "./fetch-rule-keys"
+import { hardPageHint, noteSiteFetch } from "./fetch/hard-page"
 import { newId } from "./ids"
 import { visible, type ShownText } from "./permission-rules"
 import {
@@ -441,7 +442,7 @@ export async function runFetch(
       }
     }
   } catch (error) {
-    recordSite(ctx, host, "web_fetch_site", {
+    await recordSite(ctx, host, "web_fetch_site", {
       ok: false,
       ms: Date.now() - started,
     })
@@ -451,7 +452,7 @@ export async function runFetch(
   // Counted and read for throttling, unless the gate or pacing refused it.
   const cooled =
     pacedRetryAfter(answer.result) === null
-      ? recordSite(ctx, host, "web_fetch_site", {
+      ? await recordSite(ctx, host, "web_fetch_site", {
           ok: answer.result.isError !== true,
           ms: Date.now() - started,
           ...(answer.bytes !== undefined ? { bytes: answer.bytes } : {}),
@@ -467,10 +468,40 @@ export async function runFetch(
 
   const result = answer.challenged
     ? withNote(noted, await checkHint(ctx, tokenId))
-    : noted
+    : answer.refused
+      ? withNote(noted, await refusedHint(ctx, tokenId, exit?.name))
+      : await withHardPageHint(ctx, tokenId, host, args, answer, noted)
 
   await recordFetch(ctx, tokenId, host)
   return result
+}
+
+/**
+ * A page that reads as hard to read as text, or a site fetched again and
+ * again in a short while: one line telling an assistant that has PCP's
+ * browser to open the page there (#178). Nothing for a token without it.
+ */
+async function withHardPageHint(
+  ctx: VaultContext,
+  tokenId: string,
+  host: string,
+  args: FetchArgs,
+  answer: FetchAnswer,
+  result: CallToolResult,
+): Promise<CallToolResult> {
+  if (result.isError === true || args.method !== "GET") {
+    return result
+  }
+
+  const repeated = noteSiteFetch(tokenId, host)
+
+  if (!answer.hard && !repeated) {
+    return result
+  }
+
+  const reached = await tokenReachesBrowser(ctx, tokenId)
+
+  return reached ? withNote(result, hardPageHint(reached.slug)) : result
 }
 
 /**
@@ -490,6 +521,31 @@ async function checkHint(ctx: VaultContext, tokenId: string): Promise<string> {
   }
 
   return "The owner can add the browser on PCP's Browser page; PCP then passes such checks for web_fetch."
+}
+
+/**
+ * What an assistant can do when a site refuses automated readers outright
+ * (#168): PCP's browser opens the page under the owner's own rules for the
+ * site, so try it before saying the page cannot be read. Through an exit
+ * (a 451 geo-block), the tab takes the same exit.
+ */
+export async function refusedHint(
+  ctx: VaultContext,
+  tokenId: string,
+  exit?: string,
+): Promise<string> {
+  const reached = await tokenReachesBrowser(ctx, tokenId)
+  const lead = "The site refuses automated readers."
+
+  if (reached) {
+    return `${lead} Do not give up: open the page in PCP's browser with ${reached.slug}/tabs (action open${exit ? `, exit "${exit}": tabs open takes exit too` : ""}) and read it with ${reached.slug}/read_page; the owner's own rules for the site apply there.`
+  }
+
+  if (await findBrowserServer(ctx)) {
+    return `${lead} PCP's browser may open it: the owner can let this token use it.`
+  }
+
+  return `${lead} PCP's browser may open it: the owner can add it on PCP's Browser page. A web-reading server of the owner's may also read it.`
 }
 
 const CHANGING_METHODS_WARNING =

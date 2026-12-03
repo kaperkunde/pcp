@@ -49,6 +49,42 @@ export const MAX_IMPORT_COOKIES = 3_000
 export const MAX_IMPORT_ORIGINS = 500
 /** A profile is saved at most this often while input streams in. */
 export const PROFILE_SAVE_INTERVAL_MS = 2_000
+/**
+ * After a browser action, the sign-ins are saved at most this often. A save
+ * reads the whole storage state out of Chromium (IndexedDB included),
+ * encrypts it and writes it, which on a site with a big local database takes
+ * seconds: done after every action it was every action's wait, whatever its
+ * pace. The browser's close, a hand-over's end and an explicit save still
+ * write at once.
+ */
+export const PROFILE_ACTION_SAVE_INTERVAL_MS = 30_000
+/**
+ * A save reads the whole storage state out of Chromium, and a page that is
+ * busy or stuck can leave that read waiting for good: it is given up after
+ * this long, so the saves queued behind it go on.
+ */
+export const PROFILE_SAVE_TIMEOUT_MS = 60_000
+/**
+ * How long an action waits for the sign-ins to be saved after it: past it
+ * the save carries on by itself, and the action gives its turn at the site
+ * and its place on the tab back (a slow save held both).
+ */
+export const PROFILE_ACTION_SAVE_WAIT_MS = 3_000
+/**
+ * How long the owner's Done (and a hand-back) waits for the sign-ins to be
+ * saved: the request is answered then, and the save goes on.
+ */
+export const HANDOVER_SAVE_WAIT_MS = 5_000
+/**
+ * What a call refused for the tab being the owner's is told: when to ask
+ * again (the owner's own time is theirs, so this is only a pause).
+ */
+export const OWNER_HOLD_RETRY_MS = 30_000
+/**
+ * An action that was held longer than this says what held it and for how
+ * long, in one line at the start of its answer.
+ */
+export const HELD_NOTE_MS = 1_000
 /** read_page's text per call, unless the assistant asks for another length. */
 export const DEFAULT_READ_CHARS = 20_000
 export const MAX_READ_CHARS = 50_000
@@ -173,6 +209,18 @@ export const MAX_FAILURE_SNAPSHOT_CHARS = 4_000
  */
 export const MAX_PAGE_REFS = 20_000
 export const MAX_GONE_REFS = 2_000
+/**
+ * How many elements a tab remembers by role and name for an approved call
+ * to find again (refs.ts remember): the fields a secret was asked for.
+ */
+export const MAX_REMEMBERED_REFS = 50
+/**
+ * How many events a tab's trail keeps (trail.ts): its navigations,
+ * reloads and ref resets, newest last, in memory with the tab, and how
+ * many of them an error about a missing element tells.
+ */
+export const MAX_TRAIL_ENTRIES = 40
+export const TRAIL_LINES_IN_ERROR = 8
 /**
  * read_page's text from the page's HTML shorter than this, in characters
  * that are not white space, is next to none: read_page gives the text of

@@ -1,5 +1,6 @@
 "use client"
 
+import { BuiltinToolFields } from "@/components/builtin-tool-fields"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState, useTransition } from "react"
@@ -32,6 +33,7 @@ import type {
 } from "@/lib/core/constants"
 import type { ShownText } from "@/lib/core/permission-rules"
 import type { ServerKind } from "@/lib/core/servers"
+import type { SecretValueFromShown } from "@/lib/core/secret-from-result"
 import type { ActionState } from "@/lib/server/action-state"
 
 export type WaitingRequest = {
@@ -62,7 +64,10 @@ export type WaitingRequest = {
     origins?: string[]
     username?: string | null
     generate?: PasswordRecipe | null
+    defaultRecipe?: PasswordRecipe | null
   } | null
+  /** request_secret's value from a kept result (#174), never typed. */
+  valueFrom?: SecretValueFromShown | null
   /** "Allow for" has one length (a secret the browser types: an hour). */
   allowForFixed?: boolean
   /** A memory to share: the toggle for reading it in every conversation. */
@@ -152,6 +157,7 @@ export function TokenWaiting({ waiting }: { waiting: WaitingRequest[] }) {
                 revision={item.revision}
                 decisions={item.decisions}
                 secret={item.secret}
+                valueFrom={item.valueFrom}
                 every={item.every}
                 privateAddresses={item.privateAddresses}
                 // The page lists them all: answered, the owner stays here.
@@ -277,7 +283,14 @@ export function TokenReachForm({
   return (
     <TokenSettingsForm
       token={token}
-      shows={["scope", "keepMemories", "webFetch", "runCode", "shareFiles"]}
+      shows={[
+        "scope",
+        "builtin",
+        "keepMemories",
+        "webFetch",
+        "runCode",
+        "shareFiles",
+      ]}
       locked={locked}
       className="gap-8"
     >
@@ -288,6 +301,14 @@ export function TokenReachForm({
             servers={servers}
             allowAll={token.allowAllServers}
             selected={token.servers.map((server) => server.id)}
+          />
+        </List>
+      </ListSection>
+      <ListSection title="Built-in tools">
+        <List>
+          <BuiltinToolFields
+            selected={token.builtinTools}
+            idPrefix="token-builtin"
           />
         </List>
       </ListSection>

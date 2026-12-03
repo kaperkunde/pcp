@@ -18,11 +18,18 @@ import { exportVault, readExport, restoreExport } from "../backup"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { downloadSpec } from "../endpoints"
-import { createSecret, deleteSecret, updateSecret } from "../secrets"
+import {
+  createGeneratedSecret,
+  createSecret,
+  generatedSecretName,
+  deleteSecret,
+  readSecretValue,
+  updateSecret,
+} from "../secrets"
 import { secretUses } from "../secret-uses"
-import { deleteServer, getServer } from "../servers"
+import { deleteServer, getServer, updateServer } from "../servers"
 import { startFakeSsh, type FakeSsh } from "../ssh/fake-server"
-import { createSshServer } from "../ssh/hosts"
+import { createSshServer, forgetSshHostKey } from "../ssh/hosts"
 import { scratchDatabase } from "../test-db"
 import { closeAllSshConnections } from "../ssh/client"
 import {
@@ -30,6 +37,8 @@ import {
   callServerTool,
   checkServiceImage,
   launchService,
+  readServiceLogs,
+  relaunchService,
   readServiceStatus,
   reconcileServices,
   recreateService,
@@ -39,8 +48,12 @@ import {
   serviceStateLine,
   syncServerTools,
   updateService,
+  webSearchProvider,
 } from "../upstream"
 import { setupVault } from "../vault"
+import { checkWebSearchConfig } from "../websearch/config"
+import { requestSearch } from "../websearch/request"
+import { forgetSearches, runWebSearch } from "../websearch/search"
 import {
   forgetResourceLimits,
   getResourceConfig,
@@ -59,6 +72,8 @@ import {
   type ServiceDefinitionInput,
 } from "./definition"
 import {
+  KeptFailedLaunch,
+  keepLaunchCarry,
   saveServiceSettings,
   serviceDial,
   serviceOfDefinition,
@@ -93,6 +108,8 @@ let httpPort: number
 let answers: Record<string, { status: number; body: string }>
 /** Whether the SSH server lets PCP open channels (TCP forwarding on). */
 let forwarding: boolean
+/** Every port on the SSH server's loopback reaches the test's HTTP server. */
+let anyPort = false
 /** The tools the MCP server at /mcp lists. */
 let mcpTools: Array<{ name: string; description: string }>
 /** The Authorization the MCP server at /mcp asks for; null asks for none. */
@@ -174,7 +191,11 @@ async function startHttp(port = 0) {
       return
     }
 
-    const answer = answers[request.url ?? ""] ?? { status: 404, body: "no" }
+    const url = request.url ?? ""
+    const answer = answers[url.startsWith("/search?") ? "/search" : url] ?? {
+      status: 404,
+      body: "no",
+    }
     response.writeHead(answer.status, { "content-type": "application/json" })
     response.end(answer.body)
   })
@@ -203,13 +224,14 @@ async function setup(engine: "docker" | "podman" = "docker") {
     connectTo: (host, port) =>
       forwarding &&
       host === "127.0.0.1" &&
-      port === httpPort &&
+      (port === httpPort || anyPort) &&
       Object.values(docker.state().containers).some(
         (container) => container.state === "running",
       )
-        ? { host, port }
+        ? { host, port: httpPort }
         : null,
   })
+  anyPort = false
   answers = {
     "/health": { status: 200, body: "{}" },
     "/openapi.json": { status: 200, body: SPEC },
@@ -307,6 +329,52 @@ async function launchInput(
 function everythingSent(): string {
   return JSON.stringify([docker.commands, docker.state().calls])
 }
+
+describe(
+  "a variable bound to a value PCP made (#162)",
+  { timeout: 30_000 },
+  () => {
+    beforeEach(() => setup())
+
+    it("launches with it only where PCP bound it, and keeps it on the owner's save", async () => {
+      const hostId = await pinnedHost()
+      const made = await createGeneratedSecret(ctx, {
+        name: generatedSecretName("Docs", "API_KEY"),
+      })
+      const input = await launchInput(hostId, { env: { API_KEY: made.id } })
+
+      // A variable the owner chose takes a text secret of theirs only.
+      await expect(launchService(ctx, input, FAST)).rejects.toThrow(
+        /not a text secret/,
+      )
+
+      const launched = await launchService(
+        ctx,
+        { ...input, generatedEnv: ["API_KEY"] },
+        FAST,
+      )
+      expect(docker.state().calls.join("\n")).not.toContain(
+        await readSecretValue(ctx, made.id),
+      )
+
+      // The owner's save keeps PCP's binding as it is…
+      await saveServiceSettings(ctx, launched.id, {
+        name: (await getServer(ctx, launched.id)).name,
+        env: { API_KEY: made.id },
+      })
+      // …but never takes another value PCP made for something else.
+      const other = await createGeneratedSecret(ctx, {
+        name: generatedSecretName("Other", "KEY"),
+      })
+      await expect(
+        saveServiceSettings(ctx, launched.id, {
+          name: (await getServer(ctx, launched.id)).name,
+          env: { API_KEY: other.id },
+        }),
+      ).rejects.toThrow(/text secrets of yours/)
+    })
+  },
+)
 
 describe("launching a service", { timeout: 30_000 }, () => {
   beforeEach(() => setup())
@@ -522,6 +590,325 @@ describe("launching a service", { timeout: 30_000 }, () => {
     expect(new Set(mcpSeen)).toEqual(new Set([`Bearer ${API_KEY}`]))
   })
 
+  it("makes a value for a generated variable: a secret of the vault, sent by the MCP server and handed to the container", async () => {
+    const hostId = await pinnedHost()
+    const input = await launchInput(hostId, {
+      definition: definition({
+        env: [{ name: "API_KEY", required: true, generated: true }],
+        registers: MCP_WITH_AUTH,
+      }),
+      env: {},
+    })
+    const secretsBefore = await db().secret.count()
+    const launched = await launchService(ctx, input, FAST)
+    const server = await getServer(ctx, launched.registeredId!)
+    const spec = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: launched.id },
+    })
+    const bound = JSON.parse(spec.env) as Record<string, string>
+
+    // One new secret, bound to the variable and to the server's header.
+    expect(await db().secret.count()).toBe(secretsBefore + 1)
+    expect(bound.API_KEY).toBeTruthy()
+    expect(server.authSecretId).toBe(bound.API_KEY)
+    const value = await readSecretValue(ctx, bound.API_KEY!)
+    expect(value).toMatch(/^[A-Za-z0-9]{48}$/)
+    // A value PCP made: managed, named for the service and its variable.
+    expect(
+      await db().secret.findUniqueOrThrow({
+        where: { id: bound.API_KEY },
+        select: { kind: true },
+      }),
+    ).toEqual({ kind: "generated" })
+
+    // Over standard input, never on a command line.
+    expect(docker.state().containers["pcp-docs"]!.env).toBe(
+      `API_KEY=${value}\n`,
+    )
+    expect(JSON.stringify(docker.commands)).not.toContain(value)
+    expect(new Set(mcpSeen)).toEqual(new Set([`Bearer ${value}`]))
+
+    // The owner saves the MCP server's page as it is: its header keeps
+    // sending the value PCP made, which they never chose…
+    await updateServer(ctx, launched.registeredId!, {
+      name: server.name,
+      url: server.url,
+      authType: "header",
+      authHeaderName: server.authHeaderName,
+      authValueTemplate: server.authValueTemplate,
+      authSecretId: bound.API_KEY!,
+    })
+    expect((await getServer(ctx, launched.registeredId!)).authSecretId).toBe(
+      bound.API_KEY,
+    )
+    // …but cannot choose another value PCP made for something else.
+    const other = await createGeneratedSecret(ctx, {
+      name: generatedSecretName("Other", "KEY"),
+    })
+    await expect(
+      updateServer(ctx, launched.registeredId!, {
+        name: server.name,
+        url: server.url,
+        authType: "header",
+        authHeaderName: server.authHeaderName,
+        authValueTemplate: server.authValueTemplate,
+        authSecretId: other.id,
+      }),
+    ).rejects.toThrow(/does not exist/)
+
+    // Saved with its variable left to PCP, it keeps the value PCP made.
+    expect(
+      await saveServiceSettings(ctx, launched.id, { name: "Docs", env: {} }),
+    ).toEqual({ envChanged: false })
+    expect(
+      JSON.parse(
+        (
+          await db().serviceSpec.findUniqueOrThrow({
+            where: { serverId: launched.id },
+          })
+        ).env,
+      ),
+    ).toEqual(bound)
+  })
+
+  it("makes a value for a generated variable the definition gained since launch, before the container is made again", async () => {
+    const hostId = await pinnedHost()
+    const launched = await launchService(ctx, await launchInput(hostId), FAST)
+    await writeServiceDefinition(
+      ctx,
+      launched.id,
+      parseServiceDefinition(
+        definition({
+          env: [
+            { name: "API_KEY", required: true },
+            { name: "LOG_LEVEL", value: "info" },
+            { name: "SESSION_KEY", generated: true },
+          ],
+        }),
+      ),
+    )
+    await recreateService(ctx, launched.id, FAST)
+
+    const spec = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: launched.id },
+    })
+    const bound = JSON.parse(spec.env) as Record<string, string>
+    expect(bound.SESSION_KEY).toBeTruthy()
+    expect(
+      await db().secret.findUniqueOrThrow({
+        where: { id: bound.SESSION_KEY },
+        select: { kind: true },
+      }),
+    ).toEqual({ kind: "generated" })
+    const value = await readSecretValue(ctx, bound.SESSION_KEY!)
+    expect(docker.state().containers["pcp-docs"]!.env).toContain(
+      `SESSION_KEY=${value}\n`,
+    )
+
+    // Made once: the next remake keeps it.
+    await recreateService(ctx, launched.id, FAST)
+    expect(
+      (
+        await db().serviceSpec.findUniqueOrThrow({
+          where: { serverId: launched.id },
+        })
+      ).env,
+    ).toBe(spec.env)
+  })
+
+  it("removes the secrets it made with the service, unless the server it registered is kept and sends one", async () => {
+    const hostId = await pinnedHost()
+    const generated = {
+      definition: definition({
+        env: [{ name: "API_KEY", required: true, generated: true }],
+        registers: MCP_WITH_AUTH,
+      }),
+      env: {},
+    }
+    const first = await launchService(
+      ctx,
+      await launchInput(hostId, generated),
+      FAST,
+    )
+    const madeFirst = Object.values(
+      JSON.parse(
+        (
+          await db().serviceSpec.findUniqueOrThrow({
+            where: { serverId: first.id },
+          })
+        ).env,
+      ) as Record<string, string>,
+    )
+    expect(madeFirst).toHaveLength(1)
+    const ownerSecret = await db().secret.findFirstOrThrow({
+      where: secretNameWhere(ctx, "docs-key"),
+    })
+
+    await removeService(
+      ctx,
+      first.id,
+      { volumes: true, registered: true },
+      PUBLIC,
+    )
+    expect(await db().secret.count({ where: { id: madeFirst[0] } })).toBe(0)
+    // The owner's own secret stays.
+    expect(await db().secret.count({ where: { id: ownerSecret.id } })).toBe(1)
+
+    const second = await launchService(
+      ctx,
+      await launchInput(hostId, generated),
+      FAST,
+    )
+    const madeSecond = Object.values(
+      JSON.parse(
+        (
+          await db().serviceSpec.findUniqueOrThrow({
+            where: { serverId: second.id },
+          })
+        ).env,
+      ) as Record<string, string>,
+    )
+    await removeService(
+      ctx,
+      second.id,
+      { volumes: true, registered: false },
+      PUBLIC,
+    )
+    // The MCP server it registered is kept, and still sends it.
+    expect(await db().secret.count({ where: { id: madeSecond[0] } })).toBe(1)
+  })
+
+  it("gives a new service of an old one's name a token of its own: never the one a renamed or removed service still sends", async () => {
+    const hostId = await pinnedHost()
+    const generated = {
+      definition: definition({
+        env: [{ name: "API_KEY", required: true, generated: true }],
+        registers: MCP_WITH_AUTH,
+      }),
+      env: {},
+    }
+    const tokenOf = async (serviceId: string) =>
+      (
+        JSON.parse(
+          (
+            await db().serviceSpec.findUniqueOrThrow({
+              where: { serverId: serviceId },
+            })
+          ).env,
+        ) as Record<string, string>
+      ).API_KEY!
+
+    // Docs, renamed Docs A: its token stays its own.
+    const first = await launchService(
+      ctx,
+      await launchInput(hostId, generated),
+      FAST,
+    )
+    const firstToken = await tokenOf(first.id)
+    await saveServiceSettings(ctx, first.id, { name: "Docs A", env: {} })
+
+    // A new Docs gets a token of its own.
+    const second = await launchService(
+      ctx,
+      await launchInput(hostId, generated),
+      FAST,
+    )
+    const secondToken = await tokenOf(second.id)
+    expect(secondToken).not.toBe(firstToken)
+
+    // Removed with its MCP server kept: that server still sends its token,
+    // and the next Docs does not get it.
+    await removeService(
+      ctx,
+      second.id,
+      { volumes: true, registered: false },
+      PUBLIC,
+    )
+    expect(await db().secret.count({ where: { id: secondToken } })).toBe(1)
+    const third = await launchService(
+      ctx,
+      await launchInput(hostId, generated),
+      FAST,
+    )
+    const thirdToken = await tokenOf(third.id)
+    expect(thirdToken).not.toBe(secondToken)
+    expect(thirdToken).not.toBe(firstToken)
+  })
+
+  it("moves the registered server's header to a value its definition gained only once the container is made with it, never on a status or logs read", async () => {
+    const hostId = await pinnedHost()
+    const launched = await launchService(
+      ctx,
+      await launchInput(hostId, {
+        definition: definition({ registers: MCP_WITH_AUTH }),
+      }),
+      FAST,
+    )
+    const before = (await getServer(ctx, launched.registeredId!)).authSecretId
+    const secretsBefore = await db().secret.count()
+
+    // Its definition now has PCP make the header's value.
+    await writeServiceDefinition(
+      ctx,
+      launched.id,
+      parseServiceDefinition(
+        definition({
+          env: [
+            { name: "API_KEY", required: true, generated: true },
+            { name: "LOG_LEVEL", value: "info" },
+          ],
+          registers: MCP_WITH_AUTH,
+        }),
+      ),
+    )
+    await db().serviceSpec.update({
+      where: { serverId: launched.id },
+      data: { env: "{}" },
+    })
+
+    await readServiceStatus(ctx, launched.id, PUBLIC)
+    await readServiceLogs(ctx, launched.id, 10, PUBLIC)
+    expect((await getServer(ctx, launched.registeredId!)).authSecretId).toBe(
+      before,
+    )
+    expect(await db().secret.count()).toBe(secretsBefore)
+
+    // Made again: the container and the header take the new value together.
+    await recreateService(ctx, launched.id, FAST)
+    const bound = (
+      JSON.parse(
+        (
+          await db().serviceSpec.findUniqueOrThrow({
+            where: { serverId: launched.id },
+          })
+        ).env,
+      ) as Record<string, string>
+    ).API_KEY!
+    expect(bound).not.toBe(before)
+    expect((await getServer(ctx, launched.registeredId!)).authSecretId).toBe(
+      bound,
+    )
+  })
+
+  it("takes back the value it made when the launch fails", async () => {
+    const hostId = await pinnedHost()
+    forwarding = false
+    const input = await launchInput(hostId, {
+      definition: definition({
+        env: [{ name: "API_KEY", required: true, generated: true }],
+        registers: MCP_WITH_AUTH,
+      }),
+      env: {},
+    })
+    const secretsBefore = await db().secret.count()
+
+    await expect(launchService(ctx, input, FAST)).rejects.toThrow(
+      /did not become healthy/,
+    )
+    // The service is kept, failed, and the value stays bound to it.
+    expect(await db().secret.count()).toBe(secretsBefore + 1)
+  })
+
   it("refuses to launch an MCP server with a header before its variable has a secret", async () => {
     const hostId = await pinnedHost()
     const before = docker.commands.length
@@ -556,8 +943,9 @@ describe("launching a service", { timeout: 30_000 }, () => {
 
     expect((failure as Error).message).toMatch(/did not become healthy/)
     expect((failure as Error).message).toMatch(/health check did not answer/)
+    expect((failure as Error).message).toMatch(/kept the service/)
     expect(docker.state().containers).toEqual({})
-    expect(await db().serviceSpec.count()).toBe(0)
+    expect(await db().serviceSpec.count()).toBe(1)
   })
 
   it("publishes on the SSH server's network only when the owner chooses it", async () => {
@@ -603,10 +991,11 @@ describe("launching a service", { timeout: 30_000 }, () => {
     expect((failure as Error).message).not.toContain(API_KEY)
     expect(docker.state().containers).toEqual({})
     expect(docker.state().volumesRemoved).toEqual(["pcp-docs-data"])
+    // Only the service is kept (failed): nothing it served was made.
     expect(
       await db().mcpServer.count({ where: { kind: { not: "ssh" } } }),
-    ).toBe(0)
-    expect(await db().serviceSpec.count()).toBe(0)
+    ).toBe(1)
+    expect(await db().serviceSpec.count()).toBe(1)
   })
 
   it("takes the container and the volumes it made back when the engine cannot start it", async () => {
@@ -631,7 +1020,7 @@ describe("launching a service", { timeout: 30_000 }, () => {
     expect(docker.state().containers).toEqual({})
     expect(docker.state().volumes).toEqual([])
     expect(docker.state().volumesRemoved).toEqual(["pcp-docs-data"])
-    expect(await db().serviceSpec.count()).toBe(0)
+    expect(await db().serviceSpec.count()).toBe(1)
   })
 
   it("keeps a volume that was there before, and says so", async () => {
@@ -671,7 +1060,7 @@ describe("launching a service", { timeout: 30_000 }, () => {
     expect((failure as Error).message).toMatch(
       /could not take everything back on Build box \(Build box did not remove the container pcp-docs: Error response from daemon: device or resource busy\): remove the container pcp-docs and the volume pcp-docs-data there by hand/,
     )
-    expect(await db().serviceSpec.count()).toBe(0)
+    expect(await db().serviceSpec.count()).toBe(1)
   })
 
   it("quotes the first and the last of a long log", async () => {
@@ -698,12 +1087,13 @@ describe("launching a service", { timeout: 30_000 }, () => {
 
     await expect(
       launchService(ctx, await launchInput(hostId), FAST),
-    ).rejects.toThrow(/took the service out of PCP/)
+    ).rejects.toThrow(/kept the service/)
     expect(docker.state().containers).toEqual({})
+    // What it served is gone; the service stays, failed.
     expect(
       await db().mcpServer.count({ where: { kind: { not: "ssh" } } }),
-    ).toBe(0)
-    expect(await db().serverDefinition.count()).toBe(0)
+    ).toBe(1)
+    expect(await db().serviceSpec.count()).toBe(1)
   })
 
   it("waits for the health check, and gives up when it never passes", async () => {
@@ -1469,7 +1859,7 @@ describe("a running service", { timeout: 30_000 }, () => {
     const secret = await db().secret.findFirstOrThrow({
       where: secretNameWhere(ctx, "docs-key"),
     })
-    const uses = (await secretUses(ctx)).get(secret.id) ?? []
+    const uses = (await secretUses(ctx)).get(secret.id)?.uses ?? []
     expect(uses.map((use) => use.kind).sort()).toEqual([
       "API endpoint",
       "service",
@@ -1492,6 +1882,33 @@ describe("a running service", { timeout: 30_000 }, () => {
     expect((await readServiceStatus(ctx, service.id, PUBLIC)).upToDate).toBe(
       true,
     )
+  })
+
+  it("leaves the definition as it was when the image to update to cannot be pulled", async () => {
+    const { service } = await launched()
+    const missing = `ghcr.io/example/docs@sha256:${"c".repeat(64)}`
+    const rowBefore = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: service.id },
+    })
+    const containerBefore = docker.state().containers["pcp-docs"]!.image
+    docker.update((state) => {
+      state.failPull.push(missing)
+    })
+
+    const failure = await updateService(ctx, service.id, FAST, {
+      image: missing,
+    }).catch((error: Error) => error)
+
+    expect((failure as Error).message).toContain(missing)
+    expect((failure as Error).message).toMatch(/nothing was changed/)
+    const rowAfter = await db().serviceSpec.findUniqueOrThrow({
+      where: { serverId: service.id },
+    })
+    expect(rowAfter.hash).toBe(rowBefore.hash)
+    expect(
+      JSON.parse(openServiceSpec(ctx, rowAfter).definition).image,
+    ).not.toBe(missing)
+    expect(docker.state().containers["pcp-docs"]!.image).toBe(containerBefore)
   })
 
   it("marks the service failed when its container cannot be made again, and says how to retry", async () => {
@@ -1582,6 +1999,428 @@ describe("a running service", { timeout: 30_000 }, () => {
     ).toEqual(before)
   })
 })
+
+describe(
+  "host ports PCP picks, and a launch that failed",
+  {
+    timeout: 40_000,
+  },
+  () => {
+    beforeEach(async () => {
+      await setup()
+      anyPort = true
+    })
+    afterEach(teardown)
+
+    const AUTO = { address: "127.0.0.1", ports: [{ container: 5001 }] }
+
+    it("picks a free port when the host port is left out, and uses it everywhere", async () => {
+      const hostId = await pinnedHost()
+      const busy = 20_000
+      docker.update((state) => {
+        state.busyPorts = [busy]
+      })
+      const launched = await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      )
+      const port = launched.publish!.ports[0]!
+
+      expect(port.auto).toBe(true)
+      expect(port.host).toBeGreaterThanOrEqual(20_000)
+      expect(port.host).not.toBe(busy)
+      expect(launched.message).toContain(
+        `127.0.0.1: ${port.host} → 5001 (a free port PCP picked)`,
+      )
+      expect(docker.state().containers["pcp-docs"]!.publish).toEqual([
+        `127.0.0.1:${port.host}:5001`,
+      ])
+      const view = await serviceView(ctx, launched.id)
+      expect(view.publish.ports).toEqual([
+        { container: 5001, host: port.host, auto: true },
+      ])
+      expect((await getServer(ctx, launched.registeredId!)).url).toBe(
+        `http://127.0.0.1:${port.host}`,
+      )
+    })
+
+    it("refuses a port PCP picks only on the SSH server's own loopback", async () => {
+      const hostId = await pinnedHost()
+
+      await expect(
+        launchService(
+          ctx,
+          await launchInput(hostId, {
+            publish: { address: "0.0.0.0", ports: [{ container: 5001 }] },
+          }),
+          FAST,
+        ),
+      ).rejects.toThrow(/needs a host port .* loopback/)
+      expect(await db().serviceSpec.count()).toBe(0)
+    })
+
+    it("refuses an explicit port that is taken before it makes anything, and keeps the service to change it", async () => {
+      const hostId = await pinnedHost()
+      docker.update((state) => {
+        state.busyPorts = [8081]
+      })
+
+      const failure = await launchService(
+        ctx,
+        await launchInput(hostId, {
+          publish: {
+            address: "127.0.0.1",
+            ports: [{ container: 5001, host: 8081 }],
+          },
+        }),
+        FAST,
+      ).catch((error: unknown) => error)
+
+      expect(failure).toBeInstanceOf(KeptFailedLaunch)
+      const message = (failure as KeptFailedLaunch).message
+      expect(message).toMatch(
+        /Port 8081 on Build box \(.*\) is already in use by something else, so PCP did not start pcp-docs/,
+      )
+      expect(message).toMatch(/marked failed/)
+      // The link to its page is last.
+      expect(
+        message
+          .trim()
+          .endsWith(
+            `](${PUBLIC.publicUrl}/servers/${(failure as KeptFailedLaunch).serviceId})`,
+          ),
+      ).toBe(true)
+      // Nothing was made on the SSH server.
+      expect(docker.state().calls.some((words) => words[0] === "run")).toBe(
+        false,
+      )
+      expect(docker.state().containers).toEqual({})
+
+      const id = (failure as KeptFailedLaunch).serviceId
+      const view = await serviceView(ctx, id)
+      expect(view.failure).toMatch(/already in use/)
+      expect(view.ask.ports).toEqual([{ container: 5001, host: 8081 }])
+
+      // The owner changes the port on its page and launches it again.
+      const again = await relaunchService(
+        ctx,
+        id,
+        { ports: [{ container: 5001 }] },
+        { ...FAST, launch: true },
+      )
+      expect(again?.publish?.ports[0]?.auto).toBe(true)
+      expect((await serviceView(ctx, id)).failure).toBe(null)
+      expect(again?.registeredId).toBeTruthy()
+    })
+
+    it("moves the MCP server it registered to the port a remake picks", async () => {
+      const hostId = await pinnedHost()
+      const launched = await launchService(
+        ctx,
+        await launchInput(hostId, {
+          publish: AUTO,
+          definition: definition({
+            env: [{ name: "LOG_LEVEL", value: "info" }],
+            registers: MCP,
+          }),
+          env: {},
+        }),
+        FAST,
+      )
+      const first = launched.publish!.ports[0]!.host
+      docker.update((state) => {
+        state.busyPorts = [first]
+      })
+
+      await recreateService(ctx, launched.id, FAST)
+      const second = (await serviceView(ctx, launched.id)).publish.ports[0]!
+        .host
+
+      expect(second).not.toBe(first)
+      expect((await getServer(ctx, launched.registeredId!)).url).toBe(
+        `http://127.0.0.1:${second}/mcp`,
+      )
+    })
+
+    it("refuses at once when the engine says the port the owner named is taken, and PCP cannot read what listens", async () => {
+      const hostId = await pinnedHost()
+      docker.withoutSs()
+      docker.update((state) => {
+        state.busyPorts = [8081]
+      })
+
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, {
+          definition: definition({
+            ports: [{ container: 5001 }, { container: 5002 }],
+            health: { kind: "http", port: 5001, path: "/health" },
+          }),
+          publish: {
+            address: "127.0.0.1",
+            ports: [{ container: 5001 }, { container: 5002, host: 8081 }],
+          },
+        }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+
+      expect(failure).toBeInstanceOf(KeptFailedLaunch)
+      expect(failure.message).toMatch(
+        /Port 8081 on Build box .* is already in use by something else/,
+      )
+      // One try: the port PCP did not pick is never moved by picking again.
+      expect(
+        docker.state().calls.filter((words) => words[0] === "run"),
+      ).toHaveLength(1)
+    })
+
+    it("keeps its port when it is remade, and picks another when something took it", async () => {
+      const hostId = await pinnedHost()
+      const launched = await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      )
+      const first = launched.publish!.ports[0]!.host
+
+      await recreateService(ctx, launched.id, FAST)
+      expect((await serviceView(ctx, launched.id)).publish.ports[0]!.host).toBe(
+        first,
+      )
+      expect(docker.state().containers["pcp-docs"]!.publish).toEqual([
+        `127.0.0.1:${first}:5001`,
+      ])
+
+      docker.update((state) => {
+        state.busyPorts = [first]
+      })
+      await recreateService(ctx, launched.id, FAST)
+      const second = (await serviceView(ctx, launched.id)).publish.ports[0]!
+      expect(second.host).not.toBe(first)
+      expect(second.auto).toBe(true)
+      expect(docker.state().containers["pcp-docs"]!.publish).toEqual([
+        `127.0.0.1:${second.host}:5001`,
+      ])
+
+      // What it registered follows the new port, and a call goes through.
+      const endpoint = await getServer(ctx, launched.registeredId!)
+      expect(endpoint.url).toBe(`http://127.0.0.1:${second.host}`)
+      expect(endpoint.specUrl).toBe(
+        `http://127.0.0.1:${second.host}/openapi.json`,
+      )
+      const called = await callServerTool(
+        ctx,
+        endpoint,
+        "list_things",
+        {},
+        PUBLIC,
+      )
+      expect(called.isError).not.toBe(true)
+    })
+
+    it("keeps a failed launch, marked failed, with no container, and says so to an assistant", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+
+      expect(failure).toBeInstanceOf(KeptFailedLaunch)
+      expect(failure.message).toMatch(/did not become healthy/)
+      expect(docker.state().containers).toEqual({})
+      const id = failure.serviceId
+      const view = await serviceView(ctx, id)
+      expect(view.failure).toMatch(/did not become healthy/)
+      expect(view.ask.ports).toEqual([{ container: 5001 }])
+      expect(view.registered).toBe(null)
+
+      const service = await getServer(ctx, id)
+      expect(service.status).toBe("error")
+
+      const textOf = (result: { content: unknown }) =>
+        (result.content as Array<{ text: string }>)[0]!.text
+      const link = `[Change Docs service and launch it again in PCP](${PUBLIC.publicUrl}/servers/${id})`
+
+      for (const tool of ["status", "start", "restart", "logs"] as const) {
+        const answered = await callServerTool(ctx, service, tool, {}, PUBLIC)
+        const text = textOf(answered)
+
+        expect(text).toMatch(/failed to launch and PCP kept it, marked failed/)
+        expect(text).toMatch(/call check_server with server "docs-service"/)
+        // The link to its page is last, never a bare address in JSON.
+        expect(text.trim().endsWith(link)).toBe(true)
+        expect(answered.structuredContent).toMatchObject({
+          kind: "needs_owner",
+          url: `${PUBLIC.publicUrl}/servers/${id}`,
+        })
+        expect(JSON.stringify(answered.structuredContent)).not.toContain(
+          "summary",
+        )
+      }
+
+      expect(docker.state().containers).toEqual({})
+      // Nothing starts it by itself.
+      await reconcileServices(ctx, PUBLIC, { now: Date.now() + 3_600_000 })
+      expect(docker.state().containers).toEqual({})
+
+      // An update touches nothing of it: not its definition either.
+      const before = JSON.stringify((await serviceView(ctx, id)).definition)
+      await expect(updateService(ctx, id, FAST)).rejects.toThrow(
+        /failed to launch/,
+      )
+      expect(JSON.stringify((await serviceView(ctx, id)).definition)).toBe(
+        before,
+      )
+    })
+
+    it("launches a failed service again once what stopped it is fixed, on the same service", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+      forwarding = true
+
+      const again = await relaunchService(
+        ctx,
+        failure.serviceId,
+        {},
+        {
+          ...FAST,
+          launch: true,
+        },
+      )
+
+      expect(again?.id).toBe(failure.serviceId)
+      expect(again?.registeredKind).toBe("openapi")
+      expect((await serviceView(ctx, failure.serviceId)).failure).toBe(null)
+      expect(await db().serviceSpec.count()).toBe(1)
+      expect(docker.state().containers["pcp-docs"]).toBeTruthy()
+    })
+
+    it("keeps it failed when the launch fails again", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+
+      await expect(
+        relaunchService(ctx, failure.serviceId, {}, { ...FAST, launch: true }),
+      ).rejects.toBeInstanceOf(KeptFailedLaunch)
+      expect((await serviceView(ctx, failure.serviceId)).failure).toBeTruthy()
+      expect(docker.state().containers).toEqual({})
+    })
+
+    it("lets the owner change a failed service's host ports only on the loopback", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, {
+          publish: {
+            address: "0.0.0.0",
+            ports: [{ container: 5001, host: httpPort }],
+          },
+        }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+
+      await expect(
+        relaunchService(
+          ctx,
+          failure.serviceId,
+          { ports: [{ container: 5001, host: 9999 }] },
+          FAST,
+        ),
+      ).rejects.toThrow(/needs a new proposal/)
+      // Nor one that is not failed.
+      forwarding = true
+      await relaunchService(
+        ctx,
+        failure.serviceId,
+        {},
+        { ...FAST, launch: true },
+      )
+      await expect(
+        relaunchService(ctx, failure.serviceId, { values: {} }, FAST),
+      ).rejects.toThrow(/did not fail to launch/)
+    })
+
+    it("gives the token an assistant's proposal named what the owner chose for it, once the kept service is launched again", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+      const { token } = await createApiToken(ctx, {
+        name: "Claude",
+        allowAllServers: false,
+        serverIds: [hostId],
+      })
+      const tokenId = (await resolveApiToken(token))!.tokenId
+
+      await keepLaunchCarry(ctx, failure.serviceId, {
+        tokenId,
+        access: [{ pattern: "list_*", access: "allowed" }],
+      })
+      // Nothing is given before it runs.
+      expect(
+        await db().apiTokenServer.count({
+          where: { tokenId, serverId: failure.serviceId },
+        }),
+      ).toBe(0)
+
+      // Saving its settings keeps what was chosen.
+      forwarding = true
+      await relaunchService(ctx, failure.serviceId, { values: {} }, FAST)
+      const again = await relaunchService(
+        ctx,
+        failure.serviceId,
+        {},
+        { ...FAST, launch: true },
+      )
+
+      const reached = await db().apiTokenServer.findMany({
+        where: { tokenId },
+        select: { serverId: true },
+      })
+      expect(reached.map((row) => row.serverId)).toEqual(
+        expect.arrayContaining([failure.serviceId, again!.registeredId!]),
+      )
+    })
+
+    it("is removed like any service", async () => {
+      const hostId = await pinnedHost()
+      forwarding = false
+      const failure = (await launchService(
+        ctx,
+        await launchInput(hostId, { publish: AUTO }),
+        FAST,
+      ).catch((error: unknown) => error)) as KeptFailedLaunch
+
+      await removeService(
+        ctx,
+        failure.serviceId,
+        { volumes: true, registered: true },
+        PUBLIC,
+      )
+      expect(await db().serviceSpec.count()).toBe(0)
+      expect(
+        await db().mcpServer.count({ where: { kind: { not: "ssh" } } }),
+      ).toBe(0)
+    })
+  },
+)
 
 describe("a service's files folder", { timeout: 30_000 }, () => {
   beforeEach(() => setup())
@@ -2343,5 +3182,155 @@ describe("a tunnel to a service", () => {
 
     await dial("192.168.1.5", 8001)
     expect(opened).toEqual(["192.168.1.5:8001"])
+  })
+})
+
+describe("web_search through a service of the owner's (SearXNG)", () => {
+  const SEARXNG: ServiceDefinitionInput = {
+    image: `docker.io/searxng/searxng@${DIGEST}`,
+    source: "docker.io/searxng/searxng:latest",
+    ports: [{ container: 8080 }],
+    env: [],
+    volumes: [],
+    health: { kind: "http", port: 8080, path: "/healthz" },
+    registers: { kind: "none" },
+  }
+  const RESULTS = JSON.stringify({
+    results: [{ title: "PCP", url: "https://pcp.gg/", content: "A gateway" }],
+  })
+
+  async function searxng(): Promise<string> {
+    const hostId = await pinnedHost()
+    answers["/healthz"] = { status: 200, body: "OK" }
+    answers["/search"] = { status: 200, body: RESULTS }
+    const launched = await launchService(
+      ctx,
+      {
+        name: "Search",
+        description: "A private search.",
+        hostId,
+        definition: SEARXNG,
+        publish: {
+          address: "127.0.0.1",
+          ports: [{ container: 8080, host: httpPort }],
+        },
+        env: {},
+      },
+      FAST,
+    )
+    forgetSearches()
+    return launched.id
+  }
+
+  const input = { query: "pcp gateway" }
+  const prepare = (
+    c: VaultContext,
+    config: Parameters<typeof webSearchProvider>[1],
+  ) => webSearchProvider(c, config, PUBLIC.publicUrl)
+
+  beforeEach(() => setup())
+  afterEach(teardown)
+
+  it("answers results through the SSH connection, at the health check's port", async () => {
+    const id = await searxng()
+    const config = await checkWebSearchConfig(ctx, {
+      provider: "searxng",
+      secretId: null,
+      service: id,
+    })
+    const prepared = await prepare(ctx, config)
+
+    expect(config).toEqual({ provider: "searxng", secretId: null, service: id })
+    expect(prepared.label).toBe("Search service")
+    expect(prepared.base).toBe(`http://127.0.0.1:${httpPort}`)
+    expect(prepared.host).toBe(`service.${id}`)
+
+    const before = ssh.forwards.length
+    const outcome = await runWebSearch(ctx, input, {
+      prepare,
+      config,
+      publicUrl: PUBLIC.publicUrl,
+    })
+
+    expect(outcome).toMatchObject({
+      type: "results",
+      provider: "Search service",
+      cached: false,
+      results: [{ title: "PCP", url: "https://pcp.gg/" }],
+    })
+    expect(ssh.forwards.length).toBeGreaterThan(before)
+  })
+
+  it("starts a service left running when it finds it stopped, and searches again", async () => {
+    const id = await searxng()
+    const config = { provider: "searxng", secretId: null, service: id } as const
+    docker.update((state) => {
+      state.containers["pcp-search"]!.state = "exited"
+    })
+
+    const outcome = await runWebSearch(ctx, input, {
+      prepare,
+      config,
+      publicUrl: PUBLIC.publicUrl,
+    })
+
+    expect(outcome).toMatchObject({ type: "results" })
+    expect(docker.state().calls).toContainEqual(["start", "pcp-search"])
+  }, 30_000)
+
+  it("leaves one stopped through PCP stopped", async () => {
+    const id = await searxng()
+    const config = { provider: "searxng", secretId: null, service: id } as const
+    await runServiceAction(ctx, id, "stop", FAST)
+
+    const prepared = await prepare(ctx, config)
+    const answer = await requestSearch(
+      prepared,
+      { query: "pcp", limit: 3 },
+      AbortSignal.timeout(10_000),
+    )
+
+    expect(answer).toMatchObject({ kind: "failed", unreached: true })
+    expect(docker.state().calls).not.toContainEqual(["start", "pcp-search"])
+    expect(docker.state().containers["pcp-search"]!.state).toBe("exited")
+  })
+
+  it("refuses a service that is not the owner's, or not a service", async () => {
+    const id = await searxng()
+    const hostId = (await db().serviceSpec.findFirstOrThrow()).hostId!
+
+    await expect(
+      checkWebSearchConfig(ctx, {
+        provider: "searxng",
+        secretId: null,
+        service: "no-such-service",
+      }),
+    ).rejects.toThrow(/Choose one of your services/)
+    await expect(
+      checkWebSearchConfig(ctx, {
+        provider: "searxng",
+        secretId: null,
+        service: hostId,
+      }),
+    ).rejects.toThrow(/Choose one of your services/)
+    await expect(
+      checkWebSearchConfig(ctx, {
+        provider: "searxng",
+        secretId: null,
+        service: "",
+      }),
+    ).rejects.toThrow(/Choose one of your services/)
+    expect(id).not.toBe(hostId)
+  })
+
+  it("is refused before it connects when the SSH server's host key is not pinned", async () => {
+    const id = await searxng()
+    await forgetSshHostKey(
+      ctx,
+      (await db().serviceSpec.findFirstOrThrow()).hostId!,
+    )
+    await expect(
+      prepare(ctx, { provider: "searxng", secretId: null, service: id }),
+    ).rejects.toThrow(/has not pinned/)
   })
 })

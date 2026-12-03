@@ -1,5 +1,13 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest"
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest"
 
 import { openServer } from "../server-meta"
 
@@ -20,6 +28,14 @@ import { createBrowserServer } from "./server"
 import { isOwnerNeeded, type BrowserAsk } from "./types"
 import { secretNameWhere } from "../secret-meta"
 import type { OpenServer } from "../server-meta"
+import { resolveSecretRef } from "../secret-refs"
+
+// Every secret named by name goes through the one resolver (#162): watched
+// here, as it is.
+vi.mock("../secret-refs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../secret-refs")>()
+  return { ...real, resolveSecretRef: vi.fn(real.resolveSecretRef) }
+})
 
 // Typing the owner's secrets into pages, against a real headless Chromium
 // and pages served on this machine, through upstream.ts as every call comes
@@ -41,6 +57,20 @@ const LOGIN = `<!doctype html><title>Sign in</title>
 <button onclick="document.title = 'Sent'">Sign in</button>`
 
 /** A field whose value the page repeats where everybody sees it, and in its title. */
+/**
+ * A controlled field as React keeps one: its state follows the input events
+ * alone, and Save sends the state, never the field's value.
+ */
+const CONTROLLED = `<!doctype html><title>Controlled</title>
+<label>Password <input type="password" id="pw"></label>
+<button onclick="document.title = 'Sent ' + state">Save</button>
+<script>
+let state = ""
+document.getElementById("pw").addEventListener("input", (event) => {
+  state = event.target.value
+})
+</script>`
+
 const MIRROR = `<!doctype html><title>Mirror</title>
 <label>Token <input id="token" oninput="document.getElementById('said').textContent = 'You typed ' + this.value; document.title = 'Got ' + this.value"></label>
 <p id="said">Nothing yet</p>`
@@ -101,6 +131,8 @@ beforeEach(async () => {
     }),
   )
   ;({ id: secretId } = await createSecret(ctx, {
+    // As one the owner adds with no site (#162).
+    anywhere: true,
     name: "Shop password",
     value: VALUE,
   }))
@@ -121,6 +153,10 @@ beforeEach(async () => {
       return res.end(
         `<!doctype html><title>Framed</title><h1>Framed</h1><iframe src="${framed.origin}/inner"></iframe>`,
       )
+    }
+
+    if (request.url.startsWith("/controlled")) {
+      return res.end(CONTROLLED)
     }
 
     if (request.url.startsWith("/mirror")) {
@@ -227,6 +263,24 @@ async function always(name = "Shop password") {
 }
 
 describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
+  it("fires the input events a controlled field follows, as typing a plain value does", async () => {
+    const { tab, opened } = await open("/controlled")
+    const password = refOf(opened, /textbox "Password"/)
+    const save = refOf(opened, /button "Save"/)
+    await always()
+
+    const typed = await call("type", {
+      tab,
+      ref: password,
+      text: { $secret: "Shop password" },
+    })
+    expect(typed.isError, textOf(typed)).toBeUndefined()
+    await call("click", { tab, ref: save })
+
+    const page = runningBrowser(ctx.vaultId)!.tabs.get(tab)!.page
+    expect(await page.title()).toBe(`Sent ${VALUE}`)
+  })
+
   it("asks the owner first, types it once allowed, and never shows it", async () => {
     const { tab, opened } = await open("/login")
     const password = refOf(opened, /textbox "Password"/)
@@ -283,6 +337,66 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
     expect(await owner(call("type", args))).toMatchObject({
       kind: "secret_use",
     })
+  })
+
+  it("finds the field again by what it was when the page was drawn anew while the owner decided", async () => {
+    const { tab, opened } = await open("/login")
+    const password = refOf(opened, /textbox "Password"/)
+    const args = { tab, ref: password, text: { $secret: "Shop password" } }
+
+    await owner(call("type", args))
+    // A new document while the request waits: the old ref names nothing.
+    await call("navigate", { tab, url: `${site.origin}/login?again=1` })
+    await grantSecretUse(ctx, {
+      tokenId,
+      secretId,
+      origin: site.origin,
+      level: "once",
+    })
+
+    const typed = await call("type", args)
+
+    expect(typed.isError, textOf(typed)).toBeUndefined()
+    expect(textOf(typed)).not.toContain(VALUE)
+    expect(await fieldValue(tab, "#pw")).toBe(VALUE)
+  })
+
+  it("does not find a remembered field again for any other tool", async () => {
+    const { tab, opened } = await open("/login")
+    const password = refOf(opened, /textbox "Password"/)
+
+    await owner(
+      call("type", { tab, ref: password, text: { $secret: "Shop password" } }),
+    )
+    await call("navigate", { tab, url: `${site.origin}/login?again=1` })
+
+    const clicked = await call("click", { tab, ref: password })
+
+    expect(clicked.isError).toBe(true)
+    expect(textOf(clicked)).toContain(`${password} is no longer on the page`)
+  })
+
+  it("says what the tab did lately when the field is not there any more", async () => {
+    const { tab, opened } = await open("/login")
+    const password = refOf(opened, /textbox "Password"/)
+    const args = { tab, ref: password, text: { $secret: "Shop password" } }
+
+    await owner(call("type", args))
+    await call("navigate", { tab, url: `${site.origin}/other` })
+    await grantSecretUse(ctx, {
+      tokenId,
+      secretId,
+      origin: site.origin,
+      level: "once",
+    })
+
+    const refused = await call("type", args)
+
+    expect(refused.isError).toBe(true)
+    expect(textOf(refused)).toContain("when the owner was asked")
+    expect(textOf(refused)).toMatch(/navigated 127\.0\.0\.1:\d+/)
+    expect(textOf(refused)).not.toContain("/other")
+    expect(textOf(refused)).not.toContain(VALUE)
   })
 
   it("logs a use the owner's answer made with the secret's name and site, never its value", async () => {
@@ -437,6 +551,8 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
 
   it("masks a value the page reformats, and repeats on a later page", async () => {
     const { id: bankId } = await createSecret(ctx, {
+      // As one the owner adds with no site (#162).
+      anywhere: true,
       name: "Bank",
       value: IBAN,
     })
@@ -486,7 +602,13 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
   })
 
   it("types a one-time code secret's code of the moment, never its seed", async () => {
-    await createSecret(ctx, { name: "Shop codes", value: SEED, kind: "totp" })
+    await createSecret(ctx, {
+      // As one the owner adds with no site (#162).
+      anywhere: true,
+      name: "Shop codes",
+      value: SEED,
+      kind: "totp",
+    })
     await always("Shop codes")
     const { tab, opened } = await open("/login")
 
@@ -543,6 +665,12 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
 
     await expect(typed).rejects.toThrow(/keeps no login name/)
     expect(await db().permissionRequest.count()).toBe(0)
+    // Found as a secret the browser types, before anything else.
+    expect(vi.mocked(resolveSecretRef)).toHaveBeenCalledWith(
+      expect.anything(),
+      "Shop password",
+      { kind: "browser_type" },
+    )
   })
 
   it("takes a secret only as type's text, and from a wrapper only where it is bound", async () => {
@@ -604,6 +732,46 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
       call("type", { tab, ref, text: { $secret: "No such secret" } }),
     ).rejects.toThrow(/no secret called "No such secret"/)
   })
+
+  it("passes a wrapper's place only for the secret it was approved for, never one that took its name since (#162)", async () => {
+    const { tab, opened } = await open("/login")
+    const ref = refOf(opened, /textbox "Password"/)
+    // No site and not anywhere: in scope only through the wrapper's place.
+    const bound = await createSecret(ctx, { name: "Flow key", value: "f1" })
+    const place = [
+      {
+        pointer: "/text",
+        name: "Flow key",
+        secretId: bound.id,
+        template: "{{secret}}",
+        url: server.url,
+      },
+    ]
+    const typeThrough = () =>
+      callServerTool(
+        ctx,
+        server,
+        "type",
+        { tab, ref, text: { $secret: "Flow key" } },
+        { publicUrl: PUBLIC_URL, tokenId, secrets: place },
+      )
+
+    // The place's own secret: asked about the site as before.
+    const first = await owner(typeThrough())
+    expect(first).toMatchObject({ kind: "secret_use" })
+    expect((first.input as { outOfScope?: true }).outOfScope).toBeUndefined()
+
+    // Renamed, and a new secret takes the old name: the same place no
+    // longer stands for it, so it meets the scope's gate.
+    await updateSecret(ctx, bound.id, { name: "Flow key old" })
+    await createSecret(ctx, { name: "Flow key", value: "f2" })
+    const second = await owner(typeThrough())
+    expect(second).toMatchObject({
+      kind: "secret_use",
+      input: { secretName: "Flow key", outOfScope: true },
+    })
+    expect(await fieldValue(tab, "#pw")).toBe("")
+  })
 })
 
 describe.skipIf(!executable)(
@@ -612,6 +780,8 @@ describe.skipIf(!executable)(
   () => {
     it("are named on navigate, snapshot and tabs open there, louder at a password field, never elsewhere", async () => {
       const { id: codes } = await createSecret(ctx, {
+        // As one the owner adds with no site (#162).
+        anywhere: true,
         name: "Shop code",
         value: SEED,
         kind: "totp",

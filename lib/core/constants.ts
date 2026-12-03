@@ -122,11 +122,29 @@ export const DEFAULT_ALLOW_FOR_MINUTES: AllowForMinutes = 60
 export const SECRET_ALLOW_MINUTES = 60
 
 /**
- * A password PCP makes for a secret (lib/core/generate-password.ts), from
- * request_secret's `generate` or the Generate switch on its page: how long,
- * which kinds of character, and which characters to leave out.
+ * What a value PCP makes looks like (lib/core/generate-password.ts):
+ * `password`, from the kinds of character a recipe turns on; or a token of
+ * letters and digits, hex digits, or base64url characters. A recipe's
+ * length is in characters whatever the format.
+ */
+export const SECRET_FORMATS = [
+  "password",
+  "alphanumeric",
+  "hex",
+  "base64url",
+] as const
+
+export type SecretFormat = (typeof SECRET_FORMATS)[number]
+
+/**
+ * A value PCP makes for a secret (lib/core/generate-password.ts), from
+ * request_secret's `generate`, a proposal's, or the "Have PCP make it"
+ * switch on a request's page: its format, how long, and for a password
+ * which kinds of character; and which characters to leave out.
  */
 export type PasswordRecipe = {
+  /** password when left out: a recipe saved before formats reads as one. */
+  format?: SecretFormat
   length: number
   lowercase: boolean
   uppercase: boolean
@@ -143,12 +161,24 @@ export const MAX_GENERATE_EXCLUDE = 64
 export const PASSWORD_SYMBOLS = "!#$%&()*+,-./:;<=>?@[]^_{|}~"
 
 export const DEFAULT_PASSWORD_RECIPE: PasswordRecipe = {
+  format: "password",
   length: 24,
   lowercase: true,
   uppercase: true,
   digits: true,
   symbols: true,
   exclude: "",
+}
+
+/**
+ * What PCP makes by default for a secret sent to a server in a header, a
+ * service's variable or a wrapper's place: a long token of letters and
+ * digits, which no header, shell or URL mangles.
+ */
+export const DEFAULT_TOKEN_RECIPE: PasswordRecipe = {
+  ...DEFAULT_PASSWORD_RECIPE,
+  format: "alphanumeric",
+  length: 48,
 }
 
 export function allowForLabel(minutes: number): string {
@@ -172,10 +202,12 @@ export type PermissionKind =
   | "secret_use"
   | "secret_request"
   | "secret_sites_change"
+  | "secret_change"
   | "exit_use"
   | "script_use"
   | "tab_pace"
   | "limits_change"
+  | "pcp_update"
   | "wrapper_change"
   | "skill_change"
   | "repo_change"
@@ -449,3 +481,93 @@ export function defaultEmbedded(
 
   return { tools: true, skills: own, memories: own }
 }
+
+/**
+ * PCP's own tools a program may call (#164), with the words of the token's
+ * checkbox; program-tools.ts says what they are for and checks them.
+ */
+export type ProgramTool = {
+  name: string
+  /** The tier the tool runs at, unless the owner chose another one. */
+  tier: ToolTier
+  /** The words of the token's checkbox. */
+  label: string
+  caption: string
+}
+
+export const PROGRAM_TOOLS: readonly ProgramTool[] = [
+  {
+    name: "web_search",
+    tier: "read",
+    label: "Search the web",
+    caption:
+      "web_search, with the search provider you chose on Settings. This is also what lets a token that reaches no server search.",
+  },
+  {
+    name: "web_fetch",
+    tier: "destructive",
+    label: "Fetch web pages",
+    caption:
+      "web_fetch, at the token's site and method levels. Needs Read web pages on too.",
+  },
+  {
+    name: "read_image",
+    tier: "write",
+    label: "Read images and scans",
+    caption: "read_image, through the readers this token has.",
+  },
+  {
+    name: "convert_document",
+    tier: "write",
+    label: "Convert documents",
+    caption: "convert_document, through the converters this token has.",
+  },
+  {
+    name: "edit_pdf",
+    tier: "write",
+    label: "Edit PDFs",
+    caption: "edit_pdf, through the PDF tools this token has.",
+  },
+  {
+    name: "generate_image",
+    tier: "write",
+    label: "Generate images",
+    caption: "generate_image. It spends money at the image provider.",
+  },
+  {
+    name: "list_folder",
+    tier: "read",
+    label: "List files in a store",
+    caption: "list_folder, in the stores this token's levels allow.",
+  },
+  {
+    name: "find_files",
+    tier: "read",
+    label: "Find files in a store",
+    caption: "find_files, in the stores this token's levels allow.",
+  },
+  {
+    name: "get_file",
+    tier: "read",
+    label: "Read files from a store",
+    caption: "get_file, in the stores this token's levels allow.",
+  },
+  {
+    name: "save_file",
+    tier: "write",
+    label: "Save files to a store",
+    caption: "save_file, in the stores this token's levels allow.",
+  },
+  {
+    name: "make_folder",
+    tier: "write",
+    label: "Make folders in a store",
+    caption: "make_folder, in the stores this token's levels allow.",
+  },
+  {
+    name: "move",
+    tier: "write",
+    label: "Move files in a store",
+    caption: "move, in the stores this token's levels allow.",
+  },
+]

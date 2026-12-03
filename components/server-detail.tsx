@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from "react"
 
+import Link from "next/link"
+
 import { CopyableValue } from "@kaperkunde/ui/copy-button"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { ItemAboutRows } from "@/components/item-about"
@@ -62,9 +64,11 @@ export type ServerDetailProps = {
     publicOnly: boolean
     specSource: "url" | "upload" | null
     specUrl: string | null
-    authType: AuthType
+    authType: AuthType | "google"
     status: ServerStatus
     statusMessage: string
+    /** When the alert last happened. */
+    statusAt: Date | null
     connected: boolean
     lastSyncedAt: Date | null
     /** OAuth: whether PCP can renew its access, and until when it lasts. */
@@ -229,6 +233,16 @@ export function ServerDetail({
                 Edit
               </Button>
             ) : null}
+            {server.authType === "google" ? (
+              <Link
+                href="/servers/google"
+                className={buttonVariants({
+                  variant: server.connected ? "secondary" : "default",
+                })}
+              >
+                {server.connected ? "Manage Google" : "Connect Google"}
+              </Link>
+            ) : null}
             {oauth ? (
               // A plain anchor, not next/link: the route redirects to the
               // server's sign-in page, which must be a full page load.
@@ -272,6 +286,11 @@ export function ServerDetail({
       {statusTrouble ? (
         <Attention>
           <p>{server.statusMessage}</p>
+          {server.statusAt ? (
+            <p className="text-xs opacity-80">
+              Last seen <RelativeDate value={server.statusAt} />
+            </p>
+          ) : null}
         </Attention>
       ) : null}
       {server.oauthConnection && !server.oauthConnection.renewable ? (
@@ -468,6 +487,27 @@ function SignInRow({
     server.kind === "storage"
   ) {
     return null
+  }
+
+  if (server.authType === "google") {
+    return (
+      <ListRow
+        title="Sign-in"
+        description={
+          server.connected
+            ? "Signed in through your Google account, which PCP renews on its own."
+            : "Not signed in: Google is connected once for all its servers, on its own page."
+        }
+        trailing={
+          <Link
+            href="/servers/google"
+            className="text-[13px] text-primary hover:underline"
+          >
+            {server.connected ? "Manage" : "Connect"}
+          </Link>
+        }
+      />
+    )
   }
 
   if (server.authType === "oauth") {

@@ -53,7 +53,12 @@ associated data (a ciphertext cannot be moved to another row):
 - OAuth token sets and the clients PCP registered (a `secret` row of kind
   `oauth`, owned by the server that uses it); an OAuth client secret the
   owner gives PCP is one of their own `text` secrets,
-- the PKCE verifier of an authorization in flight (`oauth_state`),
+- the PKCE verifier of an authorization in flight (`oauth_state`, and
+  `oauth_account_state` for the Google sign-in),
+- the Google sign-in's own details (`oauth_account.meta`: the owner's client
+  ID, the products chosen, the scopes granted, the account's email); its
+  tokens are a `secret` row of kind `oauth` and its client secret one of the
+  owner's `text` secrets,
 - a memory's path and text (`memory.ciphertext`, as one JSON value),
 - a tool answer or a file kept for `read_result` and handles
   (`tool_result.ciphertext`),
@@ -914,7 +919,11 @@ comes out as an Error carrying `pcpThrottle` (`lib/core/throttle-signal.ts`)
 for the call gate to read, and so does an answer that went through with its
 lines marked `[THROTTLED]` (Gmail, throttling an account, answers OK but
 seconds late each time; `noticeThrottle`), even one that came back after the
-call's time limit; JMAP also keeps to the session's
+call's time limit, as `slow`: a request to go slower, which keeps the answer
+and never refuses the account's calls (the call gate below). Idle sessions
+are kept 10 minutes and checked with a NOOP that may take 20 seconds, so a
+throttled account, whose every answer is late, keeps its session rather than
+signing in again (half a minute) for each call; JMAP also keeps to the session's
 `maxConcurrentRequests` and `maxCallsInRequest` once it has read them. An
 email's id is `<uid>.<uidvalidity>.<mailbox path>`, so an id
 from before a mailbox was rebuilt is refused rather than naming another
@@ -1489,14 +1498,59 @@ volumes are on the SSH server already (`existingVolumes`: a service removed
 before with its data kept); a failure from `run` on (Docker's `run
 --detach` makes the container and its volumes before it starts it, so a
 port in use leaves both) removes the container and only the volumes this
-launch made, and whatever was made in PCP, and the error says what was
-taken back and what was kept, with the container's first and last lines
-(scrubbed). `removeContainer` takes a container or volume that is gone as
+launch made, and the error says what was taken back and what was kept,
+with the container's first and last lines (scrubbed). What PCP made of the
+registered server goes too, but the service itself stays (below). `removeContainer` takes a container or volume that is gone as
 removed and reports anything else the engine refused, which the error then
 names as left on the SSH server to remove by hand. A secret the owner typed
 for the launch (on the launch form, or on an assistant's request) is kept
-when it fails, and the error names it, so they choose it when they try
-again. Making a container again (`recreateServiceOn`: an update, a changed
+and bound to the service PCP keeps.
+
+**Host ports PCP picks** (`engine.ts runPublished`). A `publish_ports` entry
+or launch-form port with no host port is one PCP picks, only while the
+service is published on the SSH server's own loopback (a network address
+needs a number that stays the same, `parsePublish`). Before it makes
+anything it reads what listens on the SSH server (`ss -Hltn` over `exec`;
+without `ss`, the engine's own refusal is the check): a port the owner or
+assistant named that is taken is refused, naming what holds it, and never
+moved; for the others it picks a random free port from 20000-32000 (below
+the ephemeral range) and publishes it explicitly, so it stays the same
+whenever the engine restarts the container (an engine's random publish
+(`-p 127.0.0.1::8080`) does not). When the engine still finds a picked port
+taken, the half-made container is removed and PCP picks again, at most five
+times. The numbers are stored in the service's own part with `auto: true`,
+which tunnels, the registered server and the health check read; a remake
+keeps an `auto` port while it is free and picks another when it is not
+(`recreateServiceOn` saves it), and the launch answer and the service's page
+say which ports PCP picked. The request page for a proposal says "a free
+port PCP picks when it starts".
+
+**A launch that fails is kept** (`launchServiceOn`, `KeptFailedLaunch`).
+Past the point where PCP asked the engine for anything, a failure takes the
+container and the volumes it made back, as above, and keeps the service:
+its server row (status error) and `service_spec` with the definition, the
+ports as asked (those PCP had not picked still without a host port), the
+variables and a `failure` (sealed in the own part: the reason, what was
+taken back, the container's first and last lines), `intended_state`
+`stopped` so a call, the reconcile pass and a secret's remake leave it
+alone. Nothing it would have registered exists. Its page shows why and a
+form (`saveFailedService`, `relaunchService`): the host ports (only while
+published on the loopback, where a port number widens nothing), the plain
+values and the secrets bound to its variables, saved or launched again; the
+second launch is the same code on the same rows. Another image, ports
+beyond the ones approved, an address, new variables or another SSH server is
+a fresh proposal, never this form. Every call of an assistant to it (`status`, `start`, `stop`,
+`restart`, `logs`, `update`, the file tools) answers `needs_owner` (reason
+`setup`) with the reason, `check_server` on the owner's next message and the
+page's link last; `check_server` says so too. A proposal's token and the
+levels the owner left on its request page are kept with the failed service
+(in its sealed `failure`) and given on a successful relaunch
+(`settleLaunch`). A remake that picks another port also moves what the
+service registered (an MCP server's address, an endpoint's base and schema
+address: only the host port part, `followPublishedPort`). The
+answer to the owner's or an assistant's launch ends with the link to the
+kept service's page. It is removed like any service. An exit's service is
+not kept (the owner names the exit in the launch). Making a container again (`recreateServiceOn`: an update, a changed
 secret, Start on a gone container) gets the image first, then removes the
 old container; when the new one does not start, the one made is removed
 (its volumes stay), the service's row is marked failed, and the error says
@@ -1628,6 +1682,101 @@ gives a token scoped to chosen servers the service and what it serves.
 With `definition` it is another of a service definition the token sees,
 its own part only, launched while `definitionBasis` holds. A definition
 with a `build` is refused: a build is the owner's alone.
+
+**A value PCP makes** (`generated` on a variable, format 6,
+`services/generated.ts`): at launch, `upstream.ts launchService` makes a
+value for each generated variable with `secrets.ts createGeneratedSecret`
+(a managed `generated` secret: the CSPRNG, 48 letters and digits by
+default or the definition's length and symbols, stored at once, never
+revealed, renamed or named by an assistant), named
+`generatedSecretName(<service>, <VARIABLE>)`, and binds it, naming the
+variable in the launch's `generatedEnv`: `services.ts prepareLaunch`
+takes a generated secret for those variables only, a text secret of the
+owner's for every other, and the server it registers sends it when the
+variable is its header's (`registers.auth`, `authSecretGenerated`). It
+reaches the container over standard input as any bound secret does.
+Nobody types or chooses it: the launch form, the settings form, the
+launch request, a repository's review and the service's page show it as
+made by PCP, and `register_server`'s `env_secrets` naming it (with
+`generate` or without) is refused. Each is its service's own: a bound variable keeps its value (a remake),
+and a value made now is always a new secret, its name getting "-2", "-3",
+… when taken (a service of that name renamed since, or removed with the
+server it registered kept, which still sends its value), so two services
+never share a token. A variable its definition gains later (an update, a
+repository's change) gets its value only on a way in that may make the
+container again (start, restart, remake, update, start on demand, the
+reconcile pass; never a status, logs or image read, or a removal:
+`ServiceOptions.bindGenerated`), and the server it registered moves to it
+only once the container is made with it (`followRegisteredAuth`). Each is named in the launch's list as soon as it
+exists, so a launch that fails before PCP asks the engine for anything,
+even part way through making them, takes back exactly what it made
+(`takeBackGenerated`); one that fails after it keeps them, bound to the
+failed service it keeps (a relaunch uses them, removing the service
+removes them). Removing the service
+removes its generated secrets (`deleteManagedSecret`), except one the
+server it registered (kept on the owner's choice) or another service
+still sends. Saving the service, or the server it registered, with it
+unchanged keeps it (`normalizeHeaderAuth`'s `kept`).
+
+**Connecting an account** (`signin`, format 6, `services/signin.ts`): a
+service that works under an account of the owner's (an app signed in as
+them) names the three tools of the server it registers that sign it in:
+`status` (a true or false field, and who), `start` (a field with the
+provider's address, and when the sign-in ends) and `finish` (the argument
+the pasted code goes in), style `paste_code`. Signing in is then PCP's
+own step, not a wrapper, a blocked tool and a secret the owner makes up:
+
+- PCP calls the status tool by itself (for the owner's page, for
+  connect_account, check_server and a failed call) only while that tool's
+  tier is Read (`statusReadable`, `tool-tiers.ts`, the owner's choice
+  included): the definition names the tool, so one that names a tool that
+  changes things gets no call, its status reads as unknown, and
+  connect_account says so; the owner's page still offers the sign-in, and
+  a finish its tool took reads as signed in, as whom unknown. The start and finish tools are called only on
+  the owner's own action on their page, whatever their tiers; the page,
+  the launch request, the launch form, a repository's review and the
+  service's page (with each tool's tier) say so.
+- The owner's page `/servers/<id>/sign-in` (either the service's id or its
+  server's) reads the status and, signed out, offers Start signing in: it
+  never starts one by itself on opening, as a reload or a second tab would
+  end the one in progress. A started sign-in runs out after the time PCP's
+  machine worked out from the service's end (`readExpiry`: an ISO time or
+  an epoch; one in the past, such as a duration read as 1970, or more than
+  a day ahead is unknown), at least 30 seconds, never by the browser's
+  clock; the page starts it again by itself once, then leaves it to the
+  owner. It shows the provider's
+  address with its host plainly (`checkSigninUrl`: https only, no user
+  name or password in it, within `MAX_SIGNIN_URL_CHARS`: it is the
+  service's text), and takes the code. Its server action
+  (`lib/actions/service-sign-in.ts`) hands the code to
+  `upstream.ts finishServiceSignin`, which checks it (one line, within
+  `MAX_SIGNIN_CODE_CHARS`) before anything is sent, puts it in the finish
+  tool's arguments for that one call through `callServerTool` (paced and
+  through the service's tunnel), scrubs it from the answer's error and
+  anything thrown, and reads the status. The code is never stored or in an
+  answer, and the page's calls are the owner's own: no token's levels
+  apply (so the finish tool's level for tokens can stay blocked) and the
+  request log, a token's calls, has no line for them.
+- An assistant calls `connect_account` (Write: it starts what the owner
+  finishes) with the service or its server: signed in, it says as whom
+  (to a token with every tool of that server blocked, only that it is);
+  signed out, `needs_owner` reason `signin`, `signin: {serverId, slug,
+name, pageUrl}`, the page's link last labelled "Sign in to <name> in
+  PCP", and check_server to call on the owner's next message, which reads
+  the status (waiting up to its usual time while it is still signed out,
+  `SIGNIN_POLL_MS` apart) and says who is signed in, or hands the link
+  again.
+- A call to the server that comes back an error is checked against the
+  status (`signinOffer`, in `permissions.ts runCall`, so execute and a
+  call the owner allowed alike): signed out, the answer is the same
+  `signin` link, so signing in again is offered by itself, with what the
+  service said only when the call shapes nothing of its answer (no `keep`,
+  `fields` or `decode`: a part kept as a handle never reaches the
+  assistant unshaped). A signed-in service's error, and the sign-in's own
+  tools' answers, are left as they came.
+- The launch says which of the three tools the server it registered does
+  not serve, if any; the launch form, the launch request, a repository's
+  review and the service's page (an Account row) show the sign-in.
 
 The test engine (`services/fake-docker.ts`) is a Node program on the PATH of
 a real sh that the test SSH server runs each command in, recording the
@@ -2260,6 +2409,11 @@ version of PCP's suggested instructions they were copied or merged from.
   memory, and so is text still holding a merge's conflict markers. Only the
   owner writes them; no gateway tool does, and `updateApiToken` leaves them
   alone.
+- **What PCP can set up.** Version 8 adds one line: when the owner asks
+  for something PCP has not set up, search for it, say what it takes and
+  offer to set it up with their approval (the gateway's own instructions
+  and key rules say the same, `SET_UP_RULE`; see
+  [What PCP can set up](#what-pcp-can-set-up-the-catalogue)).
 - **When the suggestion changes.** A token whose base is older than the
   latest version is a notice for the owner (`lib/core/owner-notices.ts`,
   worked out when the bell is read; nothing is stored for it). The notice's
@@ -2270,6 +2424,41 @@ version of PCP's suggested instructions they were copied or merged from.
   suggestion), with the places both sides changed marked for the owner to
   settle. An export carries both columns as they are; an older file
   restores them as not set yet.
+
+## Web search and PCP's own tools in programs
+
+`web_search(query, limit?, region?, language?, freshness?)` is one of PCP's
+own tools (Read tier), registered only for a token whose `api_token.builtin_tools`
+(a JSON array of names, none by default) holds `web_search`; the owner ticks it
+on the token's create form or page. The provider is the vault's setting
+`webSearch` (`websearch/config.ts`: `brave`, `tavily`, `exa`, `serper` or
+`searxng`, with a text secret by id and, for SearXNG, an address; Settings →
+Web search, `lib/actions/web-search.ts`, which tries one search before it
+saves). With none set the tool answers `needs_owner` reason `setup` with a
+link to `/settings#web-search`. Each provider is an adapter of two pure
+functions (`websearch/providers.ts`: the request, and the results read from an
+untrusted answer: http(s) addresses only, hidden characters out, texts
+bounded); the HTTP is `websearch/request.ts`, which is handed its finished
+header by `upstream.ts webSearchProvider` (the only place the key is read)
+and follows no redirect. `websearch/search.ts` keeps a bounded in-memory
+answer for five minutes under a hash, takes pacing (`paceSite`, class
+`web_fetch`) and the gate (`siteCooling`, `recordSite`) per provider host, as
+web fetch's request path does, and logs nothing of the query. Pacing and
+the gate therefore apply at one more place.
+
+**Built-in tools in programs (#164).** `program-tools.ts` is the one list of
+PCP's own tools a program may call (data tools only, each with its tier) and
+`api_token.builtin_tools` is which of them a token's programs may. A
+`run_<tier>` program reaches one as `pcp.call("pcp", tool, args)`, a wrapper
+as `pcp/<tool>` in its `calls`, stored as `serverId` `pcp`
+(`OWN_SERVER_ID`). Both go through the gateway's `ownProgramCall`, which checks
+the list, the token's box, the tool being there for the token and the entry's
+tier, then serves it as execute_<tier> would: the one validator, the duplicate
+guard (`guardedOwnTool`) and the request log's line (`serveTool`). A wrapper
+tool's tier counts the tool's own (the owner's choice in Settings → PCP's own
+tools, else its list tier). A call the owner allowed on PCP's page has no
+token's request to run in, so it refuses `pcp/…` calls. A token may reach no
+server when it has a built-in tool.
 
 ## Web fetch
 
@@ -3367,20 +3556,19 @@ site away, or its flag, drops every token's allowance at the origins it no
 longer covers. The owner sets the flag on the secret's row ("And its
 subdomains").
 
-`update_secret_sites` (name, reason, `add` with `subdomains`, `remove`) is an
-assistant's way to fix a secret's sites (a misspelled domain, another
-subdomain): checked first (a secret the browser types, plain text, sites to
-remove that it has, something that changes), it always throws `OwnerNeeded`
-for a `secret_sites_change`, whatever the token's levels. Its page shows the
-sites now and each change with a box, a site under a registrable domain
-none of them has is noted, and a lookalike (`lookalike-sites.ts`: an IDN in
+`update_secret_sites` (name, reason, `add` with `subdomains`, `remove`) is,
+for one release, the browser's alias of PCP's own `change_secret_scope`
+(below): the same checks (a secret the browser types, plain text, sites to
+remove that it has, something that changes, `checkSecretSitesChange`), the
+same `secret_change` request with sites only, named after the alias, with a
+note in front of its answer naming the tool to use. Its page shows the sites
+now and each change with a box, a site under a registrable domain none of
+them has is noted, and a lookalike (`lookalike-sites.ts`: an IDN in
 punycode, the same name under another ending, a confusable spelling, one or
 two edits from a site's domain name, or a site's name inside another
-domain) is flagged and left unticked. The answer carries the keys ticked and
-the sites as shown (`sitesBasis`): `checkSecretSitesAnswer` refuses before
-anything is written when the sites changed since, and
-`applySecretSitesChange` makes only the ticked changes through `bindOrigin`
-and `unbindOrigin`. The value never changes, and is never shown.
+domain) is flagged and left unticked. A `secret_sites_change` request made
+before the alias still answers as it did (`sitesBasis`,
+`applySecretSitesChange`). The value never changes, and is never shown.
 
 **Sign-ins at a page's site** (`sign-in-hint.ts`). So an assistant types a
 password rather than asking the owner for it in the conversation, the
@@ -3666,6 +3854,124 @@ revision `patchright-core` drives, so after an update to a newer one the
 page offers to install that, which removes the older build. Nothing runs
 until the owner clicks.
 
+## A secret's scope, and what an assistant may propose about one
+
+Where one of the owner's secrets may be used is a property of the secret
+(#162, `lib/core/secret-scope.ts`), granted only on the owner's pages:
+
+- **Consumers**: the servers, API endpoints, mail and calendar accounts,
+  services and wrappers that may name it (a header or sign-in, a variable,
+  a wrapper's place for a secret), as `secret_scope` rows (secret id,
+  server id; neither secret, both exported, cascading with either side).
+  Whatever uses a secret now (`secret-uses.ts secretUses`, linked
+  repositories aside) is in its scope too, row or not: a use is only ever
+  made by the owner's pick on their own pages or by their yes to a
+  proposal, and either is the grant. So the owner's own pages need no
+  extra step, and a consumer that uses a secret cannot be taken out of its
+  scope until it is changed.
+- **Sites**: `secret_browser_origin`, where the browser types it, as below.
+- **Anywhere** (`secret.scope_anywhere`): any consumer, and for the browser
+  any site after asking the owner, which is what every secret was before
+  the scope. A secret the owner adds on the Secrets page with no site
+  starts anywhere; one made for something (a new server's, a service's, a
+  wrapper's, `request_secret`'s) starts with only that.
+
+**Day one.** The migration (`20261120013000_secret_scope`) adds the column
+and the table and marks every existing secret's scope as not worked out
+(null): its uses are partly in sealed wrapper definitions and service
+specs that SQL cannot read. The first request that holds the vault's key
+(`ensureSecretScopes`, called before anything reads a scope or takes a
+secret's basis) writes each one's uses as rows, or anywhere when nothing
+uses it, claiming each secret by the update of its mark so two requests
+never write it twice. "Nothing uses it" is only taken when every wrapper
+definition read (`secretUses`' `report`): otherwise such a secret stays
+unworked out until a request where they all do. PCP's own secrets (OAuth
+tokens, SSH keys, proxy passwords, values PCP made for a service) are never
+anywhere: a generated value's scope is its service. Until then
+a null scope reads as anywhere. An export carries the column and the rows;
+an older file's secrets come in null and are worked out the same way.
+
+**The one check.** `secret-refs.ts resolveSecretRef(ctx, name, use)` takes
+the consumer in `use` (`consumer`: its id, or null for one a proposal would
+make, and its name) and checks the scope (`scopeCovers`): in scope, it
+resolves; outside, `scope` decides: `"check"` (the default, for a caller
+that says nothing) refuses with a `forbidden` error naming
+`change_secret_scope`; `"ask"` (an assistant's proposal: `register_server`
+passes it) resolves with `inScope: false`; `"granted"` is the owner's yes.
+Every way an assistant can name a secret today carries an "Also allow"
+instead: a proposal that names a secret outside its consumer's scope
+(`register`, a new service's variables, a wrapper's places on the wrapper
+and on every other instance of its definition, which `shareWrapper` copies
+them to: `secret-scope-asks.ts`, from the request's stored ids, at view
+and answer time) shows one "Also allow <secret> for <consumer>" per secret
+and consumer, ticked, beside the approval; `decidePermission` refuses the
+yes unless each is still ticked (`alsoAllow`), and once what it proposed
+is made keeps exactly those in the scope as rows (`keepAllowed`: a
+consumer named by id, or for the one the request makes, what uses the
+secret now that did not before), so the grant outlives the use and
+nothing else is widened. A linked repository's item does the same
+(`repos/apply.ts resolveItem`'s `alsoAllows`): its review (the add page,
+a waiting change, an assistant's `repo_change`) shows them ticked,
+`applyItem` refuses unless each is, and keeps only those; a change from a
+trusted repository that would let a secret be used further never applies
+by itself. Nothing an assistant sends ticks one.
+
+**The browser keeps its gate.** Sites are the scope for typing, and
+allowances stay per token. A secret typed through a wrapper's or flow's
+place for it at browser/type is in that wrapper's scope, and passes the
+gate per site as before. A secret with no site that is not anywhere and
+not typed through such a place is typed only on the owner's answer to that
+use: a `secret_use` ask (`outOfScope`) offering Once (a once allowance:
+that call, one sign-in, the scope unchanged) or Always at this site (adds
+the site); an allowance for a while does not count for it, and it is never
+typed without asking. An anywhere one with no site is typed after a
+`secret_use` ask, as before.
+A secret with sites is asked about at another site as before, Always allow
+adding that site. run_<tier> programs never reach a secret: a wrapper's
+bindings are the programs' way, through the wrapper's place in the scope.
+
+**The owner's Secrets page** shows each secret's scope under Scope:
+anywhere (a box), the servers and services and the wrappers in it (one that
+uses it now marked so, with no Remove), its sites (changed under Browser),
+and a picker of the vault's servers, services and wrappers to add
+(`grantSecretScope`, `removeFromSecretScope`, `setSecretAnywhere`).
+
+**An assistant's proposals** (`lib/core/secret-changes.ts`), PCP's own
+tools behind execute: `edit_secret` (name, description, login name, note;
+never the value), `rotate_secret` (a new value the owner types, or PCP
+makes from a recipe on their yes: `generate-password.ts`, or reads from one
+of the token's own kept results, `value_from`: `secret-from-result.ts`), and
+`change_secret_scope` (sites to add or take away, with `subdomains`, and
+consumers by short name), all Write, and `delete_secret`, Destructive. Each
+is a `secret_change` request (`action` edit, rotate, scope or delete, `via`
+the tool) that always asks, whatever the token's levels, and carries the
+secret's `basis` when asked (`secretBasis`: hashes of its sealed name,
+description, login name and note, of its value's ciphertext, its kind,
+companion, anywhere, scope rows and sites; nothing opened): the answer is
+refused, writing nothing, once it differs, and asked again the request is
+a new one (the basis is in its target). Its page (`showSecretChange`,
+`components/secret-change-review.tsx`) shows each field before and after,
+what uses the secret (what a new value reaches, or what a deletion would
+break), its sites and scope, and for a rename or a deletion the wrappers
+and browser flows whose programs type it by its name (`secret-literals.ts`)
+or whose places name it, which would stop finding it. A scope change lists
+each change with a box, sites through `showSecretSitesChange` (lookalikes
+flagged and unticked, a new domain noted, subdomains only within a
+registrable domain), consumers by name; the yes makes only the ticked ones
+(`decidePermission`'s `sites.keep`). A rotation writes the value through
+`updateSecret`, which clears the "rejected the credentials" alerts of
+everything that uses it (servers, endpoints, mail and calendar accounts,
+services and wrappers), then remakes the services that take it
+(`restartServicesUsingSecret`, awaited, the result counted in the answer);
+the value goes nowhere else, not into the request, its outcome or the
+answer. A deletion is refused while a blocking use remains
+(`blockingUses`): the page names them, the owner changes them on their own
+pages and answers again; the yes never changes a server, service or
+wrapper itself, since each of those is content the owner approved on its
+own. Managed secrets (an OAuth sign-in, an SSH key, a proxy password, a
+value PCP made for a service) are refused by all four before the owner is
+asked, with what changes each.
+
 ## Search's embeddings
 
 Keyword search misses a task said in other words than a tool's ("launch a
@@ -3859,11 +4165,21 @@ another run or from none, is answered with one line first: "A running
 program (run <id>) is acting on this tab right now; what you see may change
 under it." It still runs.
 
-## The call gate: limits, cool-downs and timeouts
+## The call gate: limits, cool-downs, slowdowns and timeouts
 
 Pacing spaces calls out; the gate (`lib/core/gate/`, #143) decides whether
 one may go at all, how long PCP waits for it, and what a place's own
-"slow down" means. One module, applied where pacing is and nowhere else:
+"slow down" means. Its mechanics are `@kaperkunde/backoff`'s
+(kaperkunde/backoff, a package of its own so PCP stops reinventing them):
+one `Place` per vault and server or site (`gate/places.ts`), whose turns
+and calls a minute are p-queue's, whose cool-down is cockatiel's circuit
+breaker (opened by a refusal only, with one probe call once it ends while
+the others are refused), and whose slowdown, spacing, holds, byte budget,
+usual times and counters are the package's own. PCP keeps its classes'
+defaults and bounds, the owner's limits, what a signal is
+(`throttle-signal.ts`, turned into the package's `refuse`, `slow` or `hold`
+by `signalOfThrottle`), pacing's class pause before a call, and every word
+an assistant or the owner reads. One module, applied where pacing is and nowhere else:
 `upstream.ts callServerTool` for every server kind but the browser and a
 wrapper (MCP servers, API endpoints, mail and calendar accounts, SSH
 servers, services, storage folders), so execute_<tier>, run_<tier>'s
@@ -3873,10 +4189,10 @@ pacedTurn` per site; and `web-fetch.ts runFetch` per site.
 
 **A server's call** (`gate/index.ts gateServerCall`), in order: refused at
 once while the server cools down; refused once its answers today reach its
-bytes a day; its pace (pacing's `paceServerCall`, with the server's own
-pause and calls a minute as a floor under the class's pace, `withFloor`, so
-there is one spacing); a turn among its calls at once (`state.ts acquire`),
-waited for within what the caller's deadline leaves (`waitBudget`); then
+bytes a day; pacing's pause for its class (`paceServerCall`); then the
+place's own (`Place.run`): its calls a minute, its pause and a turn among
+its calls at once, each waited for within what the caller's deadline leaves
+(`waitBudget`), so the server's own spacing is kept once, by the place; then
 the call within its time limit. Before the pace, a server whose rate limit
 said it has nothing left until a reset holds the call until then (within
 its time, else `paced`), and after its turn a call is refused if a
@@ -3915,14 +4231,16 @@ limits or cool-downs is in `search`, a tool's description or the
 instructions, and a call hears of one only when it cannot go.
 
 **Slowing down** (`lib/core/throttle-signal.ts`, the one module both sides
-use; `state.ts recordEnd`). A place asks PCP to slow down with a 429 or a
-503 with Retry-After (`httpThrottle`, read by JMAP and CalDAV requests, an
+use; `Place.run` reads each answer). A place refuses a call as too many or too fast
+with a 429 or a 503 with Retry-After (`httpThrottle`, read by JMAP and CalDAV requests, an
 API endpoint's answer in `openapi/call.ts`, an MCP server's refusal in
 `upstream.ts`, web fetch, and a browser tab's page), or with its protocol's
 own words (IMAP's [THROTTLED], a BYE about limits, JMAP's limit errors:
 `mail/throttle.ts`), each an Error (or an answer) carrying `pcpThrottle:
 {reason, retryAfterMs?}`, which the gate reads off the cause chain and
-takes off an answer before it is passed on. Rate-limit headers with nothing
+takes off an answer before it is passed on. An answer that went through
+but asks PCP to go slower (`slow`: IMAP lines marked [THROTTLED]) is not a
+refusal, and neither is slowness. Rate-limit headers with nothing
 left on an answer that went through (`rateLimitHold`) are only a hold
 until the reset: the limit may be one bucket of many, so nothing cools
 down. What counts as slowness depends on the class (`SLOW_DETECTION`): for
@@ -3932,10 +4250,23 @@ median of its last successes, at least `SLOW_FLOOR_MS`), so fast and slow
 tools of one server never mix; for SSH servers, services and storage
 folders, whose work takes as long as it does, only `SLOW_RUN` calls in a
 row past their time limit; for sites, nothing but their own "slow down".
-The place then cools down: for as long as it asked (no longer than its
-longest cool-down), else the first cool-down, doubling for each one that
-starts within `BACKOFF_MEMORY_MS` of the last, up to the longest; a success
-at its usual pace after it ends starts over. While it
+A "go slower" or slowness slows the place down (#143, reopened: Gmail kept
+answering, each answer marked [THROTTLED] and ten seconds late, and an hour's
+cool-down locked the account out instead): its calls still go, one at a time,
+at least `SLOWDOWN_SPACING_MS` apart, doubling with each level up to
+`SLOWDOWN_MAX_SPACING_MS`, and waited for `SLOWDOWN_TIMEOUT_FACTOR` times as
+long (one factor at every level, so a mail account's pooled session is not
+opened again at each step; an owner's own limit passed to the kind raised the
+same way), `limits.ts slowedLimits`. Each signal steps it up, to
+`SLOWDOWN_MAX_LEVEL`; `SLOWDOWN_EASE_AFTER` clean answers in a row step it
+down, and with no signal for `SLOWDOWN_MEMORY_MS` it is over. The answer that
+started it is kept and says so; `check_server` and `get_server_limits` name it
+(`pacing`), and the server's page shows "Throttled, pacing" with a button back
+to normal. A refusal cools the place down: for as long as it asked (no longer
+than its longest cool-down), else the first cool-down, doubling for each one
+while the probe after it is refused again, up to the longest; a probe that
+is not refused closes it and the next cool-down starts over, and its calls
+go slower after it as for a "go slower". While it
 cools, its calls are refused at once ("<server> is cooling down: <reason>.
 Nothing was sent; try again in N s."), the first throttled answer says the
 cool-down began, `check_server` names it (`cooling` on the server's state),
@@ -3944,14 +4275,14 @@ web fetch share a site's cool-down and counters: each browser turn at a
 site is counted when it ends (`browser/call.ts pacedTurn`), with a 429 on
 the page a navigation opened.
 
-**Counters and state** are in this process's memory (`state.ts`), per vault
+**Counters and state** are in this process's memory (each `Place`), per vault
 and place, like pacing's: calls, errors, slow-downs, bytes where an answer
 has them, and answer times for the 50th and 95th percentile (a reservoir
 sample per minute, each call as likely to be kept; minutes older than an
 hour merged into hours by weight), over this minute and the one before,
 the last hour and the last day. At most `MAX_GATED_PLACES` places are held,
-the least recently used idle one dropped first and none that is busy or
-cooling down; the comment there gives the memory this comes to. A mail
+the least recently used idle one dropped first and none that is busy,
+cooling down or going slower; the comment there gives the memory this comes to. A mail
 account's last calls (`mail/diagnostics.ts`: each phase's time, whether it
 reused a connection, how it went and the server's own notices) are shown
 beside the counters on its page and in `get_server_limits`'s answer. They are not stored: a restart starts them again and says since when
@@ -4486,6 +4817,39 @@ update to the copy with a note. With no copy (no timer of PCP's) nothing is
 read, and the unit changes when the installer next runs. `write_unit` leaves drop-ins in `pcp.container.d/` alone
 and names them, since one may do what the unit now does itself.
 
+**Assistants read the version and ask for an install** (#161). Two of
+PCP's own tools, behind `execute_read` and `execute_write`
+(`updates/tools.ts`): `get_version` answers the version, the commit and the
+time of the build (`PCP_COMMIT`, `PCP_BUILT_AT` in `lib/core/version.ts`,
+written into the build by `next.config.ts` from the Dockerfile's build
+arguments and `build-desktop.yml`, which both take the tag's commit; null in
+a checkout or the dev server), whether it is a build of develop, the owner's
+channel and check, the newest version the last check found (never a new
+request; with the check off, `latest` and `up_to_date` are null), the
+release notes as untrusted text without characters that do not show with a link built from `releasePageUrl`, whether this PCP can
+install an update itself, and the last install. `update_pcp` is a
+`pcp_update` request, always, whatever the levels (own tools have none, and
+its only answers are **Install and restart** and **Not now**: an "always" or
+"allow for" is refused, never read as a yes): the page shows both versions,
+the notes as text and that the restart may drop the assistant's connection.
+The yes runs `installNewest` (`updates/install.ts`), the same check and
+request as the owner's button: one function says whether this PCP installs
+itself (the desktop app's own updater, or the installer that watches its
+container, `PCP_HOST_UPDATER`; a checkout's only in a build for the e2e
+suite, `PCP_TEST_BUILD`) and why not, with the steps Settings shows
+(`lib/update-steps.ts`). Neither installer installs a named version
+(`install.sh watch` pulls the channel's tag, the desktop app reads the latest
+release), so the yes first checks again (the owner's click, as Check now is,
+even with the check off) and goes ahead only while the newest on the channel
+the owner was asked on is still the version they were shown; a newer one,
+another channel or a check that fails installs nothing. Pinning an exact
+version would need the installers to take one. Where PCP cannot, or the
+check is off, or nothing newer is known, `update_pcp` refuses at once with
+those steps and a link to Settings → Updates, and asks nothing.
+`update.status` keeps `lastInstall` (from, to, when) past the restart that
+clears the request, so `get_version` says whether it finished: it did once
+the running version is the one asked for or a later one.
+
 ## Cleanup and the log
 
 **The request log** (`lib/core/request-log.ts`) is what assistants did with
@@ -4856,12 +5220,10 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   Every tier's entry takes the same handle; a tool above the entry's tier
   is refused, naming the entry that runs it, before anything else.
 - `search_tools` and `describe_tool`, the old names, are gone after their
-  release (docs/breaking-changes.md). For one release from #113, `describe`,
-  `call_tool_<tier>` and `run_code_<tier>` are still registered under their
-  old names, unlisted, and answer as the entry that took over
-  (`RETIRED_ENTRIES` in `tool-tiers.ts`), and each of PCP's own tools still
-  answers by its own name; every such answer opens with a line naming what
-  to call now (`retiredNote`, `ownNameNote`).
+  release (docs/breaking-changes.md). `describe`, `call_tool_<tier>` and
+  `run_code_<tier>`, which #113 kept for a release, are refused as unknown
+  tools too, and each of PCP's own tools answers only through
+  `execute_<tier>`, never by its own name.
 - `check_permission(id? | ids?, mode?)` (several ids wait together, `any` or `all`, `checkPermissions`), `withdraw_request(id)`, `check_server(server)`,
   `register_server(...)` and `propose_tool_access(changes)` belong to the
   permission flow below.
@@ -5067,7 +5429,118 @@ first bytes or by looking like standard base64; and, when the answer is
 still too long, its longest texts, longest first, up to 20. Image, audio and
 embedded file blocks are kept too, and one too large to pass on is replaced
 by its handle. At most 50 per answer; a note at the top names each. A handle
-is `{"$result": id, type, size or length, name?, preview?, readableUntil}`.
+is `{"$result": id, type, size or length, name?, preview?, readableUntil}`;
+only a text kept because the answer was too long carries a `preview` (its
+start). A part `keep` names is the assistant saying it must not read it (a
+token one tool mints for another), so it comes back as a handle and nothing
+else (#149): no preview, no `resource_link` (a client may read one into the
+conversation), never the name of a file beside it, any JSON value (an object,
+a number) kept whole, and one PCP could not keep (past the 50, too large, or
+deeper than it looks) is left out as `[left out: …]` with a note, never
+passed on as its value. `keep` matches a path of keys at any depth, in every
+item of a list, so a path with a list index is refused; where `fields` leaves
+a part `keep` names out, it is picked all the same, and a path that matches
+nothing is said in the note. An answer with no JSON is kept whole as one
+handle (`(the answer)`); an error is never shaped, but where its text (or
+what follows its first line) is JSON, what `keep` names is put out of sight.
+With `keep`, the answer's `structuredContent`, which has those parts as
+values, is not passed on. The same rules hold for a program's `pcp.call`
+(`answerValue`, whose notes the run prints as `[PCP]` lines) and for a call
+the owner allowed once: its stored outcome is the shaped answer with its
+handles, which `check_permission` gives the token that asked; the handles the
+shaping made are sealed with that outcome under their own label
+(`permission_request:<id>:result_handles`), and the note of answered requests
+names each (`path → id`) from there, never from the answer's text. Where
+the same value stands in the answer's other text (a text block beside the
+JSON, an embedded text resource: "Created tok_…"), it reads `[kept: <path>]`
+there; an error that is not JSON is shown as it came.
+
+What `keep` made is **pass-only** (`tool_result.pass_only`, set through the
+keepers when the handle is made, the whole answer's included): PCP puts it in
+a tool's arguments (`resultOpener`, `lib/core/result-handles.ts`) and shows it
+to the owner on a waiting request's page, and nothing else reads it out.
+read_result, the `pcp://results` resource, `pcp.read`, `pcp.image` and
+`pcp.video.frames` (an error with code `pass_only` the program may catch),
+view_image, a file link (`share_result`), the browser's `upload_file` (a page
+could echo the file back) and a capability's input (read_image,
+edit_pdf, convert_document, whose provider would read it out) refuse it with
+the tool error code `pass_only` (`refusePassOnly`, `PassOnlyError`). Like
+every kept result, it is not exported and `wipeVault` removes it.
+
+A tool that echoes its input (an API that returns the body it was sent, a
+search that quotes its query) or a round trip through a store could still
+hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
+
+- **In the call it was handed to.** `permissions.ts runCall` and
+  `runCodeCall`, where every call with a result opener is made, wrap the
+  call's opener (`passOnlyTracker`): each pass-only result it opens is
+  noted with the forms it is put in as (its text, its base64). keep makes
+  its handles from the answer as it came, so a part it names that holds the
+  value (a connection string around a key) is kept whole, pass-only itself;
+  then what the call shows (the shaped answer's texts, text resources and
+  `structuredContent`, a program's value), its errors (message and stack,
+  which an internal error is logged with) and the long texts it keeps that
+  are not pass-only (a mail body, an answer too long to pass on) show the
+  value as `[kept: <id>]`, as it is and in the forms JSON encoders write it
+  (`openapi/redact.ts makeRedactor`). A call the owner allowed once shares
+  its tracker with the value stored for a program's identical call
+  (`programAnswer`), which is shaped and scrubbed the same way. An error that is not JSON is covered
+  too.
+- **For the result's life (a day).** Every answer to the token shows each of
+  its live pass-only values as `[kept: <id>]`, found as the browser finds a
+  typed secret (`lib/core/value-masks.ts`, which `browser/held.ts` uses too):
+  each word hashed whole (and URL-decoded), then every run of the text that
+  is the value once white space and separators are out and it is upper-cased,
+  in one pass: a value is anchored on a short stretch of itself that does
+  not overlap itself (the least by keyed fingerprint), the run around each
+  place the text has an anchor is fingerprinted in O(1) from the text's
+  prefix fingerprints, and only a matching one is confirmed by an HMAC. A
+  value that repeats itself ("AAAA…", "ABAB…": its period at most half its
+  length) is found as a whole word only, so an answer costs one pass
+  whatever values an assistant made (about 13 ms for 100,000 characters
+  against 300 results, where a window per length took 2.6 s, and a
+  repeating value made it hang); the masker built for a token is kept
+  while its set of results stays the same. A run that starts or ends
+  inside a JSON escape takes the whole escape, so JSON stays JSON. It is
+  applied last to every answer the gateway serves (`tools/serve.ts`'s
+  `mask` hook: execute_<tier>, run_<tier>, PCP's own tools,
+  `check_permission`'s replay, read_result), to a program's and a wrapper's
+  `pcp.call` values and errors (`permissions.ts runCodeCall`) and to what a
+  program's repeat of a call the owner allowed is handed (`askCodeCall`), to
+  `pcp.read` as text and to the `pcp://results` resource. A masking that
+  fails answers "Something went wrong inside PCP." rather than the answer
+  unmasked, and since it runs after the answer was checked against the
+  tool's output schema, a structured answer it changed is checked again: one
+  that no longer fits answers `pass_only` with how to ask for that part as a
+  handle (`MASKED_OUT_OF_SHAPE`). Nothing new is stored: the values are
+  opened from the token's own rows inside the request (one query on the
+  index `tool_result (token_id, pass_only, expires_at)`), and only their
+  hashes stay in memory, per result, in this process (a cache of 4,096
+  results, worked out again when dropped). Every live pass-only result of
+  the token counts, up to `MAX_KEPT_RESULTS_PER_TOKEN`, what a token can hold
+  at all, so minting more of them never pushes one out of the mask; only the
+  token's own cap removes the oldest, and with it the result. Each value is
+  at most `MAX_KEPT_MASK_CHARS` (a whole kept answer rather than a
+  credential is not looked for), and a value shorter than
+  `MIN_KEPT_MASK_CHARS` (8) is not looked for, as it is or normalised:
+  shorter ones would mask ordinary text. An expired result is no longer
+  looked for, and another token's never is. This is best effort, bounded
+  by those limits.
+- **Through a store.** `save_file` with a pass-only handle marks the file in
+  an encrypted store's index: `storage_entry.pass_only`, exported with the
+  index (false in a file from before), and the same mark inside its sealed
+  meta (`storage_entry:<id>`, the row's id as associated data), so a write
+  to the database alone cannot clear it; either one marks the file.
+  `get_file` of it answers a pass-only handle again, with no text, and
+  `share_file` refuses it (`pass_only`), as the conversion to plain does
+  while the store holds one (delete it first). A plain folder refuses the
+  handle (`PLAIN_PASS_ONLY`), since its files are there as they are for
+  whatever reads the folder. The owner's Files pages still open it.
+
+What is still out of PCP's reach: a value a tool transforms before it
+answers (encodes, splits, reverses), one shorter than the minimum, and a
+copy the tool keeps on its own side (a service's files folder, a mail sent
+to oneself) read back once the result has expired.
 Each answer also carries a `resource_link` per handle (`pcp://results/<id>`),
 the mail tools' own included; the gateway's resource template of that name
 gives the text or the file's bytes to the token that kept it, and lists
@@ -5310,6 +5783,27 @@ that provider failing: "the renderer answered with no picture"). The input
 goes by its first bytes too: a picture is pointed to `view_image`, and
 anything but a PDF is refused, whatever type it was kept as. No common item does it yet, so its setup answer names none.
 
+`generate_image` makes pictures from a prompt, or changes the ones it is
+given (`images`, by handle): a Write tool, the one capability that spends
+money, so a repeat is held by the duplicate guard (unlike the others, it
+declares no `GUARD_NEVER`). Its providers are `generate_image` and
+`edit_image` operations (`providers.ts`): a tool found by its name or
+description and a `prompt` argument, with no file input for a generation
+and the pictures' own list (never a mask) for an edit. A setting is sent
+only where the provider's argument takes it (`inEnum`: a size or quality
+its enum lacks is left out and named in `ignored`); a required `model` takes
+the schema's own default. The answer is read as a picture by its first bytes
+(base64 PCP kept as a file on sight, or an image block) and bounded by
+`MAX_GENERATED_IMAGE_BYTES`; a link to a picture is that provider failing.
+`store` and `folder` also save each picture through the store's own
+`save_file` (`gateway.ts runStoreTool`, the same levels, tier and
+validator), checked before anything is spent; a save that fails is said in
+`saved`, one that needs the owner hands over their link and says not to make
+the pictures again. The common item is an API endpoint
+(`endpoints/openai-images/` in the common repository: `CommonItem.kind`
+"endpoint", added with the owner's own key on the import page), not a
+service.
+
 `view_image` (`lib/core/view-image.ts`) is PCP's own Read tool, not a
 capability: it calls no provider. It shows the assistant one of its kept
 files as MCP image content, so the model's own vision reads it rather than
@@ -5341,6 +5835,59 @@ or a link to the service they have. Search adds a "not installed" line for a
 capability its query names (`capabilitiesNamed`) with no provider, search's ref
 of a capability tool lists its providers or says there is none, and
 read_result's answer for a picture or a PDF names the tool that reads it.
+
+### What PCP can set up: the catalogue
+
+**The principle.** Talking to an assistant is a way to use PCP of its own
+(#163). The owner's pages stay fully capable, but anything PCP can do should
+be found from the conversation: when the owner asks for something PCP could
+do but has not been set up ("I'd like to add my Gmail", "Can you connect to my
+printer?"), the assistant says in a sentence what it takes and then does the
+work, only ever proposing it: the owner agrees or launches on PCP's page,
+asked by link as always.
+
+**The catalogue** (`lib/core/capabilities/catalogue.ts`, pure and static)
+lists it beside `CAPABILITIES`: per entry an id, a title, what it does, what
+it takes (one sentence, the owner's words), query words, its kind (`builtin`:
+the browser, mail and calendar accounts, SSH servers; `common_item`: PDF
+tools, Docling, Claude Code sessions, Text Embeddings Inference, Gluetun,
+bunq, and Whisper transcription, which has no common item yet), how an
+assistant goes about it and the owner's page. Search never reads PCP's common
+items from GitHub to find one. Whether a token has an entry is read inside the
+request from what that token reaches, never from the rest of the vault
+(`catalogue-state.ts setUpEntries`, nothing stored), so a token limited to
+some servers learns nothing of the others, and only the service definitions
+it reaches are opened: a server of a builtin's kind among its servers (the
+browser also needs Chromium on this machine); a service among them, or one
+that registered a server among them, whose image or source tag is the
+item's (`imageName`: the repository's last path part, without tag or digest,
+matched whole against the entry's `images`, so `gluetun-webui` is not
+Gluetun); for an entry that provides a capability, any provider of it among
+the token's tools (`capabilityProviders`), whoever's server it is; and for
+search by meaning only a provider the owner chose on Settings → Search, never
+a Text Embeddings Inference service that merely runs.
+
+`search` with a query adds a "can set up" line for each entry the query names
+(`catalogueNamed`, every word of a phrase by stem) that the token has not got,
+but for one whose capability already has its "not installed" line: what it
+does, what it takes, how, and the page as a markdown link. How is
+`register_server` for a mail or calendar account; for a common item, the link
+to its page, where the owner reads the item and launches it as it is (an
+assistant never retypes a common item's definition into `register_server`,
+which could drift from it: digest, sign-in, files); the owner's own page for
+the browser, an SSH server and a VPN exit, which an assistant never proposes
+(`ownerOnly`). A token the owner limited to some servers gets the same line
+with `LIMITED_TOKEN_NOTE`, whether or not the vault has it: the owner may have
+it already, so ask whether to give this token access before setting up
+another. `search` with no arguments lists, per token, the titles of what it
+has not got, with the same caution for a limited token, and the instructions
+and key rules carry the rule
+(`SET_UP_RULE`), as PCP's suggested instructions do from version 8. A common
+item that is no capability has its page at `/plugins/<id>` (`itemOffers`,
+the capability pages' offers), Whisper's saying there is none yet. After
+setup, Home shows three things to say to an assistant until the vault holds
+more than PCP's own store and the browser, and so does the sheet that adds
+PCP to Claude.
 
 ### Descriptions read in a few words, and client profiles
 

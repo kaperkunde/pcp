@@ -21,7 +21,8 @@ describe("PCP's suggested instructions", () => {
 
   it("are short, and pass the owner's own check", () => {
     for (const template of INSTRUCTION_TEMPLATES) {
-      expect(template.text.length).toBeLessThanOrEqual(1_200)
+      // A line per rule, each short: version 8's set-up rule took it past 1,200, version 9's two rules to about 1,540.
+      expect(template.text.length).toBeLessThanOrEqual(1_550)
       expect(checkInstructions(template.text)).toBe(template.text)
     }
 
@@ -128,5 +129,46 @@ describe("PCP's suggested instructions", () => {
     expect(v7).toContain("execute_destructive")
     expect(v7).toContain("run_destructive")
     expect(mergeLines(v6, v6, v7)).toEqual({ text: v7, conflicts: 0 })
+  })
+  it("offer what PCP can set up from version 8, offered as a merge (#163)", () => {
+    const v7 = templateText(7)!
+    const v8 = templateText(8)!
+
+    expect(v7).not.toContain("has not set up")
+    expect(v8).toContain(
+      "- When the owner asks for something PCP has not set up, search for it, say what it takes and offer to set it up with their approval.",
+    )
+    // Only that line is new.
+    const changed = v8
+      .split("\n")
+      .filter((line) => !v7.split("\n").includes(line))
+    expect(changed).toHaveLength(1)
+    expect(mergeLines(v7, v7, v8)).toEqual({ text: v8, conflicts: 0 })
+
+    const mine = `${v7}\n- Answer in Dutch.`
+    expect(mergeLines(v7, mine, v8)).toEqual({
+      text: `${v8}\n- Answer in Dutch.`,
+      conflicts: 0,
+    })
+  })
+  it("send software to services and a refused fetch to PCP from version 9, offered as a merge (#166, #168)", () => {
+    const v8 = templateText(8)!
+    const v9 = templateText(9)!
+
+    expect(currentTemplate().version).toBe(9)
+    expect(v9).toContain("propose it as a service with register_server")
+    expect(v9).toContain("web_fetch or browser before you say you cannot")
+    // Only those two lines are new.
+    const changed = v9
+      .split("\n")
+      .filter((line) => !v8.split("\n").includes(line))
+    expect(changed).toHaveLength(2)
+    expect(mergeLines(v8, v8, v9)).toEqual({ text: v9, conflicts: 0 })
+
+    const mine = `${v8}\n- Answer in Dutch.`
+    expect(mergeLines(v8, mine, v9)).toEqual({
+      text: `${v9}\n- Answer in Dutch.`,
+      conflicts: 0,
+    })
   })
 })

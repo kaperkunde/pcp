@@ -47,7 +47,12 @@ export function ServiceCard({ view }: { view: ServiceView }) {
   }
 
   // Read once when the page opens: inside this request, never on a timer.
-  useEffect(check, [view.id])
+  useEffect(() => {
+    if (!view.failure) {
+      check()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.id, view.failure])
 
   function act(
     question: string | null,
@@ -78,9 +83,57 @@ export function ServiceCard({ view }: { view: ServiceView }) {
   }
 
   const running = status?.state === "running"
+  const generated = new Set(
+    view.definition.env
+      .filter((entry) => entry.generated !== undefined)
+      .map((entry) => entry.name),
+  )
   const publish = view.publish.ports
-    .map((port) => `${view.publish.address}:${port.host} → ${port.container}`)
+    .map(
+      (port) =>
+        `${view.publish.address}:${port.host} → ${port.container}${port.auto ? " (a free port PCP picked)" : ""}`,
+    )
     .join(", ")
+
+  if (view.failure) {
+    return (
+      <ListSection
+        title="Service"
+        description="Its launch failed. PCP took the container and the volumes it made back and kept the service, with what you approved, so a port or a setting can be changed below and it launched again."
+        data-testid="service-card"
+      >
+        <List>
+          <ListRow
+            title="Failed to launch"
+            description={
+              <span
+                className="text-destructive whitespace-pre-wrap"
+                data-testid="service-failure"
+              >
+                {view.failure}
+              </span>
+            }
+          />
+          <ListRow
+            title="Runs on"
+            description={`${view.containerName}, with ${view.engine === "podman" ? "Podman" : "Docker"}${view.engineVersion ? ` ${view.engineVersion}` : ""}. It publishes ${view.ask.ports.map((port) => `${port.container} on ${view.ask.address}:${port.host ?? "a free port PCP picks"}`).join(", ") || "no port"}.`}
+            trailing={
+              view.host ? (
+                <a
+                  className="text-sm text-primary underline-offset-4 hover:underline"
+                  href={`/servers/${view.host.id}`}
+                >
+                  {view.host.name}
+                </a>
+              ) : (
+                <RowValue>Its SSH server was removed</RowValue>
+              )
+            }
+          />
+        </List>
+      </ListSection>
+    )
+  }
 
   return (
     <ListSection
@@ -199,13 +252,21 @@ export function ServiceCard({ view }: { view: ServiceView }) {
             description={`${view.exit.name}${view.exit.label ? ` (${view.exit.label})` : ""}: web fetch and the browser go out through this VPN for the tokens you allow. Its proxy listens on ${view.host.name}'s 127.0.0.1 only${view.definition.cap_add.length > 0 || view.definition.devices.length > 0 ? `; the container has ${[...view.definition.cap_add, ...view.definition.devices].join(" and ")}` : ""}. Removing the service removes the exit.`}
           />
         ) : null}
+        {view.definition.signin && view.registered ? (
+          <ListRow
+            href={`/servers/${view.registered.id}/sign-in`}
+            title="Account"
+            description={`It works under an account of yours: sign in, or see who is signed in. PCP calls ${view.definition.signin.start.tool} (${view.signinTiers?.start ?? "unknown"}) and ${view.definition.signin.finish.tool} (${view.signinTiers?.finish ?? "unknown"}) of ${view.registered.name} for you there, with the code you paste, and reads ${view.definition.signin.status.tool} (${view.signinTiers?.status ?? "unknown"}) ${view.signinTiers?.status === "read" ? "to say who is signed in" : "only while it is a Read tool, which it is not now: set its tier to Read on the server's page if it only reads"}.`}
+            data-testid="service-account"
+          />
+        ) : null}
         {view.env.length > 0 ? (
           <ListRow
             title="Variables"
             description={view.env
               .map(
                 (entry) =>
-                  `${entry.name}: ${entry.secretName ?? entry.value ?? "its fixed value or none"}`,
+                  `${entry.name}: ${generated.has(entry.name) && entry.secretName ? "made by PCP" : (entry.secretName ?? entry.value ?? "its fixed value or none")}`,
               )
               .join(" · ")}
           />

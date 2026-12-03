@@ -56,6 +56,7 @@ import {
   MAX_WINDOW_NOTES,
   NAVIGATION_TIMEOUT_MS,
   PROFILE_SAVE_INTERVAL_MS,
+  PROFILE_SAVE_TIMEOUT_MS,
   TITLE_TIMEOUT_MS,
 } from "./limits"
 import { loadProfile, saveProfile } from "./profile"
@@ -67,6 +68,7 @@ import {
 } from "./proxy"
 import { bounded, inLane, newLane, type Lane, type LaneOptions } from "./queue"
 import type { TabRun } from "./sweep"
+import { noteTrail } from "./trail"
 import type { TabControl, TabView } from "./types"
 
 /**
@@ -115,7 +117,8 @@ import type { TabControl, TabView } from "./types"
  * While a tab runs an assistant's script (evaluate.ts, `script`), the gate
  * lets its main frame and its popups open its own site only, a popup it
  * opens is closed as it comes, and the proxies hold every new connection
- * to another site until the script is done (admitConnection).
+ * to a site it may not reach (its own registrable domain and what the owner
+ * allowed, `reaches`) until the script is done (admitConnection).
  */
 
 /**
@@ -149,6 +152,13 @@ export type PopupNote = {
 export type ScriptRun = {
   /** siteKey of the tab's page; refused holds sites in the same form. */
   site: string
+  /**
+   * Whether the script may reach a host (siteKey): its own site's
+   * registrable domain and what the owner allowed (browser-scripts.ts
+   * scriptReaches), never PCP's own address. The main frame and popups
+   * stay at `site` itself.
+   */
+  reaches: (host: string) => boolean
   refused: Set<string>
   /** Told when a site joins `refused`: a held connection there is refused at once. */
   listeners: Set<() => void>
@@ -823,25 +833,54 @@ export async function closeAllBrowsers(): Promise<void> {
 export function saveVaultProfile(
   ctx: VaultContext,
   vault: VaultBrowser,
-  { force = false }: { force?: boolean } = {},
+  {
+    force = false,
+    within = PROFILE_SAVE_INTERVAL_MS,
+    waitMs,
+  }: {
+    force?: boolean
+    within?: number
+    /**
+     * Stop waiting for the save after this long: it goes on by itself, and
+     * what asked for it carries on (a turn at a site, the owner's Done).
+     */
+    waitMs?: number
+  } = {},
 ): Promise<void> {
   const save = async () => {
     if (runningBrowser(vault.vaultId) !== vault) {
       return
     }
 
-    if (!force && Date.now() - vault.lastSavedAt < PROFILE_SAVE_INTERVAL_MS) {
+    if (!force && Date.now() - vault.lastSavedAt < within) {
       return
     }
 
     vault.lastSavedAt = Date.now()
-    vault.lastSavedHash = await saveProfile(ctx, vault.context, {
-      unless: vault.lastSavedHash,
-    })
+    // A read that never answers must not hold every save behind it.
+    vault.lastSavedHash = await bounded(
+      saveProfile(ctx, vault.context, { unless: vault.lastSavedHash }),
+      PROFILE_SAVE_TIMEOUT_MS,
+      "saving the sign-ins",
+    )
+    // The interval runs from when a save ended, not from when it began.
+    vault.lastSavedAt = Date.now()
   }
   const saved = vault.saving.then(save, save)
   vault.saving = saved.catch(() => {})
-  return saved
+
+  if (waitMs === undefined) {
+    return saved
+  }
+
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    saved,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs)
+      timer.unref()
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 function newTabId(): string {
@@ -1009,7 +1048,7 @@ export function admitConnection(
     tab.script ? [tab.script] : [],
   )
 
-  if (running.every((run) => run.site === site)) {
+  if (running.every((run) => run.reaches(site))) {
     return true
   }
 
@@ -1411,6 +1450,12 @@ async function listen(
       }
     }, DIALOG_DISMISS_MS).unref()
   })
+  // For a field report: where the tab went and when (trail.ts).
+  page.on("framenavigated", (frame) => {
+    if (mine() && frame === page.mainFrame()) {
+      noteTrail(tab, "navigated", frame.url())
+    }
+  })
   // Reopened on the next call (reopenTab).
   page.on("crash", () => {
     if (mine()) tab.unresponsive = true
@@ -1583,6 +1628,7 @@ export function reopenTab(vault: VaultBrowser, tab: Tab): Promise<Reopened> {
     tab.unresponsive = true
     const old = tab.page
     const address = old.url()
+    noteTrail(tab, "reopened", address)
     const page = await openPage(await tabContext(vault, tab), vault.mode)
 
     try {

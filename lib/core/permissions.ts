@@ -1,3 +1,5 @@
+import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
+import { hasRanLead, ranOutcomeLead } from "./call-outcome"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -32,10 +34,12 @@ import {
 import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
 import { openRequestTool, sealedLevelName } from "./level-names"
 import type { SyncResult } from "./catalogue"
-import type {
-  PasswordRecipe,
-  PermissionDecision,
-  PermissionKind,
+import {
+  DEFAULT_PASSWORD_RECIPE,
+  DEFAULT_TOKEN_RECIPE,
+  type PasswordRecipe,
+  type PermissionDecision,
+  type PermissionKind,
 } from "./constants"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
@@ -53,6 +57,11 @@ import {
   type LimitsShown,
 } from "./gate/proposals"
 import { writeServerLimits } from "./gate/store"
+import {
+  applyPcpUpdate,
+  describePcpUpdateAsk,
+  type PcpUpdateAsk,
+} from "./updates/tools"
 import {
   applyNoteChange,
   setPersonalNote,
@@ -129,9 +138,11 @@ import { summarize } from "./search"
 import {
   createSecretNamedAfter,
   deleteSecret,
-  findTextSecretByName,
+  readSecretValueFromResult,
+  secretNameTaken,
   validateSecretValue,
 } from "./secrets"
+import { shownValueFrom, type SecretValueFromShown } from "./secret-from-result"
 import { oauthRedirectUrl } from "./oauth-client"
 import {
   applySkillChange,
@@ -195,6 +206,7 @@ import {
   dropScriptOnce,
   scriptDigest,
   writeScriptAccess,
+  writeScriptReach,
 } from "./browser-scripts"
 import {
   applySecretRequest,
@@ -202,14 +214,25 @@ import {
   checkSecretAnswer,
   checkSecretSitesAnswer,
   dropOnceAllowance,
-  findTypableSecret,
   grantSecretUse,
   isBoundOrigin,
   showSecretSitesChange,
   type SecretSitesShown,
   type SecretUseLevel,
 } from "./browser-secrets"
-import { checkPasswordRecipe, generatePassword } from "./generate-password"
+import {
+  checkPasswordRecipe,
+  describeRecipe,
+  generatePassword,
+} from "./generate-password"
+import {
+  credentialUse,
+  resolveSecretRef,
+  type SecretRefUse,
+} from "./secret-refs"
+
+/** What the browser types: the secrets request_secret and secret_use name. */
+const BROWSER_TYPE: SecretRefUse = { kind: "browser_type" }
 import { resourceLimits } from "./resources/state"
 import {
   askFirstLine,
@@ -221,10 +244,18 @@ import {
   type ProposedAccess,
   type ProposedAccessShown,
 } from "./proposed-access"
+import {
+  maskKeptError,
+  maskKeptJson,
+  maskKeptText,
+  passOnlyTracker,
+  type PassOnlyTracker,
+} from "./kept-masks"
 import { namesInWords, secretUses } from "./secret-uses"
 import {
   browserExitsFor,
   callServerTool,
+  restartServicesUsingSecret,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -242,6 +273,7 @@ import {
   isServiceUpdate,
   type ServiceUpdateAsk,
 } from "./services/updates"
+import { signinOffer } from "./services/signin"
 import {
   applyWrapperChange,
   type WrapperChangeAsk,
@@ -250,6 +282,7 @@ import {
 import { readWrapperOperation } from "./wrappers/definition"
 import {
   applyRepoChange,
+  repoChangeAlsoAllows,
   describeRepoAsk,
   type RepoChangeAsk,
   type RepoShown,
@@ -273,6 +306,23 @@ import {
   writeSiteAccess,
 } from "./web-fetch"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
+import {
+  applySecretChange,
+  checkSecretChangeAnswer,
+  describeSecretChangeAsk,
+  showSecretChange,
+  SECRET_CHANGE_YES,
+  type RemakeServices,
+  type SecretChangeAsk,
+  type SecretChangeShown,
+} from "./secret-changes"
+import {
+  alsoAllowsOf,
+  beforeAllowing,
+  keepAllowed,
+  missingAlsoAllow,
+  type AlsoAllow,
+} from "./secret-scope-asks"
 
 /**
  * The owner's say before an assistant's call runs. A call to a tool the
@@ -324,6 +374,12 @@ export type RegisterArgs = Omit<ServerInput, "authExtraHeaders"> & {
    * token address; with a header it is sent with every call.
    */
   newSecretOptional?: boolean
+  /**
+   * The value the assistant proposed PCP make for the new secret
+   * (register_server's `generate`), filled in on the page for the owner to
+   * keep, change or type a value instead. Never a value.
+   */
+  newSecretGenerate?: PasswordRecipe | null
   endpoint?: EndpointRegistration
   /** A mail account (JMAP or IMAP) rather than an MCP server or an API. */
   mail?: MailRegistration
@@ -387,10 +443,12 @@ export type PermissionAsk =
   | { kind: "secret_use"; input: SecretUseAsk }
   | { kind: "secret_request"; input: SecretRequestAsk }
   | { kind: "secret_sites_change"; input: SecretSitesChangeAsk }
+  | { kind: "secret_change"; input: SecretChangeAsk }
   | { kind: "exit_use"; input: ExitUseAsk }
   | { kind: "script_use"; input: ScriptUseAsk }
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
+  | { kind: "pcp_update"; input: PcpUpdateAsk }
 
 /** The requests about a secret the browser types (browser-secrets.ts). */
 function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
@@ -411,6 +469,11 @@ export type PermissionExecutor = {
   launchService?: typeof launchService
   /** An image update the owner agreed to; the real one when left out. */
   updateService?: typeof updateService
+  /**
+   * The services a secret's new value goes to, made again with it
+   * (rotate_secret); the real ones when left out.
+   */
+  remakeServices?: RemakeServices
 }
 
 export const defaultExecutor: PermissionExecutor = {
@@ -480,6 +543,8 @@ export type PermissionView = {
   conflicts: Array<{ id: string; tokenName: string; url: string }>
   createdAt: Date
   expiresAt: Date
+  /** When the owner answered; for a running request, when it was allowed. */
+  decidedAt: Date | null
   outcome: string | null
   outcomeIsError: boolean
   decisions: Array<{ value: PermissionDecision; label: string }>
@@ -514,8 +579,17 @@ export type PermissionView = {
     origins?: string[]
     /** request_secret: the login name it goes with, which the owner can change. */
     username?: string | null
-    /** request_secret: the password the assistant asked PCP to make. */
+    /**
+     * The value the assistant asked PCP to make (request_secret, or a
+     * proposal's `generate`), which the page starts from.
+     */
     generate?: PasswordRecipe | null
+    /**
+     * What the page offers to make when the assistant asked for nothing;
+     * null where PCP makes none (an OAuth client's secret, which the
+     * provider issues; one-time codes, from the site's seed).
+     */
+    defaultRecipe: PasswordRecipe | null
   } | null
   /**
    * update_secret_sites: the secret's sites now and each change asked for,
@@ -524,6 +598,33 @@ export type PermissionView = {
    * once answered.
    */
   secretSites: SecretSitesShown | null
+  /**
+   * edit_secret, rotate_secret, change_secret_scope, delete_secret: the
+   * secret before and after, what uses it and, for a scope, each change to
+   * tick (decidePermission's `sites`). Null for other requests and once
+   * answered.
+   */
+  secretChange: SecretChangeShown | null
+  /**
+   * request_secret or rotate_secret with `value_from` (#174): where the
+   * value comes from and whether that kept result is still there. Never the
+   * value. Null for other requests and once answered.
+   */
+  valueFrom: SecretValueFromShown | null
+  /**
+   * A proposal that names one of the owner's secrets outside its scope
+   * (secret-scope.ts): "also allows <secret> for <consumer>", ticked; the
+   * yes needs each ticked (decidePermission's `alsoAllow`) and adds it.
+   * Empty for other requests and once answered.
+   */
+  alsoAllows: AlsoAllow[]
+  /**
+   * script_use: the hosts the script asked to reach beyond its site's own
+   * domain, one box each, ticked to start; the yes sends the ones left
+   * ticked (decidePermission's `sites.keep`). Empty for other requests and
+   * once answered.
+   */
+  scriptReach: string[]
   /**
    * A new or changed server's levels and tiers the assistant proposed
    * (proposed-access.ts), for the page to show filled in and editable
@@ -600,12 +701,26 @@ export async function runCall(
     ownerAllowed = false,
     executor = defaultExecutor,
     deadline = callDeadline(),
+    handles,
+    tracked = passOnlyTracker(resultOpener(ctx, tokenId)),
   }: {
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
     /** The owner allowed this very call, its arguments shown to them. */
     ownerAllowed?: boolean
+    /**
+     * What watches the pass-only results the call is handed (#158), for a
+     * caller that shapes the same answer again (a call the owner allowed,
+     * whose value a program's identical call is handed: programAnswer).
+     */
+    tracked?: PassOnlyTracker
+    /**
+     * Where to note the handles the answer made (path and id), for a call
+     * the owner allowed to name them later: from the shaping itself, never
+     * read back out of the answer's text, which the upstream wrote.
+     */
+    handles?: Array<{ path: string; id: string }>
     executor?: PermissionExecutor
     /**
      * The latest the call may still go, under pacing: by default the budget
@@ -618,18 +733,45 @@ export async function runCall(
     return connectResult(server, publicUrl)
   }
 
+  // A pass-only kept result handed to the tool is taken back out of what
+  // the call shows (#158), after keep has made its handles from the answer
+  // as it came (`tracked`).
+
   try {
-    const keepers = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId)
+    const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     const answer = await executor.callTool(ctx, server, toolName, args, {
       publicUrl,
       tokenId,
       keep: keepers.text,
       keepBytes: keepers.bytes,
-      open: resultOpener(ctx, tokenId),
+      open: tracked.open,
       deadline,
     })
-    const { shown, whole } = await shapeAnswerKeeping(
+    // A service that signs in, signed out: its sign-in link instead of the
+    // bare error (services/signin.ts), its status read the same way. What
+    // the service said goes with it only when nothing of the answer is to
+    // be shaped (a part kept as a handle, or picked).
+    const signin = await signinOffer(ctx, server, toolName, answer, {
+      publicUrl,
+      quote: !fields?.length && !decode?.length && !keep?.length,
+      call: (target, tool, callArgs) =>
+        executor.callTool(ctx, target, tool, callArgs, {
+          publicUrl,
+          deadline,
+        }),
+    })
+
+    if (signin) {
+      return tracked.scrub(signin)
+    }
+
+    const {
+      shown,
+      whole,
+      handles: made,
+    } = await shapeAnswerKeeping(
       answer,
       { fields, decode, keep },
       {
@@ -638,13 +780,16 @@ export async function runCall(
       },
       { wholeMax: resourceLimits().textChars, links: true },
     )
+    handles?.push(...made)
 
     return await keepWholeAnswer(
-      { raw: answer, shown, whole },
+      { raw: answer, shown: tracked.scrub(shown), whole },
       keepers.text,
       context,
     )
-  } catch (error) {
+  } catch (thrown) {
+    const error = tracked.scrubError(thrown)
+
     // A site the owner just saw: a site is asked about only for the address
     // in the call's arguments, so when they allowed the call, they allowed
     // it for this tab. Not when the arguments held a kept result: the owner
@@ -682,6 +827,22 @@ export async function runCall(
 }
 
 /**
+ * A result with `note` in front of its own text, never after it: an answer
+ * that ends with a link keeps it last (linkLastText), and a client that
+ * reads only the first part reads the note too.
+ */
+function withLeadNote(result: CallToolResult, note: string): CallToolResult {
+  const [first, ...rest] = result.content
+
+  return first?.type === "text"
+    ? {
+        ...result,
+        content: [{ ...first, text: `${note}\n\n${first.text}` }, ...rest],
+      }
+    : { ...result, content: [{ type: "text", text: note }, ...result.content] }
+}
+
+/**
  * What the owner has to do before a call that failed this way can run, as
  * the result that hands them the link; null for any other failure.
  */
@@ -692,13 +853,15 @@ async function ownerFirst(
   // The browser needs the owner first: a site to allow, or a tab handed
   // over. Asked like any other request.
   if (isOwnerNeeded(error)) {
-    return withPermission({ ctx, tokenId, publicUrl }, error.ask)
+    const asked = await withPermission({ ctx, tokenId, publicUrl }, error.ask)
+
+    return error.note ? withLeadNote(asked, error.note) : asked
   }
 
   if (
     isPcpError(error) &&
     error.code === "unauthorized" &&
-    server.authType === "oauth"
+    (server.authType === "oauth" || server.authType === "google")
   ) {
     return connectResult(server, publicUrl)
   }
@@ -780,15 +943,20 @@ export async function runCodeCall(
     return { owner: connectResult(server, publicUrl) }
   }
 
+  // As in runCall: the value of a pass-only handle the call was given is
+  // out of what the program sees, after keep made its handles (#158).
+  const tracked = passOnlyTracker(resultOpener(ctx, tokenId))
+
   try {
-    const keepers = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId)
+    const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     const answer = await executor.callTool(ctx, server, toolName, args, {
       publicUrl,
       tokenId,
       keep: keepers.text,
       keepBytes: keepers.bytes,
-      open: resultOpener(ctx, tokenId),
+      open: tracked.open,
       ...(secrets ? { secrets } : {}),
       ...(run
         ? {
@@ -801,16 +969,24 @@ export async function runCodeCall(
         : {}),
     })
 
-    return await answerValue(
-      answer,
-      { fields, decode, keep },
-      {
-        text: (input) => keepers.text({ ...input, ...context }),
-        bytes: (input) => keepers.bytes({ ...input, ...context }),
-      },
-      { max },
+    // What the program sees shows the token's pass-only values as
+    // [kept: <id>], after keep made its handles (#158).
+    return await maskedOutcome(
+      ctx,
+      tokenId,
+      tracked,
+      await answerValue(
+        answer,
+        { fields, decode, keep },
+        {
+          text: (input) => keepers.text({ ...input, ...context }),
+          bytes: (input) => keepers.bytes({ ...input, ...context }),
+        },
+        { max },
+      ),
     )
-  } catch (error) {
+  } catch (thrown) {
+    const error = tracked.scrubError(thrown)
     const owner = await ownerFirst(error, { ctx, tokenId, publicUrl, server })
 
     if (owner) {
@@ -820,13 +996,48 @@ export async function runCodeCall(
     if (isPcpError(error)) {
       return {
         ok: false,
-        error: error.message,
+        error: await maskKeptText(ctx, tokenId, error.message),
         ...(isTransitFailure(error) ? { transit: true } : {}),
       }
     }
 
-    throw error
+    throw await maskKeptError(ctx, tokenId, error)
   }
+}
+
+/**
+ * A program's outcome with the values the call was handed and the token's
+ * pass-only values masked (#158).
+ */
+async function maskedOutcome<T extends CodeCallOutcome>(
+  ctx: VaultContext,
+  tokenId: string,
+  tracked: PassOnlyTracker | null,
+  outcome: T,
+): Promise<T> {
+  if ("owner" in outcome) {
+    return tracked
+      ? { ...outcome, owner: tracked.scrub(outcome.owner) }
+      : outcome
+  }
+
+  return outcome.ok
+    ? {
+        ...outcome,
+        value: await maskKeptJson(
+          ctx,
+          tokenId,
+          tracked ? tracked.scrubValue(outcome.value) : outcome.value,
+        ),
+      }
+    : {
+        ...outcome,
+        error: await maskKeptText(
+          ctx,
+          tokenId,
+          tracked ? tracked.scrubText(outcome.error) : outcome.error,
+        ),
+      }
 }
 
 /**
@@ -926,7 +1137,7 @@ function describeAsk(ask: PermissionAsk): {
       }
     case "secret_request":
       return {
-        target: `secret_request:${ask.input.name}`,
+        target: `secret_request:${ask.input.name}${ask.input.valueFrom ? `\n${ask.input.valueFrom.id}` : ""}`,
         args: ask.input as Record<string, unknown>,
       }
     case "secret_sites_change":
@@ -934,9 +1145,15 @@ function describeAsk(ask: PermissionAsk): {
         target: `secret_sites:${ask.input.secretName}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "secret_change":
+      return {
+        // The secret as it was: asked again once it changed, a new request.
+        target: `secret_change:${ask.input.action}:${ask.input.secretId}:${ask.input.basis}\n${JSON.stringify([ask.input.edit ?? null, ask.input.generate ?? null, ask.input.scope ?? null])}${ask.input.valueFrom ? `\n${ask.input.valueFrom.id}` : ""}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "script_use":
       return {
-        target: `script_use:${ask.input.site}\n${ask.input.tabId}\n${scriptDigest(ask.input.script)}`,
+        target: `script_use:${ask.input.site}\n${ask.input.tabId}\n${scriptDigest(ask.input.script)}\n${[...(ask.input.reach ?? [])].sort().join(",")}`,
         args: ask.input as Record<string, unknown>,
       }
     case "tab_pace":
@@ -947,6 +1164,11 @@ function describeAsk(ask: PermissionAsk): {
     case "limits_change":
       return {
         target: `limits:${ask.input.serverId}\n${JSON.stringify(ask.input.proposed)}`,
+        args: ask.input as Record<string, unknown>,
+      }
+    case "pcp_update":
+      return {
+        target: `pcp_update:${ask.input.to}`,
         args: ask.input as Record<string, unknown>,
       }
     case "exit_use":
@@ -992,6 +1214,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "request_secret"
     case "secret_sites_change":
       return "update_secret_sites"
+    case "secret_change":
+      return ask.input.via
     case "exit_use":
       return ask.input.via === "web_fetch" ? "web_fetch" : "tabs"
     case "script_use":
@@ -1000,6 +1224,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "tabs"
     case "limits_change":
       return "propose_server_limits"
+    case "pcp_update":
+      return "update_pcp"
     // A skill is changed through the memory tool, as a memory is.
     case "skill_change":
     default:
@@ -1012,13 +1238,37 @@ function readArgs(ctx: VaultContext, row: PermissionRequest) {
 }
 
 function readResult(ctx: VaultContext, row: PermissionRequest): string | null {
-  return row.resultCiphertext
-    ? decryptString(
-        ctx.dek,
-        Buffer.from(row.resultCiphertext),
-        `${aad(row.id)}:result`,
-      )
-    : null
+  return readOutcome(ctx, row)?.text ?? null
+}
+
+/**
+ * A request's stored outcome: its text and, for a call the owner allowed,
+ * the handles its answer made. Those are sealed with the text under their
+ * own label (`:result_handles`), so only PCP's own record of them reads as
+ * handles; a text under `:result` has none, whatever it says.
+ */
+function readOutcome(
+  ctx: VaultContext,
+  row: PermissionRequest,
+): { text: string; handles: Array<{ path: string; id: string }> } | null {
+  if (!row.resultCiphertext) {
+    return null
+  }
+
+  const sealed = Buffer.from(row.resultCiphertext)
+
+  try {
+    return {
+      text: decryptString(ctx.dek, sealed, `${aad(row.id)}:result`),
+      handles: [],
+    }
+  } catch {
+    const opened = JSON.parse(
+      decryptString(ctx.dek, sealed, `${aad(row.id)}:result_handles`),
+    ) as { text: string; handles: Array<{ path: string; id: string }> }
+
+    return { text: opened.text, handles: opened.handles }
+  }
 }
 
 function tokenIsLive(token: Row["token"], now = new Date()): boolean {
@@ -1142,7 +1392,7 @@ async function reusedSecretLines(
   return [...named]
     .filter(([id]) => uses.has(id))
     .map(([id, name]) => {
-      const by = uses.get(id)!.map((use) => use.name)
+      const by = uses.get(id)!.uses.map((use) => use.name)
 
       return by.length > 0
         ? `Reuses your secret "${name}", already used by ${namesInWords(by)}: you do not enter it again`
@@ -1252,7 +1502,7 @@ async function summarizeRow(
 
   if (row.kind === "secret_use") {
     const ask = args as SecretUseAsk
-    const secret = await findTypableSecret(ctx, ask.secretName)
+    const secret = await resolveSecretRef(ctx, ask.secretName, BROWSER_TYPE)
     const asked = describeSecretUseAsk(ask, {
       bound: secret ? await isBoundOrigin(ctx, secret.id, ask.origin) : false,
     })
@@ -1278,8 +1528,24 @@ async function summarizeRow(
     return { ...asked, lines: [...asked.lines, asker] }
   }
 
+  if (row.kind === "pcp_update") {
+    const asked = describePcpUpdateAsk(args as PcpUpdateAsk)
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
   if (row.kind === "secret_request") {
     const asked = describeSecretRequestAsk(args as SecretRequestAsk)
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "secret_change") {
+    const ask = args as SecretChangeAsk
+    const asked = describeSecretChangeAsk(
+      ask,
+      row.status === "pending" ? await showSecretChange(ctx, ask) : undefined,
+    )
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -1625,7 +1891,12 @@ async function wrapperCallLines(
   )
 
   return [
-    `Runs the program you approved for the wrapper ${server.name}, which may call: ${calls.map((call) => `${slugs.get(call.serverId) ?? "(removed server)"}/${call.tool}`).join(", ")}`,
+    `Runs the program you approved for the wrapper ${server.name}, which may call: ${calls.map((call) => `${call.serverId === OWN_SERVER_ID ? `${OWN_SERVER_SLUG}` : (slugs.get(call.serverId) ?? "(removed server)")}/${call.tool}`).join(", ")}`,
+    ...(calls.some((call) => call.serverId === OWN_SERVER_ID)
+      ? [
+          "pcp/… are PCP's own built-in tools: they run only because this token's page ticks them under Built-in tools, whatever else you allow here.",
+        ]
+      : []),
     callLevels === "approved"
       ? `Those calls were approved with the wrapper, so they run in this call whatever the token's own levels for them are, as often as the program makes them (at most ${MAX_CALLS_PER_RUN} calls in all), with whatever arguments it works out.`
       : `Allowing this call lets those calls run in it, as the token's levels allow. Any of them that would ask you first is not asked about again in this run: the program may call it as often as it does (at most ${MAX_CALLS_PER_RUN} calls in all), with whatever arguments it works out.`,
@@ -1691,6 +1962,7 @@ async function toView(
       status === "pending" ? await conflictsOf(ctx, row, publicUrl) : [],
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
+    decidedAt: row.decidedAt,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     decisions:
@@ -1700,7 +1972,45 @@ async function toView(
               ? { ...decision, label: "Update it" }
               : decision,
           )
-        : decisionsFor(kind),
+        : kind === "secret_use" &&
+            (readArgs(ctx, row) as SecretUseAsk).outOfScope
+          ? // Outside its scope (#162): this use, or the site for good.
+            decisionsFor(kind)
+              .filter((decision) => decision.value !== "allow_for")
+              .map((decision) =>
+                decision.value === "allow_once"
+                  ? { ...decision, label: "Once" }
+                  : decision.value === "always"
+                    ? { ...decision, label: "Always at this site" }
+                    : decision,
+              )
+          : kind === "secret_change"
+            ? decisionsFor(kind).map((decision) =>
+                decision.value === "allow_once"
+                  ? {
+                      ...decision,
+                      label:
+                        SECRET_CHANGE_YES[
+                          (readArgs(ctx, row) as SecretChangeAsk).action
+                        ],
+                    }
+                  : decision,
+              )
+            : kind === "secret_request" &&
+                (readArgs(ctx, row) as SecretRequestAsk).origins.length === 0
+              ? // No sites, so no uses to choose: it is saved, or not.
+                decisionsFor(kind)
+                  .filter(
+                    (decision) =>
+                      decision.value === "allow_once" ||
+                      decision.value === "decline",
+                  )
+                  .map((decision) =>
+                    decision.value === "allow_once"
+                      ? { ...decision, label: "Save it" }
+                      : decision,
+                  )
+              : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -1713,6 +2023,30 @@ async function toView(
             readArgs(ctx, row) as SecretSitesChangeAsk,
           )
         : null,
+    secretChange:
+      kind === "secret_change" && status === "pending"
+        ? await showSecretChange(ctx, readArgs(ctx, row) as SecretChangeAsk)
+        : null,
+    valueFrom:
+      status === "pending" &&
+      (kind === "secret_request" || kind === "secret_change")
+        ? await shownValueFrom(
+            ctx,
+            row.tokenId,
+            (readArgs(ctx, row) as SecretRequestAsk | SecretChangeAsk)
+              .valueFrom,
+          )
+        : null,
+    alsoAllows:
+      status !== "pending"
+        ? []
+        : kind === "repo_change"
+          ? await repoChangeAlsoAllows(ctx, readArgs(ctx, row) as RepoChangeAsk)
+          : await alsoAllowsOf(ctx, kind, readArgs(ctx, row)),
+    scriptReach:
+      status === "pending" && kind === "script_use"
+        ? ((readArgs(ctx, row) as ScriptUseAsk).reach ?? [])
+        : [],
     offersPrivateAddresses:
       kind === "register" &&
       registersPrivateAddress(readArgs(ctx, row) as RegisterArgs),
@@ -1842,20 +2176,31 @@ function browserTabOf(
   return typeof tabId === "string" ? tabId : null
 }
 
-/** A secret the owner types in to agree to a new server, if there is one. */
-function newSecretOf(
-  ctx: VaultContext,
-  row: PermissionRequest,
-): {
+/**
+ * A secret the owner types in, or has PCP make, to agree to a request, if
+ * there is one: its name, what it is for (`use`, which says which of the
+ * vault's secrets of that name would do, secret-refs.ts), and the value PCP
+ * would make (`generate`: the assistant's recipe, or `defaultRecipe` for
+ * the use when it asked for none).
+ */
+type NewSecret = {
   name: string
   optional: boolean
   clientId: string | null
   login: string | null
+  use: SecretRefUse
   kind?: "text" | "totp"
   origins?: string[]
   username?: string | null
   generate?: PasswordRecipe | null
-} | null {
+  /** Null where PCP makes none: an OAuth client's secret, one-time codes. */
+  defaultRecipe: PasswordRecipe | null
+}
+
+function newSecretOf(
+  ctx: VaultContext,
+  row: PermissionRequest,
+): NewSecret | null {
   if (row.kind === "secret_request") {
     const asked = readArgs(ctx, row) as SecretRequestAsk
 
@@ -1864,18 +2209,31 @@ function newSecretOf(
       optional: false,
       clientId: null,
       login: null,
+      use: BROWSER_TYPE,
       kind: asked.kind,
       origins: asked.origins,
       username: asked.username ?? null,
       generate: asked.generate ?? null,
+      defaultRecipe: asked.kind === "totp" ? null : DEFAULT_PASSWORD_RECIPE,
     }
   }
 
   if (row.kind === "service_change") {
-    const { newSecret } = readArgs(ctx, row) as ServiceChangeAsk
+    const { newSecret, newSecretGenerate } = readArgs(
+      ctx,
+      row,
+    ) as ServiceChangeAsk
 
     return newSecret
-      ? { name: newSecret, optional: false, clientId: null, login: null }
+      ? {
+          name: newSecret,
+          optional: false,
+          clientId: null,
+          login: null,
+          use: { kind: "service_env" },
+          generate: newSecretGenerate ?? null,
+          defaultRecipe: DEFAULT_TOKEN_RECIPE,
+        }
       : null
   }
 
@@ -1883,7 +2241,14 @@ function newSecretOf(
     const { newSecret } = readArgs(ctx, row) as WrapperChangeAsk
 
     return newSecret
-      ? { name: newSecret, optional: false, clientId: null, login: null }
+      ? {
+          name: newSecret,
+          optional: false,
+          clientId: null,
+          login: null,
+          use: { kind: "wrapper_binding" },
+          defaultRecipe: DEFAULT_TOKEN_RECIPE,
+        }
       : null
   }
 
@@ -1900,8 +2265,26 @@ function newSecretOf(
         clientId:
           args.authType === "oauth" ? (args.oauthClientId ?? null) : null,
         login: args.authType === "basic" ? (args.authUsername ?? null) : null,
+        use: registerSecretUse(args),
+        generate: args.newSecretGenerate ?? null,
+        // An OAuth client's secret is the provider's to issue.
+        defaultRecipe:
+          args.authType === "oauth"
+            ? null
+            : args.authType === "basic"
+              ? DEFAULT_PASSWORD_RECIPE
+              : DEFAULT_TOKEN_RECIPE,
       }
     : null
+}
+
+/** The use of a new server's secret, as the request describes the server. */
+function registerSecretUse(args: RegisterArgs): SecretRefUse {
+  return credentialUse({
+    authType: args.authType,
+    mail: Boolean(args.mail),
+    calendar: Boolean(args.calendar),
+  })
 }
 
 async function secretToEnter(
@@ -1910,15 +2293,16 @@ async function secretToEnter(
 ): Promise<PermissionView["secretToEnter"]> {
   const secret = newSecretOf(ctx, row)
 
-  return secret
-    ? {
-        ...secret,
-        exists:
-          row.kind === "secret_request"
-            ? (await findTypableSecret(ctx, secret.name)) !== null
-            : (await findTextSecretByName(ctx, secret.name)) !== null,
-      }
-    : null
+  if (!secret) {
+    return null
+  }
+
+  const { use: _use, ...shown } = secret
+
+  return {
+    ...shown,
+    exists: (await resolveSecretRef(ctx, secret.name, secret.use)) !== null,
+  }
 }
 
 /** What the assistant is told about a request that is no longer pending. */
@@ -1933,6 +2317,14 @@ function outcomeOf(view: PermissionView): CallToolResult {
     return text(view.outcome, view.status === "failed")
   }
 
+  // A call that ran and failed, or reports a failure: its outcome says so.
+  if (
+    (view.status === "executed" || view.status === "failed") &&
+    hasRanLead(view.outcome)
+  ) {
+    return text(view.outcome!, view.status === "failed")
+  }
+
   switch (view.status) {
     case "executed":
       return text(`The owner allowed it and it ran.\n${view.outcome ?? ""}`)
@@ -1943,8 +2335,15 @@ function outcomeOf(view: PermissionView): CallToolResult {
       )
     case "declined":
       return text(view.outcome ?? "The owner said no, so nothing ran.")
-    case "running":
-      return text("The owner allowed it; it is running now.")
+    case "running": {
+      const since = view.decidedAt
+        ? `, ${ageText(Date.now() - view.decidedAt.getTime()).replace(/ ago$/, "")} since it was allowed`
+        : ""
+
+      return text(
+        `The owner allowed it; it is still running${since}. This is not its answer yet: call check_permission with id "${view.id}" again right away, it waits for the run to finish.`,
+      )
+    }
     case "withdrawn":
       return text(
         "You withdrew this request, so the owner was not asked any more and nothing ran.",
@@ -1982,13 +2381,15 @@ function pendingText(view: PermissionView, detail?: string): string {
     return `Not done yet: the owner saves tool levels themselves.\n\n${summaryText(view)}${detail ? `\n\n${detail}` : ""}\n\nThe owner opens the link below signed in to PCP. Your levels are filled in there and each change is marked; they can adjust any of them, and nothing changes until they save. ${nextMessageCheck(`check_permission with id "${view.id}"`)} It says what they saved (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
   }
 
-  const typed = view.secretToEnter
-    ? view.secretToEnter.clientId
-      ? ` They type the client secret of their OAuth client in there, if it has one; do not ask them for it here.`
-      : view.secretToEnter.login
-        ? ` They type the password for ${view.secretToEnter.login} in there, and it is saved as the secret "${view.secretToEnter.name}"; do not ask them for it here.`
-        : ` They type the value of the secret "${view.secretToEnter.name}" in there; do not ask them for it here.`
-    : ""
+  const typed = view.valueFrom
+    ? ` The value is the kept result you named: PCP reads it only when they save, and they never type it; do not ask them for it here.`
+    : view.secretToEnter
+      ? view.secretToEnter.clientId
+        ? ` They type the client secret of their OAuth client in there, if it has one; do not ask them for it here.`
+        : view.secretToEnter.login
+          ? ` They type the password for ${view.secretToEnter.login} in there, and it is saved as the secret "${view.secretToEnter.name}"; do not ask them for it here.`
+          : ` They type the value of the secret "${view.secretToEnter.name}" in there; do not ask them for it here.`
+      : ""
 
   const told = {
     ...view,
@@ -2087,6 +2488,7 @@ export async function withPermission(
             ask.kind === "secret_use" ||
             ask.kind === "secret_request" ||
             ask.kind === "secret_sites_change" ||
+            ask.kind === "secret_change" ||
             ask.kind === "script_use" ||
             ask.kind === "tab_pace" ||
             ask.kind === "limits_change"
@@ -2192,8 +2594,15 @@ export async function askCodeCall(
   )
 
   if (reused) {
-    // Too long to keep as a value: the text the assistant would read.
-    return reused.outcome ?? { ok: true, value: reused.text }
+    // Too long to keep as a value: the text the assistant would read. As
+    // any value a program is handed, with the token's pass-only values
+    // masked (#158).
+    return maskedOutcome(
+      scope.ctx,
+      scope.tokenId,
+      null,
+      reused.outcome ?? { ok: true, value: reused.text },
+    )
   }
 
   return { owner: await withPermission(scope, ask) }
@@ -2293,15 +2702,23 @@ async function programAnswer(
   ctx: VaultContext,
   row: Row,
   answer: CallToolResult | undefined,
+  tracked: PassOnlyTracker | undefined,
 ): Promise<string | null> {
   if (!answer || answer.isError) {
     return null
   }
 
   try {
-    const keepers = resultKeepers(ctx, row.tokenId)
+    // As runCodeCall does: keep shapes the answer as it came, and the value
+    // the call was handed for a pass-only result is out of the rest and of
+    // the long texts kept beside it (#158).
+    const kept = resultKeepers(ctx, row.tokenId)
+    const keepers = {
+      text: tracked?.keeper(kept.text) ?? kept.text,
+      bytes: kept.bytes,
+    }
     const context = { serverId: row.serverId ?? "", toolName: row.toolName }
-    const outcome = await answerValue(
+    const shaped = await answerValue(
       answer,
       {
         fields: readStoredFields(row.fields),
@@ -2314,6 +2731,11 @@ async function programAnswer(
       },
       { max: resourceLimits().answerChars },
     )
+    const outcome = !tracked
+      ? shaped
+      : shaped.ok
+        ? { ...shaped, value: tracked.scrubValue(shaped.value) }
+        : { ...shaped, error: tracked.scrubText(shaped.error) }
     const json = JSON.stringify(
       outcome.ok
         ? { ok: true, value: outcome.value }
@@ -2403,6 +2825,7 @@ export async function decidePermission(
     loginName,
     generate,
     sites,
+    alsoAllow,
     revision,
     allowPrivate,
     access,
@@ -2428,8 +2851,9 @@ export async function decidePermission(
     /** request_secret: the login name the owner left on PCP's page. */
     loginName?: string
     /**
-     * request_secret: the owner's Generate, a password PCP makes here in
-     * place of a typed value (generate-password.ts); never sent back.
+     * Any request that names a new secret: the owner's "Have PCP make it",
+     * the recipe of a value PCP makes here in place of a typed one
+     * (generate-password.ts); stored at once, never sent back.
      */
     generate?: unknown
     /**
@@ -2437,6 +2861,11 @@ export async function decidePermission(
      * sites as the page showed them (SecretSitesShown `basis`).
      */
     sites?: { basis?: string; keep?: string[] }
+    /**
+     * A proposal that names a secret outside its scope: the "also allows"
+     * the owner left ticked, by key (PermissionView `alsoAllows`).
+     */
+    alsoAllow?: string[]
     /** A memory to share: read it in every conversation, ticked on the page. */
     always?: boolean
     /** "Allow for": how long, one of ALLOW_FOR_MINUTES. */
@@ -2488,15 +2917,26 @@ export async function decidePermission(
     kind === "exit_use" ||
     kind === "script_use" ||
     isSecretKind(kind)
-  const choice: PermissionDecision = !settles
-    ? decision === "always" || decision === "allow_for"
-      ? "allow_once"
-      : decision === "block"
-        ? "decline"
-        : decision
-    : decision
+  // A PCP update is this install alone: an answer that would stand for
+  // later ones (always, allow_for, block) is refused below, never read as
+  // a yes or a no.
+  const choice: PermissionDecision =
+    !settles && kind !== "pcp_update"
+      ? decision === "always" || decision === "allow_for"
+        ? "allow_once"
+        : decision === "block"
+          ? "decline"
+          : decision
+      : decision
 
-  if (!decisionsFor(kind).some((offered) => offered.value === choice)) {
+  if (
+    !decisionsFor(kind).some((offered) => offered.value === choice) ||
+    // A secret outside its scope is typed once, or its site added; never
+    // for a while (#162).
+    (kind === "secret_use" &&
+      choice === "allow_for" &&
+      (readArgs(ctx, row) as SecretUseAsk).outOfScope)
+  ) {
     return text("That is not one of the answers to this request.", true)
   }
 
@@ -2630,15 +3070,60 @@ export async function decidePermission(
   // A secret for the browser: its value (or one the owner added since) and
   // the sites, checked before anything is written, so a mistyped seed can
   // be typed again.
-  // Generate makes the value here, on PCP's machine: it is stored and never
-  // passes through the page or the assistant.
+  // "Have PCP make it" makes the value here, on PCP's machine, for any
+  // request that names a new secret: it is stored and never passes through
+  // the page, the assistant, the request's arguments or its outcome.
   let typedValue = secretValue
+  // A value from one of the token's kept results (#174): read in secrets.ts,
+  // here, in the request that writes it, and used as a typed one is.
+  const fromAsk =
+    kind === "secret_request" || kind === "secret_change"
+      ? (readArgs(ctx, row) as SecretRequestAsk | SecretChangeAsk).valueFrom
+      : null
+  let fromResult = false
 
-  if (
-    kind === "secret_request" &&
-    generate !== undefined &&
-    generate !== null
-  ) {
+  if (fromAsk) {
+    if (secretValue || (generate !== undefined && generate !== null)) {
+      return text(
+        "The value comes from a result the assistant kept: it is not typed or made here. Answer without one, or answer Not now.",
+        true,
+      )
+    }
+
+    const requested =
+      kind === "secret_request"
+        ? (readArgs(ctx, row) as SecretRequestAsk)
+        : null
+
+    // Never written over a name PCP holds (the owner added one since).
+    if (requested && (await secretNameTaken(ctx, requested.name))) {
+      return text(
+        `A secret called "${requested.name}" exists now, and nothing is written over it. Answer Not now; the assistant can ask again by another name.`,
+        true,
+      )
+    }
+
+    // Nothing is read until the owner agreed (declines returned above).
+    const read = await readSecretValueFromResult(ctx, row.tokenId, fromAsk.id)
+
+    if (!read.ok) {
+      return finishUnrun(ctx, row, publicUrl, read.problem)
+    }
+
+    typedValue = read.value
+    fromResult = true
+  }
+
+  if (newSecret && generate !== undefined && generate !== null) {
+    if (newSecret.defaultRecipe === null) {
+      return text(
+        newSecret.kind === "totp"
+          ? "One-time codes come from the site's seed: PCP does not make one."
+          : "PCP does not make an OAuth client's secret: the provider issues it. Type it in, or leave it empty for a client without one.",
+        true,
+      )
+    }
+
     try {
       typedValue = generatePassword(checkPasswordRecipe(generate))
     } catch (error) {
@@ -2647,6 +3132,51 @@ export async function decidePermission(
       }
 
       throw error
+    }
+  }
+
+  if (kind === "secret_change") {
+    const problem = await checkSecretChangeAnswer(
+      ctx,
+      readArgs(ctx, row) as SecretChangeAsk,
+      { keep: sites?.keep, value: typedValue, generate },
+    )
+
+    if (problem) {
+      return text(problem, true)
+    }
+  }
+
+  // A proposal that names a secret outside its scope makes it allowed
+  // there only with the owner's tick beside the yes, and keeps only that.
+  const allowing =
+    kind === "register" ||
+    kind === "service_change" ||
+    kind === "wrapper_change"
+      ? await beforeAllowing(
+          ctx,
+          await alsoAllowsOf(ctx, kind, readArgs(ctx, row)),
+        )
+      : null
+
+  if (allowing) {
+    const problem = missingAlsoAllow(allowing.shown, alsoAllow)
+
+    if (problem) {
+      return text(problem, true)
+    }
+  }
+
+  // A repository's item the assistant merged: checked here, before the
+  // request is used up; applyItem keeps what was ticked.
+  if (kind === "repo_change") {
+    const problem = missingAlsoAllow(
+      await repoChangeAlsoAllows(ctx, readArgs(ctx, row) as RepoChangeAsk),
+      alsoAllow,
+    )
+
+    if (problem) {
+      return text(problem, true)
     }
   }
 
@@ -2674,9 +3204,12 @@ export async function decidePermission(
     }
   } else if (newSecret) {
     const problem =
-      secretValue ||
-      !(newSecret.optional || (await findTextSecretByName(ctx, newSecret.name)))
-        ? validateSecretValue(secretValue ?? "")
+      typedValue ||
+      !(
+        newSecret.optional ||
+        (await resolveSecretRef(ctx, newSecret.name, newSecret.use))
+      )
+        ? validateSecretValue(typedValue ?? "")
         : null
 
     if (problem) {
@@ -2746,8 +3279,15 @@ export async function decidePermission(
   }
 
   let result: CallToolResult
-  // A call's own answer, for an identical call to be handed (programAnswer).
-  const answered: { answer?: CallToolResult } = {}
+  // What the yes made, for the "Also allow" it keeps (secret-scope-asks.ts).
+  const made: { ids: string[] } = { ids: [] }
+  // A call's own answer, for an identical call to be handed (programAnswer),
+  // and the handles its shaping made, for the token to be told.
+  const answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] }
 
   try {
     result =
@@ -2775,8 +3315,9 @@ export async function decidePermission(
                     readArgs(ctx, row) as WrapperChangeAsk,
                     {
                       tokenId: row.tokenId,
-                      ...(secretValue ? { secretValue } : {}),
+                      ...(typedValue ? { secretValue: typedValue } : {}),
                       access: chosenAccess,
+                      made,
                     },
                   ),
                 )
@@ -2786,6 +3327,7 @@ export async function decidePermission(
                       ctx,
                       row.tokenId,
                       readArgs(ctx, row) as RepoChangeAsk,
+                      alsoAllow,
                     ),
                   )
                 : kind === "note_change"
@@ -2819,8 +3361,11 @@ export async function decidePermission(
                             readArgs(ctx, row) as ServiceChangeAsk,
                             {
                               tokenId: row.tokenId,
-                              ...(secretValue ? { secretValue } : {}),
+                              ...(typedValue
+                                ? { secretValue: typedValue }
+                                : {}),
                               access: chosenAccess,
+                              made,
                               launch: (launchCtx, input) =>
                                 (executor.launchService ?? launchService)(
                                   launchCtx,
@@ -2861,6 +3406,7 @@ export async function decidePermission(
                                         choice,
                                         publicUrl,
                                         executor,
+                                        sites?.keep,
                                       )
                                     : kind === "exit_use"
                                       ? await executeExitUse(
@@ -2884,7 +3430,9 @@ export async function decidePermission(
                                                 level: secretLevel(choice),
                                                 loginName,
                                                 generated:
-                                                  typedValue !== secretValue,
+                                                  typedValue !== secretValue &&
+                                                  !fromResult,
+                                                fromResult,
                                               },
                                             ),
                                           )
@@ -2899,16 +3447,51 @@ export async function decidePermission(
                                                 sites ?? {},
                                               ),
                                             )
-                                          : await executeRegister(
-                                              ctx,
-                                              row,
-                                              publicUrl,
-                                              executor,
-                                              secretValue,
-                                              allowPrivate === true,
-                                              chosenAccess,
-                                              chosenLimits,
-                                            )
+                                          : kind === "secret_change"
+                                            ? text(
+                                                await applySecretChange(
+                                                  ctx,
+                                                  readArgs(
+                                                    ctx,
+                                                    row,
+                                                  ) as SecretChangeAsk,
+                                                  {
+                                                    keep: sites?.keep,
+                                                    value: typedValue,
+                                                    generate,
+                                                    fromResult,
+                                                  },
+                                                  {
+                                                    remakeServices:
+                                                      executor.remakeServices ??
+                                                      ((remakeCtx, secretId) =>
+                                                        restartServicesUsingSecret(
+                                                          remakeCtx,
+                                                          secretId,
+                                                          { publicUrl },
+                                                        )),
+                                                  },
+                                                ),
+                                              )
+                                            : kind === "pcp_update"
+                                              ? text(
+                                                  await applyPcpUpdate(
+                                                    readArgs(
+                                                      ctx,
+                                                      row,
+                                                    ) as PcpUpdateAsk,
+                                                  ),
+                                                )
+                                              : await executeRegister(
+                                                  ctx,
+                                                  row,
+                                                  publicUrl,
+                                                  executor,
+                                                  typedValue,
+                                                  allowPrivate === true,
+                                                  chosenAccess,
+                                                  chosenLimits,
+                                                )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -2923,6 +3506,47 @@ export async function decidePermission(
     )
   }
 
+  // What the owner's yes also allowed, and nothing more, stays in each
+  // secret's scope (secret-scope-asks.ts).
+  if (result.isError !== true && allowing) {
+    // A new server's id is the request's own once it is added.
+    const added =
+      kind === "register"
+        ? (
+            await db().permissionRequest.findUnique({
+              where: { id: row.id },
+              select: { serverId: true },
+            })
+          )?.serverId
+        : null
+
+    await keepAllowed(ctx, allowing, alsoAllow, [
+      ...made.ids,
+      ...(added ? [added] : []),
+    ]).catch((error) => {
+      console.error("[permissions] keeping a secret's scope failed", {
+        id: row.id,
+        error,
+      })
+    })
+  }
+
+  // A value PCP made for a new secret (not request_secret's, whose answer
+  // says so itself): the assistant learns that it exists, never what it is.
+  if (
+    newSecret &&
+    kind !== "secret_request" &&
+    typedValue !== secretValue &&
+    result.isError !== true
+  ) {
+    // In front: an answer that ends with a link (a server to connect, its
+    // private addresses to allow) keeps it last.
+    result = withLeadNote(
+      result,
+      `PCP made the value of the new secret "${newSecret.name}" itself (${describeRecipe(checkPasswordRecipe(generate))}); the owner can see it under Secrets. You never get it.`,
+    )
+  }
+
   // A call that reached an unconnected server did not run; a new server that
   // now needs connecting was added, which is what the owner agreed to.
   const failed =
@@ -2930,19 +3554,40 @@ export async function decidePermission(
   const texts = result.content.flatMap((part) =>
     part.type === "text" ? [part.text] : [],
   )
-  const stored = storedResultText(texts, undefined, resultNotices(texts))
+  // A call that ran says how: failed (isError), or an answer that reports a
+  // failure itself (#160). Not one that never reached the tool.
+  const lead =
+    kind === "call" && answered.answer && !isConnectResult(result)
+      ? ranOutcomeLead(result)
+      : null
+  const stored = storedResultText(
+    lead ? [lead, ...texts] : texts,
+    undefined,
+    resultNotices(texts),
+  )
   // Allowed once and through: the same token's identical call is answered
   // with this run for a while (reuseExecuted), a program's with its value.
   const reusable = kind === "call" && choice === "allow_once" && !failed
-  const json = reusable ? await programAnswer(ctx, row, answered.answer) : null
+  const json = reusable
+    ? await programAnswer(ctx, row, answered.answer, answered.tracked)
+    : null
 
   await db().permissionRequest.update({
     where: { id: row.id },
     data: {
       status: failed ? "failed" : "executed",
       resultIsError: failed,
+      // With the handles the call made, the outcome is sealed as one with
+      // them, under a label of its own: what names them is PCP's, never
+      // the answer's text (#149).
       resultCiphertext: asBytes(
-        encryptString(ctx.dek, stored, `${aad(row.id)}:result`),
+        kind === "call" && !failed && answered.handles.length > 0
+          ? encryptString(
+              ctx.dek,
+              JSON.stringify({ text: stored, handles: answered.handles }),
+              `${aad(row.id)}:result_handles`,
+            )
+          : encryptString(ctx.dek, stored, `${aad(row.id)}:result`),
       ),
       ...(reusable
         ? {
@@ -2965,7 +3610,11 @@ async function executeCall(
   row: Row,
   publicUrl: string,
   executor: PermissionExecutor,
-  answered: { answer?: CallToolResult } = {},
+  answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] },
 ): Promise<CallToolResult> {
   if (!row.server) {
     return text(
@@ -3004,6 +3653,11 @@ async function executeCall(
     keep: readStoredFields(row.keep),
     ownerAllowed: true,
     executor: noting(wrapped, answered),
+    handles: answered.handles,
+    // Shared with programAnswer, which shapes the same answer again.
+    tracked: (answered.tracked = passOnlyTracker(
+      resultOpener(ctx, row.tokenId),
+    )),
   })
 }
 
@@ -3095,7 +3749,7 @@ async function executeSecretUse(
   }
 
   const asked = readArgs(ctx, row) as SecretUseAsk
-  const secret = await findTypableSecret(ctx, asked.secretName)
+  const secret = await resolveSecretRef(ctx, asked.secretName, BROWSER_TYPE)
 
   if (!secret) {
     return text(
@@ -3145,6 +3799,7 @@ async function executeScriptUse(
   choice: PermissionDecision,
   publicUrl: string,
   executor: PermissionExecutor,
+  ticked: readonly string[] | undefined,
 ): Promise<CallToolResult> {
   if (!row.server || row.server.kind !== "browser") {
     return text("The browser was removed from PCP, so nothing ran.", true)
@@ -3169,15 +3824,22 @@ async function executeScriptUse(
   }
 
   const asked = readArgs(ctx, row) as ScriptUseAsk
+  // The hosts the owner ticked, of the ones the request showed and no
+  // others: nothing the answer carries adds a host.
+  const reach = (asked.reach ?? []).filter((host) =>
+    (ticked ?? []).includes(host),
+  )
   const once = {
     tokenId: row.tokenId,
     tabId: asked.tabId,
     site: asked.site,
     script: asked.script,
+    reach,
   }
 
   if (choice === "always") {
     await writeScriptAccess(ctx, row.tokenId, asked.site, "allowed")
+    await writeScriptReach(ctx, row.tokenId, asked.site, reach)
   } else {
     allowScriptOnce(once)
   }
@@ -3187,7 +3849,11 @@ async function executeScriptUse(
       ctx,
       row.server,
       "evaluate",
-      { tab: asked.tabId, script: asked.script },
+      {
+        tab: asked.tabId,
+        script: asked.script,
+        ...(reach.length > 0 ? { reach } : {}),
+      },
       { publicUrl, tokenId: row.tokenId, ownerAllowed: true, executor },
     )
   } finally {
@@ -3506,7 +4172,11 @@ async function secretForRegister(
   }
 
   if (!secretValue) {
-    const existing = await findTextSecretByName(ctx, asked.newSecretName)
+    const existing = await resolveSecretRef(
+      ctx,
+      asked.newSecretName,
+      registerSecretUse(asked),
+    )
 
     if (!existing && !asked.newSecretOptional) {
       throw invalid(`Enter the value of the secret "${asked.newSecretName}".`)
@@ -3672,7 +4342,7 @@ async function executeRegister(
   const added = `Added ${server.name} as "${server.slug}"`
   // Its name, which the owner chose to keep; never its value.
   const saved = secret.saved
-    ? ` The secret the owner entered is saved in PCP as "${secret.saved.name}".`
+    ? ` The new secret is saved in PCP as "${secret.saved.name}".`
     : ""
 
   if (server.authType === "oauth") {
@@ -4259,9 +4929,16 @@ export async function listAnsweredRequests(
     since,
     limit = MAX_ANSWERED_LISTED,
     skip,
-  }: { since: Date; limit?: number; skip?: ReadonlySet<string> },
+    stillRunning,
+  }: {
+    since: Date
+    limit?: number
+    skip?: ReadonlySet<string>
+    /** Told while running: skipped only while the request still runs. */
+    stillRunning?: ReadonlySet<string>
+  },
 ): Promise<{
-  seen: { id: string; decidedAt: Date }[]
+  seen: { id: string; decidedAt: Date; status: string }[]
   answered: AnsweredRequest[]
   more: number
 }> {
@@ -4272,15 +4949,20 @@ export async function listAnsweredRequests(
       status: { in: [...ANSWERED_STATUSES] },
       decidedAt: { gte: since },
     },
-    select: { id: true, decidedAt: true },
+    select: { id: true, decidedAt: true, status: true },
     orderBy: { decidedAt: "desc" },
     take: MAX_ANSWERED_SEEN,
   })
   const seen = found.map((row) => ({
     id: row.id,
     decidedAt: row.decidedAt ?? since,
+    status: row.status,
   }))
-  const fresh = seen.filter((row) => !skip?.has(row.id))
+  const fresh = seen.filter(
+    (row) =>
+      !skip?.has(row.id) &&
+      !(row.status === "running" && stillRunning?.has(row.id)),
+  )
   const picked = fresh.slice(0, Math.max(0, limit))
 
   if (picked.length === 0) {
@@ -4317,21 +4999,42 @@ export async function listAnsweredRequests(
             ?.trim() ?? "")
         : ""
 
+    const clipped =
+      line.length > ANSWERED_OUTCOME_CHARS
+        ? `${line.slice(0, ANSWERED_OUTCOME_CHARS - 1).trimEnd()}…`
+        : line
+    // A call that ran names what it kept for the token, so the handles reach
+    // it with the line (#149); the values stay in the results.
+    const made =
+      view.kind === "call" ? (readOutcome(scope.ctx, row)?.handles ?? []) : []
+    const kept = made.length > 0 ? keptLine(made) : null
+
     answered.push({
       id,
       kind: view.kind,
       title: view.title,
       status: view.status,
       decidedAt,
-      outcome:
-        line.length > ANSWERED_OUTCOME_CHARS
-          ? `${line.slice(0, ANSWERED_OUTCOME_CHARS - 1).trimEnd()}…`
-          : line,
+      outcome: kept ? `${clipped} ${kept}` : clipped,
     })
   }
 
   return { seen, answered, more: fresh.length - picked.length }
 }
+
+/** The handles a call made, as a short sentence for its answered line. */
+function keptLine(handles: Array<{ path: string; id: string }>): string {
+  const shown = handles.slice(0, MAX_KEPT_NAMED)
+  const more =
+    handles.length > shown.length
+      ? `; and ${handles.length - shown.length} more`
+      : ""
+
+  return `Kept as results, each passed on as {"$result": "<id>"}: ${shown.map(({ path, id }) => `${path} → ${id}`).join("; ")}${more}.`
+}
+
+/** Handles an answered line names before "and N more". */
+const MAX_KEPT_NAMED = 10
 
 /** One answered request's line, as check_permission and the note say it. */
 export function answeredLine(

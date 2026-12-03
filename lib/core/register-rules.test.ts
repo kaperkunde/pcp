@@ -414,6 +414,15 @@ describe("a service (kind service)", () => {
     ).toBeNull()
   })
 
+  it("takes a port with no host port: PCP picks one", () => {
+    expect(
+      checkRegisterShape("service", {
+        ...service,
+        publish_ports: [{ container: 5001 }],
+      }),
+    ).toBeNull()
+  })
+
   it("needs a definition and an SSH server", () => {
     expect(checkRegisterShape("service", { ssh_server: "build-box" })).toMatch(
       /from its definition in service/,
@@ -483,5 +492,59 @@ describe("a service (kind service)", () => {
         description: "Mine.",
       }),
     ).toMatch(/leave description out/)
+  })
+})
+
+describe("generate (#162)", () => {
+  const mcp = { url: "https://mcp.example.com/mcp" }
+
+  it("goes with a new secret named in secret", () => {
+    expect(
+      checkRegisterShape("mcp", {
+        ...mcp,
+        auth_type: "header",
+        secret: "Linear key",
+        generate: {},
+      }),
+    ).toBeNull()
+    expect(
+      checkRegisterShape("api", {
+        openapi_schema: "{}",
+        auth_type: "basic",
+        username: "ada",
+        secret: "Pets password",
+        generate: {},
+      }),
+    ).toBeNull()
+  })
+
+  it("is refused for an OAuth client's secret, which the provider issues", () => {
+    for (const secret of [undefined, "Client secret"]) {
+      expect(
+        checkRegisterShape("mcp", {
+          ...mcp,
+          auth_type: "oauth",
+          client_id: "pcp",
+          ...(secret ? { secret } : {}),
+          generate: {},
+        }),
+      ).toMatch(/the provider issues it/)
+    }
+  })
+
+  it("is refused with nothing to make, and for a service, whose variables take it", () => {
+    expect(checkRegisterShape("mcp", { ...mcp, generate: {} })).toMatch(
+      /generate makes the value of the new secret named in secret/,
+    )
+    expect(
+      checkRegisterShape("mcp", { ...mcp, auth_type: "oauth", generate: {} }),
+    ).toMatch(/the provider issues it/)
+    expect(
+      checkRegisterShape("service", {
+        service: {},
+        ssh_server: "build-box",
+        generate: {},
+      }),
+    ).toMatch(/generate goes with the variable/)
   })
 })

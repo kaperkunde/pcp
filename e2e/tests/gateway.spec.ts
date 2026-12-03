@@ -120,6 +120,7 @@ test("issues an API token and describes the servers behind it", async ({
       "view_image",
       "convert_document",
       "edit_pdf",
+      "generate_image",
       // PCP's own store, and the others by store (#90).
       "list_folder",
       "find_files",
@@ -137,6 +138,15 @@ test("issues an API token and describes the servers behind it", async ({
       // A server's limits, read and proposed (#143).
       "get_server_limits",
       "propose_server_limits",
+      // PCP's version and update, the owner's secrets, a service's sign-in.
+      "change_secret_scope",
+      "connect_account",
+      "delete_secret",
+      "edit_secret",
+      "get_version",
+      "request_secret",
+      "rotate_secret",
+      "update_pcp",
     ].sort(),
   )
   expect(instructions).toContain(

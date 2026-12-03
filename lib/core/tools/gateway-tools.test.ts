@@ -1,3 +1,4 @@
+import { PROGRAM_TOOL_NAMES, PROGRAM_TOOLS } from "../program-tools"
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -11,9 +12,7 @@ import {
   buildGatewayServer,
   MEMORY_REMINDER,
   MIRRORED_LEAD,
-  ownNameNote,
   ownToolsOf,
-  retiredNote,
   STANDING_LEAD,
   type GatewayScope,
 } from "../gateway"
@@ -56,8 +55,11 @@ const OWN_TOOLS = [
   "check_permission",
   "withdraw_request",
   "check_server",
+  "connect_account",
   "get_server_limits",
   "propose_server_limits",
+  "get_version",
+  "update_pcp",
   "read_result",
   "share_result",
   "receive_file",
@@ -68,6 +70,11 @@ const OWN_TOOLS = [
   "update_endpoint",
   "get_endpoint",
   "list_secrets",
+  "request_secret",
+  "edit_secret",
+  "rotate_secret",
+  "change_secret_scope",
+  "delete_secret",
   "get_wrapper",
   "create_wrapper",
   "update_wrapper",
@@ -75,11 +82,13 @@ const OWN_TOOLS = [
   "read_memory",
   "memory",
   "web_fetch",
+  "web_search",
   "check_run",
   "read_image",
   "view_image",
   "convert_document",
   "edit_pdf",
+  "generate_image",
   // PCP's own store, and the others by store (#90).
   "list_folder",
   "find_files",
@@ -115,15 +124,24 @@ function described(tool: Tool): Described {
   }
 }
 
-/** Proposals: nothing happens until the owner agrees, and each is new. */
+/**
+ * Proposals: nothing happens until the owner agrees, and each is new.
+ * delete_secret's is Destructive all the same.
+ */
 const PROPOSALS = [
   "register_server",
   "propose_tool_access",
   "propose_server_limits",
+  "request_secret",
+  "edit_secret",
+  "rotate_secret",
+  "change_secret_scope",
+  "delete_secret",
   "create_wrapper",
   "update_wrapper",
   "delete_wrapper",
   "update_endpoint",
+  "update_pcp",
 ]
 
 let cleanup: () => Promise<void>
@@ -149,6 +167,7 @@ beforeEach(async () => {
     runCode: true,
     manageWrappers: true,
     shareFiles: true,
+    builtinTools: [...PROGRAM_TOOL_NAMES],
   })
   const scope: GatewayScope = {
     ...(await resolveApiToken(token))!,
@@ -235,7 +254,9 @@ describe("PCP's own tools", () => {
 
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: false,
-        destructiveHint: false,
+        // Deleting a secret is Destructive, so it runs only through
+        // execute_destructive, though it asks the owner first (#162).
+        destructiveHint: name === "delete_secret",
         idempotentHint: false,
       })
     }
@@ -254,16 +275,22 @@ describe("PCP's own tools", () => {
 
     expect(structured).toEqual(
       [
+        "change_secret_scope",
         "check_permission",
         "check_server",
         "check_upload",
+        "connect_account",
         "convert_document",
         "create_upload_link",
         "create_wrapper",
+        "delete_secret",
         "delete_wrapper",
+        "edit_secret",
         "edit_pdf",
+        "generate_image",
         "get_endpoint",
         "get_server_limits",
+        "get_version",
         "get_wrapper",
         "list_secrets",
         "propose_server_limits",
@@ -271,9 +298,13 @@ describe("PCP's own tools", () => {
         "read_image",
         "receive_file",
         "register_server",
+        "request_secret",
+        "rotate_secret",
         "share_result",
         "update_endpoint",
+        "update_pcp",
         "update_wrapper",
+        "web_search",
       ].sort(),
     )
 
@@ -302,19 +333,54 @@ describe("PCP's own tools", () => {
       "execute_read",
       "check_permission",
       "check_server",
+      "connect_account",
       "create_upload_link",
       "check_upload",
       "propose_tool_access",
       "propose_server_limits",
+      "request_secret",
+      "edit_secret",
+      "rotate_secret",
+      "change_secret_scope",
+      "delete_secret",
       "update_endpoint",
       "create_wrapper",
       "update_wrapper",
       "delete_wrapper",
+      "update_pcp",
     ]) {
       expect(
         tools.find((tool) => tool.name === name)!.description,
         name,
       ).toMatch(/next message[^.]*whatever it says/)
+    }
+  })
+
+  it("lead register_server with running a container as a service, and web_fetch with fetching (#166, #168)", () => {
+    const lead = (name: string) =>
+      everyTool
+        .find((tool) => tool.name === name)!
+        .description!.split(/[.;:](?=\s|$)|\n/)[0]!
+
+    for (const word of ["Install", "host", "Docker", "Podman", "container"]) {
+      expect(lead("register_server")).toContain(word)
+    }
+    expect(
+      everyTool.find((tool) => tool.name === "web_fetch")!.description,
+    ).toContain("before you say you cannot")
+  })
+
+  it("has every tool a program may call (program-tools.ts) as one of its own, at the tier the list says", async () => {
+    const { tierFromAnnotations } = await import("../tool-tiers")
+
+    for (const entry of PROGRAM_TOOLS) {
+      const tool = everyTool.find((each) => each.name === entry.name)
+
+      expect(tool, entry.name).toBeDefined()
+      expect(
+        tierFromAnnotations(tool!.annotations),
+        `${entry.name}'s tier`,
+      ).toBe(entry.tier)
     }
   })
 
@@ -329,7 +395,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Withdraw|Read|Share|Receive|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -349,16 +415,24 @@ describe("PCP's own tools", () => {
       check_permission: /permission/,
       withdraw_request: /request/,
       check_server: /server/,
+      connect_account: /^Connect an account/,
       get_server_limits: /^Get a server's limits/,
       propose_server_limits: /^Propose server limits/,
+      get_version: /^Get PCP's version/,
+      update_pcp: /^Update PCP to the newes/,
       check_run: /run/,
       read_result: /result/,
       share_result: /file/,
       receive_file: /file/,
       create_upload_link: /files/,
       check_upload: /upload/,
-      register_server: /server/,
+      register_server: /^Install a container/,
       list_secrets: /secret/,
+      request_secret: /^Request a new secret/,
+      edit_secret: /^Edit a secret's details/,
+      rotate_secret: /^Rotate a secret's value/,
+      change_secret_scope: /^Change a secret's scope/,
+      delete_secret: /^Delete a secret from/,
       get_endpoint: /endpoint/,
       get_wrapper: /wrapper/,
       create_wrapper: /wrapper/,
@@ -368,10 +442,12 @@ describe("PCP's own tools", () => {
       propose_tool_access: /tool/,
       list_tools: /tool/,
       web_fetch: /web/,
+      web_search: /^Search the web for pa/,
       read_image: /image/,
       view_image: /^View an image/,
       convert_document: /document/,
       edit_pdf: /PDF/,
+      generate_image: /^Make an image from /,
       list_folder: /^List files in a folder/,
       find_files: /^Find files by name/,
       get_file: /^Get a file as a handle/,
@@ -391,6 +467,29 @@ describe("PCP's own tools", () => {
     }
   })
 
+  it("are found first by the task their lead says, in a search's words", async () => {
+    const first = async (query: string) => {
+      const result = await client.callTool(
+        entryCall("search", { query, kind: "pcp" }),
+      )
+      const text = (result.content as Array<{ text: string }>)[0]!.text
+
+      return text
+        .split("\n")
+        .filter((line) => line.startsWith("pcp "))
+        .map((line) => line.split(" ")[1])
+    }
+
+    expect((await first("rename secret"))[0]).toBe("edit_secret")
+    expect((await first("rename a secret"))[0]).toBe("edit_secret")
+    expect((await first("new password"))[0]).toBe("request_secret")
+    const password = await first("store a new password")
+    expect(password[0]).toBe("request_secret")
+    expect(password.indexOf("request_secret")).toBeLessThan(
+      password.indexOf("rotate_secret"),
+    )
+  })
+
   it("keep the run entries' and register_server's own descriptions short", async () => {
     const tools = everyTool
     const length = (name: string) =>
@@ -400,6 +499,18 @@ describe("PCP's own tools", () => {
       expect(length(`run_${tier}`)).toBeLessThan(3_000)
     }
     expect(length("register_server")).toBeLessThan(2_500)
+  })
+
+  it("says in execute_*'s keep description that a kept part is never read out", async () => {
+    for (const tier of ["read", "write", "destructive"]) {
+      const tool = everyTool.find((entry) => entry.name === `execute_${tier}`)!
+      const keep = (
+        tool.inputSchema.properties as Record<string, { description?: string }>
+      ).keep
+
+      expect(keep?.description, tier).toMatch(/never reads such a handle out/)
+      expect(keep?.description, tier).toContain("pass_only")
+    }
   })
 
   it("take the new argument names, and the old ones for one release", async () => {
@@ -760,7 +871,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
       "PCP has no tool of its own called send_email",
     )
 
-    for (const tool of ["search", "run_read", "describe", "call_tool_read"]) {
+    for (const tool of ["search", "run_read"]) {
       const entry = await said("execute_destructive", { tool })
       expect(entry.code, tool).toBe("invalid_arguments")
       expect(entry.texts.join(""), tool).toContain(
@@ -784,27 +895,20 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
     expect(shaped.texts.join("")).toContain("With tool, execute takes only")
   })
 
-  it("answers PCP's own tools and the old entries by their old names, unlisted, with a line naming the new entry", async () => {
-    const own = await said("check_permission", {})
-    expect(own.isError).toBe(false)
-    expect(own.texts[0]).toBe(ownNameNote("check_permission", "execute_read"))
-    expect(own.structured).toMatchObject({ kind: "requests" })
-
-    const described = await said("describe", { ref: "check_permission" })
-    expect(described.texts[0]).toBe(retiredNote("describe", "search"))
-    expect(JSON.parse(described.texts[1]!)).toMatchObject({
-      tool: "check_permission",
-    })
-
-    const old = await said("call_tool_read", {
-      call_handle: "check_permission",
-    })
-    expect(old.texts[0]).toBe(retiredNote("call_tool_read", "execute_read"))
-    expect(old.texts.join("\n")).toContain("pass it as tool, not call_handle")
-
-    const program = await said("run_code_read", { code: "return 1 + 1" })
-    expect(program.texts[0]).toBe(retiredNote("run_code_read", "run_read"))
-    expect(program.texts.join("\n")).toContain("2")
+  it("refuses PCP's own tools and the old entries by their old names as unknown tools (retired)", async () => {
+    for (const [name, args] of [
+      ["check_permission", {}],
+      ["describe", { ref: "check_permission" }],
+      ["call_tool_read", { call_handle: "check_permission" }],
+      ["run_code_read", { code: "return 1 + 1" }],
+    ] as const) {
+      const refused = await said(name, args).then(
+        (answer) => answer,
+        (error: unknown) => ({ isError: true, texts: [String(error)] }),
+      )
+      expect(refused.isError, name).toBe(true)
+      expect(refused.texts.join(" "), name).toMatch(/not found|unknown/i)
+    }
 
     const { tools } = await client.listTools()
     for (const name of [
@@ -815,6 +919,11 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
     ]) {
       expect(tools.map((tool) => tool.name)).not.toContain(name)
     }
+
+    // Through execute_<tier> an old entry's name is not one of PCP's own.
+    expect((await said("execute_read", { tool: "describe" })).code).toBe(
+      "not_found",
+    )
   })
 
   it("does not make the same Write call of PCP's own twice, unless asked to again with a reason", async () => {
@@ -896,6 +1005,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         runCode: true,
         manageWrappers: true,
         shareFiles: true,
+        builtinTools: [...PROGRAM_TOOL_NAMES],
         instructions: null,
         clientProfile: null,
         oauthClientName: null,
@@ -920,6 +1030,8 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         "view_image",
         "convert_document",
         "edit_pdf",
+        // Its request is found again while it waits; a refusal is asked anew.
+        "update_pcp",
       ].sort(),
     )
     expect(declared("reads")).toEqual(["memory", "web_fetch"])

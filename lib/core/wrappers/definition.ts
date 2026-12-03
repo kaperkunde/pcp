@@ -1,3 +1,9 @@
+import {
+  isProgramTool,
+  OWN_SERVER_ID,
+  OWN_SERVER_SLUG,
+  PROGRAM_TOOL_NAMES,
+} from "../program-tools"
 import { z } from "zod"
 
 import { checkSyntax } from "../code/quickjs"
@@ -23,11 +29,8 @@ import {
 import type { WrapperPace } from "../pacing/limits"
 import { browserToolSpec } from "../browser/tools"
 import { canonicalJson } from "../permission-rules"
-import {
-  findOwnerSecretByName,
-  findTextSecretByName,
-  validateSecretName,
-} from "../secrets"
+import { resolveSecretRef } from "../secret-refs"
+import { secretNameTaken, validateSecretName } from "../secrets"
 import { normalizeNameAndDescription } from "../servers"
 import type { CatalogueTool } from "../catalogue"
 
@@ -44,7 +47,6 @@ import {
 import type { SecretPart } from "./placeholders"
 import { hasReference } from "./schema-check"
 import { secretLiterals } from "./secret-literals"
-import { secretNameWhere } from "../secret-meta"
 
 /**
  * What a wrapper is: its tools, each a program over the vault's other tools
@@ -513,6 +515,38 @@ export async function resolveDefinition(
     const split = splitRef(ref)!
     const server = bySlug.get(split.slug)
 
+    // pcp/<tool>: one of PCP's own tools a program may call (#164), when
+    // no server of the vault is called pcp. Which token may reach it is the
+    // token's own setting (builtin_tools), checked when the call is made.
+    if (!server && split.slug === OWN_SERVER_SLUG) {
+      if (!isProgramTool(split.tool)) {
+        throw invalid(
+          `${what}: ${ref} is not one of PCP's own tools a program may call. They are: ${PROGRAM_TOOL_NAMES.map((name) => `pcp/${name}`).join(", ")}.`,
+        )
+      }
+
+      const refused = reach?.(
+        { id: OWN_SERVER_ID, slug: OWN_SERVER_SLUG },
+        split.tool,
+      )
+
+      if (refused) {
+        throw invalid(`${what}: ${refused}`)
+      }
+
+      return {
+        serverId: OWN_SERVER_ID,
+        tool: split.tool,
+        server: {
+          id: OWN_SERVER_ID,
+          slug: OWN_SERVER_SLUG,
+          name: "PCP",
+          kind: "pcp",
+          url: "",
+        },
+      }
+    }
+
     if (!server) {
       throw invalid(`${what}: there is no server called ${split.slug}.`)
     }
@@ -746,6 +780,12 @@ export async function resolveDefinition(
       `The secret "${secretName}"`,
     )
 
+    if (server.id === OWN_SERVER_ID) {
+      throw invalid(
+        `A secret never goes to one of PCP's own tools (${binding.tool}).`,
+      )
+    }
+
     // The browser takes a secret only as type's text, typed as it is, and
     // only where the owner allows it at the moment of typing
     // (lib/core/browser-secrets.ts): the binding says the wrapper may.
@@ -821,20 +861,14 @@ export async function resolveDefinition(
 
     visible(template, `How the secret "${secretName}" is written`)
 
-    const existing =
-      server.kind === "browser"
-        ? await findOwnerSecretByName(ctx, secretName)
-        : await findTextSecretByName(ctx, secretName)
+    const existing = await resolveSecretRef(ctx, secretName, {
+      kind: "wrapper_binding",
+      typed: server.kind === "browser",
+    })
 
     // A name taken by a secret that goes nowhere but the browser (one-time
     // codes) or PCP's own: never sent, and never typed in anew over it.
-    if (
-      !existing &&
-      (await db().secret.findFirst({
-        where: secretNameWhere(ctx, secretName),
-        select: { id: true },
-      }))
-    ) {
+    if (!existing && (await secretNameTaken(ctx, secretName))) {
       throw invalid(
         `The secret "${secretName}" is not one PCP sends to ${binding.tool}: it is one-time codes, which only the browser types, or one PCP keeps for a server.`,
       )
@@ -920,7 +954,10 @@ export async function secretsTypedByName(
       }
 
       if (!held.has(name)) {
-        const existing = await findOwnerSecretByName(ctx, name)
+        const existing = await resolveSecretRef(ctx, name, {
+          kind: "wrapper_binding",
+          typed: true,
+        })
         // By its exact name, as the call will name it.
         held.set(name, existing?.name === name ? existing.id : null)
       }

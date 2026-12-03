@@ -1,17 +1,14 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Locator, Page } from "patchright-core"
 
-import {
-  checkSecretRequest,
-  checkSecretSitesChange,
-  originOf,
-} from "../browser-secrets"
+import { checkSecretRequest, originOf } from "../browser-secrets"
+import { prepareSecretScopeChange } from "../secret-changes"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { invalid, PcpError } from "../errors"
 import { CHALLENGE_LINE } from "../fetch/challenge"
 import { recordSite, siteCooling } from "../gate"
-import { httpThrottle, type Throttle } from "../throttle-signal"
+import { httpThrottle, plainHeaders, type Throttle } from "../throttle-signal"
 import { isPcpSite } from "../fetch/fetch"
 import { sliceText } from "../fetch/html"
 import { resolvePrivateAccess, siteKey } from "../fetch/rules"
@@ -30,6 +27,7 @@ import {
   assistantBounds,
   readPacingConfig,
   resolveBrowserPolicy,
+  siteOverride,
   type PacingConfig,
 } from "../pacing/config"
 import {
@@ -53,6 +51,7 @@ import { loadResourceLimits } from "../resources/state"
 import { missingResultMessage, resolveHandles } from "../result-handles"
 import {
   handleOf,
+  refusePassOnly,
   type BytesKeeper,
   type ResultKeeper,
   type ResultOpener,
@@ -93,12 +92,15 @@ import {
   MAX_FAILURE_SNAPSHOT_CHARS,
   MAX_LANE_QUEUE,
   MAX_QUEUE_WAIT_MS,
+  TRAIL_LINES_IN_ERROR,
   MAX_TABS,
   MAX_UPLOAD_BYTES,
   MAX_FULL_PAGE_HEIGHT,
   MAX_HELD_DOCUMENT_BYTES,
   MAX_URL_LENGTH,
   WINDOW_SETTLE_MS,
+  HELD_NOTE_MS,
+  PROFILE_ACTION_SAVE_INTERVAL_MS,
   PACED_TAB_DEADLINE_MS,
   PACED_TURN_WAIT_MS,
   PDF_READ_BYTES,
@@ -110,12 +112,16 @@ import {
   NAVIGATION_TIMEOUT_MS,
   TAB_DEADLINE_MS,
   TAB_IDLE_TTL_MS,
+  HANDOVER_SAVE_WAIT_MS,
+  OWNER_HOLD_RETRY_MS,
+  PROFILE_ACTION_SAVE_WAIT_MS,
 } from "./limits"
 import { bounded, inLane, LaneBusy, LaneGaveUp, pause } from "./queue"
 import { ocrHint, ocrToolFor } from "./ocr"
 import { setTabPace, tabPace, tabPaceFor } from "./tab-pace"
 import { leftOutNote, readableMarkdown } from "./read-page"
-import { missingRefMessage, resolveTabRef, tabSnapshot } from "./refs"
+import { missingRefMessage, refsOf, resolveTabRef, tabSnapshot } from "./refs"
+import { noteTrail, trailLines } from "./trail"
 import {
   browserHeld,
   closeTab,
@@ -165,6 +171,7 @@ import {
   type BrowserToolSpec,
 } from "./tools"
 import {
+  isOwnerNeeded,
   OwnerNeeded,
   type BrowseAsk,
   type SecretTypeCall,
@@ -385,11 +392,12 @@ function ownerHas(tab: Tab): boolean {
 }
 
 function ownerHolds(tab: Tab): CallToolResult {
-  return text(
+  return familyError(
     tab.handoverSince !== null
       ? `The owner is working in tab ${tab.id} after your hand_over, and the browser tools leave it alone until they are done. On the owner's next message, whatever it says, call check_permission with the id hand_over gave before you ask again; once it is done, take a snapshot.`
       : `The owner has taken over tab ${tab.id} in PCP, and the browser tools leave it alone until they hand it back. Ask them, or use another tab.`,
-    true,
+    "browser_busy",
+    { retryAfterMs: OWNER_HOLD_RETRY_MS },
   )
 }
 
@@ -966,7 +974,9 @@ async function sweepTabs(
   ).catch(() => [] as Closed[])
 
   if (closed.length > 0) {
-    await saveVaultProfile(scope.ctx, vault, { force: true }).catch(() => {})
+    await saveVaultProfile(scope.ctx, vault, {
+      within: PROFILE_ACTION_SAVE_INTERVAL_MS,
+    }).catch(() => {})
   }
 
   return sweptLines(scope, closed)
@@ -1262,14 +1272,90 @@ function addressSite(raw: string): string | null {
 }
 
 /** A turn that holds nothing back: an action with no site to pace. */
-const NO_TURN: SiteTurn = { release: () => {}, ok: true, throttle: null }
+function noTurn(): SiteTurn {
+  return { release: () => {}, ok: true, throttle: null, holds: [] }
+}
+
+/**
+ * Saves the vault's sign-ins after an action, at most every
+ * PROFILE_ACTION_SAVE_INTERVAL_MS (a save reads the whole storage state out
+ * of Chromium, which is seconds on a site with a big local database, and
+ * was every action's wait), and says how long it took.
+ */
+async function savedSignIns(
+  scope: BrowserScope,
+  vault: VaultBrowser,
+  { force = false }: { force?: boolean } = {},
+): Promise<Hold> {
+  const started = Date.now()
+  await saveVaultProfile(scope.ctx, vault, {
+    force,
+    within: PROFILE_ACTION_SAVE_INTERVAL_MS,
+    waitMs: PROFILE_ACTION_SAVE_WAIT_MS,
+  })
+  return { what: "saving the browser's sign-ins", ms: Date.now() - started }
+}
+
+/** What an action waited on, and for how long. */
+type Hold = { what: string; ms: number }
 
 /**
  * A turn at a site, counted for the call gate when it is released
  * (lib/core/gate/): whether the action went through, and a "slow down" the
  * site's main page answered with.
  */
-type SiteTurn = Turn & { ok: boolean; throttle: Throttle | null }
+type SiteTurn = Turn & {
+  ok: boolean
+  throttle: Throttle | null
+  /** What held the action, for the line at the start of its answer. */
+  holds: Hold[]
+}
+
+/**
+ * One short line for an action held longer than HELD_NOTE_MS in all, naming
+ * each wait and its milliseconds: "Held 4.2 s: waiting for its turn at
+ * shop.test under the tab's own pace (actions 0.02 to 0.1 s) 0.3 s, saving
+ * the browser's sign-ins 3.9 s." Null for one that was not.
+ */
+function heldLine(holds: Hold[]): string | null {
+  const total = holds.reduce((sum, hold) => sum + hold.ms, 0)
+
+  if (total < HELD_NOTE_MS) {
+    return null
+  }
+
+  return `Held ${(total / 1000).toFixed(1)} s: ${holds
+    .filter((hold) => hold.ms >= 50)
+    .map((hold) => `${hold.what} ${(hold.ms / 1000).toFixed(1)} s`)
+    .join(", ")}.`
+}
+
+/** Which pace an action followed, in words: the setting that decided it. */
+function paceSource(
+  config: PacingConfig,
+  pacingClass: BrowserPacingClass,
+  where: { site: string; own: PaceRange | null; tabOwn: boolean },
+): string {
+  const policy = resolveBrowserPolicy(config, pacingClass, {
+    site: where.site,
+    own: where.own,
+  })
+  const words = `${BROWSER_CLASS_WORDS[pacingClass]} ${policyWords(policy)}`
+  const site = siteOverride(config.sites, where.site)
+  const floor = site ? `, the owner's pace for ${where.site} as the floor` : ""
+
+  if (where.own) {
+    return `${where.tabOwn ? "the tab's own pace" : "the wrapper's pace"} (${words}${floor})`
+  }
+
+  if (site) {
+    return `the owner's pace for ${where.site} (${words})`
+  }
+
+  return config.classes[pacingClass]
+    ? `the owner's pace for the browser (${words})`
+    : `PCP's default pace (${words})`
+}
 
 function isTurn(value: SiteTurn | CallToolResult): value is SiteTurn {
   return "release" in value
@@ -1292,7 +1378,7 @@ async function pacedTurn(
   pacingClass: BrowserPacingClass | null,
 ): Promise<SiteTurn | CallToolResult> {
   if (!site || !pacingClass) {
-    return NO_TURN
+    return noTurn()
   }
 
   // A site cooling down (lib/core/gate/: it asked PCP to slow down) is not
@@ -1316,12 +1402,16 @@ async function pacedTurn(
   const signals = [scope.signal, scope.clock?.expired].filter(
     (signal): signal is AbortSignal => signal !== undefined,
   )
+  const tabOwn = tabPaceFor(tab, pacingClass)
+  const own = tabOwn ?? scope.pace ?? null
+  const waitStarted = Date.now()
   const turn = await paceBrowserTurn(scope.ctx, site, pacingClass, {
     serverId: scope.serverId,
-    own: tabPaceFor(tab, pacingClass) ?? scope.pace ?? null,
+    own,
     signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     deadline: browserTurnDeadline(scope.deadline),
   })
+  const waited = Date.now() - waitStarted
 
   if (!("release" in turn)) {
     return pacedResult(turn)
@@ -1329,18 +1419,33 @@ async function pacedTurn(
 
   const started = Date.now()
   let released = false
+  const holds: Hold[] = []
+
+  if (waited >= 50) {
+    holds.push({
+      what: `waiting for its turn at ${site} under ${paceSource(
+        await readPacingConfig(scope.ctx),
+        pacingClass,
+        { site, own, tabOwn: tabOwn !== null },
+      )}`,
+      ms: waited,
+    })
+  }
+
   const counted: SiteTurn = {
     ok: true,
     throttle: null,
+    holds,
     release: () => {
       turn.release()
       if (released) return
       released = true
-      recordSite(scope.ctx, site, "browser_site", {
+      // Read in the background: the turn is given back at once.
+      void recordSite(scope.ctx, site, "browser_site", {
         ok: counted.ok,
         ms: Date.now() - started,
         throttle: counted.throttle,
-      })
+      }).catch(() => {})
     },
   }
 
@@ -1473,7 +1578,11 @@ export async function performNavigate(
       }
 
       try {
-        const opened = await openIn(current)
+        const opened = withLead(
+          await openIn(current, turn),
+          // The page's own load is its time, not a hold.
+          heldLine(turn.holds),
+        )
         turn.ok = opened.isError !== true
         turn.throttle = seen.throttle
         return opened
@@ -1488,7 +1597,7 @@ export async function performNavigate(
 
   return withLead(await answer, note)
 
-  async function openIn(current: Tab): Promise<CallToolResult> {
+  async function openIn(current: Tab, turn: SiteTurn): Promise<CallToolResult> {
     if (allowedByOwner) {
       current.allowedHosts.add(siteKey(url))
     }
@@ -1507,7 +1616,7 @@ export async function performNavigate(
           seen.throttle = response
             ? httpThrottle(
                 response.status(),
-                new Headers(response.headers()),
+                plainHeaders(response.headers()),
                 siteKey(url),
               )
             : null
@@ -1536,7 +1645,7 @@ export async function performNavigate(
       const failure = navigationFailure(vault, current, url, error, since)
       current.lastBlocked = null
       await settle(current)
-      await saveVaultProfile(scope.ctx, vault, { force: true })
+      turn.holds.push(await savedSignIns(scope, vault))
       return failed(
         await report(scope, current, {
           first,
@@ -1546,8 +1655,10 @@ export async function performNavigate(
       )
     }
 
+    // A site's check passed on its own leaves a clearance, kept at once.
+    const checked = current.documents.challenged()
     await passCheck(current, scope.clock)
-    await saveVaultProfile(scope.ctx, vault, { force: true })
+    turn.holds.push(await savedSignIns(scope, vault, { force: checked }))
     return report(scope, current, { first, signIns: true, unseen: true })
   }
 }
@@ -1679,9 +1790,12 @@ async function tabs(
   // the page.
   if (args.action === "close") {
     await withVault(vault!, () => closeTab(vault!, picked))
-    await saveVaultProfile(scope.ctx, vault!, { force: true })
-    return text(
-      `Closed tab ${picked.id}. ${upper(tabUsage(vault, scope.tokenId))}.`,
+    const saved = await savedSignIns(scope, vault!)
+    return withLead(
+      text(
+        `Closed tab ${picked.id}. ${upper(tabUsage(vault, scope.tokenId))}.`,
+      ),
+      heldLine([saved]),
     )
   }
 
@@ -1959,7 +2073,7 @@ async function onTab(
       }
 
       try {
-        const done = await acting(picked, turn)
+        const done = withLead(await acting(picked, turn), heldLine(turn.holds))
         turn.ok = done.isError !== true
         return done
       } catch (error) {
@@ -1974,7 +2088,7 @@ async function onTab(
   return withLead(answer, note)
 
   /** The tool's own work, its turn taken. */
-  async function acting(tab: Tab, turn: Turn): Promise<CallToolResult> {
+  async function acting(tab: Tab, turn: SiteTurn): Promise<CallToolResult> {
     atStep(
       scope.clock,
       `running ${spec.name} on tab ${tab.id}`,
@@ -1998,7 +2112,7 @@ async function onTab(
     }
 
     if (spec.changes) {
-      await saveVaultProfile(scope.ctx, vault!, { force: true })
+      turn.holds.push(await savedSignIns(scope, vault!))
     }
 
     return result
@@ -2118,14 +2232,23 @@ async function typeSecret(
       )
     }
 
-    const value = await typer.value({
-      tabId: tab.id,
-      origin,
-      url: tab.page.url(),
-      title: await tabTitle(tab),
-      field: label,
-      call: secretCall(args),
-    })
+    // The owner may be asked, and answer on a page that has drawn itself
+    // anew: the call is made again with this ref, found by what it is.
+    if (args.ref) refsOf(tab).remember(args.ref as string)
+
+    const value = await typer
+      .value({
+        tabId: tab.id,
+        origin,
+        url: tab.page.url(),
+        title: await tabTitle(tab),
+        field: label,
+        call: secretCall(args),
+      })
+      .catch((error: unknown) => {
+        if (isOwnerNeeded(error)) noteTrail(tab, "asked owner", tab.page.url())
+        throw error
+      })
 
     await locator.fill("", { timeout: ACTION_TIMEOUT_MS })
     await locator.focus({ timeout: ACTION_TIMEOUT_MS })
@@ -2208,14 +2331,32 @@ async function typeSecret(
 }
 
 /** A ref that names nothing on the tab's page now: gone, or never the tab's. */
-function staleRef(tab: Tab, ref: string): CallToolResult {
-  return text(missingRefMessage(tab, ref), true)
+function staleRef(tab: Tab, ref: string, more: string[] = []): CallToolResult {
+  const trail = trailLines(tab, Date.now(), TRAIL_LINES_IN_ERROR)
+
+  const said = [missingRefMessage(tab, ref), ...more].join(" ")
+
+  return text(
+    trail.length > 0
+      ? `${said}\nWhat the tab did lately (times in UTC):\n${trail.join("\n")}`
+      : said,
+    true,
+  )
 }
 
 /** The element a call names, by its ref or its target, or why not. */
 async function element(
   tab: Tab,
   args: Record<string, unknown>,
+  {
+    recall = false,
+  }: {
+    /**
+     * Find a ref that went stale again by what it was when the owner was
+     * asked: only for the secret type call they approved, never another tool.
+     */
+    recall?: boolean
+  } = {},
 ): Promise<{ locator: Locator; label: string } | CallToolResult> {
   if (args.target) {
     const target = args.target as Target
@@ -2231,7 +2372,35 @@ async function element(
 
   const ref = args.ref as string
   const locator = await resolveTabRef(tab, ref)
-  return locator ? { locator, label: ref } : staleRef(tab, ref)
+
+  if (locator) {
+    return { locator, label: ref }
+  }
+
+  // A call the owner was asked about (a secret's use) is made again with
+  // its ref once they answer, and the page may have drawn itself anew
+  // since: the element is then found by what it was when they were asked,
+  // as a target names it, and refused when that is none or several.
+  const was = recall ? refsOf(tab).recalled(ref) : null
+
+  if (!was) {
+    return staleRef(tab, ref)
+  }
+
+  const resolved = await resolveTarget(tab, {
+    role: was.role,
+    name: was.name,
+    exact: true,
+  })
+
+  return "locator" in resolved
+    ? {
+        locator: resolved.locator,
+        label: `the ${was.role} "${was.name}" (${ref}, found again by what it is)`,
+      }
+    : staleRef(tab, ref, [
+        `It was the ${was.role} "${was.name}" when the owner was asked, and by that name: ${resolved.refusal}`,
+      ])
 }
 
 function isElement(
@@ -2265,6 +2434,9 @@ async function keptUploads(
     if (!opened) {
       throw invalid(missingResultMessage())
     }
+
+    // The page could echo the file back to the assistant.
+    refusePassOnly(opened)
 
     const buffer = opened.bytes()
     total += buffer.length
@@ -2347,7 +2519,7 @@ async function downloadFile(
   tab: Tab,
   args: { ref?: string; url?: string },
   keepBytes: BytesKeeper | undefined,
-  turn: Turn = NO_TURN,
+  turn: Turn = noTurn(),
 ): Promise<CallToolResult> {
   if (!keepBytes) {
     return text(
@@ -3473,7 +3645,9 @@ async function runTool(
       }
 
       return onTab(scope, tab, spec, async (current) => {
-        const found = await element(current, args)
+        const found = await element(current, args, {
+          recall: named !== null,
+        })
         if (!isElement(found)) return found
 
         if (named !== null) {
@@ -3694,30 +3868,45 @@ async function runTool(
         throw error
       }
 
-      throw new OwnerNeeded({ kind: "secret_request", input })
+      // An alias of PCP's own request_secret for one release
+      // (docs/breaking-changes.md): the same request, with the new name.
+      throw new OwnerNeeded(
+        { kind: "secret_request", input },
+        "The browser's request_secret is now PCP's own request_secret, run through execute_write: call that from now on, as this one goes in the next release. It takes the same arguments, and sites are optional there.",
+      )
     }
     case "update_secret_sites": {
-      let input
-
-      try {
-        input = await checkSecretSitesChange(ctx, server.id, {
+      // An alias of PCP's own change_secret_scope for one release
+      // (docs/breaking-changes.md): the same request, sites only.
+      const prepared = await prepareSecretScopeChange(
+        ctx,
+        server.id,
+        {
           name: args.name as string,
           reason: args.reason as string,
-          add: args.add as
-            Array<{ origin: string; subdomains?: boolean }> | undefined,
-          remove: args.remove as string[] | undefined,
-        })
-      } catch (error) {
-        // Its refusals name sites: a tool error, out of the log.
-        if (error instanceof PcpError) {
-          return text(error.message, true)
-        }
+          ...(args.add
+            ? {
+                add_sites: args.add as Array<{
+                  origin: string
+                  subdomains?: boolean
+                }>,
+              }
+            : {}),
+          ...(args.remove ? { remove_sites: args.remove as string[] } : {}),
+        },
+        "update_secret_sites",
+      )
 
-        throw error
+      // Its refusals name sites: a tool error, out of the log.
+      if ("refused" in prepared) {
+        return text(prepared.refused, true)
       }
 
       // Always the owner's, whatever the token's levels.
-      throw new OwnerNeeded({ kind: "secret_sites_change", input })
+      throw new OwnerNeeded(
+        { kind: "secret_change", input: prepared.ask },
+        "The browser's update_secret_sites is now PCP's own change_secret_scope, run through execute_write: call that from now on, as this one goes in the next release. Its add is add_sites and its remove is remove_sites.",
+      )
     }
     case "evaluate":
       return onTab(scope, tab, spec, (current) =>
@@ -3731,6 +3920,7 @@ async function runTool(
           },
           current,
           args.script as string,
+          (args.reach as string[] | undefined) ?? [],
         ),
       )
     case "console_log":
@@ -3789,7 +3979,10 @@ export async function finishHandover(
     setControl(tab, "assistant")
   }
 
-  await saveVaultProfile(ctx, vault, { force: true }).catch((error) =>
+  await saveVaultProfile(ctx, vault, {
+    force: true,
+    waitMs: HANDOVER_SAVE_WAIT_MS,
+  }).catch((error) =>
     console.error("[browser] saving the profile failed", error),
   )
   return true

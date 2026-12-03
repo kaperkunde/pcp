@@ -19,9 +19,9 @@ RUN corepack disable \
 
 FROM base AS deps
 
-# better-sqlite3 downloads a prebuilt binary when one exists for the
-# platform and compiles from source otherwise. Only this stage has a
-# toolchain; the runner copies the finished module.
+# better-sqlite3 ships prebuilt binaries for linux x64 and arm64, so nothing
+# is compiled for it (pnpm-workspace.yaml). Only this stage has a toolchain,
+# for a native module that has none; the runner copies the finished modules.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
@@ -41,7 +41,12 @@ COPY . .
 ENV NODE_ENV=production
 
 RUN pnpm db:generate
-RUN pnpm build
+# The commit and the time of the build, which Settings → Updates and
+# get_version show (lib/core/version.ts): build-images.yml passes them, and
+# next.config.ts writes them into the build. Left empty, they are unknown.
+ARG PCP_COMMIT=
+ARG PCP_BUILT_AT=
+RUN PCP_COMMIT="${PCP_COMMIT}" PCP_BUILT_AT="${PCP_BUILT_AT}" pnpm build
 
 FROM base AS runner
 
