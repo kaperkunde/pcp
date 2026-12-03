@@ -38,6 +38,10 @@ import {
   encryptString,
   type ScryptParams,
 } from "./crypto"
+import {
+  storePersistentArchive,
+  writePersistentSites,
+} from "./browser/persistent"
 import { db } from "./db"
 import { cloneServer, readServerNote, setPersonalNote } from "./definitions"
 import { createDeviceKey, unlockWithDeviceKey } from "./device-keys"
@@ -454,6 +458,40 @@ describe("restoring", { timeout: 60_000 }, () => {
       { restoreHostSettings: false },
     )
     expect(await db().browserProfile.count()).toBe(0)
+  })
+
+  it("never carries the persistent profile or its sites, and a restore drops them (#205)", async () => {
+    const { ctx } = await populate()
+    await writePersistentSites(ctx, ["accounts.google.com"])
+    await storePersistentArchive(ctx, {
+      entries: [{ path: "Default/Cookies", data: Buffer.from("cookie-db") }],
+      cookies: [],
+      bytes: 9,
+    })
+    const row = await db().browserPersistentProfile.findUniqueOrThrow({
+      where: { vaultId: ctx.vaultId },
+    })
+
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const payload = await openRaw(file, EXPORT_PASSWORD)
+    const text = JSON.stringify(payload)
+    expect(Object.keys(payload.tables)).not.toContain(
+      "browserPersistentProfiles",
+    )
+    expect(text).not.toContain("accounts.google.com")
+    for (const sealed of [row.archive!, row.sites!]) {
+      const bytes = Buffer.from(sealed)
+      expect(text).not.toContain(bytes.toString("base64").slice(0, 40))
+      expect(text).not.toContain(bytes.toString("hex").slice(0, 40))
+    }
+
+    const { payload: read } = await readExport(file, EXPORT_PASSWORD)
+    await restoreExport(
+      read,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await db().browserPersistentProfile.count()).toBe(0)
   })
 
   it("restores a file from before mail accounts, with their columns empty", async () => {

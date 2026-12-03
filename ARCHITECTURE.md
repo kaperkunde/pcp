@@ -68,6 +68,10 @@ associated data (a ciphertext cannot be moved to another row):
   `ssh_key`, owned by the server),
 - the browser's sign-ins (`browser_profile`, bound to the vault's id, as
   there is one per vault),
+- the browser's persistent profile and the sites the owner chose for it
+  (`browser_persistent_profile.archive` with
+  `browser_persistent_profile:<vaultId>`, `.sites` with
+  `browser_persistent_profile:<vaultId>:sites`),
 - the owner's note on a server or a skill (`mcp_server.personal_note`,
   `skill.personal_note` with `skill:<id>:note`),
 - the login name and note of one of the owner's secrets
@@ -3017,7 +3021,8 @@ headless anywhere else. The registry is on `globalThis`, as the network's is,
 because the gateway, the actions and the route handlers are bundled apart.
 Chromium runs with one in-memory context for the vault (and one more,
 made on the first page read for web_fetch, for all of those, below): no
-profile is written to disk.
+profile is written to disk, but for the persistent profile's, in memory
+(below).
 Its config and cache folders (`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`) are a
 private temporary folder of its own, removed once it has closed: its crash
 reporter keeps its database there, and without a folder it can write to
@@ -3025,7 +3030,8 @@ reporter keeps its database there, and without a folder it can write to
 as it starts. The folder (`pcp-chromium-<pid>-…`, `browser/scratch.ts`) also
 holds the file a `download` call waits for, and the virtual display's cookie
 is in one beside it (`pcp-display-<pid>-…`). Sign-ins never are: the contexts
-are off the record, their cookies and storage in memory. A PCP that crashes
+are off the record, their cookies and storage in memory; the persistent
+profile's folder (`pcp-profile-<pid>-…`) is under a folder in memory. A PCP that crashes
 or is killed leaves these folders behind, so the process's id is in their
 names and the cleanup removes those of a process that is gone, and the
 process's own that no browser or display holds (one from before the id was
@@ -3213,6 +3219,69 @@ written through `writeProfile`, encrypted as any save is.
 Starting the browser for a page read for web_fetch loads the profile into the
 vault's own context as any start does; the read happens in a context of its
 own, which never touches the profile and is never saved.
+
+**The persistent profile** (#205: `persistent.ts`, `persistent-sites.ts`,
+`profile-archive.ts`). A storage-state snapshot is not what a desktop
+browser keeps: Google, for one, rotates its sign-in cookies in the
+background, and a snapshot restored after an idle close replays older ones,
+which looks like a stolen cookie and ends the sign-in. So the owner can
+name sites (only on the Browser page; Google sign-in is one choice that
+adds `google.com` and `youtube.com` with their subdomains) that open in a
+real Chromium profile instead. The browser is then started with
+`launchPersistentContext` on that profile's folder: Chromium's own default
+context is the persistent one, and the snapshot context, the exits' and
+web_fetch's are made beside it as before, in the same Chromium, behind the
+same proxy, gate, address checks and downloads policy. The blank page
+Chromium opens there stays as PCP's own (never a tab): without a window,
+Chromium quits with its last tab.
+
+While the browser runs, the folder is plaintext in memory only: a folder of
+its own (mode 0700) under the system's temporary folder when that is a
+tmpfs (the container's `/tmp`), else `/dev/shm`. A machine with neither (a
+Mac, Windows) has no persistent profile, and the Browser page says so. It
+is removed when the browser closes, and by the cleanup if PCP stopped
+without closing it. At rest it is one row, `browser_persistent_profile`:
+the sites, and the folder as an archive, its files packed with Chromium's
+caches, crash reports, history and open-tab sessions left out, and the
+cookie jar Chromium held in memory beside them (its cookie database lags it
+by half a minute or so); gzipped, sealed with the vault id as associated
+data, at most 64 MB of files. A save reads the folder with Chromium's
+processes stopped (`SIGSTOP`, at most five seconds), so the copy is what a
+crash at that moment would leave, which its databases recover from. A
+changed archive does not open; the profile then starts empty and its next
+save replaces it. Its start puts the cookie jar back over the folder's.
+
+It is saved where the snapshot is (`saveVaultProfile`), only with a
+request's key, when it changed since its last save (requests its pages
+made, pages opened and closed, calls on its tabs) or always for a close
+with the key, the owner's Browser page and a hand-over's end. The idle
+close has no key: it leaves a browser whose persistent profile has unsaved
+changes open (`closeIfIdle`), and the next request with the key, from
+`/mcp` or the owner's pages (`settleIdleBrowser` in `after()`), saves and
+closes it unless something happened since. A close without a key (PCP
+stopping, a crash, the container restarting) loses what changed since the
+last save. Device-bound sessions (DBSC) are not covered: their key lives in
+the machine's hardware, which Chromium does not use for them on Linux (not
+checked against Chromium's source).
+
+Which context a tab is in follows the address PCP opens in it: `navigate`,
+`tabs` open and the owner's Open or address bar on one of the sites open in
+the persistent profile, any other address in the snapshot context, and a
+tab in the other one moves first (`placeTab`: its page closed and a blank
+one opened in the other context, the tab's id, token and allowed sites
+kept, as a reset does). What a page does itself (a link, a redirect, a
+form, a script, a window it opens) stays in the tab's context: a sign-in
+runs through several sites in one chain, and a form's POST cannot be sent
+again. A tab through an exit never uses it. Neither the archive nor the
+sites are exported; a restore and deleting the vault remove them
+(`wipeVault`); Forget all sites forgets it with the snapshot, and Forget it
+alone keeps the sites.
+
+The browser's time zone and language are the owner's (`region.ts`, the
+Browser page), else the machine's, which in a container is often UTC and
+American English wherever the owner is: the contexts' `timezoneId`, and
+Chromium's `--lang` and `--accept-lang` with `LANG` for its own locale.
+Saving either closes the browser with its sign-ins saved.
 
 **Which pages open** (the gate in `runtime.ts`). A page's main frame loads
 nothing the gate has not passed: the DevTools protocol pauses each document

@@ -5,6 +5,10 @@ import { useActionState, useEffect, useState, useTransition } from "react"
 
 import { AnsweredBefore } from "@/components/answer-queue"
 import { BrowserDescribeForm } from "@/components/browser-describe-form"
+import {
+  BrowserPersistentProfile,
+  BrowserRegionForm,
+} from "@/components/browser-persistent-profile"
 import { BrowserSignInImport } from "@/components/browser-sign-in-import"
 import { BrowserTabView } from "@/components/browser-tab-view"
 import { BrowserTabs } from "@/components/browser-tabs"
@@ -102,7 +106,10 @@ export function BrowserManager({
 
   const errorAt = (place: ErrorPlace) =>
     error?.place === place ? error.message : null
-  const { server, chromium, status, profile, tabs } = overview
+  const { server, chromium, status, profile, persistent, region, tabs } =
+    overview
+  const refresh = () =>
+    void browserOverviewAction().then((next) => next && setOverview(next))
 
   return (
     <>
@@ -205,15 +212,22 @@ export function BrowserManager({
               </Button>
             }
           />
-          <BrowserSignInImport
-            onDone={() =>
-              void browserOverviewAction().then(
-                (next) => next && setOverview(next),
-              )
-            }
-          />
+          <BrowserSignInImport onDone={refresh} />
         </List>
       </ListSection>
+
+      {server ? (
+        <>
+          <BrowserPersistentProfile
+            persistent={persistent}
+            running={status.persistent}
+            pending={pending}
+            act={act}
+            onChanged={refresh}
+          />
+          <BrowserRegionForm region={region} />
+        </>
+      ) : null}
 
       <ListSection
         title="Chromium"

@@ -20,9 +20,27 @@ import {
   olderChromiumInstalled,
   type InstallState,
 } from "./install"
-import { wantedMode, type BrowserMode } from "./launch"
+import { hostLocale, wantedMode, type BrowserMode } from "./launch"
 import { NAVIGATION_TIMEOUT_MS } from "./limits"
+import {
+  forgetPersistentArchive,
+  memoryBase,
+  persistentSummary,
+  writePersistentSites,
+  type PersistentSummary,
+} from "./persistent"
+import {
+  GOOGLE_SIGN_IN_SITES,
+  persistentSiteLabel,
+  type PersistentSite,
+} from "./persistent-sites"
 import { clearProfile, profileSummary, type ProfileSummary } from "./profile"
+import {
+  hostTimeZone,
+  readBrowserRegion,
+  saveBrowserRegion,
+  type BrowserRegionSetting,
+} from "./region"
 import {
   browserStatus,
   closeBrowser,
@@ -31,10 +49,14 @@ import {
   getTab,
   listTabs,
   openTab,
+  placeTab,
   runningBrowser,
   saveVaultProfile,
   setControl,
   tabView,
+  updatePersistentSites,
+  wantsPersistent,
+  withBrowserClosed,
   withVault,
   type BrowserStatus,
   type Tab,
@@ -82,7 +104,12 @@ async function save(ctx: VaultContext): Promise<void> {
   }
 }
 
-async function go(tab: Tab, raw: string, publicUrl: string): Promise<void> {
+async function go(
+  ctx: VaultContext,
+  tab: Tab,
+  raw: string,
+  publicUrl: string,
+): Promise<void> {
   const url = pageUrl(raw)
 
   if (isPcpSite(url, publicUrl)) {
@@ -91,6 +118,10 @@ async function go(tab: Tab, raw: string, publicUrl: string): Promise<void> {
       "PCP does not open its own pages in the browser.",
     )
   }
+
+  // The address decides the tab's context, as for an assistant (#205).
+  const vault = runningBrowser(ctx.vaultId)
+  if (vault) await placeTab(vault, tab, url)
 
   await tab.page
     .goto(url.href, {
@@ -115,7 +146,7 @@ export async function openOwnerTab(
     throw new PcpError("state", "Add the browser first.")
   }
 
-  pageUrl(url)
+  const address = pageUrl(url)
   const vault = await ensureBrowser(ctx, { publicUrl })
   const shared = await loadSharedFetchRules(ctx)
   const tab = await withVault(vault, () =>
@@ -124,10 +155,11 @@ export async function openOwnerTab(
       tokenId: null,
       rules: null,
       privateAllowed: resolvePrivateAccess(shared),
+      persistent: wantsPersistent(vault, address),
     }),
   )
   setControl(tab, "owner")
-  await go(tab, url, publicUrl)
+  await go(ctx, tab, url, publicUrl)
   await save(ctx)
 
   return tabView(tab)
@@ -138,7 +170,7 @@ export async function ownerNavigate(
   tabId: string,
   { url, publicUrl }: { url: string; publicUrl: string },
 ): Promise<void> {
-  await go(ownersTab(ctx, tabId), url, publicUrl)
+  await go(ctx, ownersTab(ctx, tabId), url, publicUrl)
   await save(ctx)
 }
 
@@ -270,10 +302,93 @@ export async function stopBrowser(ctx: VaultContext): Promise<void> {
   await closeBrowser(ctx.vaultId, { ctx })
 }
 
-/** Signs the browser out of everything: closed unsaved, profile dropped. */
+/**
+ * Signs the browser out of everything: closed unsaved, the snapshot and the
+ * persistent profile both dropped (the persistent profile's sites stay).
+ */
 export async function forgetSites(ctx: VaultContext): Promise<void> {
   await closeBrowser(ctx.vaultId)
   await clearProfile(ctx)
+  await forgetPersistentArchive(ctx)
+}
+
+/**
+ * The persistent profile's sites, from the Browser page (#205): the only
+ * place they are written. Tabs opened from now on follow them. A browser
+ * running without the profile that now needs it, or with it when no site is
+ * left, is closed with its sign-ins saved, and starts as it should with the
+ * next page opened.
+ */
+export async function savePersistentSites(
+  ctx: VaultContext,
+  input: readonly (string | PersistentSite)[],
+): Promise<PersistentSite[]> {
+  const running = runningBrowser(ctx.vaultId)
+  const wanted = input.length > 0 && (await memoryBase()) !== null
+  const restart = running !== null && (running.persistent !== null) !== wanted
+
+  if (!restart) {
+    const sites = await writePersistentSites(ctx, input)
+    updatePersistentSites(ctx.vaultId, sites)
+    return sites
+  }
+
+  return withBrowserClosed(ctx, () => writePersistentSites(ctx, input))
+}
+
+/** Adds a site the owner typed, with its subdomains if they ticked it. */
+export async function addPersistentSite(
+  ctx: VaultContext,
+  input: { host: string; subdomains: boolean },
+): Promise<PersistentSite[]> {
+  if (!input.host.trim()) {
+    throw new PcpError("validation", "Name a site, like accounts.google.com.")
+  }
+
+  const { sites } = await persistentSummary(ctx)
+  return savePersistentSites(ctx, [...sites, input])
+}
+
+export async function removePersistentSite(
+  ctx: VaultContext,
+  host: string,
+): Promise<PersistentSite[]> {
+  const { sites } = await persistentSummary(ctx)
+  return savePersistentSites(
+    ctx,
+    sites.filter((site) => site.host !== host),
+  )
+}
+
+/** Adds "Google sign-in" (GOOGLE_SIGN_IN_SITES) to the owner's sites. */
+export async function addGoogleSignIn(
+  ctx: VaultContext,
+): Promise<PersistentSite[]> {
+  const { sites } = await persistentSummary(ctx)
+  return savePersistentSites(ctx, [...sites, ...GOOGLE_SIGN_IN_SITES])
+}
+
+/**
+ * Forgets the persistent profile: the browser closed (the snapshot's
+ * sign-ins saved first), its archive deleted, and none started until it
+ * is. Its sites stay; the next page at one of them starts it empty.
+ */
+export async function forgetPersistentProfile(
+  ctx: VaultContext,
+): Promise<void> {
+  await withBrowserClosed(ctx, () => forgetPersistentArchive(ctx))
+}
+
+/**
+ * The browser's time zone and language (region.ts), from the Browser page:
+ * a running browser is closed with its sign-ins saved, and the next page
+ * opened starts it with them.
+ */
+export async function saveRegion(
+  ctx: VaultContext,
+  input: { timeZone: string; locale: string },
+): Promise<BrowserRegionSetting> {
+  return withBrowserClosed(ctx, () => saveBrowserRegion(ctx, input))
 }
 
 /**
@@ -326,7 +441,22 @@ export type BrowserOverview = {
   }
   status: BrowserStatus
   profile: ProfileSummary | null
+  /** The persistent profile (#205): its sites and what is kept of it. */
+  persistent: PersistentOverview
+  /** The browser's time zone and language, the owner's and the machine's. */
+  region: RegionOverview
   tabs: OverviewTab[]
+}
+
+export type PersistentOverview = Omit<PersistentSummary, "sites"> & {
+  sites: (PersistentSite & { label: string })[]
+  /** The machine has a folder in memory for it (not on a Mac). */
+  available: boolean
+}
+
+export type RegionOverview = BrowserRegionSetting & {
+  hostTimeZone: string
+  hostLocale: string
 }
 
 /** A tab in the tabs view: who has it, and what it waits on you for. */
@@ -389,13 +519,26 @@ export async function browserOverview(
     await saveVaultProfile(ctx, vault, { force: true }).catch(() => {})
   }
 
-  const [server, path, installed, outdated, profile, tabs] = await Promise.all([
+  const [
+    server,
+    path,
+    installed,
+    outdated,
+    profile,
+    tabs,
+    persistent,
+    base,
+    region,
+  ] = await Promise.all([
     findBrowserServer(ctx),
     chromiumExecutable(),
     installedChromium(dataDir()),
     olderChromiumInstalled(dataDir()),
     profileSummary(ctx.vaultId),
     overviewTabs(ctx),
+    persistentSummary(ctx),
+    memoryBase(),
+    readBrowserRegion(ctx),
   ])
 
   return {
@@ -412,6 +555,19 @@ export async function browserOverview(
     },
     status: browserStatus(ctx.vaultId),
     profile,
+    persistent: {
+      ...persistent,
+      sites: persistent.sites.map((site) => ({
+        ...site,
+        label: persistentSiteLabel(site),
+      })),
+      available: base !== null,
+    },
+    region: {
+      ...region,
+      hostTimeZone: hostTimeZone(),
+      hostLocale: hostLocale(),
+    },
     tabs,
   }
 }
