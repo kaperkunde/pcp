@@ -67,7 +67,7 @@ import {
 import { writeToolAccess } from "../tool-access"
 import { setToolTier, toolTier, toolTierInfo } from "../tool-tiers"
 import { tierNotices } from "../owner-notices"
-import { keepBytes } from "../tool-results"
+import { keepBytes, keepResult } from "../tool-results"
 import { setupVault } from "../vault"
 import { setAssistantPaceBounds, setPacingServer } from "../pacing/config"
 import { resetPacing, setPacingClock } from "../pacing/pace"
@@ -688,6 +688,73 @@ describe("calling a wrapper's tool", () => {
     })
 
     expect(read.isError).toBe(false)
+    expect(api.requests).toHaveLength(1)
+  })
+
+  it("asks the owner to put a kept value back in a call it makes, and puts it back on their yes (#208)", async () => {
+    const value = "tok_8f3KdPq2ZxW91mLr"
+    const { id } = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: value,
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    // The program builds the placeholder itself, from text it read.
+    const wrapper = await approvedWrapper({
+      ...ECHO_TOOL,
+      program:
+        'return await pcp.call("things", "echo", { key: "plain", q: "the AI [" + "kept: " + args.word + "] workgroup" })',
+    })
+    await setToolTier(ctx, endpointId, "echo", "write")
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "lookup",
+      "allowed",
+    )
+
+    const asked = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+    })
+
+    expect(asked.isError).toBe(false)
+    expect(asked.text).toContain("calls things/echo, which needs the owner")
+    expect(asked.text).toContain("with your kept values put back")
+    expect(api.requests).toHaveLength(0)
+
+    const request = await newestRequest()
+    expect(request).toMatchObject({ kind: "call", restoreKept: true })
+    expect(request.serverId).toBe(endpointId)
+    await decidePermission(ctx, request.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    expect(api.requests).toHaveLength(1)
+    expect(api.requests[0]!.url).toContain(`q=the+AI+${value}+workgroup`)
+
+    // The wrapper's call is held back as any repeat of a call that asked
+    // (calls/guard.ts); made again on purpose, the program's call is
+    // answered with that run, masked.
+    const held = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+    })
+    expect(held.text).toContain("The owner allowed it and it ran")
+    const again = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+      rerun: true,
+      reason: "The owner allowed the call it stopped at.",
+    })
+    expect(again.isError).toBe(false)
+    expect(again.text).toContain(`[kept: ${id}]`)
+    expect(again.text).not.toContain(value)
     expect(api.requests).toHaveLength(1)
   })
 

@@ -292,6 +292,9 @@ const PermissionRequestRow = z.strictObject({
   // from older files, whose calls then answer nothing again.
   resultJsonCiphertext: bytesOrNull.default(null),
   reuseUntil: dateOrNull.default(null),
+  // Added with putting kept values back on the owner's yes (#208): absent
+  // from older files, whose calls put nothing back.
+  restoreKept: z.boolean().default(false),
   createdAt: date,
   expiresAt: date,
   decidedAt: dateOrNull,

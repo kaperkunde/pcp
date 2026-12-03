@@ -503,6 +503,12 @@ model PermissionRequest {
   /// is answered with this run's answer instead of asking again. Cleared
   /// when that happens, so it answers one such call.
   reuseUntil           DateTime?  @map("reuse_until")
+  /// call: a Write or Destructive call whose arguments hold [kept: <id>]
+  /// placeholders for the token's own kept results (#208). On the owner's
+  /// yes, once, PCP puts the kept values back in their place before the
+  /// call runs; the arguments stored above hold the placeholders, never
+  /// the values.
+  restoreKept          Boolean    @default(false) @map("restore_kept")
   createdAt            DateTime   @default(now()) @map("created_at")
   expiresAt            DateTime   @map("expires_at")
   decidedAt            DateTime?  @map("decided_at")

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
+import {
+  placeholderIn,
+  placeholderRefusal,
+  placeholdersIn,
+} from "./masked-placeholders"
 
 // A placeholder PCP showed in place of a kept value is not the value: a
 // call that changes things refuses it in its arguments (#206).
@@ -47,5 +51,30 @@ describe("a placeholder in a call's arguments", () => {
 
     const secret = placeholderRefusal("browser/type", "[secret: Bank]")
     expect(secret).toContain('{"$secret": "<name>"}')
+  })
+})
+
+describe("the placeholders PCP may put back with the owner's yes (#208)", () => {
+  it("are the [kept: <id>] ones in values, once each, in order", () => {
+    expect(
+      placeholdersIn({
+        body: "The [kept: a1] and [kept: b2] keys, and [kept: a1] again.",
+        list: [{ note: "[kept: body.token]" }],
+        handle: { $result: "c3" },
+      }),
+    ).toEqual({ kept: ["a1", "b2", "body.token"], other: null })
+    expect(placeholdersIn({ n: 1, text: "none" })).toEqual({
+      kept: [],
+      other: null,
+    })
+  })
+
+  it("never a secret's, or one in a key", () => {
+    expect(
+      placeholdersIn({ text: "[kept: a1] typed [secret: Bank password]" }),
+    ).toMatchObject({ other: "[secret: Bank password]" })
+    expect(placeholdersIn({ "[kept: a1]": "x" })).toMatchObject({
+      other: "[kept: a1]",
+    })
   })
 })

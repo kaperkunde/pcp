@@ -7,6 +7,7 @@ import {
   MAX_HANDLE_NODES,
   parseHandle,
   resolveHandles,
+  restoreKeptPlaceholders,
 } from "./result-handles"
 import {
   EMPTY_CONFIG,
@@ -232,5 +233,62 @@ describe("resolveHandles", () => {
         open,
       ),
     ).rejects.toThrow(/add up to more than/)
+  })
+})
+
+describe("restoreKeptPlaceholders (#208)", () => {
+  it("puts each named kept value back inside its text, and nothing else", async () => {
+    const { open, calls } = opener([
+      ...RESULTS,
+      text("k1", "tok_8f3KdPq2ZxW91mLr"),
+    ])
+
+    expect(
+      await restoreKeptPlaceholders(
+        {
+          body: "The [kept: k1] key, again [kept: k1].",
+          list: ["[kept: k1]", 7, { $result: "t1" }],
+          other: "[kept: k2] and [kept: body.token]",
+          "[kept: k1]": "a key stays as it is",
+        },
+        open,
+        ["k1"],
+      ),
+    ).toEqual({
+      body: "The tok_8f3KdPq2ZxW91mLr key, again tok_8f3KdPq2ZxW91mLr.",
+      // A handle is upstream.ts's to replace, as before.
+      list: ["tok_8f3KdPq2ZxW91mLr", 7, { $result: "t1" }],
+      other: "[kept: k2] and [kept: body.token]",
+      "[kept: k1]": "a key stays as it is",
+    })
+    expect(calls).toEqual(["k1"])
+  })
+
+  it("puts a file back as base64, a text file as its text", async () => {
+    const { open } = opener(RESULTS)
+
+    expect(
+      await restoreKeptPlaceholders(
+        { a: "[kept: b1]", b: "[kept: c1]" },
+        open,
+        ["b1", "c1"],
+      ),
+    ).toEqual({ a: PNG.toString("base64"), b: "a,b\n1,2\n" })
+  })
+
+  it("refuses an id the token no longer has before anything is sent", async () => {
+    const { open } = opener(RESULTS)
+
+    await expect(
+      restoreKeptPlaceholders({ a: "[kept: gone]" }, open, ["gone"]),
+    ).rejects.toThrow(/not there for this token/)
+  })
+
+  it("leaves the arguments alone when nothing is named", async () => {
+    const { open, calls } = opener(RESULTS)
+    const args = { a: "[kept: t1]" }
+
+    expect(await restoreKeptPlaceholders(args, open, [])).toBe(args)
+    expect(calls).toEqual([])
   })
 })

@@ -419,7 +419,7 @@ export function keptPlaceholdersIn(
  * placeholders are not the values, and a write that holds one is refused.
  */
 export function maskedNotice(count: number): string {
-  return `${count === 1 ? "1 value in this answer was" : `${count} values in this answer were`} masked ([kept: …]); writing this text back will not restore ${count === 1 ? "it" : "them"}, and a write that contains a placeholder is refused.`
+  return `${count === 1 ? "1 value in this answer was" : `${count} values in this answer were`} masked ([kept: …]); writing this text back will not restore ${count === 1 ? "it" : "them"}: a write that contains a placeholder is not sent, but asks the owner, who may allow it once with the value put back.`
 }
 
 /**

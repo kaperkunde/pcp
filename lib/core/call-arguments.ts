@@ -3,7 +3,11 @@ import { browserToolSpec } from "./browser/tools"
 import { calendarToolSpec } from "./caldav/tools"
 import type { VaultContext } from "./context"
 import { mailTool } from "./mail/tools"
-import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
+import {
+  MAX_RESTORED_VALUES,
+  placeholdersIn,
+  placeholderRefusal,
+} from "./masked-placeholders"
 import {
   isCalendarKind,
   isMailKind,
@@ -19,6 +23,7 @@ import type { InnerTool, Rename } from "./tools/family"
 import { answerHint } from "./tools/answer-hint"
 import { validate } from "./tools/validate"
 import type { OpenServer } from "./server-meta"
+import { describeResults } from "./tool-results"
 
 /**
  * The one check of a call's arguments before anything runs or the owner is
@@ -32,8 +37,61 @@ import type { OpenServer } from "./server-meta"
  * endpoint's, a wrapper's) against the inputSchema its catalogue row
  * holds, by the same validator (tools/validate.ts). First of all, a Write
  * or Destructive tool's arguments that hold a placeholder PCP showed in
- * place of a kept value ([kept: …], [secret: …]) are refused (#206).
+ * place of a kept value ([kept: …], [secret: …]) are refused (#206),
+ * unless each is a [kept: <id>] for a live kept result of the calling
+ * token (`kept`): then they are checked as they are and the call asks the
+ * owner, who may allow it once with the values put back (`restore`, #208).
  */
+
+/**
+ * Which of these result ids the calling token has live (kept, not
+ * expired, its own): another token's, an expired one and an unknown id
+ * are not. No content is read.
+ */
+export type KeptResultsOf = (ids: string[]) => Promise<string[]>
+
+/** The token's own live kept results among `ids`, for `kept` below. */
+export function keptResultsOf(
+  ctx: VaultContext,
+  tokenId: string,
+): KeptResultsOf {
+  return async (ids) =>
+    (await describeResults(ctx, tokenId, ids)).flatMap((info) =>
+      info.found ? [info.id] : [],
+    )
+}
+
+/**
+ * What the placeholders in a Write or Destructive call's arguments come
+ * to: null when there are none; `restore`, the kept results to put back
+ * with the owner's yes, when every one is a [kept: <id>] in a value for a
+ * live kept result of the token (and `kept` is given: the caller may ask
+ * the owner about this call); otherwise the refusal (#206, #208).
+ */
+export async function placeholderCheck(
+  args: unknown,
+  { target, kept }: { target: string; kept?: KeptResultsOf },
+): Promise<{ refusal: string } | { restore: string[] } | null> {
+  const found = placeholdersIn(args)
+
+  if (!found.other && found.kept.length === 0) {
+    return null
+  }
+
+  if (found.other) {
+    return { refusal: placeholderRefusal(target, found.other) }
+  }
+
+  const live =
+    kept && found.kept.length <= MAX_RESTORED_VALUES
+      ? new Set(await kept(found.kept))
+      : new Set<string>()
+  const missing = found.kept.find((id) => !live.has(id))
+
+  return missing === undefined
+    ? { restore: found.kept }
+    : { refusal: placeholderRefusal(target, `[kept: ${missing}]`) }
+}
 
 export type CallArgumentCheck =
   | {
@@ -43,6 +101,12 @@ export type CallArgumentCheck =
       /** "x was renamed to y; use y." for each old name used. */
       notes: string[]
       renames: Rename[]
+      /**
+       * The kept results whose [kept: <id>] placeholders the arguments
+       * hold, for the owner to allow putting back (#208): the call asks
+       * them, whatever the token's level. Absent when there are none.
+       */
+      restore?: string[]
     }
   | {
       fits: false
@@ -102,6 +166,7 @@ export async function checkCallArguments(
     tabs,
     writes = false,
     target = toolName,
+    kept,
   }: {
     /** Where, by JSON Pointer, {"$secret": name} may stand for a string. */
     secretAt?: (pointer: string) => boolean
@@ -112,6 +177,12 @@ export async function checkCallArguments(
     writes?: boolean
     /** The tool as a refusal names it (server/tool). */
     target?: string
+    /**
+     * The calling token's live kept results, where this call may ask the
+     * owner to put their values back (#208); left out, every placeholder
+     * is refused.
+     */
+    kept?: KeptResultsOf
     /** Whose tabs a browser refusal about the tab lists. */
     tabs?: {
       ctx: Pick<VaultContext, "vaultId">
@@ -120,20 +191,48 @@ export async function checkCallArguments(
     }
   } = {},
 ): Promise<CallArgumentCheck> {
-  const placeholder = writes ? placeholderIn(args) : null
+  const placeholder = writes
+    ? await placeholderCheck(args, { target, ...(kept ? { kept } : {}) })
+    : null
 
-  if (placeholder) {
-    const refusal = placeholderRefusal(target, placeholder)
-
+  if (placeholder && "refusal" in placeholder) {
     return {
       fits: false,
-      problems: [refusal],
+      problems: [placeholder.refusal],
       notes: [],
       renames: [],
-      placeholder: refusal,
+      placeholder: placeholder.refusal,
     }
   }
 
+  const checked = await checkShape(server, toolName, storedSchema, args, {
+    ...(secretAt ? { secretAt } : {}),
+    ...(tabs ? { tabs } : {}),
+  })
+
+  return checked.fits && placeholder
+    ? { ...checked, restore: placeholder.restore }
+    : checked
+}
+
+/** The arguments against the tool's family definition or inputSchema. */
+async function checkShape(
+  server: Pick<OpenServer, "kind">,
+  toolName: string,
+  storedSchema: string | null | undefined,
+  args: Record<string, unknown>,
+  {
+    secretAt,
+    tabs,
+  }: {
+    secretAt?: (pointer: string) => boolean
+    tabs?: {
+      ctx: Pick<VaultContext, "vaultId">
+      tokenId: string
+      publicUrl: string
+    }
+  },
+): Promise<CallArgumentCheck> {
   const tool = familyTool(server, toolName)
 
   if (tool) {

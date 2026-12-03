@@ -415,6 +415,50 @@ describe("a program's calls", () => {
     expect(ran.map((call) => call.tool)).toEqual(["list_cards"])
   })
 
+  it("stops to ask the owner to put a kept value back, and puts it back on their yes (#208)", async () => {
+    const kept = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: "tok_8f3KdPq2ZxW91mLr",
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    const program = `
+      const note = "The AI [" + "kept: ${kept.id}] workgroup."
+      return await pcp.call("postcards", "archive", { note })
+    `
+    const asked = await run(program)
+
+    expect(asked.text).toContain("stopped at postcards/archive")
+    expect(asked.text).toContain("Not done yet")
+    expect(asked.text).toContain("with your kept values put back")
+    expect(asked.text.trimEnd()).toMatch(/\]\(\S+\/permissions\/[\w-]+\)$/)
+    expect(ran).toEqual([])
+
+    const request = await db().permissionRequest.findFirstOrThrow()
+    expect(request).toMatchObject({ kind: "call", restoreKept: true })
+    await decidePermission(
+      ctx,
+      request.id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      executor,
+    )
+    expect(ran).toEqual([
+      {
+        tool: "archive",
+        args: { note: "The AI tok_8f3KdPq2ZxW91mLr workgroup." },
+      },
+    ])
+
+    // Run again, the same call is answered with what that one did.
+    const again = await run(program)
+    expect(returned(again.text)).toBe("ran archive")
+    expect(ran).toHaveLength(1)
+    expect(again.text).not.toContain("tok_8f3KdPq2ZxW91mLr")
+  })
+
   it("starts its answer with a notice when what it shows holds a masked value (#206)", async () => {
     const kept = await keepResult(ctx, {
       tokenId: scope.tokenId,
