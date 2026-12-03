@@ -12,6 +12,7 @@ import { openTool, TOOL_SCHEMA_SELECT, toolNameWhere } from "../tool-rows"
 import { notFound, PcpError } from "../errors"
 import { loadGatewayServers, type GatewayServer } from "../gateway-servers"
 import {
+  askCodeCall,
   runCodeCall,
   type CodeCallOutcome,
   type PermissionExecutor,
@@ -52,7 +53,8 @@ import {
   type SecretGrant,
 } from "./placeholders"
 import { typedPartsLabel } from "./secret-literals"
-import { checkCallArguments } from "../call-arguments"
+import { checkCallArguments, keptResultsOf } from "../call-arguments"
+import { isStorageKind } from "../servers"
 import {
   checkPaceRange,
   describeRange,
@@ -593,6 +595,15 @@ async function innerCall(
   // Its tier decides whether a placeholder for a kept value is refused in
   // its arguments (#206), and what the duplicate guard watches.
   const tier = await toolTier(env.ctx, target.id, name)
+  // A placeholder for one of the token's kept values may ask the owner to
+  // put it back in this call (#208), as the program's own request: not in
+  // a run the owner allowed (they saw the wrapper's arguments, not these),
+  // not to a store, and not beside a secret, since the call they allow
+  // runs on its own, without the wrapper's bindings.
+  const restorable =
+    !env.approved &&
+    !isStorageKind(target.kind) &&
+    findPlaceholders(args).length === 0
   const checked = await checkCallArguments(
     target,
     name,
@@ -602,6 +613,7 @@ async function innerCall(
       secretAt: () => true,
       writes: tier !== "read",
       target: `${slug}/${name}`,
+      ...(restorable ? { kept: keptResultsOf(env.ctx, env.tokenId) } : {}),
     },
   )
   const fixes = checked.renames.map((rename) =>
@@ -666,6 +678,7 @@ async function innerCall(
     target.kind === "browser" && name === "tabs"
       ? clampTabPace(checked.args, definition.pace)
       : checked.args
+  const restoring = (checked.restore ?? []).length > 0
 
   // The same Write or Destructive call the token made a little while ago,
   // through this wrapper or any other way, is not made twice
@@ -680,7 +693,7 @@ async function innerCall(
           tier,
         },
         sent,
-        { rerun: rerun === true, again: RERUN_IN_CODE },
+        { rerun: rerun === true, asking: restoring, again: RERUN_IN_CODE },
       )
 
   if ("duplicate" in guarded) {
@@ -701,6 +714,31 @@ async function innerCall(
   }
 
   const before = noteBefore()
+
+  // Kept values to put back: the owner is asked about this call, and the
+  // run stops there; called again once they allowed it, the same call is
+  // answered with what it did (#208).
+  if (restoring) {
+    try {
+      const outcome = await askCodeCall(env, {
+        kind: "call",
+        server: target,
+        tool: { name },
+        args: sent,
+        restoreKept: true,
+        ...shape,
+      })
+      const end = endOfOutcome(outcome, before)
+      await endCall(
+        guarded.ticket,
+        end.status === "asked" ? end : { status: "nothing" },
+      )
+      return outcome
+    } catch (error) {
+      await endCall(guarded.ticket, { status: "nothing" })
+      throw error
+    }
+  }
 
   try {
     const outcome = await runCodeCall(env.ctx, target, name, sent, {

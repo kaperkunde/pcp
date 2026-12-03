@@ -753,7 +753,15 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   whose arguments hold `[kept: …]` or `[secret: …]` text is refused before
   anything runs or asks (`masked-placeholders.ts`, in `checkCallArguments`
   and for PCP's own tools `withoutPlaceholders`): a handle passes, the
-  placeholder is never written back. A new way an answer reaches an
+  placeholder is never written back. The one exception (#208): where every
+  placeholder is a `[kept: <id>]` for a live result of the calling token
+  (execute, `pcp.call`, a wrapper's call outside an owner-approved run;
+  never a store or PCP's own tools), the call is a `call` request with
+  `restoreKept`, the placeholders stored as they are, its page naming each
+  result (never its value), allowed once only, and on the yes
+  `executeCall` puts the values back through the request's own opener
+  (`result-handles.ts restoreKeptPlaceholders`), or runs nothing once one
+  expired. A new way an answer reaches an
   assistant goes through `maskKeptResult`. `save_file` of one marks the file in an
   encrypted store's index (`storage_entry.pass_only` and its sealed meta,
   either one counting), so `get_file` answers a pass-only handle again and

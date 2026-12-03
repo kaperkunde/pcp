@@ -489,7 +489,13 @@ import {
   type OwnGuard,
 } from "./tools/guard"
 import { argumentsRefusal } from "./tools/validate"
-import { checkCallArguments, familyTool } from "./call-arguments"
+import {
+  checkCallArguments,
+  familyTool,
+  keptResultsOf,
+  placeholderCheck,
+  type KeptResultsOf,
+} from "./call-arguments"
 import { endpointMigration } from "./endpoints"
 
 /**
@@ -2720,7 +2726,7 @@ export function buildGatewayServer(
       .max(MAX_FIELDS)
       .optional()
       .describe(
-        'Keep these parts of a JSON answer as results instead of reading them, as paths of keys like decode\'s, matched at any depth and in every item of a list, never with an index: ["attachments.data", "token"]. Each comes back as a handle and nothing else, {"$result": "<id>", "type", "size" or "length", …}, with no preview of its value, even where fields leaves it out: pass it as it is in any later call\'s arguments where the value belongs. It is the way to move a credential one tool makes (a token, a password) into another without it passing through you: PCP never reads such a handle out (read_result, view_image, a link and the like refuse it, code pass_only), and the same value in the answer\'s other text shows as [kept: <path>]. For a day after, every answer to you (and what a program reads) shows that value as [kept: <id>] wherever it appears, if it looks like a credential (a common word or a short setting is left as it is), with a notice in front; a Write or Destructive call whose arguments hold such a placeholder is refused, so never write masked text back. An answer that is not JSON is kept whole as one handle; a part that cannot be kept is left out, never shown. Files sent as base64 are kept this way without asking. An error that is not JSON is shown as it came.',
+        'Keep these parts of a JSON answer as results instead of reading them, as paths of keys like decode\'s, matched at any depth and in every item of a list, never with an index: ["attachments.data", "token"]. Each comes back as a handle and nothing else, {"$result": "<id>", "type", "size" or "length", …}, with no preview of its value, even where fields leaves it out: pass it as it is in any later call\'s arguments where the value belongs. It is the way to move a credential one tool makes (a token, a password) into another without it passing through you: PCP never reads such a handle out (read_result, view_image, a link and the like refuse it, code pass_only), and the same value in the answer\'s other text shows as [kept: <path>]. For a day after, every answer to you (and what a program reads) shows that value as [kept: <id>] wherever it appears, if it looks like a credential (a common word or a short setting is left as it is), with a notice in front; a Write or Destructive call whose arguments hold such a placeholder is not sent but asks the owner, who may allow it once with the value put back, so pass a handle where you can. An answer that is not JSON is kept whole as one handle; a part that cannot be kept is left out, never shown. Files sent as base64 are kept this way without asking. An error that is not JSON is shown as it came.',
       ),
   })
 
@@ -2767,25 +2773,54 @@ export function buildGatewayServer(
       ],
     })
 
+  /** What a call's arguments come to once checked, or why they are refused. */
+  type CheckedArgs =
+    | { refusal: string }
+    | {
+        args: Record<string, unknown>
+        notes: string[]
+        /**
+         * Kept results whose [kept: <id>] placeholders the arguments hold:
+         * the call asks the owner, who may allow it once with the values
+         * put back (#208).
+         */
+        restore?: string[]
+      }
+
   /**
-   * A call whose tool has no catalogue row to check it by: still refused
-   * when a Write or Destructive one holds a placeholder (#206).
+   * The token's live kept results, for a call to a server whose tools may
+   * have a kept value put back with the owner's yes (#208): never a store,
+   * which keeps files an assistant reads back, so a value put back there
+   * would be one it could read; PCP's own tools refuse placeholders whole
+   * (withoutPlaceholders).
    */
-  function unchecked(
+  function restorableIn(target: GatewayServer): KeptResultsOf | undefined {
+    return isStorageKind(target.kind)
+      ? undefined
+      : keptResultsOf(scope.ctx, scope.tokenId)
+  }
+
+  /**
+   * A call whose tool has no catalogue row to check it by: a Write or
+   * Destructive one holding a placeholder is still refused, or asks the
+   * owner to put kept values back (#206, #208).
+   */
+  async function unchecked(
     target: GatewayServer,
     tool: GatewayTool,
     args: Record<string, unknown>,
-  ): { refusal: string } | { args: Record<string, unknown>; notes: string[] } {
-    const placeholder = tool.tier === "read" ? null : placeholderIn(args)
+  ): Promise<CheckedArgs> {
+    const placeholder =
+      tool.tier === "read"
+        ? null
+        : await placeholderCheck(args, {
+            target: `${target.slug}/${tool.name}`,
+            kept: restorableIn(target),
+          })
 
-    return placeholder
-      ? {
-          refusal: placeholderRefusal(
-            `${target.slug}/${tool.name}`,
-            placeholder,
-          ),
-        }
-      : { args, notes: [] }
+    return placeholder && "refusal" in placeholder
+      ? placeholder
+      : { args, notes: [], ...(placeholder ? placeholder : {}) }
   }
 
   /**
@@ -2810,9 +2845,7 @@ export function buildGatewayServer(
       /** The tool's tier: a Write or Destructive one refuses placeholders. */
       tier: ToolTier
     },
-  ): Promise<
-    { refusal: string } | { args: Record<string, unknown>; notes: string[] }
-  > {
+  ): Promise<CheckedArgs> {
     const checked = await checkCallArguments(
       target,
       name,
@@ -2821,6 +2854,7 @@ export function buildGatewayServer(
       {
         writes: tier !== "read",
         target: `${target.slug}/${name}`,
+        kept: restorableIn(target),
         // The browser's type takes a secret as its text, which PCP types
         // (resolveCall refuses one anywhere else).
         ...(target.kind === "browser" && name === "type"
@@ -2835,7 +2869,11 @@ export function buildGatewayServer(
     )
 
     if (checked.fits) {
-      return { args: checked.args, notes: checked.notes }
+      return {
+        args: checked.args,
+        notes: checked.notes,
+        ...(checked.restore ? { restore: checked.restore } : {}),
+      }
     }
 
     if (checked.placeholder) {
@@ -3017,6 +3055,10 @@ export function buildGatewayServer(
       )
     }
 
+    // Kept values to put back ask the owner, whatever the level (#208):
+    // allowed once, never for a while or always.
+    const restore = unfit.restore ?? []
+    const asks = tool.access === "ask" || restore.length > 0
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts).
     const guarded = guarding
@@ -3026,7 +3068,7 @@ export function buildGatewayServer(
           unfit.args,
           {
             rerun: guarding.rerun,
-            asking: tool.access === "ask",
+            asking: asks,
             again: RERUN_ON_CALL,
           },
         )
@@ -3050,7 +3092,7 @@ export function buildGatewayServer(
       leads.length > 0 ? withLead(leads.join("\n"), outcome) : outcome
     const before = noteBefore()
 
-    if (tool.access === "ask") {
+    if (asks) {
       let answer: CallToolResult
 
       try {
@@ -3062,6 +3104,7 @@ export function buildGatewayServer(
           fields,
           decode,
           keep,
+          ...(restore.length > 0 ? { restoreKept: true } : {}),
         })
       } catch (error) {
         // No request was made: nothing to hold the same call back by.
@@ -3193,13 +3236,16 @@ export function buildGatewayServer(
           showSchema: false,
           tier: found.tool.tier,
         })
-      : unchecked(found.server, found.tool, callArgs)
+      : await unchecked(found.server, found.tool, callArgs)
 
     if ("refusal" in unfit) {
       return { ok: false, error: unfit.refusal, refused: true }
     }
 
     const sent = unfit.args
+    // Kept values to put back ask the owner, whatever the level (#208).
+    const restoring = (unfit.restore ?? []).length > 0
+    const asks = found.tool.access === "ask" || restoring
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts): an
     // error the program may catch.
@@ -3214,7 +3260,7 @@ export function buildGatewayServer(
           sent,
           {
             rerun: guarding.rerun,
-            asking: found.tool.access === "ask",
+            asking: asks,
             again: RERUN_IN_CODE,
           },
         )
@@ -3254,33 +3300,31 @@ export function buildGatewayServer(
     try {
       // The owner is asked, unless this is the call they allowed once a
       // moment ago: then the caller gets what it answered.
-      const outcome =
-        found.tool.access === "ask"
-          ? await askCodeCall(scope, {
-              kind: "call",
-              server: found.server,
-              tool: found.tool,
-              args: sent,
+      const outcome = asks
+        ? await askCodeCall(scope, {
+            kind: "call",
+            server: found.server,
+            tool: found.tool,
+            args: sent,
+            ...shape,
+            ...(restoring ? { restoreKept: true } : {}),
+          })
+        : // A run's own signal, not the request's: a run that goes on past
+          // its call keeps its calls (and a wrapper's) going.
+          await asRerun(guarding?.rerun === true, () =>
+            runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
+              publicUrl: scope.publicUrl,
+              tokenId: scope.tokenId,
+              max,
+              executor: callsFor(run?.signal ?? signal),
+              ...(run ? { run } : {}),
               ...shape,
-            })
-          : // A run's own signal, not the request's: a run that goes on past
-            // its call keeps its calls (and a wrapper's) going.
-            await asRerun(guarding?.rerun === true, () =>
-              runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
-                publicUrl: scope.publicUrl,
-                tokenId: scope.tokenId,
-                max,
-                executor: callsFor(run?.signal ?? signal),
-                ...(run ? { run } : {}),
-                ...shape,
-              }),
-            )
+            }),
+          )
       const end = endOfOutcome(outcome, before)
       await endCall(
         guarded.ticket,
-        found.tool.access === "ask" && end.status !== "asked"
-          ? { status: "nothing" }
-          : end,
+        asks && end.status !== "asked" ? { status: "nothing" } : end,
       )
 
       return noted(outcome)
@@ -8552,7 +8596,7 @@ export function buildGatewayServer(
       "It has the JavaScript language, with atob, btoa, TextEncoder, TextDecoder (UTF-8), crypto.getRandomValues and crypto.randomUUID, and nothing else: no network, no files, no timers (no setTimeout), no require or import.",
       `await pcp.call(server, tool, args, { fields, decode, keep }) calls a tool as execute_* does, but by its server and name as search gives them (no call_handle), with the arguments its inputSchema asks for (pcp.describe gives it), and returns its answer as a value: the parsed JSON, or the text. The options are execute_*'s, and nothing is cut to a preview: the program gets the whole answer, up to ${limits.answerChars.toLocaleString("en")} characters of JSON. A tool's error, a refusal, arguments that do not fit its inputSchema and a blocked tool throw an Error the program may catch. A call that PCP's pacing holds waits, within the run; past the run's end, pcp.call throws an Error with code "paced" and retryAfterMs. A tool error with a code of its own carries it as error.code ("timeout", "browser_busy", …), with error.retryAfterMs where it says when to try again. A Write or Destructive call the token made with the same arguments within ${DUPLICATE_WINDOW_WORDS} is not made again: it throws an Error with code "duplicate_call" that says how the first one went; { rerun: true, reason: "why" } in the options makes it again on purpose.`,
       `Waiting: await pcp.sleep(ms) waits on PCP's clock, ${MAX_SLEEP_MS / 1000} seconds at most at once, counted in the run's time (a wait past the run's end is refused). await pcp.withTimeout(ms, () => pcp.call(…)) returns what the function returns, or throws an Error with code "timeout" when it has none in time; what the function started may still finish (a call under way is not taken back and may have gone through), so check before you try it again.`,
-      'Files in an answer (attachments, images) come back as handles, {"$result": id, "type", "size", …}: pass a handle as it is where a tool wants the file, and PCP puts the file there (as base64 where the tool wants a string). keep works as in execute_*: pcp.call(…, { keep: ["password"] }) hands the program a handle in place of that value, with no preview of it, so a secret one tool makes goes into another tool\'s arguments without the program or you ever reading it (pcp.read and pcp.image refuse such a handle, error.code "pass_only"); an answer that is not JSON comes back whole as one handle, and what keep could not do is printed as a [PCP] line. A handle stands for a whole string; to put a file inside a text you build (a MIME message), read its bytes. While such a kept value lives (a day), what the program reads shows it as [kept: <id>] wherever it appears, as every answer does: a Write or Destructive pcp.call whose arguments hold that placeholder (or [secret: <name>]) throws, so never write back text you read with a placeholder in it.',
+      'Files in an answer (attachments, images) come back as handles, {"$result": id, "type", "size", …}: pass a handle as it is where a tool wants the file, and PCP puts the file there (as base64 where the tool wants a string). keep works as in execute_*: pcp.call(…, { keep: ["password"] }) hands the program a handle in place of that value, with no preview of it, so a secret one tool makes goes into another tool\'s arguments without the program or you ever reading it (pcp.read and pcp.image refuse such a handle, error.code "pass_only"); an answer that is not JSON comes back whole as one handle, and what keep could not do is printed as a [PCP] line. A handle stands for a whole string; to put a file inside a text you build (a MIME message), read its bytes. While such a kept value lives (a day), what the program reads shows it as [kept: <id>] wherever it appears, as every answer does: a Write or Destructive pcp.call whose arguments hold that placeholder stops the run to ask the owner, who may allow that call once with the value put back, and one holding [secret: <name>] throws, so pass handles rather than write back text you read with a placeholder in it.',
       'await pcp.read(handle) reads a kept text, and pcp.read(handle, { as: "base64" }) a file\'s bytes as base64 ({ as: "bytes" } as a Uint8Array); { offset, length } reads a part (bytes of a file, characters of a text). await pcp.keep(text, { name, type }) keeps a text and returns its handle; pcp.keep(base64, { encoding: "base64", name, type }), or a Uint8Array, keeps a file. await pcp.tools() lists the servers, and pcp.tools(server) every tool on one, as list_tools does. await pcp.describe(server, tool) gives one tool as search with its ref does, without a call_handle: its inputSchema (the arguments pcp.call takes), what it returns, its access and annotations; read it before calling a tool whose arguments you have not seen. await pcp.step("name", async () => { … }) runs a part under a name: its calls are listed under it, and an error from it reads "failed at step \'name\'" (error.step names it).',
       `Images and videos: await pcp.image.compress(handle, { maxWidth, maxHeight, crop: { x, y, width, height }, grayscale, format: "jpeg" | "webp" | "png", quality }) makes a smaller copy of a kept PNG, JPEG, WebP or GIF and returns { handle, width, height, bytes, type }; await pcp.video.frames(handle, { at: [seconds] | every: seconds | count, maxWidth }) returns { duration, width, height, frames: [{ t, handle }] }${shells.length > 0 ? "." : ", and needs PCP's sandbox, which is not running."} Compress an image before you read it or return it: to read text or a screen, crop to the part you need, grayscale, about 1200 pixels wide; to judge a layout or a design, keep the colour at a lower quality; to pass an image to another tool (OCR, an upload), send the original handle. From a video, take a few frames and compress those.`,
     ].join("\n\n")

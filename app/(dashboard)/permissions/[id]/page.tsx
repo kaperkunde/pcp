@@ -27,6 +27,7 @@ import { PageColumn } from "@kaperkunde/ui/page"
 import { PermissionConflicts } from "@/components/permission-conflicts"
 import { PermissionDecision } from "@/components/permission-decision"
 import { PermissionFiles } from "@/components/permission-files"
+import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
 import { RepoReview } from "@/components/repo-review"
@@ -210,6 +211,9 @@ export default async function PermissionPage({
             files={view.files}
             pending={pending}
           />
+        ) : null}
+        {view.keptValues.length > 0 ? (
+          <PermissionKeptValues values={view.keptValues} />
         ) : null}
         {view.skill ? <SkillReview skill={view.skill} /> : null}
         {view.full ? (

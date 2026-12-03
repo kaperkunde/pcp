@@ -160,8 +160,10 @@ import {
 import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
-import { collectHandleIds } from "./result-handles"
+import { placeholdersIn } from "./masked-placeholders"
+import { collectHandleIds, restoreKeptPlaceholders } from "./result-handles"
 import {
+  describeResults,
   keepWholeAnswer,
   openResult,
   resultKeepers,
@@ -172,6 +174,7 @@ import {
 import {
   fileLine,
   requestFiles,
+  requestKeptValues,
   requestServes,
   type RequestFile,
 } from "./permission-files"
@@ -245,6 +248,7 @@ import {
   type ProposedAccessShown,
 } from "./proposed-access"
 import {
+  keptLabel,
   maskKeptError,
   maskKeptJson,
   maskKeptText,
@@ -426,6 +430,12 @@ export type PermissionAsk =
       /** Only the name is read: the gateway keeps a slimmer tool than the row. */
       tool: { name: string }
       args: Record<string, unknown>
+      /**
+       * A Write or Destructive call whose arguments hold [kept: <id>]
+       * placeholders for the token's own kept results (#208): the owner may
+       * allow it once, and PCP puts the values back before it runs.
+       */
+      restoreKept?: boolean
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -513,6 +523,12 @@ export type PermissionView = {
    * (permission-files.ts). Empty for anything but a call.
    */
   files: RequestFile[]
+  /**
+   * A call whose [kept: <id>] placeholders PCP puts back on a yes (#208):
+   * each kept result by id, the tool that kept it, its type and length,
+   * never its value, and never to open. Empty for anything else.
+   */
+  keptValues: RequestFile[]
   /** A memory request's memory, for the page to show its text first. */
   memory: MemoryShown | null
   /** A skill request's skill as it would be, and what changes, in full. */
@@ -703,12 +719,19 @@ export async function runCall(
     deadline = callDeadline(),
     handles,
     tracked = passOnlyTracker(resultOpener(ctx, tokenId)),
+    restore = [],
   }: {
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
     /** The owner allowed this very call, its arguments shown to them. */
     ownerAllowed?: boolean
+    /**
+     * Kept results whose [kept: <id>] placeholders the owner allowed PCP to
+     * put back in this call (#208): opened through `tracked`, so the answer
+     * is scrubbed of each pass-only value as for a handle.
+     */
+    restore?: string[]
     /**
      * What watches the pass-only results the call is handed (#158), for a
      * caller that shapes the same answer again (a call the owner allowed,
@@ -741,7 +764,13 @@ export async function runCall(
     const kept = resultKeepers(ctx, tokenId)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
-    const answer = await executor.callTool(ctx, server, toolName, args, {
+    // The values the owner allowed back in, opened here (result-handles.ts),
+    // never shown to the assistant (#208).
+    const sent =
+      restore.length > 0 && tracked.open
+        ? await restoreKeptPlaceholders(args, tracked.open, restore)
+        : args
+    const answer = await executor.callTool(ctx, server, toolName, sent, {
       publicUrl,
       tokenId,
       keep: keepers.text,
@@ -793,12 +822,14 @@ export async function runCall(
     // A site the owner just saw: a site is asked about only for the address
     // in the call's arguments, so when they allowed the call, they allowed
     // it for this tab. Not when the arguments held a kept result: the owner
-    // saw its name, not the address in it, so the site is asked about.
+    // saw its name, not the address in it, so the site is asked about;
+    // nor a kept value put back (#208).
     if (
       ownerAllowed &&
       isOwnerNeeded(error) &&
       error.ask.kind === "browse" &&
-      collectHandleIds(args).length === 0
+      collectHandleIds(args).length === 0 &&
+      restore.length === 0
     ) {
       const { tabId, url, exit } = error.ask.input
 
@@ -1058,7 +1089,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1410,6 +1441,7 @@ async function summarizeRow(
   warning: string | null
   full?: ShownText[] | null
   files?: RequestFile[]
+  kept?: RequestFile[]
   memory?: MemoryShown
   skill?: SkillShown
   wrapper?: WrapperShown
@@ -1837,9 +1869,15 @@ async function summarizeRow(
       ? stdinAsText(args)
       : null
   const files = await requestFiles(ctx, row.tokenId, args)
+  // Kept values to put back (#208): what each is, never the value.
+  const kept = row.restoreKept
+    ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
+    : []
 
   return {
-    title: `Allow ${toolLabel(row)}?`,
+    title: row.restoreKept
+      ? `Allow ${toolLabel(row)} with your kept values put back?`
+      : `Allow ${toolLabel(row)}?`,
     lines: [
       ...(row.server && row.server.kind !== "wrapper"
         ? [`Server: ${row.server.name} (${row.server.url})`]
@@ -1848,10 +1886,12 @@ async function summarizeRow(
       ...(row.server?.kind === "wrapper"
         ? await wrapperCallLines(ctx, row.server, tool?.operation ?? null)
         : []),
+      ...(row.restoreKept ? restoreKeptLines(kept) : []),
       asker,
       ...previewArgs(args),
     ],
     files,
+    kept,
     warning: destructive
       ? "This is a Destructive tool: it can change or delete things for good."
       : null,
@@ -1865,6 +1905,42 @@ async function summarizeRow(
       { always: files.length > 0 },
     ),
   }
+}
+
+/**
+ * The answers to a call with kept values to put back (#208): this one
+ * call, or not; never for a while, always or a level for the tool.
+ */
+function restoreKeptDecisions(): Array<{
+  value: PermissionDecision
+  label: string
+}> {
+  return decisionsFor("call").flatMap((decision) =>
+    decision.value === "allow_once"
+      ? [{ ...decision, label: "Put them back and run it once" }]
+      : decision.value === "decline"
+        ? [decision]
+        : [],
+  )
+}
+
+/**
+ * What a call with kept values to put back says (#208): what PCP does with
+ * them on a yes, and that it is this one call. The values themselves are
+ * never shown, to the owner or the assistant; the page lists each by id,
+ * the tool that kept it, its type and its length (`kept`).
+ */
+function restoreKeptLines(kept: RequestFile[]): string[] {
+  const ids = kept.map((value) => keptLabel(value.id)).join(", ")
+
+  return [
+    `Puts back: ${ids}. The assistant was shown ${kept.length === 1 ? "this placeholder" : "these placeholders"} in place of ${kept.length === 1 ? "a value" : "values"} PCP keeps from it, and its call has ${kept.length === 1 ? "it" : "them"} in its arguments. If you allow it, PCP puts each value back in its place and runs the call once; the assistant never sees the values, and its answer shows them as placeholders again.`,
+    ...(kept.some((value) => !value.found)
+      ? [
+          "A value is no longer kept, so nothing would run: answer Not now, and the assistant can ask again.",
+        ]
+      : []),
+  ]
 }
 
 /**
@@ -1915,6 +1991,7 @@ async function toView(
     repo = null,
     full = null,
     files = [],
+    kept = [],
     ownerOnly = [],
     ...summary
   } = await summarizeRow(ctx, row, publicUrl)
@@ -1947,6 +2024,7 @@ async function toView(
     ownerOnly: ownerOnly.map((line) => visible(line)),
     full,
     files,
+    keptValues: kept,
     memory,
     skill,
     wrapper,
@@ -1965,8 +2043,9 @@ async function toView(
     decidedAt: row.decidedAt,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
-    decisions:
-      kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+    decisions: row.restoreKept
+      ? restoreKeptDecisions()
+      : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
         ? decisionsFor(kind).map((decision) =>
             decision.value === "allow_once"
               ? { ...decision, label: "Update it" }
@@ -2521,6 +2600,7 @@ export async function withPermission(
         decode:
           ask.kind === "call" && ask.decode ? JSON.stringify(ask.decode) : null,
         keep: ask.kind === "call" && ask.keep ? JSON.stringify(ask.keep) : null,
+        restoreKept: ask.kind === "call" && ask.restoreKept === true,
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
@@ -2931,6 +3011,10 @@ export async function decidePermission(
 
   if (
     !decisionsFor(kind).some((offered) => offered.value === choice) ||
+    // Kept values are put back for this one call, never for a while or
+    // always (#208).
+    (row.restoreKept &&
+      !restoreKeptDecisions().some((offered) => offered.value === choice)) ||
     // A secret outside its scope is typed once, or its site added; never
     // for a while (#162).
     (kind === "secret_use" &&
@@ -3645,7 +3729,28 @@ async function executeCall(
       })
     : executor
 
-  return runCall(ctx, row.server, row.toolName, readArgs(ctx, row), {
+  const args = readArgs(ctx, row)
+  // Kept values the owner allowed back in (#208): each still kept for the
+  // token, or nothing runs.
+  const restore = row.restoreKept ? placeholdersIn(args).kept : []
+
+  if (restore.length > 0) {
+    const live = new Set(
+      (await describeResults(ctx, row.tokenId, restore)).flatMap((info) =>
+        info.found ? [info.id] : [],
+      ),
+    )
+    const gone = restore.filter((id) => !live.has(id))
+
+    if (gone.length > 0) {
+      return text(
+        `${gone.map(keptLabel).join(", ")} ${gone.length === 1 ? "is" : "are"} no longer kept for the token (kept results last a day), so there was nothing to put back and the call did not run. Make the call again from the start, with the tool that produced the value.`,
+        true,
+      )
+    }
+  }
+
+  return runCall(ctx, row.server, row.toolName, args, {
     publicUrl,
     tokenId: row.tokenId,
     fields: readStoredFields(row.fields),
@@ -3658,6 +3763,7 @@ async function executeCall(
     tracked: (answered.tracked = passOnlyTracker(
       resultOpener(ctx, row.tokenId),
     )),
+    restore,
   })
 }
 
