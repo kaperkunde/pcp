@@ -3,6 +3,7 @@ import { browserToolSpec } from "./browser/tools"
 import { calendarToolSpec } from "./caldav/tools"
 import type { VaultContext } from "./context"
 import { mailTool } from "./mail/tools"
+import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import {
   isCalendarKind,
   isMailKind,
@@ -29,7 +30,9 @@ import type { OpenServer } from "./server-meta"
  * its definition (tools/family.ts): old argument names renamed, its rules,
  * what only zod can say. Any other tool (an MCP server's, an API
  * endpoint's, a wrapper's) against the inputSchema its catalogue row
- * holds, by the same validator (tools/validate.ts).
+ * holds, by the same validator (tools/validate.ts). First of all, a Write
+ * or Destructive tool's arguments that hold a placeholder PCP showed in
+ * place of a kept value ([kept: …], [secret: …]) are refused (#206).
  */
 
 export type CallArgumentCheck =
@@ -48,6 +51,12 @@ export type CallArgumentCheck =
       renames: Rename[]
       /** What the family adds to the refusal (the browser's tabs). */
       hint?: string
+      /**
+       * The whole refusal of a Write or Destructive call whose arguments
+       * hold a placeholder PCP showed in place of a kept value
+       * (masked-placeholders.ts, #206): said as it is, with no schema.
+       */
+      placeholder?: string
     }
 
 /** A family's tool by its server's kind and its name; undefined for others. */
@@ -91,9 +100,18 @@ export async function checkCallArguments(
   {
     secretAt,
     tabs,
+    writes = false,
+    target = toolName,
   }: {
     /** Where, by JSON Pointer, {"$secret": name} may stand for a string. */
     secretAt?: (pointer: string) => boolean
+    /**
+     * The tool is Write or Destructive (tool-tiers.ts effectiveTier): its
+     * arguments may not hold a placeholder for a kept value (#206).
+     */
+    writes?: boolean
+    /** The tool as a refusal names it (server/tool). */
+    target?: string
     /** Whose tabs a browser refusal about the tab lists. */
     tabs?: {
       ctx: Pick<VaultContext, "vaultId">
@@ -102,6 +120,20 @@ export async function checkCallArguments(
     }
   } = {},
 ): Promise<CallArgumentCheck> {
+  const placeholder = writes ? placeholderIn(args) : null
+
+  if (placeholder) {
+    const refusal = placeholderRefusal(target, placeholder)
+
+    return {
+      fits: false,
+      problems: [refusal],
+      notes: [],
+      renames: [],
+      placeholder: refusal,
+    }
+  }
+
   const tool = familyTool(server, toolName)
 
   if (tool) {

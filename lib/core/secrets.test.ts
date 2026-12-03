@@ -8,6 +8,7 @@ import {
   listSecrets,
   updateSecret,
   writeManagedSecret,
+  settingLikeValueWarning,
 } from "./secrets"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
@@ -158,5 +159,21 @@ describe("a secret's sign-in", () => {
       note: null,
       totpCompanion: null,
     })
+  })
+})
+
+describe("a value that reads like a setting (#206)", () => {
+  it("is saved with a word to the owner, never quoting it", () => {
+    for (const value of ["production", "development", "Amsterdam"]) {
+      const warning = settingLikeValueWarning(value)
+      expect(warning, value).toContain("reads like a setting")
+      expect(warning, value).not.toContain(value)
+    }
+  })
+
+  it("says nothing of a credential, or of a one-time codes seed", () => {
+    expect(settingLikeValueWarning("sk-live-4f9KdPq2ZxW91mLr")).toBeNull()
+    expect(settingLikeValueWarning("Tr0ub4dor&3")).toBeNull()
+    expect(settingLikeValueWarning("JBSWYDPEHPKPXP", "totp")).toBeNull()
   })
 })

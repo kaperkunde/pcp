@@ -70,6 +70,29 @@ test("a secret is hidden until revealed, refuses a duplicate name, and can be ro
   await expect(renamed).toHaveCount(0)
 })
 
+test("a value that reads like a setting is saved, with a word about it (#206)", async ({
+  page,
+}) => {
+  const name = `Environment ${RUN}`
+  await page.goto("/secrets")
+  await clickHydrated(page.getByRole("button", { name: "Add a secret" }))
+  const dialog = page.getByRole("dialog", { name: "Add a secret" })
+  await dialog.getByLabel("Name", { exact: true }).fill(name)
+  await dialog.getByLabel("Value").fill("production")
+  await dialog.getByRole("button", { name: "Save secret" }).click()
+
+  const saved = page.getByRole("dialog", { name: "Secret saved" })
+  await expect(saved.getByText(/reads like a setting/)).toBeVisible()
+  await saved.getByRole("button", { name: "Done" }).click()
+  await expect(saved).toBeHidden()
+
+  const row = page.getByRole("listitem").filter({ hasText: name })
+  await expect(row).toBeVisible()
+  acceptNextDialog(page)
+  await row.getByRole("button", { name: "Delete" }).click()
+  await expect(row).toHaveCount(0)
+})
+
 test("a one-time codes secret takes only a seed, shows its code of the moment, and keeps its sites for the browser", async ({
   page,
 }) => {

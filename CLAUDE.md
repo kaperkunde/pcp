@@ -744,8 +744,17 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   keyed rolling fingerprint (`value-masks.ts`, as `maskTyped`), the values
   opened from the token's rows inside a request and only their hashes held
   in memory, never stored; at least `MIN_KEPT_MASK_CHARS`, every live one
-  up to what a token can hold. A new way an answer reaches an assistant
-  goes through `maskKeptResult`. `save_file` of one marks the file in an
+  up to what a token can hold, and only a value that looks like a credential
+  (`value-masks.ts looksLikeCredential`, #206: not a common word, a short
+  phrase, a host name or a short number), case-insensitive and normalised
+  as `maskTyped` (whose typed secrets keep masking whatever they look
+  like). The masking reaches what a program reads too, so an answer that
+  shows one starts with `maskedNotice`, and a Write or Destructive call
+  whose arguments hold `[kept: …]` or `[secret: …]` text is refused before
+  anything runs or asks (`masked-placeholders.ts`, in `checkCallArguments`
+  and for PCP's own tools `withoutPlaceholders`): a handle passes, the
+  placeholder is never written back. A new way an answer reaches an
+  assistant goes through `maskKeptResult`. `save_file` of one marks the file in an
   encrypted store's index (`storage_entry.pass_only` and its sealed meta,
   either one counting), so `get_file` answers a pass-only handle again and
   `share_file` and a conversion to plain refuse it; a plain folder refuses

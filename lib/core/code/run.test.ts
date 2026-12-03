@@ -44,6 +44,7 @@ import {
   MAX_SLEEP_MS,
   MAX_WAITS_PER_RUN,
 } from "./limits"
+import { maskedNotice } from "../kept-masks"
 import { checkRun, runCode, runProgram } from "./run"
 import { javaScriptExecutor } from "./quickjs"
 import { MAY_HAVE_TAKEN_EFFECT } from "./runs"
@@ -396,6 +397,39 @@ describe("a program's calls", () => {
     `)
 
     expect(returned(text)).toBe("The printer is on fire.")
+  })
+
+  it("refuses a placeholder for a kept value in a call that changes things, as an error it may catch (#206)", async () => {
+    const { text } = await run(`
+      const page = "The AI [" + "kept: e6374ae0-96d2] workgroup."
+      const said = []
+      try { await pcp.call("postcards", "archive", { note: page }) } catch (error) { said.push(error.message) }
+      // A tool that only reads takes it as it is.
+      await pcp.call("postcards", "list_cards", { note: page })
+      return said
+    `)
+
+    expect(returned(text)).toEqual([
+      expect.stringContaining("postcards/archive was not called"),
+    ])
+    expect(ran.map((call) => call.tool)).toEqual(["list_cards"])
+  })
+
+  it("starts its answer with a notice when what it shows holds a masked value (#206)", async () => {
+    const kept = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: "tok_8f3KdPq2ZxW91mLr",
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    const { text } = await run(
+      `return "The AI [" + "kept: ${kept.id}] workgroup."`,
+    )
+
+    expect(text.startsWith(maskedNotice(1))).toBe(true)
+    expect(text).toContain(`The AI [kept: ${kept.id}] workgroup.`)
   })
 
   it("refuses a blocked tool, and one the token cannot see, as errors", async () => {
