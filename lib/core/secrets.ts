@@ -22,6 +22,7 @@ import { clearAlerts, writeServer } from "./server-meta"
 import { resultOpener } from "./tool-results"
 import { blockingUses, namesInWords, secretUses } from "./secret-uses"
 import { parseTotpSeed, totpCode, totpSeedProblem } from "./totp"
+import { looksLikeCredential } from "./value-masks"
 
 /**
  * The secret store. Values are ciphertext under the vault's data key
@@ -290,6 +291,25 @@ export function validateSecretValue(
 }
 
 /**
+ * What the owner is told when a text secret's value they save reads like a
+ * setting rather than a credential (#206): a common word, a short phrase,
+ * a host name or a short number, by the rule kept results are masked by
+ * (value-masks.ts looksLikeCredential). It is saved all the same; null for
+ * a value that looks like a credential, and for a one-time codes seed.
+ * Never quotes the value.
+ */
+export function settingLikeValueWarning(
+  value: string,
+  kind: OwnerSecretKind = "text",
+): string | null {
+  if (kind !== "text" || value === "" || looksLikeCredential(value)) {
+    return null
+  }
+
+  return "This value reads like a setting (a common word, a name or a short number) rather than a credential such as a key or a password. Where an answer repeats a secret, PCP hides it, so ordinary text holding this value could be hidden too. If it is a setting, such as an environment name, it need not be a secret."
+}
+
+/**
  * A new secret's value from one of the requesting token's own kept results
  * (request_secret's and rotate_secret's `value_from`, #174). The one place a
  * kept result becomes a secret's value, and a sanctioned consumer of a
@@ -478,7 +498,7 @@ export async function updateSecret(
     note?: string | null
     totpCompanionId?: string | null
   },
-): Promise<void> {
+): Promise<{ kind: string }> {
   const row = await db().secret.findFirst({
     where: { id, vaultId: ctx.vaultId },
   })
@@ -606,6 +626,8 @@ export async function updateSecret(
       ["auth_required"],
     )
   }
+
+  return { kind: row.kind }
 }
 
 export async function deleteSecret(ctx: VaultContext, id: string) {

@@ -12,12 +12,14 @@ import {
   type ResultOpener,
 } from "./tool-results"
 import {
+  looksLikeCredential,
   maskJson,
   maskResultWith,
   maskedValue,
   valueMasker,
   type MaskedValue,
 } from "./value-masks"
+import { withLeadText } from "./tools/serve"
 import { scrubResult } from "./wrappers/placeholders"
 
 /**
@@ -42,8 +44,11 @@ import { scrubResult } from "./wrappers/placeholders"
  * rows inside the request, and only their hashes are held in memory, per
  * result, in this process, until the result expires. A value shorter than
  * MIN_KEPT_MASK_CHARS is not looked for (it would mask ordinary text), nor
- * one longer than MAX_KEPT_MASK_CHARS (a whole kept answer rather than a
- * credential). Every live pass-only result of the token counts, up to
+ * one that does not look like a credential (looksLikeCredential: common
+ * words, a short phrase, a host name, #206), nor one longer than
+ * MAX_KEPT_MASK_CHARS (a whole kept answer rather than a credential).
+ * Matching stays case-insensitive and normalised, as for a typed secret:
+ * a credential an API or a page writes its own way is still found. Every live pass-only result of the token counts, up to
  * what a token can hold at all (MAX_MASKED_RESULTS).
  */
 
@@ -73,14 +78,25 @@ export function keptLabel(id: string): string {
 
 /**
  * The forms a kept value is handed to a tool in (result-handles.ts
- * contentOf): its text when it has one, its bytes as base64.
+ * contentOf): its text when it has one, its bytes as base64. None for a
+ * text that does not look like a credential (value-masks.ts
+ * looksLikeCredential: a common word, a short phrase, a host name, a short
+ * number): masking it would wipe ordinary words out of every answer and
+ * out of what a program reads and writes back (#206). It stays a pass-only
+ * handle all the same.
  */
 function formsOf(opened: OpenedResult): string[] {
   const forms: string[] = []
 
   if (opened.kind === "text" || isTextType(opened.mediaType)) {
     try {
-      forms.push(opened.text())
+      const text = opened.text()
+
+      if (!looksLikeCredential(text)) {
+        return []
+      }
+
+      forms.push(text)
     } catch {
       // A file that does not read as text: its base64 only.
     }
@@ -284,6 +300,15 @@ export async function keptMasker(
   tokenId: string,
   now = new Date(),
 ): Promise<((text: string) => string) | null> {
+  return (await keptMasks(ctx, tokenId, now))?.masker ?? null
+}
+
+/** keptMasker's masker, with the ids of the results it looks for. */
+async function keptMasks(
+  ctx: VaultContext,
+  tokenId: string,
+  now = new Date(),
+): Promise<{ masker: (text: string) => string; ids: string[] } | null> {
   const rows = await db().toolResult.findMany({
     where: {
       vaultId: ctx.vaultId,
@@ -302,11 +327,12 @@ export async function keptMasker(
   }
 
   // The same results as last time: the masker built then.
-  const key = rows.map((row) => row.id).join(",")
+  const ids = rows.map((row) => row.id)
+  const key = ids.join(",")
   const built = maskers().get(tokenId)
 
   if (built?.key === key) {
-    return built.masker
+    return { masker: built.masker, ids }
   }
 
   const cache = remembered()
@@ -341,24 +367,83 @@ export async function keptMasker(
     repeating: "words",
   })
 
-  if (masker) {
-    const all = maskers()
-    all.delete(tokenId)
-    if (all.size >= MAX_CACHED_MASKERS) all.delete(all.keys().next().value!)
-    all.set(tokenId, { key, masker })
+  if (!masker) {
+    return null
   }
 
-  return masker
+  const all = maskers()
+  all.delete(tokenId)
+  if (all.size >= MAX_CACHED_MASKERS) all.delete(all.keys().next().value!)
+  all.set(tokenId, { key, masker })
+
+  return { masker, ids }
 }
 
-/** An answer to the token with its live pass-only values masked. */
+/**
+ * How many [kept: <id>] of these ids an answer shows: in its texts, else
+ * (an answer whose text does not repeat it) in its structured content.
+ */
+export function keptPlaceholdersIn(
+  result: CallToolResult,
+  ids: Iterable<string>,
+): number {
+  const live = new Set(ids)
+  const count = (text: string) => {
+    let found = 0
+
+    for (const match of text.matchAll(/\[kept: ([^\]\s]{1,64})\]/g)) {
+      if (live.has(match[1]!)) found += 1
+    }
+
+    return found
+  }
+
+  let found = 0
+
+  for (const part of result.content ?? []) {
+    if (part.type === "text") found += count(part.text)
+    else if (part.type === "resource" && "text" in part.resource) {
+      found += count(part.resource.text)
+    }
+  }
+
+  if (found === 0 && result.structuredContent !== undefined) {
+    found = count(JSON.stringify(result.structuredContent))
+  }
+
+  return found
+}
+
+/**
+ * The notice an answer that shows masked values starts with (#206): the
+ * placeholders are not the values, and a write that holds one is refused.
+ */
+export function maskedNotice(count: number): string {
+  return `${count === 1 ? "1 value in this answer was" : `${count} values in this answer were`} masked ([kept: …]); writing this text back will not restore ${count === 1 ? "it" : "them"}, and a write that contains a placeholder is refused.`
+}
+
+/**
+ * An answer to the token with its live pass-only values masked and, when
+ * it shows any as [kept: <id>] (masked here, or by a program's own reads
+ * before), maskedNotice in front, so an assistant does not write the text
+ * back (#206). `notice: false` for an answer a program reads as a value.
+ */
 export async function maskKeptResult(
   ctx: VaultContext,
   tokenId: string,
   result: CallToolResult,
+  { notice = true }: { notice?: boolean } = {},
 ): Promise<CallToolResult> {
-  const masker = await keptMasker(ctx, tokenId)
-  return masker ? maskResultWith(masker, result) : result
+  const masks = await keptMasks(ctx, tokenId)
+
+  if (!masks) {
+    return result
+  }
+
+  const out = maskResultWith(masks.masker, result)
+  const count = notice ? keptPlaceholdersIn(out, masks.ids) : 0
+
+  return count > 0 ? withLeadText(out, maskedNotice(count)) : out
 }
 
 /** A text for the token with its live pass-only values masked. */

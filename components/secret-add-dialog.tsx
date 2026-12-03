@@ -3,7 +3,7 @@
 import { Plus } from "lucide-react"
 import { useActionState, useEffect, useRef, useState } from "react"
 
-import { FormError } from "@kaperkunde/ui/form-status"
+import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Button } from "@kaperkunde/ui/button"
 import {
@@ -24,7 +24,8 @@ import {
 
 /**
  * Adding a secret: the Secrets page's primary action, a sheet over the
- * page. It closes when the secret is saved.
+ * page. It closes when the secret is saved, unless the save has something
+ * to say (a value that reads like a setting, #206): then it says it.
  */
 export function SecretAddDialog() {
   const [open, setOpen] = useState(false)
@@ -44,6 +45,8 @@ export function SecretAddDialog() {
 
 function AddSecretForm({ onSaved }: { onSaved: () => void }) {
   const [kind, setKind] = useState<"text" | "totp">("text")
+  // What the save said, when it said something: shown instead of the form.
+  const [said, setSaid] = useState<string | null>(null)
   // What was last sent: React resets a form's fields once its action
   // returns, and a refused save would otherwise lose what the owner typed.
   const [typed, setTyped] = useState<Record<string, string>>({})
@@ -59,7 +62,11 @@ function AddSecretForm({ onSaved }: { onSaved: () => void }) {
       const result = await createSecretAction(previous, formData)
 
       if (result.status === "ok") {
-        onSaved()
+        if (result.message) {
+          setSaid(result.message)
+        } else {
+          onSaved()
+        }
       }
 
       return result
@@ -75,6 +82,23 @@ function AddSecretForm({ onSaved }: { onSaved: () => void }) {
       kindField.current.value = kind
     }
   }, [state, kind])
+
+  if (said) {
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-2">
+          <DialogTitle>Secret saved</DialogTitle>
+          <DialogDescription>
+            It is encrypted, as every secret is.
+          </DialogDescription>
+        </div>
+        <FormNote message={said} />
+        <DialogFooter>
+          <Button onClick={onSaved}>Done</Button>
+        </DialogFooter>
+      </div>
+    )
+  }
 
   return (
     <form action={action} className="flex flex-col gap-5">

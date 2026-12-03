@@ -590,16 +590,27 @@ async function innerCall(
       select: TOOL_SCHEMA_SELECT,
     })
     .then((found) => found && openTool(env.ctx, found))
+  // Its tier decides whether a placeholder for a kept value is refused in
+  // its arguments (#206), and what the duplicate guard watches.
+  const tier = await toolTier(env.ctx, target.id, name)
   const checked = await checkCallArguments(
     target,
     name,
     row?.inputSchema,
     args,
-    { secretAt: () => true },
+    {
+      secretAt: () => true,
+      writes: tier !== "read",
+      target: `${slug}/${name}`,
+    },
   )
   const fixes = checked.renames.map((rename) =>
     renameFix(wrapper, tool.name, `${slug}/${name}`, rename),
   )
+
+  if (!checked.fits && checked.placeholder) {
+    return { ok: false, refused: true, error: checked.placeholder }
+  }
 
   if (!checked.fits) {
     return {
@@ -666,7 +677,7 @@ async function innerCall(
         {
           server: target,
           tool: name,
-          tier: await toolTier(env.ctx, target.id, name),
+          tier,
         },
         sent,
         { rerun: rerun === true, again: RERUN_IN_CODE },

@@ -2,7 +2,13 @@ import { randomBytes } from "node:crypto"
 
 import { describe, expect, it } from "vitest"
 
-import { maskedValue, valueMasker } from "./value-masks"
+import {
+  estimatedBits,
+  looksLikeCredential,
+  maskedValue,
+  readsAsWords,
+  valueMasker,
+} from "./value-masks"
 
 // The masker the browser's typed secrets and pass-only kept values share:
 // what stands in for a value found in JSON text leaves it valid JSON.
@@ -106,5 +112,68 @@ describe("the pass over a text, with as many values as a token can hold", () => 
     expect(masker(`prefix${value.toLowerCase()}suffix`)).toBe(
       "prefix[kept: r1]suffix",
     )
+  })
+})
+
+describe("which values are worth masking (#206)", () => {
+  it("leaves common words, short phrases, names and host names alone", () => {
+    for (const value of [
+      "development",
+      "Development",
+      "production",
+      "PRODUCTION",
+      "Amsterdam",
+      "true",
+      "software development",
+      "from decision to production",
+      "kaperkunde",
+      "kaperkunde.com",
+      "it's-a-setting",
+      "Ångström",
+    ]) {
+      expect(looksLikeCredential(value), value).toBe(false)
+    }
+  })
+
+  it("leaves short numbers and dates alone", () => {
+    for (const value of ["12345678", "2026-12-03", "31 12 2026", "0612345"]) {
+      expect(looksLikeCredential(value), value).toBe(false)
+    }
+  })
+
+  it("masks keys, tokens, passwords and other values with room to guess", () => {
+    for (const value of [
+      "Tr0ub4dor&3",
+      "hunter22",
+      "aB3$xY9!",
+      "d41d8cd98f00b204e9800998ecf8427e",
+      "sk-proj-4f9KdPq2ZxW91mLrT0aB3xY9",
+      "tok_8f3KdPq2ZxW91mLr",
+      "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+      "postgres://app:s3cret@db.example/main",
+      "4111 1111 1111 1111 22",
+    ]) {
+      expect(looksLikeCredential(value), value).toBe(true)
+    }
+  })
+
+  it("masks a long run of words, which reads more like a passage than a setting", () => {
+    expect(
+      looksLikeCredential("the quick brown fox jumps over the lazy dog"),
+    ).toBe(true)
+  })
+
+  it("reads words as text writes them, not mixed case", () => {
+    expect(readsAsWords("Development Architecture")).toBe(true)
+    expect(readsAsWords("xKqPzLmWvBnRtYsD")).toBe(false)
+    expect(looksLikeCredential("xKqPzLmWvBnRtYsD")).toBe(true)
+  })
+
+  it("estimates the guessing space by the kinds of character, separators out", () => {
+    expect(estimatedBits("12345678")).toBeCloseTo(8 * Math.log2(10))
+    expect(estimatedBits("2026-12-03")).toBeCloseTo(8 * Math.log2(10))
+    expect(estimatedBits("aaaa")).toBeCloseTo(4 * Math.log2(26))
+    expect(estimatedBits("")).toBe(0)
   })
 })

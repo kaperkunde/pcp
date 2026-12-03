@@ -17,6 +17,7 @@ import {
 import {
   forgetKeptMasks,
   keptMasker,
+  maskedNotice,
   MIN_KEPT_MASK_CHARS,
   passOnlyTracker,
 } from "./kept-masks"
@@ -277,11 +278,19 @@ describe("every later answer to the token, while the result lives", () => {
   let serverId: string
   let says: string
 
+  let saved: Array<Record<string, unknown>>
+
   const executor: PermissionExecutor = {
-    // Another tool, handed no handle, that answers the value back.
-    callTool: async (): Promise<CallToolResult> => ({
-      content: [{ type: "text", text: says }],
-    }),
+    // Another tool, handed no handle, that answers the value back; and
+    // save_note, which writes what it is sent.
+    callTool: async (_ctx, _server, tool, args): Promise<CallToolResult> => {
+      if (tool === "save_note") {
+        saved.push(args)
+        return { content: [{ type: "text", text: "Saved." }] }
+      }
+
+      return { content: [{ type: "text", text: says }] }
+    },
     syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
   }
 
@@ -301,12 +310,27 @@ describe("every later answer to the token, while the result lives", () => {
         annotations: JSON.stringify({ readOnlyHint: true }),
       },
     })
+    // No hints: a Destructive tool.
+    await db().mcpTool.create({
+      data: {
+        id: randomUUID(),
+        serverId,
+        plainName: "save_note",
+        plainDescription: "save_note saves a note.",
+        plainInputSchema: JSON.stringify({
+          type: "object",
+          properties: { text: { type: "string" } },
+        }),
+      },
+    })
+    saved = []
     const { token, id } = await createApiToken(ctx, {
       name: "Echoing",
       allowAllServers: true,
     })
     tokenId = id
     await writeToolAccess(ctx, tokenId, serverId, "show_note", "allowed")
+    await writeToolAccess(ctx, tokenId, serverId, "save_note", "allowed")
     scope = { ...(await resolveApiToken(token))!, ...PUBLIC }
   })
 
@@ -335,13 +359,80 @@ describe("every later answer to the token, while the result lives", () => {
     const id = await passOnly()
 
     says = `Your note: ${TOKEN_VALUE}.`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}].`)
+    // With a notice in front that the placeholder is not the value (#206).
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}].`,
+    )
 
     // Spaced out and upper-cased, as a page or an API may write it.
     says = `Your note: ${TOKEN_VALUE.toUpperCase()
       .match(/.{1,4}/g)!
       .join(" ")} end`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}] end`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}] end`,
+    )
+  })
+
+  async function saveNote(
+    text: unknown,
+  ): Promise<{ isError: boolean; text: string; code?: unknown }> {
+    const client = await connect()
+    const handle = await describedHandle(client, "notes", "save_note")
+    const result = await client.callTool({
+      name: "execute_destructive",
+      arguments: { call_handle: handle, arguments: { text } },
+    })
+
+    return {
+      isError: result.isError === true,
+      text: textOf(result),
+      code: (result._meta?.["gg.pcp/error"] as { code?: unknown } | undefined)
+        ?.code,
+    }
+  }
+
+  it("leaves a kept value that reads like a word or a setting alone, and says nothing (#206)", async () => {
+    await passOnly("development")
+    await passOnly("Production")
+    await passOnly("kaperkunde")
+    says =
+      "iOS lead on the AI Development Architecture workgroup, from decision to production. Mail kevin@kaperkunde.com."
+
+    expect(await showNote()).toBe(says)
+  })
+
+  it("says in front how many values it masked, and that writing them back is refused (#206)", async () => {
+    const id = await passOnly()
+    const other = await passOnly("Tr0ub4dor&3")
+    says = `${TOKEN_VALUE} and Tr0ub4dor&3, then ${TOKEN_VALUE} again.`
+
+    expect(await showNote()).toBe(
+      `${maskedNotice(3)}\n[kept: ${id}] and [kept: ${other}], then [kept: ${id}] again.`,
+    )
+    expect(maskedNotice(3)).toBe(
+      "3 values in this answer were masked ([kept: …]); writing this text back will not restore them, and a write that contains a placeholder is refused.",
+    )
+  })
+
+  it("refuses to write back text that holds a placeholder, and takes the handle (#206)", async () => {
+    const id = await passOnly()
+    says = `The AI ${TOKEN_VALUE} workgroup.`
+    const shown = (await showNote()).split("\n").at(-1)!
+    expect(shown).toBe(`The AI [kept: ${id}] workgroup.`)
+
+    // Read, changed, written back: refused before anything is sent.
+    const written = await saveNote(shown.replace("AI", "ML"))
+    expect(written.isError).toBe(true)
+    expect(written.code).toBe("invalid_arguments")
+    expect(written.text).toContain("notes/save_note was not called")
+    expect(written.text).toContain(`[kept: ${id}]`)
+    expect(saved).toEqual([])
+
+    // The handle stands for the value itself, and goes through (upstream.ts
+    // puts the value in for it).
+    const handed = await saveNote({ $result: id })
+    expect(handed.isError).toBe(false)
+    expect(saved).toEqual([{ text: { $result: id } }])
   })
 
   it(`leaves a value shorter than ${MIN_KEPT_MASK_CHARS} characters alone`, async () => {
@@ -354,7 +445,9 @@ describe("every later answer to the token, while the result lives", () => {
   it("stops once the result has expired", async () => {
     const id = await passOnly()
     says = `Your note: ${TOKEN_VALUE}`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}]`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}]`,
+    )
 
     await db().toolResult.update({
       where: { id },
@@ -384,7 +477,9 @@ describe("every later answer to the token, while the result lives", () => {
     }
 
     says = `Your note: ${TOKEN_VALUE}`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}]`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}]`,
+    )
 
     // And the hashes this process holds are only a cache: worked out again.
     forgetKeptMasks()

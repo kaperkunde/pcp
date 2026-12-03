@@ -641,6 +641,56 @@ describe("calling a wrapper's tool", () => {
     expect(api.requests).toHaveLength(0)
   })
 
+  it("refuses a placeholder for a kept value in a call that changes things, before anything is sent (#206)", async () => {
+    // A program that writes back text an answer showed it masked (made
+    // up as it runs: create_wrapper refuses the placeholder written out).
+    const wrapper = await approvedWrapper({
+      ...ECHO_TOOL,
+      program:
+        'return await pcp.call("things", "echo", { key: { $secret: "Things key" }, q: "the AI [" + "kept: e6374ae0-96d2] " + args.word })',
+    })
+    await setToolTier(ctx, endpointId, "echo", "write")
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "lookup",
+      "allowed",
+    )
+
+    const result = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "workgroup" },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("things/echo was not called")
+    expect(result.text).toContain("[kept: e6374ae0-96d2]")
+    expect(api.requests).toHaveLength(0)
+
+    // The wrapper's own tool is Write now too: refused on the way in.
+    const handed = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "[kept: e6374ae0-96d2]" },
+    })
+
+    expect(handed.isError).toBe(true)
+    expect(handed.text).toContain("lookup/lookup was not called")
+
+    // A tool that only reads takes the text as it is.
+    await setToolTier(ctx, endpointId, "echo", "read")
+    const read = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "workgroup" },
+    })
+
+    expect(read.isError).toBe(false)
+    expect(api.requests).toHaveLength(1)
+  })
+
   it("never takes a secret placeholder from an assistant", async () => {
     await approvedWrapper()
     const result = await call("execute_destructive", {

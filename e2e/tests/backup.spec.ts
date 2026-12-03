@@ -74,7 +74,7 @@ test("restores the file, undoing what came after it", async ({
   baseURL,
 }) => {
   await unlock(page)
-  await addSecret(page, { name: `Marker ${RUN}`, value: "marker" })
+  await addSecret(page, { name: `Marker ${RUN}`, value: `marker-${RUN}` })
   laterToken = await createToken(page, `After export ${RUN}`)
   expect((await mcpRequest(baseURL!, laterToken, "tools/list")).status).toBe(
     200,

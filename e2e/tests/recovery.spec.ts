@@ -25,7 +25,7 @@ test("resets the password with the recovery key", async ({ page, baseURL }) => {
   await unlock(page)
   const token = await createToken(page, `Before recovery ${RUN}`)
   expect((await mcpRequest(baseURL!, token, "tools/list")).status).toBe(200)
-  await addSecret(page, { name: secret, value: "kept through recovery" })
+  await addSecret(page, { name: secret, value: `kept-${RUN}-recovery` })
 
   await page.goto("/recover")
   await page.getByLabel("Recovery key").fill("pcp_recovery_wrong")
