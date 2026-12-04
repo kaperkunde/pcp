@@ -11,6 +11,8 @@ export const MAX_WRAPPERS = 50
 export const MAX_WRAPPER_TOOLS = 30
 /** One tool's program, in characters: the owner reads it whole. */
 export const MAX_PROGRAM_CHARS = 20_000
+/** Program edits one tool takes in one update_wrapper (#215). */
+export const MAX_PROGRAM_EDITS = 50
 /** One tool's input schema, as JSON. */
 export const MAX_WRAPPER_SCHEMA_CHARS = 20_000
 /** A tool's description, in characters. */

@@ -423,6 +423,7 @@ import { readWrapperOperation } from "./wrappers/definition"
 import {
   FLOW_RUN_TIMEOUT_MS,
   MAX_PROGRAM_CHARS,
+  MAX_PROGRAM_EDITS,
   MAX_SECRET_BINDINGS,
   MAX_WRAPPER_TOOLS,
 } from "./wrappers/limits"
@@ -7523,7 +7524,61 @@ export function buildGatewayServer(
         ),
     })
     const wrapperPaceArg = wrapperPaceInput.optional()
+    /**
+     * update_wrapper's tool: whole, as create_wrapper takes it, or a tool it
+     * has with program_edits instead of a program (#215), its other fields
+     * kept unless given.
+     */
+    const wrapperToolChange = wrapperTool
+      .extend({
+        description: wrapperTool.shape.description.optional(),
+        input_schema: wrapperTool.shape.input_schema.optional(),
+        program: wrapperTool.shape.program.optional(),
+        calls: wrapperTool.shape.calls.optional(),
+        program_edits: z
+          .array(
+            z.object({
+              old: z
+                .string()
+                .min(1)
+                .max(MAX_PROGRAM_CHARS)
+                .describe(
+                  "The exact text to replace, white space and line ends included: it must be in the program exactly once, as the edits before this one left it. Copy it from get_wrapper's program.",
+                ),
+              new: z
+                .string()
+                .max(MAX_PROGRAM_CHARS)
+                .describe(
+                  "The text that goes in its place, as it is; empty takes it out.",
+                ),
+            }),
+          )
+          .min(1)
+          .max(MAX_PROGRAM_EDITS)
+          .optional()
+          .describe(
+            "Instead of program, for a tool the wrapper has: exact replacements in its program, applied in order. The program they make is checked as a whole one is, and the owner sees it in full with its diff. Fields left out beside it (description, input_schema, calls, and the rest) stay as they are.",
+          ),
+      })
+      // A whole program or edits to the one it has; a whole tool says all
+      // of what a new tool needs.
+      .meta({
+        allOf: [
+          {
+            if: { required: ["program_edits"] },
+            then: { properties: { program: false } },
+          },
+          {
+            anyOf: [{ required: ["program"] }, { required: ["program_edits"] }],
+          },
+          {
+            if: { required: ["program"] },
+            then: { required: ["description", "input_schema", "calls"] },
+          },
+        ],
+      })
     type WrapperToolArg = z.output<typeof wrapperTool>
+    type WrapperToolChangeArg = z.output<typeof wrapperToolChange>
     /** A tool as the assistant wrote it, as wrappers/ reads one. */
     const wrapperToolInput = ({
       input_schema: inputSchema,
@@ -7534,6 +7589,36 @@ export function buildGatewayServer(
       inputSchema,
       ...(outputSchema !== undefined ? { outputSchema } : {}),
     })
+    /** update_wrapper's tool, whole or as program edits, as admin.ts reads it. */
+    const wrapperToolChangeInput = ({
+      program,
+      program_edits: programEdits,
+      input_schema: inputSchema,
+      output_schema: outputSchema,
+      description,
+      calls,
+      ...rest
+    }: WrapperToolChangeArg) =>
+      programEdits !== undefined
+        ? {
+            ...rest,
+            programEdits,
+            ...(description !== undefined ? { description } : {}),
+            ...(inputSchema !== undefined ? { inputSchema } : {}),
+            ...(outputSchema !== undefined ? { outputSchema } : {}),
+            ...(calls !== undefined ? { calls } : {}),
+          }
+        : // The schema's allOf holds these for a whole tool.
+          wrapperToolInput({
+            ...rest,
+            program: program ?? "",
+            description: description ?? "",
+            input_schema: inputSchema ?? {},
+            calls: calls ?? [],
+            ...(outputSchema !== undefined
+              ? { output_schema: outputSchema }
+              : {}),
+          })
     /** The old names inside a wrapper's tools and of its levels. */
     const wrapperAliases = {
       callLevels: "call_levels",
@@ -7744,7 +7829,7 @@ export function buildGatewayServer(
     register({
       name: "update_wrapper",
       title: "Propose a change to a wrapper",
-      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
+      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), a tool's program changed by program_edits (exact replacements, so a small fix to a big program is a short call, and one call can fix every tool), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
       input: z.object({
         wrapper: z
           .string()
@@ -7763,11 +7848,11 @@ export function buildGatewayServer(
             "A new description: what the wrapper is for, as assistants see it in the list of servers.",
           ),
         tools: z
-          .array(wrapperTool)
+          .array(wrapperToolChange)
           .max(MAX_WRAPPER_TOOLS)
           .optional()
           .describe(
-            "Tools to add, or to replace whole: one with an existing tool's name replaces it.",
+            "Tools to add, or to replace whole: one with an existing tool's name replaces it. For a tool it has, program_edits in place of program changes only those parts of its program.",
           ),
         remove_tools: z
           .array(z.string())
@@ -7800,7 +7885,7 @@ export function buildGatewayServer(
         wrapper: string
         name?: string
         description?: string
-        tools?: WrapperToolArg[]
+        tools?: WrapperToolChangeArg[]
         remove_tools?: string[]
         secrets?: Parameters<typeof proposeWrapperChange>[2]["secrets"]
         call_levels?: "approved" | "token"
@@ -7890,7 +7975,7 @@ export function buildGatewayServer(
               {
                 name: args.name,
                 description: args.description,
-                tools: args.tools?.map(wrapperToolInput),
+                tools: args.tools?.map(wrapperToolChangeInput),
                 removeTools: args.remove_tools,
                 secrets: args.secrets,
                 callLevels: args.call_levels,

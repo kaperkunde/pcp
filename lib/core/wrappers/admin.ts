@@ -80,6 +80,7 @@ import {
 } from "./definition"
 import { flowSites, type FlowSites } from "./flow-sites"
 import { MAX_WRAPPERS } from "./limits"
+import { applyProgramEdits, type ProgramEdit } from "./program-edits"
 import type { SecretPart } from "./placeholders"
 import { typedPartsLabel } from "./secret-literals"
 
@@ -815,12 +816,22 @@ export async function proposeWrapperDetach(
   }
 }
 
+/**
+ * A tool of an existing wrapper changed by program edits (#215): its program
+ * is the one it has with `programEdits` applied (program-edits.ts), and every
+ * other field given replaces its own; one left out is kept.
+ */
+export type WrapperToolEdit = Partial<Omit<WrapperToolInput, "program">> & {
+  name: string
+  programEdits: ProgramEdit[]
+}
+
 /** What update_wrapper takes: only what changes. */
 export type WrapperChanges = {
   name?: string
   description?: string
-  /** Tools to add, or to replace whole, by name. */
-  tools?: WrapperToolInput[]
+  /** Tools to add, or to replace whole, by name; or one's program edits. */
+  tools?: Array<WrapperToolInput | WrapperToolEdit>
   /** Tools to take out, by name. */
   removeTools?: string[]
   /** Every place a secret goes, replacing the ones it has. */
@@ -841,7 +852,32 @@ export async function proposeWrapperChange(
   const { server, spec, definition } = await loadWrapper(ctx, { slug })
   const current = await toInput(ctx, definition)
   const removed = new Set(changes.removeTools ?? [])
-  const upserts = changes.tools ?? []
+  // A tool's program edits apply to it as it stands; what they make is then
+  // checked as a whole program is, below.
+  const upserts = (changes.tools ?? []).map((entry): WrapperToolInput => {
+    if (!("programEdits" in entry)) {
+      return entry
+    }
+
+    const { programEdits, ...given } = entry
+    const tool = current.tools.find((each) => each.name === entry.name)
+
+    if (!tool || removed.has(entry.name)) {
+      throw invalid(
+        `${slug} has no tool called ${entry.name} to edit: program_edits change a tool it has. Give a new tool whole, with its program.`,
+      )
+    }
+
+    const kept = Object.fromEntries(
+      Object.entries(given).filter(([, value]) => value !== undefined),
+    )
+
+    return {
+      ...tool,
+      ...kept,
+      program: applyProgramEdits(entry.name, tool.program, programEdits),
+    }
+  })
 
   for (const name of removed) {
     if (!current.tools.some((tool) => tool.name === name)) {
