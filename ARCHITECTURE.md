@@ -2942,7 +2942,13 @@ reviewInVault`, `secret_binding`, so even a change of text only waits
   what was shown, and only to the wrapper as it was when the owner was
   asked (`basis`: the definition's hash, name and description), else
   nothing. The request's row names no server, so deleting the wrapper keeps
-  its outcome. A binding the owner approved keeps its secret through later
+  its outcome. `update_wrapper` takes a tool it has whole (with `program`)
+  or as `program_edits` (#215, `program-edits.ts`): exact replacements, each
+  `old` in the program exactly once as the edits before it left it, applied
+  in order, the tool's other fields kept unless given; the two are exclusive
+  per tool (its schema's `allOf`), a miss is refused naming the edit before
+  anything asks, and the program they make goes through every check a
+  whole one does and is shown whole, with its diff. A binding the owner approved keeps its secret through later
   changes, even if the secret is renamed. `create_wrapper` with `definition`
   proposes another wrapper of one the token sees, and `update_wrapper`'s
   `detach` and `note` ask for a definition of its own and the owner's note
