@@ -14,7 +14,9 @@ import {
   decidePermission,
   getPermissionView,
   listPendingRequests,
+  type SettledWith,
 } from "@/lib/core/permissions"
+import type { AlsoAllowed } from "@/lib/also-allowed"
 import { type ActionState, guarded } from "@/lib/server/action-state"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
@@ -33,6 +35,11 @@ export type DecidePermissionResult = ActionState<
     isError: boolean
     /** The request's title, to say on the next page what was answered. */
     title: string
+    /**
+     * The other waiting requests the answer settled, when it left a
+     * standing rule that covers them (#211).
+     */
+    also?: AlsoAllowed
   } & QueueStep
 >
 
@@ -119,12 +126,14 @@ export async function decidePermissionAction(
         throw notFound("That request")
       }
 
+      const settled: SettledWith = { requests: [], left: 0 }
       const outcome = await decidePermission(
         ctx,
         id,
         parseDecision(view.kind, decision),
         {
           publicUrl,
+          settled,
           secretValue:
             typeof secretValue === "string" ? secretValue : undefined,
           always: always === true,
@@ -176,6 +185,17 @@ export async function decidePermissionAction(
         message: message || "Done.",
         isError: outcome.isError === true,
         title: view.title,
+        ...(settled.requests.length > 0 || settled.left > 0
+          ? {
+              also: {
+                requests: settled.requests.map(({ what, tokenName }) => ({
+                  what,
+                  tokenName,
+                })),
+                left: settled.left,
+              },
+            }
+          : {}),
         ...(await stepAfter(ctx, id, publicUrl)),
       }
     }),

@@ -30,6 +30,18 @@ export const PERMISSION_KEEP_MS = 7 * 24 * 60 * 60_000
 export const REUSE_EXECUTED_MS = 15 * 60_000
 
 /**
+ * The most other waiting requests one answer that leaves a standing rule
+ * settles (#211); the rest it covers stay waiting, and the owner is told.
+ */
+export const MAX_SETTLED_WITH = 20
+
+/**
+ * The most waiting requests of the token that answer reads to find the
+ * ones it covers, oldest first.
+ */
+export const MAX_SETTLE_CANDIDATES = 500
+
+/**
  * The most characters of JSON kept on the row for a program's identical
  * call (the value answers.ts answerValue hands it, files and long texts as
  * handles). A longer one is not kept, and the stored text answers instead.

@@ -14,8 +14,12 @@ import {
   type ReactNode,
 } from "react"
 
-import { PermissionOutcome } from "@/components/permission-outcome"
+import {
+  AlsoAllowedList,
+  PermissionOutcome,
+} from "@/components/permission-outcome"
 import { StatusDot } from "@kaperkunde/ui/badge"
+import type { AlsoAllowed } from "@/lib/also-allowed"
 import {
   pendingRequestsAction,
   type PendingRequestsState,
@@ -54,6 +58,8 @@ type Carried = {
   title: string | null
   message: string
   isError: boolean
+  /** The other waiting requests the answer settled (#211). */
+  also?: AlsoAllowed
   /** Remind the owner to tell the assistant (not for a repository's change). */
   tell: boolean
 }
@@ -199,6 +205,8 @@ export type Answered = {
   message: string
   isError: boolean
   title?: string | null
+  /** The other waiting requests the answer settled (#211). */
+  also?: AlsoAllowed
   /** The oldest thing still waiting, or null when nothing is. */
   next: string | null
   /** The answered page still needs the owner: stay on it. */
@@ -275,6 +283,7 @@ export function useAnswer(
         title: result.title ?? null,
         message: result.message,
         isError: result.isError,
+        ...(result.also ? { also: result.also } : {}),
         tell,
       }
 
@@ -324,6 +333,7 @@ export function AnsweredBefore({
         tone={carried.isError ? "error" : "ok"}
         outcome={carried.message}
         outcomeIsError={carried.isError}
+        also={carried.also}
         tell={carried.tell}
       />
       {carried.next ? (
@@ -349,7 +359,18 @@ export function AllClearAfter({ className }: { className?: string }) {
     return null
   }
 
-  return <AllClear className={className} />
+  // The answered request's page shows its own outcome once read again;
+  // what else the answer settled (#211) is said here, above the all-clear.
+  return carried.also ? (
+    <div className={cn("flex flex-col gap-3", className)}>
+      <div className="rounded-xl bg-field p-4 ring-1 ring-separator">
+        <AlsoAllowedList also={carried.also} />
+      </div>
+      <AllClear />
+    </div>
+  ) : (
+    <AllClear className={className} />
+  )
 }
 
 function AllClear({ className }: { className?: string }) {

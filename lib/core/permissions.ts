@@ -1,5 +1,7 @@
 import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
 import { hasRanLead, ranOutcomeLead } from "./call-outcome"
+import { afterAnswer } from "./after-answer"
+import { COVERABLE_KINDS, coverage } from "./permission-cover"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -120,6 +122,8 @@ import {
   isOpen,
   MAX_ANSWERED_LISTED,
   MAX_ANSWERED_SEEN,
+  MAX_SETTLE_CANDIDATES,
+  MAX_SETTLED_WITH,
   PERMISSION_KEEP_MS,
   PERMISSION_TTL_MS,
   previewArgs,
@@ -2910,6 +2914,7 @@ export async function decidePermission(
     allowPrivate,
     access,
     limits,
+    settled,
   }: {
     publicUrl: string
     tokenId?: string
@@ -2962,6 +2967,12 @@ export async function decidePermission(
      * a limits_change. Checked before anything is written.
      */
     limits?: unknown
+    /**
+     * Filled in with the other waiting requests this answer settled, when
+     * it leaves a standing rule that covers them (#211), for the owner's
+     * page to name.
+     */
+    settled?: SettledWith
   },
   executor: PermissionExecutor = defaultExecutor,
 ): Promise<CallToolResult> {
@@ -3631,6 +3642,241 @@ export async function decidePermission(
     )
   }
 
+  await recordRun(ctx, row, kind, choice, result, answered)
+
+  // An answer that leaves a standing rule settles the token's other waiting
+  // requests it covers, as if each had been allowed once (#211).
+  if (settles && (choice === "always" || choice === "allow_for")) {
+    const also = await settleCovered(ctx, row, publicUrl, executor)
+
+    if (settled) {
+      settled.requests.push(...also.requests)
+      settled.left += also.left
+    }
+  }
+
+  return result
+}
+
+/** Another waiting request an owner's answer settled, as their page names it. */
+export type SettledRequest = {
+  id: string
+  /** The tool ("server/tool"), or the site, exit, script or secret it is about. */
+  what: string
+  tokenName: string
+}
+
+export type SettledWith = {
+  requests: SettledRequest[]
+  /** Covered too, past MAX_SETTLED_WITH: still waiting for the owner. */
+  left: number
+}
+
+/** What a settled request is about, for the owner's page. */
+function settledWhat(ctx: VaultContext, row: Row): string {
+  const args = readArgs(ctx, row)
+
+  try {
+    switch (row.kind) {
+      case "fetch":
+        return fetchHostOf(args as FetchArgs)
+      case "browse":
+        return fetchHostOf(args as BrowseAsk)
+      case "exit_use": {
+        const ask = args as ExitUseAsk
+        const url = ask.fetch?.url ?? ask.browse?.url
+        return `${url ? fetchHostOf({ url }) : "a request"} through the exit ${ask.exitName}`
+      }
+      case "script_use":
+        return `a script at ${(args as ScriptUseAsk).site}`
+      case "secret_use": {
+        const ask = args as SecretUseAsk
+        return `the secret "${ask.secretName}" at ${ask.origin}`
+      }
+    }
+  } catch {
+    // An address that does not read as one: named by the tool instead.
+  }
+
+  return toolLabel(row)
+}
+
+/**
+ * The token's other waiting requests that the levels, as they stand after
+ * the owner's answer to `by`, would no longer ask about (#211), each
+ * claimed as allow-once claims it (one winner, however many answers race),
+ * then run as allow-once runs it, after the answer has gone when the
+ * request that answered can hand it on (after-answer.ts), else here.
+ *
+ * Only the kinds a level settles (permission-cover.ts), never one put back
+ * from kept values (#208), and only this token's: an answer writes the
+ * token's own level, so it covers no other token. At most
+ * MAX_SETTLED_WITH; the rest it covers stay waiting, counted.
+ */
+async function settleCovered(
+  ctx: VaultContext,
+  by: Row,
+  publicUrl: string,
+  executor: PermissionExecutor,
+): Promise<SettledWith> {
+  const now = new Date()
+  const waiting = await db().permissionRequest.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId: by.tokenId,
+      id: { not: by.id },
+      kind: { in: [...COVERABLE_KINDS] },
+      restoreKept: false,
+      status: "pending",
+      expiresAt: { gt: now },
+    },
+    include: ROW_INCLUDE,
+    orderBy: { createdAt: "asc" },
+    take: MAX_SETTLE_CANDIDATES,
+  })
+  const covers = coverage(ctx)
+  const claimed: Row[] = []
+  let left = 0
+
+  for (const loaded of waiting) {
+    const row = named(ctx, loaded)
+
+    if (
+      !tokenIsLive(row.token, now) ||
+      !(await covers({ ...row, args: readArgs(ctx, row) }))
+    ) {
+      continue
+    }
+
+    if (claimed.length >= MAX_SETTLED_WITH) {
+      left += 1
+      continue
+    }
+
+    if ((await claim(row.id)).count === 1) {
+      claimed.push(row)
+    }
+  }
+
+  const run = async () => {
+    for (const row of claimed) {
+      await runSettled(ctx, row, by.id, publicUrl, executor)
+    }
+  }
+
+  if (claimed.length > 0 && !afterAnswer(run)) {
+    await run()
+  }
+
+  return {
+    requests: claimed.map((row) => ({
+      id: row.id,
+      what: settledWhat(ctx, row),
+      tokenName: row.token.name,
+    })),
+    left,
+  }
+}
+
+/** The lead of a settled request's outcome: which answer let it run. */
+export function settledNote(by: string): string {
+  return `The owner allowed this with their answer to request ${by}, which covers it too, so PCP ran it.`
+}
+
+/**
+ * One request settled by the owner's answer to another, claimed already:
+ * run as allow-once runs its kind, its outcome led by which answer allowed
+ * it and stored as allow-once stores it. Never throws: a failure is the
+ * request's outcome.
+ */
+async function runSettled(
+  ctx: VaultContext,
+  row: Row,
+  by: string,
+  publicUrl: string,
+  executor: PermissionExecutor,
+): Promise<void> {
+  const kind = row.kind as PermissionKind
+  const answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] }
+  let result: CallToolResult
+
+  try {
+    result =
+      kind === "call"
+        ? await executeCall(ctx, row, publicUrl, executor, answered)
+        : kind === "fetch"
+          ? await executeFetch(ctx, row, publicUrl, executor)
+          : kind === "browse"
+            ? await executeBrowse(ctx, row, publicUrl, executor)
+            : kind === "exit_use"
+              ? await executeExitUse(ctx, row, publicUrl, executor)
+              : kind === "script_use"
+                ? await executeScriptUse(
+                    ctx,
+                    row,
+                    "allow_once",
+                    publicUrl,
+                    executor,
+                    // The hosts it named are allowed now: covered, it reaches them.
+                    (readArgs(ctx, row) as ScriptUseAsk).reach,
+                  )
+                : kind === "secret_use"
+                  ? await executeSecretUse(ctx, row, null, publicUrl, executor)
+                  : text("This request cannot be run.", true)
+  } catch (error) {
+    if (!isPcpError(error)) {
+      console.error("[permissions] running a covered request failed", {
+        id: row.id,
+        error,
+      })
+    }
+
+    result = text(
+      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      true,
+    )
+  }
+
+  try {
+    await recordRun(
+      ctx,
+      row,
+      kind,
+      "allow_once",
+      withLeadNote(result, settledNote(by)),
+      answered,
+    )
+  } catch (error) {
+    console.error("[permissions] storing a covered request's outcome failed", {
+      id: row.id,
+      error,
+    })
+  }
+}
+
+/**
+ * What a request the owner allowed came to, stored on it: executed or
+ * failed, its outcome sealed (with the handles a call made), and a call
+ * allowed once that went through kept a while for the same call made again
+ * (reuseExecuted). The request was claimed first (claim), so one run writes
+ * this, however many answers raced for it.
+ */
+async function recordRun(
+  ctx: VaultContext,
+  row: Row,
+  kind: PermissionKind,
+  choice: PermissionDecision,
+  result: CallToolResult,
+  answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  },
+): Promise<void> {
   // A call that reached an unconnected server did not run; a new server that
   // now needs connecting was added, which is what the owner agreed to.
   const failed =
@@ -3685,8 +3931,6 @@ export async function decidePermission(
         : {}),
     },
   })
-
-  return result
 }
 
 async function executeCall(
@@ -3824,7 +4068,12 @@ function secretLevel(choice: PermissionDecision): SecretUseLevel {
 async function executeSecretUse(
   ctx: VaultContext,
   row: Row,
-  level: SecretUseLevel,
+  /**
+   * The owner's answer to this request; null when it is settled by their
+   * answer to another (#211): the standing allowance that answer left lets
+   * the type through, and nothing is granted or dropped here.
+   */
+  level: SecretUseLevel | null,
   publicUrl: string,
   executor: PermissionExecutor,
 ): Promise<CallToolResult> {
@@ -3869,7 +4118,10 @@ async function executeSecretUse(
     secretId: secret.id,
     origin: asked.origin,
   }
-  await grantSecretUse(ctx, { ...use, level })
+
+  if (level) {
+    await grantSecretUse(ctx, { ...use, level })
+  }
 
   try {
     return await runCall(
