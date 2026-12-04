@@ -1,0 +1,537 @@
+import { randomUUID } from "node:crypto"
+
+import type { CallToolResult } from "@modelcontextprotocol/server"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { createApiToken, resolveApiToken } from "./api-tokens"
+import { writeScriptAccess } from "./browser-scripts"
+import { createBrowserServer } from "./browser/server"
+import type { VaultContext } from "./context"
+import { db } from "./db"
+import { prepareFetch } from "./fetch/request"
+import {
+  loadGatewayServers,
+  type GatewayScope,
+  type GatewayServer,
+} from "./gateway-servers"
+import {
+  checkPermission,
+  decidePermission,
+  settledNote,
+  withdrawPermission,
+  withPermission,
+  type PermissionExecutor,
+  type SettledWith,
+} from "./permissions"
+import { createSecret } from "./secrets"
+import { createServer } from "./servers"
+import { scratchDatabase } from "./test-db"
+import { writeToolAccess } from "./tool-access"
+import { setupVault } from "./vault"
+import { writeSiteAccess } from "./web-fetch"
+
+// An answer that leaves a standing rule ("Always allow", "Allow for")
+// settles the token's other waiting requests it covers, as if each had been
+// allowed once (#211), against a scratch database with the upstream, the
+// browser and web fetch stubbed to count what ran.
+
+// No browser runs here: giving a tab back is only counted.
+vi.mock("./browser/call", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser/call")>()),
+  finishHandover: vi.fn(async () => true),
+}))
+
+const PUBLIC_URL = "http://localhost:3000"
+
+let cleanup: () => Promise<void>
+let ctx: VaultContext
+let serverId: string
+
+beforeEach(async () => {
+  ;({ cleanup } = await scratchDatabase())
+  ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
+  ;({ id: serverId } = await createServer(ctx, {
+    name: "GitHub",
+    url: "https://github.example.com/mcp",
+    authType: "none",
+  }))
+
+  for (const name of ["create_ref", "delete_ref"]) {
+    await db().mcpTool.create({
+      data: {
+        id: randomUUID(),
+        serverId,
+        plainName: name,
+        plainDescription: `${name} does one thing.`,
+        plainInputSchema: JSON.stringify({ type: "object" }),
+        annotations: JSON.stringify({ destructiveHint: false }),
+      },
+    })
+  }
+})
+
+afterEach(async () => {
+  await cleanup()
+})
+
+async function token(
+  name: string,
+  options: { webFetch?: boolean } = {},
+): Promise<GatewayScope> {
+  const { token: secret } = await createApiToken(ctx, {
+    name,
+    allowAllServers: true,
+    ...options,
+  })
+
+  return { ...(await resolveApiToken(secret))!, publicUrl: PUBLIC_URL }
+}
+
+async function github(scope: GatewayScope): Promise<GatewayServer> {
+  return (await loadGatewayServers(scope)).find(
+    (server) => server.id === serverId,
+  )!
+}
+
+function stub() {
+  const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
+  const executor: PermissionExecutor = {
+    callTool: async (_ctx, _server, tool, args) => {
+      calls.push({ tool, args })
+      return { content: [{ type: "text", text: `ran ${tool}` }] }
+    },
+    syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
+  }
+
+  return { calls, executor }
+}
+
+/** Asks the owner about one call; the request's id. */
+async function ask(
+  scope: GatewayScope,
+  tool: string,
+  args: Record<string, unknown>,
+  extra: { restoreKept?: boolean } = {},
+): Promise<string> {
+  const server = await github(scope)
+  const asked = await withPermission(scope, {
+    kind: "call",
+    server,
+    tool: { name: tool },
+    args,
+    ...extra,
+  })
+
+  return idIn(asked)
+}
+
+function idIn(asked: CallToolResult): string {
+  const found = /\/permissions\/([\w-]+)/.exec(textOf(asked))
+
+  if (!found) {
+    throw new Error(`no request in: ${textOf(asked)}`)
+  }
+
+  return found[1]!
+}
+
+function textOf(result: CallToolResult): string {
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n")
+}
+
+async function statusOf(id: string): Promise<string> {
+  return (await db().permissionRequest.findUniqueOrThrow({ where: { id } }))
+    .status
+}
+
+function answer(
+  id: string,
+  decision: "always" | "allow_for" | "allow_once",
+  executor: PermissionExecutor,
+  settled?: SettledWith,
+) {
+  return decidePermission(
+    ctx,
+    id,
+    decision,
+    {
+      publicUrl: PUBLIC_URL,
+      ...(decision === "allow_for" ? { minutes: 15 } : {}),
+      ...(settled ? { settled } : {}),
+    },
+    executor,
+  )
+}
+
+describe("an answer that leaves a standing rule for a tool", () => {
+  it("Always allow runs each of four waiting calls of the tool once", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const ids = []
+
+    for (const ref of ["a", "b", "c", "d"]) {
+      ids.push(await ask(claude, "create_ref", { ref }))
+    }
+
+    const settled: SettledWith = { requests: [], left: 0 }
+    await answer(ids[0]!, "always", executor, settled)
+
+    expect(calls.map((call) => call.args.ref).sort()).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+    ])
+    expect(settled).toEqual({
+      requests: ids.slice(1).map((id) => ({
+        id,
+        what: "github/create_ref",
+        tokenName: "Claude",
+      })),
+      left: 0,
+    })
+
+    for (const id of ids) {
+      expect(await statusOf(id)).toBe("executed")
+    }
+
+    // Each says which answer let it run, and check_permission tells it as
+    // any answered request.
+    const told = textOf(await checkPermission(claude, ids[1]!))
+    expect(told).toContain(settledNote(ids[0]!))
+    expect(told).toContain("ran create_ref")
+    expect(textOf(await checkPermission(claude, ids[0]!))).not.toContain(
+      settledNote(ids[0]!),
+    )
+
+    // Answered again, nothing runs twice.
+    await answer(ids[2]!, "allow_once", executor)
+    expect(calls).toHaveLength(4)
+  })
+
+  it("Allow for settles the waiting calls it covers", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const second = await ask(claude, "create_ref", { ref: "b" })
+
+    await answer(first, "allow_for", executor)
+
+    expect(calls).toHaveLength(2)
+    expect(await statusOf(second)).toBe("executed")
+  })
+
+  it("Allow once settles nothing else", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const second = await ask(claude, "create_ref", { ref: "b" })
+
+    await answer(first, "allow_once", executor)
+
+    expect(calls).toHaveLength(1)
+    expect(await statusOf(second)).toBe("pending")
+  })
+
+  it("covers only the token that asked: its own level is not another token's", async () => {
+    const claude = await token("Claude")
+    const other = await token("Other")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const others = await ask(other, "create_ref", { ref: "b" })
+
+    await answer(first, "always", executor)
+
+    expect(calls).toHaveLength(1)
+    expect(await statusOf(others)).toBe("pending")
+  })
+
+  it("reads the levels for all tokens too, as the gateway does", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const deletion = await ask(claude, "delete_ref", { ref: "old" })
+    // The owner lets every token delete refs while the request waits.
+    await db().vaultToolAccess.create({
+      data: {
+        vaultId: ctx.vaultId,
+        serverId,
+        toolName: "delete_ref",
+        access: "allowed",
+      },
+    })
+
+    await answer(first, "always", executor)
+
+    expect(calls.map((call) => call.tool).sort()).toEqual([
+      "create_ref",
+      "delete_ref",
+    ])
+    expect(await statusOf(deletion)).toBe("executed")
+  })
+
+  it("leaves another tool, and one blocked since, waiting", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const deletion = await ask(claude, "delete_ref", { ref: "old" })
+    // A token's own ask over all tokens' allowed: still asks.
+    await db().vaultToolAccess.create({
+      data: {
+        vaultId: ctx.vaultId,
+        serverId,
+        toolName: "delete_ref",
+        access: "allowed",
+      },
+    })
+    await writeToolAccess(ctx, claude.tokenId, serverId, "delete_ref", "ask")
+
+    await answer(first, "always", executor)
+    expect(await statusOf(deletion)).toBe("pending")
+
+    await writeToolAccess(
+      ctx,
+      claude.tokenId,
+      serverId,
+      "delete_ref",
+      "blocked",
+    )
+    const second = await ask(claude, "create_ref", { ref: "b" })
+    await answer(second, "always", executor)
+
+    expect(await statusOf(deletion)).toBe("pending")
+    expect(calls.map((call) => call.tool)).toEqual(["create_ref", "create_ref"])
+  })
+
+  it("never settles a call that puts kept values back, or a hand-over", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const browser = await createBrowserServer(ctx)
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const restoring = await ask(
+      claude,
+      "create_ref",
+      { ref: "[kept: r1]" },
+      { restoreKept: true },
+    )
+    const handover = idIn(
+      await withPermission(claude, {
+        kind: "browser_handover",
+        input: {
+          serverId: browser.id,
+          tabId: "t1",
+          message: "Please sign in.",
+          url: "https://shop.example/login",
+          title: "Sign in",
+        },
+      }),
+    )
+
+    await answer(first, "always", executor)
+
+    expect(calls).toHaveLength(1)
+    expect(await statusOf(restoring)).toBe("pending")
+    expect(await statusOf(handover)).toBe("pending")
+  })
+
+  it("runs no request that expired or was withdrawn", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const expired = await ask(claude, "create_ref", { ref: "b" })
+    const withdrawn = await ask(claude, "create_ref", { ref: "c" })
+    await db().permissionRequest.update({
+      where: { id: expired },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    })
+    await withdrawPermission(claude, withdrawn)
+
+    await answer(first, "always", executor)
+
+    expect(calls.map((call) => call.args.ref)).toEqual(["a"])
+    expect(await statusOf(expired)).toBe("pending")
+    expect(await statusOf(withdrawn)).not.toBe("executed")
+  })
+
+  it("runs a request once when the owner allows it at the same moment", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const second = await ask(claude, "create_ref", { ref: "b" })
+
+    await Promise.all([
+      answer(first, "always", executor),
+      answer(second, "allow_once", executor),
+      answer(second, "allow_once", executor),
+    ])
+
+    expect(calls.map((call) => call.args.ref).sort()).toEqual(["a", "b"])
+    expect(await statusOf(second)).toBe("executed")
+  })
+
+  it("settles at most 20 and counts the rest it covers as still waiting", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "first" })
+
+    for (let index = 0; index < 22; index += 1) {
+      await ask(claude, "create_ref", { ref: `r${index}` })
+    }
+
+    const settled: SettledWith = { requests: [], left: 0 }
+    await answer(first, "always", executor, settled)
+
+    expect(settled.requests).toHaveLength(20)
+    expect(settled.left).toBe(2)
+    expect(calls).toHaveLength(21)
+    expect(
+      await db().permissionRequest.count({ where: { status: "pending" } }),
+    ).toBe(2)
+  })
+})
+
+describe("an answer that leaves a standing rule for a site", () => {
+  it("a site allowed always settles the token's waiting pages and web requests there", async () => {
+    const claude = await token("Claude", { webFetch: true })
+    const browser = await createBrowserServer(ctx)
+    const opened: string[] = []
+    const fetched: string[] = []
+    const executor: PermissionExecutor = {
+      ...stub().executor,
+      browse: async (_scope, { url }) => {
+        opened.push(url)
+        return { content: [{ type: "text", text: "opened" }] }
+      },
+      fetchWeb: async (args) => {
+        fetched.push(args.url)
+        return {
+          result: { content: [{ type: "text", text: "ok" }] },
+          challenged: false,
+        }
+      },
+    }
+    const browse = (url: string) =>
+      withPermission(claude, {
+        kind: "browse",
+        input: { serverId: browser.id, tabId: null, url, toolName: "navigate" },
+      }).then(idIn)
+    const first = await browse("https://shop.example/")
+    const page = await browse("https://shop.example/cart")
+    const elsewhere = await browse("https://other.example/")
+    const request = idIn(
+      await withPermission(claude, {
+        kind: "fetch",
+        input: prepareFetch({ url: "https://shop.example/api/items" }),
+      }),
+    )
+
+    const settled: SettledWith = { requests: [], left: 0 }
+    await answer(first, "always", executor, settled)
+
+    expect(opened).toEqual([
+      "https://shop.example/",
+      "https://shop.example/cart",
+    ])
+    expect(fetched).toEqual(["https://shop.example/api/items"])
+    expect(await statusOf(page)).toBe("executed")
+    expect(await statusOf(request)).toBe("executed")
+    expect(await statusOf(elsewhere)).toBe("pending")
+    expect(settled.requests.map((entry) => entry.what)).toEqual([
+      "shop.example",
+      "shop.example",
+    ])
+  })
+
+  it("scripts allowed at a site settle the scripts waiting there, not one that reaches further", async () => {
+    const claude = await token("Claude")
+    const browser = await createBrowserServer(ctx)
+    const { calls, executor } = stub()
+    const script = (source: string, reach?: string[]) =>
+      withPermission(claude, {
+        kind: "script_use",
+        input: {
+          serverId: browser.id,
+          tabId: "t1",
+          site: "shop.example",
+          url: "https://shop.example/",
+          title: "Shop",
+          script: source,
+          ...(reach ? { reach } : {}),
+        },
+      }).then(idIn)
+    const first = await script("document.title")
+    const second = await script("location.href")
+    const further = await script("fetch('https://api.other.example')", [
+      "api.other.example",
+    ])
+
+    await answer(first, "always", executor)
+
+    expect(calls.map((call) => call.args.script)).toEqual([
+      "document.title",
+      "location.href",
+    ])
+    expect(await statusOf(second)).toBe("executed")
+    expect(await statusOf(further)).toBe("pending")
+  })
+
+  it("a secret always allowed at a site settles its waiting uses there, not at another site", async () => {
+    const claude = await token("Claude")
+    const browser = await createBrowserServer(ctx)
+    await createSecret(ctx, {
+      name: "Shop password",
+      value: "hunter2-very-secret",
+      anywhere: true,
+    })
+    const { calls, executor } = stub()
+    const use = (origin: string, ref: string) =>
+      withPermission(claude, {
+        kind: "secret_use",
+        input: {
+          serverId: browser.id,
+          tabId: "t1",
+          secretName: "Shop password",
+          origin,
+          url: `${origin}/login`,
+          title: "Sign in",
+          field: ref,
+          call: { tab: "t1", ref },
+        },
+      }).then(idIn)
+    const first = await use("https://shop.example", "e1")
+    const again = await use("https://shop.example", "e2")
+    const elsewhere = await use("https://other.example", "e3")
+
+    await answer(first, "always", executor)
+
+    expect(calls.map((call) => call.args.ref)).toEqual(["e1", "e2"])
+    expect(await statusOf(again)).toBe("executed")
+    expect(await statusOf(elsewhere)).toBe("pending")
+    // The standing allowance stays: a settled use takes none away.
+    expect(
+      await db().apiTokenSecretAllowance.count({
+        where: { tokenId: claude.tokenId, until: null },
+      }),
+    ).toBe(1)
+  })
+
+  it("leaves a site's request waiting where the site still asks", async () => {
+    const claude = await token("Claude", { webFetch: true })
+    const { executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const request = idIn(
+      await withPermission(claude, {
+        kind: "fetch",
+        input: prepareFetch({ url: "https://shop.example/" }),
+      }),
+    )
+    await writeSiteAccess(ctx, claude.tokenId, "other.example", "allowed")
+    await writeScriptAccess(ctx, claude.tokenId, "other.example", "allowed")
+
+    await answer(first, "always", executor)
+
+    expect(await statusOf(request)).toBe("pending")
+  })
+})

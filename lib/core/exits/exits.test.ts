@@ -433,6 +433,73 @@ describe("an exit_use request", () => {
     expect(rules.sites.find((line) => line.host === SITE)?.own).toBe("default")
   })
 
+  it("Always allow settles the token's other requests through the exit whose site is allowed too (#211)", async () => {
+    const { id, requestId } = await ask()
+    const another = async (path: string) => {
+      await withPermission(scope, {
+        kind: "exit_use",
+        input: {
+          exitId: id,
+          exitName: "us-vps",
+          exitLabel: "US",
+          via: "web_fetch",
+          fetch: prepareFetch({
+            url: `http://${SITE}/${path}`,
+            exit: "us-vps",
+          }),
+        },
+      })
+      return (await db().permissionRequest.findFirstOrThrow({
+        where: { id: { not: requestId } },
+        orderBy: { createdAt: "desc" },
+      }))!.id
+    }
+    const weather = await another("weather")
+
+    // The site still asks: with the exit allowed, the owner is asked about
+    // the site on its own, so the exit's answer does not cover it.
+    await decidePermission(
+      ctx,
+      requestId,
+      "always",
+      { publicUrl: PUBLIC_URL },
+      executor(),
+    )
+    expect(fetched.map((entry) => entry.url)).toEqual([`http://${SITE}/news`])
+    expect(
+      (
+        await db().permissionRequest.findUniqueOrThrow({
+          where: { id: weather },
+        })
+      ).status,
+    ).toBe("pending")
+
+    // With the site allowed, Always allow on another settles it.
+    await setFetchSite(ctx, scope.tokenId, SITE, "allowed")
+    await writeExitAccess(ctx.vaultId, scope.tokenId, id, "ask")
+    const sport = await another("sport")
+    await decidePermission(
+      ctx,
+      sport,
+      "always",
+      { publicUrl: PUBLIC_URL },
+      executor(),
+    )
+
+    expect(fetched.map((entry) => entry.url)).toEqual([
+      `http://${SITE}/news`,
+      `http://${SITE}/sport`,
+      `http://${SITE}/weather`,
+    ])
+    expect(
+      (
+        await db().permissionRequest.findUniqueOrThrow({
+          where: { id: weather },
+        })
+      ).status,
+    ).toBe("executed")
+  })
+
   it("Block blocks the exit for the token and sends nothing", async () => {
     const { id, requestId } = await ask()
 

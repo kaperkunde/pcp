@@ -1196,7 +1196,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   the token's own always wins. An owner's answer to a request writes the
   token's own level. "Allow for" (`lib/core/allowances.ts`) is not a level:
   it is read only where the levels come out at "ask", lifts that to allowed
-  until it ends, never lifts a block, and is not exported.
+  until it ends, never lifts a block, and is not exported. An answer that
+  leaves a standing rule (Always allow, Allow for, a site's, an exit's,
+  scripts at a site, a secret at a site) then settles the token's other
+  waiting requests the levels as they stand no longer ask about
+  (`decidePermission` → `settleCovered`, checked by `permission-cover.ts`
+  with the gateway's own reads, never by name; never `restoreKept`, a
+  hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
+  as allow-once runs it, its outcome naming the answer (#211).
 - Server Actions live in `lib/actions/`, read the session with
   `requireContext()`, call `lib/core`, and return an `ActionState`. Forms
   use `useActionState`. Route handlers exist only for the gateway, OAuth

@@ -6048,6 +6048,21 @@ nothing changes for it. The owner's answers to a request ("Always allow",
 "Block") write the asking token's own level, as before. The web fetch levels
 (above) work the same way.
 
+An answer that leaves a standing rule ("Always allow", "Allow for", or the
+same for a site, an exit, scripts at a site or a secret at a site) also
+settles the asking token's other waiting requests that rule now covers
+(#211): `settleCovered` in `permissions.ts` reads each against the levels as
+they stand after the save (`permission-cover.ts`: the gateway's tool levels
+with allowances, the site lines, the exit's level, scripts and the hosts they
+reach, the secret's lasting allowance), never by comparing names, claims each
+as allow-once does (one winner, however many answers race) and runs it as
+allow-once runs it, after the answer has gone (`after-answer.ts`), its
+outcome led by the id of the answer that allowed it. A call that puts kept
+values back (#208), a hand-over, a tab's pace and every proposal stay
+waiting, as does another token's request (an answer writes this token's
+level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
+names them and counts the rest it covers.
+
 A call to an "ask" tool becomes a `permission_request` row
 (`lib/core/permissions.ts`): the
 arguments encrypted under the vault's key with the row id as associated
