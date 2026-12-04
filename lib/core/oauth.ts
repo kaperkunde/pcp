@@ -24,11 +24,17 @@ import {
   endpointDiscovery,
   forgetOAuthTokens,
   serverFetch,
+  unredirectedServerFetch,
   PcpOAuthProvider,
   syncServerTools,
   verifiedEndpointDiscovery,
 } from "./upstream"
 import type { OpenServer } from "./server-meta"
+import {
+  boundedFetch,
+  challengedMetadataUrl,
+  probeChallenge,
+} from "./oauth-resource"
 
 /**
  * Connecting an OAuth-protected MCP server: PCP discovers the authorization
@@ -175,11 +181,39 @@ export async function startOAuth(
 async function discover(
   server: Pick<OpenServer, "url" | "kind" | "publicOnly">,
 ): Promise<OAuthDiscoveryState | undefined> {
+  const fetchFn = serverFetch(server)
+
+  try {
+    // The address the server's own 401 names comes first (the MCP spec), then
+    // the RFC 9728 paths the SDK tries. Each lookup is under the server's
+    // address rule, the first without following a redirect.
+    const named = challengedMetadataUrl(
+      server.url,
+      await probeChallenge(server.url, unredirectedServerFetch(server)),
+    )
+
+    if (named) {
+      const info = await discoverOAuthServerInfo(server.url, {
+        resourceMetadataUrl: named,
+        fetchFn: boundedFetch(unredirectedServerFetch(server)),
+      }).catch(() => undefined)
+
+      if (info?.resourceMetadata) {
+        return {
+          authorizationServerUrl: String(info.authorizationServerUrl),
+          resourceMetadataUrl: named.toString(),
+          resourceMetadata: info.resourceMetadata,
+          authorizationServerMetadata: info.authorizationServerMetadata,
+        }
+      }
+    }
+  } catch {
+    // Not named, or not usable: the well-known paths next.
+  }
+
   try {
     // Under the server's address rule, like everything else it reaches.
-    const info = await discoverOAuthServerInfo(server.url, {
-      fetchFn: serverFetch(server),
-    })
+    const info = await discoverOAuthServerInfo(server.url, { fetchFn })
 
     return {
       authorizationServerUrl: String(info.authorizationServerUrl),

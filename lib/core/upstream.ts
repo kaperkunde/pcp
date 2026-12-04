@@ -866,6 +866,35 @@ export function serverFetch(
   }
 }
 
+/**
+ * serverFetch for a lookup that must not be led anywhere: a redirect is not
+ * followed (it comes back as the 3xx, which the caller treats as a failure),
+ * under the same address rule. Used to read the metadata a server's 401
+ * points to.
+ */
+export function unredirectedServerFetch(
+  server: Pick<OpenServer, "publicOnly">,
+): FetchLike {
+  if (server.publicOnly) {
+    const checked = checkedFetch({
+      publicOnly: true,
+      addressCheck: publicServerAddress,
+    })
+
+    return async (url, init) => {
+      try {
+        return await checked(url, init)
+      } catch (error) {
+        throw error instanceof AddressBlockedError
+          ? new AddressBlockedError(error.host, error.address, "server")
+          : error
+      }
+    }
+  }
+
+  return (url, init) => fetch(url, { ...init, redirect: "manual" })
+}
+
 /** Renewed this long before it runs out, so a call does not race the clock. */
 const RENEW_MARGIN_MS = 60_000
 
