@@ -328,6 +328,8 @@ export class PcpOAuthProvider implements OAuthClientProvider {
        * when startOAuth chose it (lib/core/oauth-client.ts says when).
        */
       clientMetadataUrl?: string
+      /** Set for the retry after a provider refused the shared registration. */
+      uniqueNonce?: string
     },
   ) {
     if (server.kind === "openapi") {
@@ -350,6 +352,15 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       version: PCP_CLIENT_INFO.version,
       confidential: Boolean(this.server.oauthClientSecretId),
       scope: this.server.oauthScope,
+      ...(this.options.uniqueNonce
+        ? {
+            unique: {
+              host: new URL(this.options.publicUrl).host,
+              serverId: this.server.id,
+              nonce: this.options.uniqueNonce,
+            },
+          }
+        : {}),
     })
   }
 

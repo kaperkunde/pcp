@@ -551,9 +551,116 @@ describe("connecting an OAuth server", () => {
     const id = await oauthServer()
 
     await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(
-      /it refused PCP's registration \(unapproved_software_statement: Only approved clients may register\.\)/,
+      /it refused PCP's registration twice: as "PCP" \(unapproved_software_statement: Only approved clients may register\.\), then with a name and callback address of this server's own \(unapproved_software_statement: Only approved clients may register\.\)\. Create one.*Or ask the provider/,
     )
     expect((await getServer(ctx, id)).status).toBe("client_required")
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(2)
+  })
+
+  it("registers again as a client of its own when the provider refuses a duplicate", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    const seen = new Set<string>()
+    // Like a provider that refuses a second client with the same name and
+    // redirect address.
+    register = (res, body) => {
+      const { client_name, redirect_uris } = JSON.parse(body)
+      const key = `${client_name} ${redirect_uris[0]}`
+
+      if (client_name === "PCP" || seen.has(key)) {
+        return json(res, 403, { error: "access_denied" })
+      }
+
+      seen.add(key)
+      json(res, 201, { client_id: "unique-client", ...JSON.parse(body) })
+    }
+    const id = await oauthServer()
+
+    const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+    const sent = as.requests
+      .filter((req) => req.url === "/register")
+      .map((req) => JSON.parse(req.body))
+    expect(sent).toHaveLength(2)
+    expect(sent[0].client_name).toBe("PCP")
+    expect(sent[0].redirect_uris).toEqual([oauthRedirectUrl(HTTPS.publicUrl)])
+    expect(sent[1].client_name).toMatch(
+      new RegExp(`^PCP \\(pcp\\.example\\.com, ${id.slice(0, 8)}, \\S+\\)$`),
+    )
+    expect(sent[1].redirect_uris).toEqual([
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    ])
+    expect(url.searchParams.get("client_id")).toBe("unique-client")
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+    expect((await getServer(ctx, id)).status).not.toBe("client_required")
+
+    // The provider does not echo the address: PCP's record decides the next
+    // sign-in, with no new registration, and the callback finishes at the
+    // per-server address.
+    const again = signInAddress(await startOAuth(ctx, id, HTTPS))
+    expect(again.searchParams.get("client_id")).toBe("unique-client")
+    expect(again.searchParams.get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(2)
+    await finishOAuth(
+      ctx,
+      new URLSearchParams({
+        code: "c",
+        state: again.searchParams.get("state")!,
+      }),
+      { ...HTTPS, serverId: id },
+    )
+    const exchange = as.requests.find((req) => req.url === "/token")!
+    expect(new URLSearchParams(exchange.body).get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+  })
+
+  it("keeps to one registration when the provider refuses for another reason", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    register = (res) => json(res, 500, { error: "server_error" })
+    const id = await oauthServer()
+
+    await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(
+      /refused PCP's registration/,
+    )
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(1)
+  })
+
+  it("registers fresh, under a new name, after a unique client is refused at sign-in", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    let n = 0
+    register = (res, body) => {
+      const { client_name } = JSON.parse(body)
+
+      if (client_name === "PCP") {
+        return json(res, 403, { error: "access_denied" })
+      }
+
+      json(res, 201, { client_id: `unique-${++n}`, ...JSON.parse(body) })
+    }
+    const id = await oauthServer()
+    const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+
+    await expect(
+      finishOAuth(
+        ctx,
+        new URLSearchParams({
+          error: "invalid_client",
+          state: url.searchParams.get("state")!,
+        }),
+        { ...HTTPS, serverId: id },
+      ),
+    ).rejects.toThrow(/press Connect again/i)
+
+    const next = signInAddress(await startOAuth(ctx, id, HTTPS))
+    expect(next.searchParams.get("client_id")).toBe("unique-2")
+    const names = as.requests
+      .filter((req) => req.url === "/register")
+      .map((req) => JSON.parse(req.body).client_name)
+    expect(names).toHaveLength(4)
+    expect(names[1]).not.toBe(names[3])
   })
 
   it("registers dynamically with the one redirect address", async () => {

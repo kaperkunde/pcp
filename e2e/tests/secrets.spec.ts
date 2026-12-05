@@ -215,7 +215,7 @@ test("an assistant proposes a new value PCP makes, and the service that uses the
   const host = `Rotate box ${RUN}`
   const service = `Rotated ${RUN}`
   const secretName = `Rotated key ${RUN}`
-  const oldValue = `sk-old-${RUN}`
+  const oldValue = `sk-old-${RUN}-4096`
   // A fake engine behind a test SSH server (as services.spec.ts), and the
   // service's health answered here, reached through the SSH connection.
   const docker = startFakeDocker()

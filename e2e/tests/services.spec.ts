@@ -33,7 +33,7 @@ const RUN = Date.now().toString(36)
 const HOST = `Service box ${RUN}`
 const NAME = `Docs ${RUN}`
 const SECRET = `Docs key ${RUN}`
-const VALUE = `sk-docs-${RUN}-value`
+const VALUE = `sk-docs-${RUN}-value-4096`
 
 let ssh: FakeSsh
 let docker: FakeDocker

@@ -170,6 +170,52 @@ export function clientMetadataUrl(publicUrl: string): string | null {
 
 const CLIENT_NAME = "PCP"
 
+/**
+ * A registration of this server instance's own, for a provider that refused
+ * the shared one (the same name and redirect address as an earlier client,
+ * or an allow-list that knows none of them): a name and callback address
+ * no other registration of PCP's has. `nonce` makes it new on every retry.
+ */
+export type UniqueRegistration = {
+  host: string
+  serverId: string
+  nonce: string
+}
+
+export function uniqueClientName({
+  host,
+  serverId,
+  nonce,
+}: UniqueRegistration): string {
+  return `${CLIENT_NAME} (${host}, ${serverId.slice(0, 8)}, ${nonce})`
+}
+
+/**
+ * Whether a refused dynamic registration is worth one more try as a
+ * registration of the server's own: the provider said no outright (401,
+ * 403), that the client exists (409), or found the name or address
+ * unacceptable (400 with the RFC 7591 codes).
+ */
+export function retriesRegistration(status: number, body: string): boolean {
+  if (status === 401 || status === 403 || status === 409) {
+    return true
+  }
+
+  if (status !== 400) {
+    return false
+  }
+
+  try {
+    const { error } = JSON.parse(body) as { error?: unknown }
+
+    return (
+      error === "invalid_client_metadata" || error === "invalid_redirect_uri"
+    )
+  } catch {
+    return false
+  }
+}
+
 /** What PCP says about itself when it registers dynamically. */
 export function registrationMetadata({
   publicUrl,
@@ -177,15 +223,17 @@ export function registrationMetadata({
   version,
   confidential,
   scope,
+  unique,
 }: {
   publicUrl: string
   redirectUrl: string
   version: string
   confidential: boolean
   scope: string | null
+  unique?: UniqueRegistration
 }): OAuthClientMetadata {
   return {
-    client_name: CLIENT_NAME,
+    client_name: unique ? uniqueClientName(unique) : CLIENT_NAME,
     client_uri: publicUrl,
     software_id: "pcp",
     software_version: version,
