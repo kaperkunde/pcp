@@ -1177,7 +1177,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only). A refused refresh token (`invalid_grant`) marks the account
   `needs_reconnect`, deletes its tokens and makes the servers read as not
   connected; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
-  levels (nothing is allowed by connecting). The account is in the export
+  levels (nothing is allowed by connecting). Google's servers ask per call
+  (form elicitation, `approval_choice`): PCP declares form elicitation for
+  them only (protocol revision 2026-07-28, pinned) and answers `ALLOW_ONCE`
+  for a call that passed the owner's levels (`google/approval.ts`), never an
+  ALWAYS, and declines any other form, telling the assistant so in Google's
+  words as untrusted text. The account is in the export
   (`oauthAccounts`), in `wipeVault`, and its flows in flight are pruned with
   `oauth_state`. Add a test for each new product, scope or way a call gets
   its token (`google/google.test.ts`).

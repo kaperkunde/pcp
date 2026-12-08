@@ -200,7 +200,14 @@ import {
 } from "./tools/limits"
 import { applyPendingAccess } from "./proposed-access"
 import { PCP_VERSION } from "./version"
+import {
+  answerGoogleElicitation,
+  declinedMessage,
+  GOOGLE_MCP_PROTOCOL_VERSION,
+  unansweredRequest,
+} from "./google/approval"
 import { googleEndpoints, googleFetch } from "./google/endpoints"
+import { withListDefaults } from "./google/wire"
 import {
   RECONNECT_MESSAGE,
   requireGoogleAccountById,
@@ -1999,6 +2006,11 @@ export type UpstreamConnection = {
    * SDK renewed since.
    */
   secrets: () => Promise<string[]>
+  /**
+   * What a Google server asked during this connection's calls that PCP
+   * declined (google/approval.ts), in its own words, made plain.
+   */
+  declined: () => string[]
   close: () => Promise<void>
 }
 
@@ -2104,7 +2116,8 @@ export async function openUpstream(
       return response
     },
   })
-  const client = new Client(PCP_CLIENT_INFO)
+  const declined: string[] = []
+  const client = upstreamClient(server, declined)
 
   try {
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS })
@@ -2122,16 +2135,59 @@ export async function openUpstream(
     throw error
   }
 
+  // A Google tool list without the revision's cache hints is read as one
+  // that has them absent (google/wire.ts), JSON or event stream alike.
+  if (server.authType === "google") {
+    const deliver = transport.onmessage
+
+    transport.onmessage = (message) => deliver?.(withListDefaults(message))
+  }
+
   return {
     client,
     transport,
     provider,
     refusal: () => refusal,
     secrets,
+    declined: () => [...declined],
     close: async () => {
       await client.close().catch(() => {})
     },
   }
+}
+
+/**
+ * The MCP client for a server. Every server but Google's gets the plain
+ * one, as always: the 2025 handshake and no client capabilities. Google's
+ * servers (`authType` "google") speak the 2026-07-28 revision and ask for a
+ * confirmation on some calls with a form elicitation, without which they
+ * withhold data or refuse the call (google/approval.ts). For them alone PCP
+ * pins that revision (`server/discover`, then the per-request `_meta`
+ * envelope with the client's capabilities), declares form elicitation and
+ * answers it: the SDK fulfils an `input_required` answer through the
+ * handler and calls again with Google's `requestState` and the answer.
+ */
+function upstreamClient(server: OpenServer, declined: string[]): Client {
+  if (server.authType !== "google") {
+    return new Client(PCP_CLIENT_INFO)
+  }
+
+  const client = new Client(PCP_CLIENT_INFO, {
+    capabilities: { elicitation: { form: {} } },
+    versionNegotiation: { mode: { pin: GOOGLE_MCP_PROTOCOL_VERSION } },
+  })
+
+  client.setRequestHandler("elicitation/create", (request) => {
+    const decision = answerGoogleElicitation(request.params)
+
+    if (decision.declined !== undefined) {
+      declined.push(decision.declined)
+    }
+
+    return decision.answer
+  })
+
+  return client
 }
 
 export type { SyncResult }
@@ -3453,6 +3509,19 @@ async function dispatchKind(
       { timeout: (timeoutMs ?? CALL_TIMEOUT_MS) + 1_000 },
     )
 
+    // Google asked for something PCP does not answer and PCP declined it:
+    // Google's own answer would read as if the owner had said no.
+    const declined = connection.declined()
+
+    if (declined.length > 0) {
+      return familyError(
+        makeRedactor([...placed, ...(await connection.secrets())]).text(
+          declinedMessage(server.name, toolName, declined),
+        ),
+        "upstream",
+      )
+    }
+
     // A server that echoes what it was sent (a debugging tool, an error
     // quoting the request) must not hand its credential to the assistant.
     return scrubResult(result, await connection.secrets())
@@ -3487,6 +3556,22 @@ async function dispatchKind(
         },
         placed,
         true,
+      )
+    }
+
+    // Google asked mid-call for something the MCP client could not take
+    // (a URL, a form it cannot read): the server is fine, the call did not
+    // run, and the assistant is told so as it is for a declined form.
+    const unanswered =
+      server.authType === "google" ? unansweredRequest(error) : null
+
+    if (unanswered !== null) {
+      return familyError(
+        makeRedactor([
+          ...placed,
+          ...(await failureSecrets(error, connection)),
+        ]).text(declinedMessage(server.name, toolName, [unanswered])),
+        "upstream",
       )
     }
 
