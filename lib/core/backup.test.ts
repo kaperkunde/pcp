@@ -618,7 +618,7 @@ describe("restoring", { timeout: 60_000 }, () => {
     expect((await resolveApiToken(token))!.memoryMigration).toBe(true)
   })
 
-  it("carries a token's built-in tools, and restores a file from before them as none", async () => {
+  it("carries a token's Search the web, ignores the boxes it once held, and restores a file from before them as none", async () => {
     const { ctx, token } = await populate()
     const { tokenId } = (await resolveApiToken(token))!
     await db().apiToken.update({
@@ -637,10 +637,9 @@ describe("restoring", { timeout: 60_000 }, () => {
       { into: "vault", ctx },
       { restoreHostSettings: false },
     )
-    expect((await resolveApiToken(token))!.builtinTools).toEqual([
-      "web_search",
-      "move",
-    ])
+    // "move" was a box for programs once (#164): kept in the row, read as
+    // nothing.
+    expect((await resolveApiToken(token))!.builtinTools).toEqual(["web_search"])
 
     const older = structuredClone(await openRaw(file, EXPORT_PASSWORD))
     for (const row of older.tables.apiTokens as Record<string, unknown>[]) {

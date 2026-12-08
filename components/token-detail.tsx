@@ -1,6 +1,5 @@
 "use client"
 
-import { BuiltinToolFields } from "@/components/builtin-tool-fields"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState, useTransition } from "react"
@@ -11,7 +10,7 @@ import { PermissionConflicts } from "@/components/permission-conflicts"
 import { PermissionDecision } from "@/components/permission-decision"
 import { ServerScopeFields } from "@/components/server-scope-fields"
 import { ShownInFull } from "@/components/shown-in-full"
-import { TokenOptionRow } from "@/components/token-options"
+import { SearchTheWebRow, TokenOptionRow } from "@/components/token-options"
 import {
   TokenSettingsForm,
   type TokenSettings,
@@ -264,7 +263,8 @@ export function TokenAllowances({
 
 /**
  * "Reaches" and "Can also": the servers a token reaches and what it may do
- * besides running tools, saved together with one button. Under "Keep
+ * besides running tools, saved together with one button. "Search the web"
+ * is the `builtinTools` field (api_token.builtin_tools). Under "Keep
  * memories", once that is saved on, the memory migration switch: the
  * assistant turns it off when it is done, and only this turns it on.
  */
@@ -294,21 +294,16 @@ export function TokenReachForm({
       locked={locked}
       className="gap-8"
     >
-      <ListSection title="Reaches">
+      <ListSection
+        title="Reaches"
+        description="Its servers' tools, and PCP's own tools that work through them: files in the stores it reaches; reading, converting and making images and PDFs through the servers that do it."
+      >
         <List>
           <ServerScopeFields
             variant="rows"
             servers={servers}
             allowAll={token.allowAllServers}
             selected={token.servers.map((server) => server.id)}
-          />
-        </List>
-      </ListSection>
-      <ListSection title="Built-in tools">
-        <List>
-          <BuiltinToolFields
-            selected={token.builtinTools}
-            idPrefix="token-builtin"
           />
         </List>
       </ListSection>
@@ -354,6 +349,10 @@ export function TokenReachForm({
                 </Link>
               ) : null
             }
+          />
+          <SearchTheWebRow
+            id="token-search"
+            defaultChecked={token.builtinTools.includes("web_search")}
           />
           <TokenOptionRow
             option="runCode"

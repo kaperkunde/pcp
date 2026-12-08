@@ -483,91 +483,89 @@ export function defaultEmbedded(
 }
 
 /**
- * PCP's own tools a program may call (#164), with the words of the token's
- * checkbox; program-tools.ts says what they are for and checks them.
+ * PCP's own tools a program may call (#164): a token's programs call one
+ * exactly when the token can call it itself (program-tools.ts
+ * tokenHasOwnTool). The words and groups are the token page's list of them.
  */
 export type ProgramTool = {
   name: string
   /** The tier the tool runs at, unless the owner chose another one. */
   tier: ToolTier
-  /** The words of the token's checkbox. */
+  /** What the owner reads it as, on the token's page. */
   label: string
-  caption: string
+  /** The group it is listed under there. */
+  group: ProgramToolGroup
+}
+
+export type ProgramToolGroup = "web" | "files" | "documents"
+
+export const PROGRAM_TOOL_GROUPS: Record<ProgramToolGroup, string> = {
+  web: "Web",
+  files: "Files in stores",
+  documents: "Images and documents",
 }
 
 export const PROGRAM_TOOLS: readonly ProgramTool[] = [
-  {
-    name: "web_search",
-    tier: "read",
-    label: "Search the web",
-    caption:
-      "web_search, with the search provider you chose on Settings. This is also what lets a token that reaches no server search.",
-  },
+  { name: "web_search", tier: "read", label: "Search the web", group: "web" },
   {
     name: "web_fetch",
     tier: "destructive",
     label: "Fetch web pages",
-    caption:
-      "web_fetch, at the token's site and method levels. Needs Read web pages on too.",
+    group: "web",
   },
   {
     name: "read_image",
     tier: "write",
     label: "Read images and scans",
-    caption: "read_image, through the readers this token has.",
+    group: "documents",
   },
   {
     name: "convert_document",
     tier: "write",
     label: "Convert documents",
-    caption: "convert_document, through the converters this token has.",
+    group: "documents",
   },
-  {
-    name: "edit_pdf",
-    tier: "write",
-    label: "Edit PDFs",
-    caption: "edit_pdf, through the PDF tools this token has.",
-  },
+  { name: "edit_pdf", tier: "write", label: "Edit PDFs", group: "documents" },
   {
     name: "generate_image",
     tier: "write",
     label: "Generate images",
-    caption: "generate_image. It spends money at the image provider.",
+    group: "documents",
   },
   {
     name: "list_folder",
     tier: "read",
     label: "List files in a store",
-    caption: "list_folder, in the stores this token's levels allow.",
+    group: "files",
   },
   {
     name: "find_files",
     tier: "read",
     label: "Find files in a store",
-    caption: "find_files, in the stores this token's levels allow.",
+    group: "files",
   },
   {
     name: "get_file",
     tier: "read",
     label: "Read files from a store",
-    caption: "get_file, in the stores this token's levels allow.",
+    group: "files",
   },
   {
     name: "save_file",
     tier: "write",
     label: "Save files to a store",
-    caption: "save_file, in the stores this token's levels allow.",
+    group: "files",
   },
   {
     name: "make_folder",
     tier: "write",
     label: "Make folders in a store",
-    caption: "make_folder, in the stores this token's levels allow.",
+    group: "files",
   },
   {
     name: "move",
     tier: "write",
     label: "Move files in a store",
-    caption: "move, in the stores this token's levels allow.",
+    group: "files",
   },
 ]

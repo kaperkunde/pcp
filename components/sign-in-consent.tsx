@@ -1,6 +1,5 @@
 "use client"
 
-import { BuiltinToolFields } from "@/components/builtin-tool-fields"
 import { useActionState, useEffect, useState, useTransition } from "react"
 import type { FormEvent } from "react"
 
@@ -12,7 +11,7 @@ import { OwnerConfirmFields } from "@/components/owner-confirm-fields"
 import { ManageWrappersField } from "@/components/manage-wrappers-field"
 import { RunCodeField } from "@/components/run-code-field"
 import { ServerScopeFields } from "@/components/server-scope-fields"
-import { TokenOptionField } from "@/components/token-options"
+import { SearchTheWebField, TokenOptionField } from "@/components/token-options"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { WebFetchField } from "@/components/web-fetch-field"
 import { Button } from "@kaperkunde/ui/button"
@@ -189,15 +188,15 @@ export function SignInConsent({
               </ListSection>
               <Disclosure
                 title="More options"
-                description="Memories, web pages, running code, files, API endpoints, wrappers"
+                description="Memories, web pages and search, running code, files, API endpoints, wrappers"
               >
                 <ManageEndpointsField id="consent-manage" />
                 <KeepMemoriesField id="consent-memories" />
                 <WebFetchField id="consent-fetch" />
+                <SearchTheWebField id="consent-search" />
                 <RunCodeField id="consent-code" />
                 <TokenOptionField option="shareFiles" id="consent-files" />
                 <ManageWrappersField id="consent-wrappers" />
-                <BuiltinToolFields idPrefix="consent-builtin" />
               </Disclosure>
             </>
           ) : null}

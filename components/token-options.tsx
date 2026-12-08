@@ -51,7 +51,7 @@ export const TOKEN_OPTIONS: Record<
   runCode: {
     label: "Run code",
     caption:
-      "Short programs inside PCP, using only its own tools at their levels.",
+      "Short programs inside PCP that call the tools this token can call, at their levels, so long answers never pass through the assistant.",
     ask: "Let an assistant with this token run code that calls its tools",
     detail:
       "It gets run_read, run_write and run_destructive (each calling tools up to its tier): a short JavaScript program, run inside PCP, that calls this token's tools and filters or passes on what they answer, so large answers never have to pass through the assistant. Every call follows the token's levels: a tool that asks you first stops the program until you answer, and a blocked tool stays blocked. The program reaches nothing else: no network, no files, and never your secrets.",
@@ -80,6 +80,67 @@ export const TOKEN_OPTIONS: Record<
     detail:
       "A wrapper is a set of tools the assistant writes over your other tools: short programs that make a long-winded server simpler to use, and can put one of your secrets where an API wants it in its arguments. You read every program and decide; nothing changes until you agree, and a wrapper never reaches a tool the calling token could not.",
   },
+}
+
+/**
+ * "Search the web": web_search for the token (gateway.ts), with the owner's
+ * provider. Not a TokenOption: it is the form field `builtinTools` with the
+ * value `web_search` (api_token.builtin_tools, program-tools.ts), read by
+ * createTokenAction, updateTokenAction and the sign-in consent.
+ */
+export const SEARCH_THE_WEB = {
+  label: "Search the web",
+  caption:
+    "Gives it web_search, with the provider you chose on Settings → Web search. Each search counts against your allowance there.",
+  ask: "Let an assistant with this token search the web",
+  detail:
+    "It gets a web_search tool that searches with the provider you chose on Settings → Web search, and its programs can call it too. Each search counts against your allowance at that provider. With this on, a token may reach no server at all: one that only searches.",
+} as const
+
+/** "Search the web" as a row of a List, the switch at the right. */
+export function SearchTheWebRow({
+  id,
+  defaultChecked = false,
+}: {
+  id: string
+  defaultChecked?: boolean
+}) {
+  return (
+    <SwitchRow
+      id={id}
+      name="builtinTools"
+      value="web_search"
+      label={SEARCH_THE_WEB.label}
+      description={SEARCH_THE_WEB.caption}
+      defaultChecked={defaultChecked}
+    />
+  )
+}
+
+/** "Search the web" with the whole explanation, for the consent page. */
+export function SearchTheWebField({
+  id,
+  defaultChecked = false,
+}: {
+  id: string
+  defaultChecked?: boolean
+}) {
+  return (
+    <div className="flex items-start gap-3.5">
+      <label htmlFor={id} className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="text-sm text-foreground">{SEARCH_THE_WEB.ask}</span>
+        <span className="text-xs leading-relaxed text-muted-foreground">
+          {SEARCH_THE_WEB.detail}
+        </span>
+      </label>
+      <Switch
+        id={id}
+        name="builtinTools"
+        value="web_search"
+        defaultChecked={defaultChecked}
+      />
+    </div>
+  )
 }
 
 /** One option as a row of a List: the short label, the switch at the right. */

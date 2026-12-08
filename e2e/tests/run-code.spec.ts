@@ -75,6 +75,29 @@ test("a token made to run code gets run_code and is told how", async ({
   ;({ token } = await connectAssistant(page, TOKEN_NAME, { runCode: true }))
   await expect(page.getByRole("switch", { name: /^Run code/ })).toBeChecked()
 
+  // Search the web is a switch of its own under Can also, and PCP's own
+  // tools say what the token, and so its programs, can call.
+  const search = page
+    .getByRole("region", { name: "Can also" })
+    .getByRole("switch", { name: /^Search the web/ })
+  await expect(search).not.toBeChecked()
+  const ownTools = page.getByRole("region", { name: "PCP's own tools" })
+  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  const searchRow = ownTools.getByRole("listitem", { name: "Search the web" })
+  await expect(searchRow).toContainText("Can't call")
+  await expect(searchRow).toContainText("Turn on Search the web")
+
+  await search.check()
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved." }),
+  ).toBeVisible()
+  await page.reload()
+  await expect(search).toBeChecked()
+  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  await expect(searchRow).toContainText("Can call")
+  await expect(searchRow).not.toContainText("Can't call")
+
   // The gateway's own part about run_code, not the owner's instructions
   // for the token, whose suggested text names run_code for every token.
   const runCodePart = "This token can also run code with run_read"

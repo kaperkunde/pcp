@@ -516,8 +516,8 @@ export async function resolveDefinition(
     const server = bySlug.get(split.slug)
 
     // pcp/<tool>: one of PCP's own tools a program may call (#164), when
-    // no server of the vault is called pcp. Which token may reach it is the
-    // token's own setting (builtin_tools), checked when the call is made.
+    // no server of the vault is called pcp. A token's programs call it only
+    // where the token can call it itself, checked when the call is made.
     if (!server && split.slug === OWN_SERVER_SLUG) {
       if (!isProgramTool(split.tool)) {
         throw invalid(

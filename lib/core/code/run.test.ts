@@ -731,6 +731,14 @@ describe("a program's calls", () => {
           description: "",
           tools: 8,
         },
+        // PCP's own tools the token can call, which its programs can call
+        // too: the store tools and capabilities every token has.
+        {
+          server: "pcp",
+          name: "PCP",
+          description: expect.stringContaining("PCP's own tools"),
+          tools: 10,
+        },
       ],
       tools: [
         ["archive", "allowed"],

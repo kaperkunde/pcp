@@ -1,6 +1,16 @@
-import { PROGRAM_TOOLS, type ProgramTool } from "./constants"
+import {
+  PROGRAM_TOOL_GROUPS,
+  PROGRAM_TOOLS,
+  type ProgramTool,
+  type ProgramToolGroup,
+} from "./constants"
 
-export { PROGRAM_TOOLS, type ProgramTool }
+export {
+  PROGRAM_TOOL_GROUPS,
+  PROGRAM_TOOLS,
+  type ProgramTool,
+  type ProgramToolGroup,
+}
 
 /**
  * PCP's own tools a program may call (#164): a wrapper's tool and a
@@ -12,10 +22,10 @@ export { PROGRAM_TOOLS, type ProgramTool }
  * An addition goes here, with its tier, and gets a line in
  * program-tools.test.ts, which also checks the tier against the tool.
  *
- * A token's programs reach one only when the owner ticked it for the token
- * (api_token.builtin_tools: a JSON array of these names), and then through
- * the same validator, tier gate, levels, duplicate guard and request log
- * as execute_<tier>'s dispatch of the tool (gateway.ts ownProgramCall).
+ * A token's programs call one exactly when the token can call it itself
+ * (tokenHasOwnTool), and then through the same validator, tier gate,
+ * levels, duplicate guard and request log as execute_<tier>'s dispatch of
+ * the tool (gateway.ts ownProgramCall).
  */
 
 /** What a wrapper's `calls` and the duplicate guard call PCP's own tools. */
@@ -35,10 +45,67 @@ export function isProgramTool(name: string): boolean {
   return programTool(name) !== null
 }
 
+/** The token's switches that decide which of these tools it has. */
+export type OwnToolSwitches = {
+  /** "Read web pages". */
+  webFetch: boolean
+  /** api_token.builtin_tools, as parseBuiltinTools reads it. */
+  builtinTools: readonly string[]
+}
+
 /**
- * A token's stored choice as a list of eligible names, each once, in the
- * order of PROGRAM_TOOLS: anything that is not one (an edited export, a
- * tool since removed) is dropped.
+ * Whether a token can call this tool of PCP's at all, as the gateway
+ * registers it: web_search with "Search the web" on, web_fetch with "Read
+ * web pages" on, the others for every token (the stores and providers it
+ * reaches, and its levels, decide each call). Its programs call one exactly
+ * when this holds.
+ */
+export function tokenHasOwnTool(token: OwnToolSwitches, name: string): boolean {
+  switch (name) {
+    case "web_search":
+      return token.builtinTools.includes("web_search")
+    case "web_fetch":
+      return token.webFetch
+    default:
+      return isProgramTool(name)
+  }
+}
+
+/** The switch under Can also that gives a token this tool, if one does. */
+export function ownToolSwitch(name: string): string | null {
+  switch (name) {
+    case "web_search":
+      return "Search the web"
+    case "web_fetch":
+      return "Read web pages"
+    default:
+      return null
+  }
+}
+
+/**
+ * Why a token's program may not call one of these tools it lacks: the
+ * switch under Can also on the token's page that gives the token the tool.
+ */
+export function ownToolMissing(name: string): string {
+  const named = ownToolSwitch(name)
+
+  return named
+    ? `This token's programs may not call pcp/${name}: the token cannot call it until the owner turns on "${named}" under Can also on the token's page in PCP.`
+    : `This token's programs may not call pcp/${name}: the token does not have it.`
+}
+
+/**
+ * What api_token.builtin_tools may hold: "Search the web" alone. It held
+ * boxes for programs once (#164); a stored name other than these is
+ * ignored on read and dropped on the next save.
+ */
+const STORED_SWITCHES: readonly string[] = ["web_search"]
+
+/**
+ * A token's stored choice as the names it still means, each once:
+ * anything else (an edited export, a box from before, a tool since
+ * removed) is dropped.
  */
 export function parseBuiltinTools(stored: unknown): string[] {
   let parsed: unknown = stored
@@ -57,7 +124,7 @@ export function parseBuiltinTools(stored: unknown): string[] {
 
   const chosen = new Set(parsed.filter((name) => typeof name === "string"))
 
-  return PROGRAM_TOOL_NAMES.filter((name) => chosen.has(name))
+  return STORED_SWITCHES.filter((name) => chosen.has(name))
 }
 
 export function storeBuiltinTools(names: readonly string[]): string {

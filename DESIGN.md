@@ -121,7 +121,7 @@ Use a `Card` for what is not rows: a form, a block of text, a code sample.
 | Its tools                                                   | Each tool's description in the owner's words                                             |
 | An endpoint's read-only and public-only switches            | Schema source, base URL, sign-in kind, JSON Patch edits                                  |
 | What it reaches and the skills it sees; memories, web, code | Expiry, its instructions, every tool's level, web methods and sites, what it may propose |
-| Connecting an assistant: which app, name, reach             | More options: expiry, memories, web, code, endpoints, wrappers                           |
+| Connecting an assistant: which app, name, reach             | More options: expiry, memories, web pages and search, code, files, endpoints, wrappers   |
 | Settings: address, updates, sign-in, backup                 | Network (public address, outside access, pcp.gg, DNS, HTTPS), upkeep                     |
 | A request: what will happen, in plain words                 | "Show exactly what will be sent": the raw arguments                                      |
 
