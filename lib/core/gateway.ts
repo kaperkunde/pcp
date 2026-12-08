@@ -364,7 +364,9 @@ import {
   OWN_SERVER_ID,
   OWN_SERVER_SLUG,
   PROGRAM_TOOL_NAMES,
-  programTool,
+  isProgramTool,
+  ownToolMissing,
+  tokenHasOwnTool,
 } from "./program-tools"
 import {
   WEB_SEARCH_MAX_LIMIT,
@@ -3588,26 +3590,18 @@ export function buildGatewayServer(
       error,
       refused: true,
     })
-    const eligible = programTool(name)
-
-    if (!eligible) {
+    if (!isProgramTool(name)) {
       return refused(
         `pcp/${name} is not one of PCP's own tools a program may call. They are: ${PROGRAM_TOOL_NAMES.map((each) => `pcp/${each}`).join(", ")}.`,
       )
     }
 
-    if (!scope.builtinTools.includes(name)) {
-      return refused(
-        `This token's programs may not call pcp/${name}: the owner ticks "${eligible.label}" under Built-in tools on the token's page in PCP.`,
-      )
-    }
-
+    // A program calls one of these exactly when the token can call it
+    // itself: the same registration decides both (tokenHasOwnTool).
     const found = executable(name)
 
     if (!found) {
-      return refused(
-        `pcp/${name} is not available to this token (${name === "web_fetch" ? 'the owner ticks "Read web pages" on its page' : "the token does not have it"}).`,
-      )
+      return refused(ownToolMissing(name))
     }
 
     const own = ownTierOf(found.tool)
@@ -7816,7 +7810,7 @@ export function buildGatewayServer(
                 scope.ctx,
                 { ...input, tools: tools.map(wrapperToolInput) },
                 servers,
-                scope.builtinTools,
+                scope,
               ),
               note,
             ),
@@ -7982,7 +7976,7 @@ export function buildGatewayServer(
                 ...(args.pace !== undefined ? { pace: args.pace } : {}),
               },
               servers,
-              scope.builtinTools,
+              scope,
             ),
             toolAccess,
             // Its tools this token has blocked: hidden from it, as ever.
@@ -8257,7 +8251,7 @@ export function buildGatewayServer(
 
   // Only for a token the owner made with "fetch web pages". Which request
   // runs, asks or is refused is decided per site and method (web-fetch.ts).
-  if (scope.webFetch) {
+  if (tokenHasOwnTool(scope, "web_fetch")) {
     // Said only where the token has the browser (#178).
     const browserHint = servers.some(
       (entry) => entry.kind === "browser" && visibleTools(entry).length > 0,
@@ -8409,12 +8403,13 @@ export function buildGatewayServer(
     })
   }
 
-  // Only for a token the owner ticked "Search the web" for (builtinTools): the
+  // Only for a token the owner turned "Search the web" on for (under Can
+  // also on its page; stored in builtinTools): the
   // provider is the owner's, chosen on Settings → Web search. It spends the
   // owner's allowance at it, so it is not for every token as the
   // capabilities are. Pacing and the gate keep the provider's host
   // (websearch/search.ts); the query stays out of the request log.
-  if (scope.builtinTools.includes("web_search")) {
+  if (tokenHasOwnTool(scope, "web_search")) {
     register({
       name: "web_search",
       title: "Search the web",
@@ -8555,9 +8550,7 @@ export function buildGatewayServer(
     /** The token's servers, or one's tools, as list_tools gives them. */
     /** PCP's own tools the token's programs may call, as pcp.tools lists them. */
     const ownListed = () =>
-      PROGRAM_TOOL_NAMES.filter(
-        (name) => scope.builtinTools.includes(name) && executable(name),
-      ).map((name) => {
+      PROGRAM_TOOL_NAMES.filter((name) => executable(name)).map((name) => {
         const tool = executable(name)!.tool
         const tier = ownTierOf(tool)
 
@@ -8589,7 +8582,7 @@ export function buildGatewayServer(
                     server: OWN_SERVER_SLUG,
                     name: "PCP",
                     description:
-                      "PCP's own tools the owner let this token's programs call.",
+                      "PCP's own tools this token can call: its files in the stores it reaches, images and documents through its servers, and the web where the owner turned it on.",
                     tools: own.length,
                   },
                 ]
@@ -8632,7 +8625,7 @@ export function buildGatewayServer(
      */
     const describeForCode: CodeDescriber = async (slug, name) => {
       if (slug === OWN_SERVER_SLUG && !bySlug.has(slug)) {
-        const own = scope.builtinTools.includes(name) ? executable(name) : null
+        const own = isProgramTool(name) ? executable(name) : null
 
         return own
           ? {
@@ -8652,7 +8645,9 @@ export function buildGatewayServer(
             }
           : {
               ok: false,
-              error: `This token's programs may not call pcp/${name}: the owner ticks it under Built-in tools on the token's page.`,
+              error: isProgramTool(name)
+                ? ownToolMissing(name)
+                : `pcp/${name} is not one of PCP's own tools a program may call. They are: ${PROGRAM_TOOL_NAMES.map((each) => `pcp/${each}`).join(", ")}.`,
             }
       }
 

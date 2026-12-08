@@ -16,6 +16,7 @@ import { createSecret } from "../secrets"
 import { describedHandle, entryCall } from "../test-handles"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { ensureOwnStore } from "../storage/roots"
 import { getWrapper, saveWrapperByOwner } from "../wrappers/admin"
 import { writeWebSearchConfig } from "./config"
 import { forgetSearches } from "./search"
@@ -142,7 +143,7 @@ const textOf = (answer: Answer) =>
   answer.content.map((part) => part.text ?? "").join("\n")
 
 describe("web_search", () => {
-  it("is for a token the owner ticked Search the web for, and only that", async () => {
+  it("is for a token the owner turned Search the web on for, and only that", async () => {
     await connect({ name: "Plain", allowAllServers: true })
 
     const refused = await call("web_search", { query: "pcp" })
@@ -279,8 +280,8 @@ describe("web_search", () => {
   })
 })
 
-describe("a token's built-in tools", () => {
-  it("are none unless ticked, and a token may reach no server when it has one", async () => {
+describe("a token's Search the web", () => {
+  it("is off unless turned on, and is the one thing that lets a token reach no server", async () => {
     const plain = await createApiToken(ctx, {
       name: "Plain",
       allowAllServers: true,
@@ -293,7 +294,18 @@ describe("a token's built-in tools", () => {
         allowAllServers: false,
         serverIds: [],
       }),
-    ).rejects.toThrow(/at least one server or built-in tool/)
+    ).rejects.toThrow(/at least one server, turn on Search the web/)
+
+    // Only web_search lets a token reach no server: another box gives its
+    // programs a tool, and a token with no server runs no program.
+    await expect(
+      createApiToken(ctx, {
+        name: "Files only",
+        allowAllServers: false,
+        serverIds: [],
+        builtinTools: ["list_folder", "web_fetch"],
+      }),
+    ).rejects.toThrow(/at least one server, turn on Search the web/)
 
     const searchOnly = await createApiToken(ctx, {
       name: "Search only",
@@ -320,9 +332,9 @@ describe("a token's built-in tools", () => {
         name: "Search only",
         allowAllServers: false,
         serverIds: [],
-        builtinTools: [],
+        builtinTools: ["get_file"],
       }),
-    ).rejects.toThrow(/at least one server or built-in tool/)
+    ).rejects.toThrow(/at least one server, turn on Search the web/)
     await updateApiToken(ctx, searchOnly.id, {
       name: "Search only",
       allowAllServers: true,
@@ -331,7 +343,29 @@ describe("a token's built-in tools", () => {
     expect((await resolveApiToken(searchOnly.token))!.builtinTools).toEqual([])
   })
 
-  it("let a token that reaches no server search, and nothing else", async () => {
+  it("ignores the boxes for programs a token's row held before, and drops them on the next save", async () => {
+    const { token, id } = await createApiToken(ctx, {
+      name: "Before",
+      allowAllServers: true,
+    })
+    await db().apiToken.update({
+      where: { id },
+      data: { builtinTools: '["web_fetch","move","web_search"]' },
+    })
+
+    expect((await resolveApiToken(token))!.builtinTools).toEqual(["web_search"])
+
+    await updateApiToken(ctx, id, {
+      name: "Before",
+      allowAllServers: true,
+      builtinTools: ["web_search", "get_file"],
+    })
+    expect(
+      (await db().apiToken.findUniqueOrThrow({ where: { id } })).builtinTools,
+    ).toBe('["web_search"]')
+  })
+
+  it("lets a token that reaches no server search, and nothing else", async () => {
     await provider()
     await connect({
       name: "Search only",
@@ -342,14 +376,14 @@ describe("a token's built-in tools", () => {
 
     expect((await call("web_search", { query: "pcp" })).isError).toBeFalsy()
     const other = await call("read_image", { file: { $result: "x" } })
-    // read_image is not one of its programs' tools, and is a tool of its
-    // own for every token: it answers its own way, not with results.
+    // read_image is a tool of its own for every token: it answers its own
+    // way, not with results.
     expect(other.structuredContent?.kind).not.toBe("search_results")
   })
 })
 
 describe("a program calling PCP's own tools", () => {
-  it("calls web_search through run_read with the owner's box, as the token's own call", async () => {
+  it("calls web_search through run_read with Search the web on, as the token's own call", async () => {
     await provider()
     await connect({
       name: "Programs",
@@ -372,7 +406,7 @@ describe("a program calling PCP's own tools", () => {
     expect(logged).toContain("web_search")
   })
 
-  it("is refused, naming the token's setting, without the box", async () => {
+  it("is refused, naming the switch, for a token that cannot call the tool itself", async () => {
     await provider()
     await connect({ name: "Programs", allowAllServers: true, runCode: true })
 
@@ -381,12 +415,20 @@ describe("a program calling PCP's own tools", () => {
     })
 
     expect(textOf(answer)).toMatch(
-      /may not call pcp\/web_search.*Search the web.*Built-in tools/,
+      /may not call pcp\/web_search.*Search the web.*Can also/s,
     )
     expect(hits).toEqual([])
+
+    const fetched = await call("run_destructive", {
+      code: 'try { await pcp.call("pcp", "web_fetch", { url: "https://example.com/" }) } catch (e) { return e.message }',
+    })
+
+    expect(textOf(fetched)).toMatch(
+      /may not call pcp\/web_fetch.*Read web pages.*Can also/s,
+    )
   })
 
-  it("is refused for a tool that is not one a program may call, however it is ticked", async () => {
+  it("is refused for a tool that is not one a program may call, however it is stored", async () => {
     await connect({
       name: "Programs",
       allowAllServers: true,
@@ -409,7 +451,6 @@ describe("a program calling PCP's own tools", () => {
       allowAllServers: true,
       runCode: true,
       webFetch: true,
-      builtinTools: ["web_fetch"],
     })
 
     const answer = await call("run_read", {
@@ -419,7 +460,7 @@ describe("a program calling PCP's own tools", () => {
     expect(textOf(answer)).toMatch(/above this program's tier.*run_destructive/)
   })
 
-  it("is listed by pcp.tools only for the tools the owner ticked", async () => {
+  it("is listed by pcp.tools for the tools the token can call itself, with nothing to tick", async () => {
     await connect({
       name: "Programs",
       allowAllServers: true,
@@ -432,7 +473,29 @@ describe("a program calling PCP's own tools", () => {
     })
 
     expect(textOf(answer)).toContain("web_search")
+    // Every token's, as the token's own calls are.
+    expect(textOf(answer)).toContain("list_folder")
+    expect(textOf(answer)).toContain("read_image")
+    // Read web pages is off.
     expect(textOf(answer)).not.toContain("web_fetch")
+  })
+
+  it("reaches a tool every token has with no setting for programs, through its levels", async () => {
+    await connect(
+      { name: "Programs", allowAllServers: true, runCode: true },
+      async (tokenId) => {
+        const own = await ensureOwnStore(ctx)
+        await writeToolAccess(ctx, tokenId, own, "list_folder", "allowed")
+      },
+    )
+
+    const answer = await call("run_read", {
+      code: 'const r = await pcp.call("pcp", "list_folder", {}); return JSON.stringify(r)',
+    })
+
+    expect(textOf(answer)).toContain('\\"entries\\":[]')
+    expect(textOf(answer)).not.toMatch(/may not call/)
+    expect(answer.isError).toBeFalsy()
   })
 
   it("is what a wrapper's program calls as pcp/web_search, listed in its calls", async () => {
@@ -479,13 +542,29 @@ describe("a program calling PCP's own tools", () => {
     expect(hits).toHaveLength(1)
   })
 
-  it("is refused for a token without the box, naming its setting, and a wrapper cannot name a tool a program may not call", async () => {
+  it("blocks a wrapper's tool that calls one the token cannot call, and a wrapper cannot name a tool a program may not call", async () => {
     await provider()
-    await connect(
+    const { scope } = await connect(
       { name: "No box", allowAllServers: true },
       async (tokenId) => {
         await saveWrapperByOwner(ctx, null, {
           name: "Finder",
+          tools: [
+            {
+              name: "find",
+              description: "Find pages",
+              inputSchema: { type: "object", additionalProperties: false },
+              program:
+                'return await pcp.call("pcp", "web_search", { query: "x" })',
+              calls: ["pcp/web_search"],
+            },
+          ],
+        })
+        // On the owner's approval its calls are its own, but not PCP's
+        // tools: those run only where the token can call them.
+        await saveWrapperByOwner(ctx, null, {
+          name: "Approved finder",
+          callLevels: "approved",
           tools: [
             {
               name: "find",
@@ -537,16 +616,32 @@ describe("a program calling PCP's own tools", () => {
       },
     )
 
-    const handle = await describedHandle(client!, "finder", "find")
-    const answer = (await client!.callTool({
-      name: "execute_read",
-      arguments: { call_handle: handle, arguments: {} },
-    })) as Answer
-
-    expect(answer.isError).toBe(true)
-    expect(textOf(answer)).toMatch(
-      /may not call pcp\/web_search.*Search the web.*Built-in tools/s,
-    )
+    // Its level counts pcp/web_search as blocked: the token cannot call it.
+    const loaded = await loadGatewayServers(scope)
+    const finder = loaded.find((server) => server.slug === "finder")!
+    expect(finder.tools[0]!.access).toBe("blocked")
+    const approved = loaded.find((server) => server.slug === "approved-finder")!
+    expect(approved.tools[0]!.access).toBe("blocked")
+    // So do the levels read without the token's switches at hand.
+    const bare = (
+      await loadGatewayServers({
+        ctx,
+        tokenId: scope.tokenId,
+        serverIds: null,
+      })
+    ).find((server) => server.slug === "finder")!
+    expect(bare.tools[0]!.access).toBe("blocked")
     expect(hits).toEqual([])
+
+    // With Search the web on, the same tool is at its own level again.
+    await updateApiToken(ctx, scope.tokenId, {
+      name: "No box",
+      allowAllServers: true,
+      builtinTools: ["web_search"],
+    })
+    const after = (
+      await loadGatewayServers({ ctx, tokenId: scope.tokenId, serverIds: null })
+    ).find((server) => server.slug === "finder")!
+    expect(after.tools[0]!.access).toBe("allowed")
   })
 })

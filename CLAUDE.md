@@ -239,14 +239,20 @@ so in the summary; the bump itself waits for the request.
   keep is the service. A request that finds it unreachable starts it once
   (`wake`, `wakeLoaded`, as embeddings do), only while its `intended_state`
   is "running".
-- Built-in tools in programs (#164, `lib/core/program-tools.ts`): a wrapper's
-  program and a `run_<tier>` program call PCP's own tools only from that one
-  list (data tools, never an admin or owner tool) and only those ticked in the
-  token's `builtin_tools` (create form, token page, consent page), through
+- PCP's own tools in programs (#164, `lib/core/program-tools.ts`): a
+  wrapper's program and a `run_<tier>` program call PCP's own tools only from
+  that one list (data tools, never an admin or owner tool) and only those the
+  token can call itself (`tokenHasOwnTool`: web_search with 'Search the web'
+  on, web_fetch with 'Read web pages' on, the rest always; no setting of
+  their own), through
   `gateway.ts ownProgramCall` (the validator, the tier gate, the duplicate
   guard, the request log), as `pcp.call("pcp", tool)` or `pcp/<tool>` in a
   wrapper's `calls` (`serverId` `pcp`). A tool added to the list gets its tier
-  in it (`gateway-tools.test.ts` checks it against the tool).
+  in it (`gateway-tools.test.ts` checks it against the tool). The token's
+  `builtin_tools` holds only `web_search` (the Search the web switch, under
+  Can also; the only one that lets a token reach no server); any other name
+  in it is ignored and dropped on the next save. The token's page lists the
+  list read-only, can or can't call, from `own-tool-reach.ts`.
 - Pacing (`lib/core/pacing/`) applies only in `upstream.ts callServerTool`
   (the browser by the tab's site, in `browser/call.ts`, as a turn taken on
   the tab's lane and held until the action ends, so actions at a site never

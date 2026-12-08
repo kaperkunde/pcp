@@ -302,6 +302,7 @@ export type TokenOptions = {
   servers?: string[]
   keepMemories?: boolean
   webFetch?: boolean
+  webSearch?: boolean
   runCode?: boolean
   shareFiles?: boolean
   manageEndpoints?: boolean
@@ -312,6 +313,7 @@ export type TokenOptions = {
 const OPTION_LABELS = {
   keepMemories: "Keep memories",
   webFetch: "Read web pages",
+  webSearch: "Search the web",
   runCode: "Run code",
   shareFiles: "Move files by link",
   manageEndpoints: "Manage API endpoints",

@@ -1974,7 +1974,7 @@ async function wrapperCallLines(
     `Runs the program you approved for the wrapper ${server.name}, which may call: ${calls.map((call) => `${call.serverId === OWN_SERVER_ID ? `${OWN_SERVER_SLUG}` : (slugs.get(call.serverId) ?? "(removed server)")}/${call.tool}`).join(", ")}`,
     ...(calls.some((call) => call.serverId === OWN_SERVER_ID)
       ? [
-          "pcp/… are PCP's own built-in tools: they run only because this token's page ticks them under Built-in tools, whatever else you allow here.",
+          "pcp/… are PCP's own tools: they run only where this token can call them itself (web_search with Search the web on, web_fetch with Read web pages on), at its levels, whatever else you allow here.",
         ]
       : []),
     callLevels === "approved"

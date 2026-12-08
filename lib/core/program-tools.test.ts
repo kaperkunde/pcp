@@ -2,13 +2,15 @@ import { describe, expect, it } from "vitest"
 
 import {
   isProgramTool,
+  ownToolMissing,
   parseBuiltinTools,
   PROGRAM_TOOL_NAMES,
   PROGRAM_TOOLS,
   storeBuiltinTools,
+  tokenHasOwnTool,
 } from "./program-tools"
 
-describe("the built-in tools a program may call", () => {
+describe("PCP's own tools a program may call", () => {
   it("is exactly this list, the data tools: no admin or owner tool among them", () => {
     expect([...PROGRAM_TOOL_NAMES]).toEqual([
       "web_search",
@@ -56,16 +58,39 @@ describe("the built-in tools a program may call", () => {
     }
   })
 
-  it("has words for each box, and no tool twice", () => {
+  it("has words for each, and no tool twice", () => {
     expect(new Set(PROGRAM_TOOL_NAMES).size).toBe(PROGRAM_TOOLS.length)
 
     for (const tool of PROGRAM_TOOLS) {
       expect(tool.label, tool.name).not.toBe("")
-      expect(tool.caption, tool.name).toMatch(/\.$/)
     }
   })
 
-  it("reads a stored choice as the eligible names only, each once, in order", () => {
+  it("is a token's exactly when it can call the tool itself: web_search with Search the web, web_fetch with Read web pages, the rest always", () => {
+    const off = { webFetch: false, builtinTools: [] }
+    const on = { webFetch: true, builtinTools: ["web_search"] }
+
+    expect(tokenHasOwnTool(off, "web_search")).toBe(false)
+    expect(tokenHasOwnTool(off, "web_fetch")).toBe(false)
+    expect(tokenHasOwnTool(on, "web_search")).toBe(true)
+    expect(tokenHasOwnTool(on, "web_fetch")).toBe(true)
+
+    for (const name of PROGRAM_TOOL_NAMES.filter(
+      (each) => each !== "web_search" && each !== "web_fetch",
+    )) {
+      expect(tokenHasOwnTool(off, name), name).toBe(true)
+    }
+
+    expect(tokenHasOwnTool(on, "register_server")).toBe(false)
+    expect(ownToolMissing("web_search")).toMatch(
+      /"Search the web" under Can also/,
+    )
+    expect(ownToolMissing("web_fetch")).toMatch(
+      /"Read web pages" under Can also/,
+    )
+  })
+
+  it("reads a stored choice as Search the web only: the boxes it once held are ignored", () => {
     expect(parseBuiltinTools("[]")).toEqual([])
     expect(parseBuiltinTools("not json")).toEqual([])
     expect(parseBuiltinTools({})).toEqual([])
@@ -73,7 +98,11 @@ describe("the built-in tools a program may call", () => {
       parseBuiltinTools(
         JSON.stringify(["move", "register_server", "web_search", "move", 4]),
       ),
-    ).toEqual(["web_search", "move"])
-    expect(storeBuiltinTools(["web_fetch", "memory"])).toBe('["web_fetch"]')
+    ).toEqual(["web_search"])
+    expect(parseBuiltinTools('["web_fetch","get_file"]')).toEqual([])
+    expect(storeBuiltinTools(["web_fetch", "memory"])).toBe("[]")
+    expect(storeBuiltinTools(["web_search", "web_search", "move"])).toBe(
+      '["web_search"]',
+    )
   })
 })

@@ -1,4 +1,9 @@
-import { OWN_SERVER_ID } from "./program-tools"
+import {
+  OWN_SERVER_ID,
+  parseBuiltinTools,
+  tokenHasOwnTool,
+  type OwnToolSwitches,
+} from "./program-tools"
 import { allowanceHolds, loadToolAllowances } from "./allowances"
 import type { ResolvedToken } from "./api-tokens"
 import type { DetectedClient } from "./clients/detect"
@@ -86,8 +91,11 @@ const STRICTNESS: Record<ToolAccess, number> = {
  * cannot reach counts as blocked), so a wrapper is blocked wherever one of
  * its calls is, and asks wherever one of them asks. A wrapper the owner
  * approved with its calls ("approved", lib/core/wrappers/definition.ts) has
- * its own level only. The tools a wrapper's tool replaces are hidden from
- * search while that tool is not blocked.
+ * its own level only. Either way a call of one of PCP's own tools
+ * (pcp/<tool>) counts as allowed where the token can call that tool itself
+ * and as blocked where it cannot, since the call is refused then
+ * (program-tools.ts tokenHasOwnTool). The tools a wrapper's tool replaces
+ * are hidden from search while that tool is not blocked.
  */
 export async function loadGatewayServers(
   scope: Pick<GatewayScope, "ctx" | "tokenId" | "serverIds"> &
@@ -138,13 +146,33 @@ export async function loadGatewayServers(
     }),
   }))
 
-  return applyWrappers(scope.ctx, loaded)
+  return applyWrappers(scope.ctx, loaded, () => ownToolSwitches(scope))
+}
+
+/** The token's switches for PCP's own tools: the scope's, else its row's. */
+async function ownToolSwitches(
+  scope: Pick<GatewayScope, "ctx" | "tokenId"> & Partial<GatewayScope>,
+): Promise<OwnToolSwitches> {
+  if (scope.webFetch !== undefined && scope.builtinTools !== undefined) {
+    return { webFetch: scope.webFetch, builtinTools: scope.builtinTools }
+  }
+
+  const row = await db().apiToken.findFirst({
+    where: { id: scope.tokenId, vaultId: scope.ctx.vaultId },
+    select: { webFetch: true, builtinTools: true },
+  })
+
+  return {
+    webFetch: row?.webFetch ?? false,
+    builtinTools: parseBuiltinTools(row?.builtinTools ?? "[]"),
+  }
 }
 
 /** A wrapper's tools at the strictest level, and what they hide. */
 async function applyWrappers(
   ctx: VaultContext,
   servers: GatewayServer[],
+  switches: () => Promise<OwnToolSwitches>,
 ): Promise<GatewayServer[]> {
   const wrappers = servers.filter((server) => server.kind === "wrapper")
 
@@ -173,6 +201,12 @@ async function applyWrappers(
   }
 
   const hidden = new Map<string, string>()
+  // Read only where a wrapper calls one of PCP's own tools.
+  const own = [...opOf.values()].some((op) =>
+    op.calls.some((call) => call.serverId === OWN_SERVER_ID),
+  )
+    ? await switches()
+    : null
 
   for (const wrapper of wrappers) {
     wrapper.tools = wrapper.tools.map((tool) => {
@@ -183,16 +217,21 @@ async function applyWrappers(
       }
       let access = tool.access
 
-      // A wrapper on the owner's approval is held to its own level alone:
-      // the calls it lists were approved with it.
-      for (const call of op.callLevels === "approved" ? [] : op.calls) {
-        // PCP's own tools (pcp/<tool>) have no level of their own: whether
-        // the token may call one is its own setting, refused by name when
-        // the program calls it (wrappers/run.ts), so it never blocks the
-        // wrapper's tool here.
+      for (const call of op.calls) {
+        // A wrapper on the owner's approval is held to its own level alone
+        // (the calls it lists were approved with it), but for PCP's own
+        // tools: those run only where the token can call them itself, the
+        // same for both, and their levels are the stores' and providers'
+        // the tool calls in turn.
+        if (op.callLevels === "approved" && call.serverId !== OWN_SERVER_ID) {
+          continue
+        }
+
         const inner =
           call.serverId === OWN_SERVER_ID
-            ? "allowed"
+            ? own && tokenHasOwnTool(own, call.tool)
+              ? "allowed"
+              : "blocked"
             : (levels.get(accessKey(call.serverId, call.tool)) ?? "blocked")
 
         if (STRICTNESS[inner] > STRICTNESS[access]) {

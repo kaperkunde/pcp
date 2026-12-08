@@ -490,9 +490,9 @@ async function innerCall(
   definition: Pick<WrapperDefinition, "secrets" | "callLevels" | "pace">,
   { wrapper, notes }: { wrapper: string; notes: string[] },
 ): Promise<CodeCallOutcome> {
-  // pcp/<tool>: one of PCP's own tools, declared in the wrapper's calls and
-  // allowed for the calling token on its page (never by the wrapper's
-  // approval alone: the token's setting is the owner's choice for it).
+  // pcp/<tool>: one of PCP's own tools, declared in the wrapper's calls,
+  // and run only where the calling token can call it itself (ownCall,
+  // gateway.ts ownProgramCall; never by the wrapper's approval alone).
   if (
     slug === OWN_SERVER_SLUG &&
     tool.calls.some(

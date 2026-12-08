@@ -2433,8 +2433,9 @@ version of PCP's suggested instructions they were copied or merged from.
 
 `web_search(query, limit?, region?, language?, freshness?)` is one of PCP's
 own tools (Read tier), registered only for a token whose `api_token.builtin_tools`
-(a JSON array of names, none by default) holds `web_search`; the owner ticks it
-on the token's create form or page. The provider is the vault's setting
+(a JSON array of names, none by default) holds `web_search`, the only name it
+still means; the owner turns on "Search the web" under Can also on the
+token's page (or its create form or consent page). The provider is the vault's setting
 `webSearch` (`websearch/config.ts`: `brave`, `tavily`, `exa`, `serper` or
 `searxng`, with a text secret by id and, for SearXNG, an address; Settings →
 Web search, `lib/actions/web-search.ts`, which tries one search before it
@@ -2450,9 +2451,20 @@ answer for five minutes under a hash, takes pacing (`paceSite`, class
 web fetch's request path does, and logs nothing of the query. Pacing and
 the gate therefore apply at one more place.
 
-**Built-in tools in programs (#164).** `program-tools.ts` is the one list of
-PCP's own tools a program may call (data tools only, each with its tier) and
-`api_token.builtin_tools` is which of them a token's programs may. A
+**PCP's own tools in programs (#164).** `program-tools.ts` is the one list of
+PCP's own tools a program may call (data tools only, each with its tier and
+the group the token's page lists it under). A token's programs call one
+exactly when the token can call it itself (`tokenHasOwnTool`, which the
+gateway's registration of web_search and web_fetch reads too): web_search
+with "Search the web" on, web_fetch with "Read web pages" on, the store
+tools and the capabilities always (the stores and providers among the
+servers it reaches, and its levels, decide each call). There is no setting
+for programs of their own: `api_token.builtin_tools` once held a box per
+tool for them, and now means `web_search` alone, any other name being
+ignored on read (`parseBuiltinTools`) and dropped on the next save. The
+token's page lists the tools read-only with whether it can call each
+(`own-tool-reach.ts`, by the same rules: a store among its servers, a
+provider through `capabilities/candidates.ts`). A
 `run_<tier>` program reaches one as `pcp.call("pcp", tool, args)`, a wrapper
 as `pcp/<tool>` in its `calls`, stored as `serverId` `pcp`
 (`OWN_SERVER_ID`). Both go through the gateway's `ownProgramCall`, which checks
@@ -2461,8 +2473,11 @@ tier, then serves it as execute_<tier> would: the one validator, the duplicate
 guard (`guardedOwnTool`) and the request log's line (`serveTool`). A wrapper
 tool's tier counts the tool's own (the owner's choice in Settings → PCP's own
 tools, else its list tier). A call the owner allowed on PCP's page has no
-token's request to run in, so it refuses `pcp/…` calls. A token may reach no
-server when it has a built-in tool.
+token's request to run in, so it refuses `pcp/…` calls. In a wrapper's
+level (`gateway-servers.ts`), a `pcp/<tool>` call counts as allowed where the
+token can call that tool and as blocked where it cannot, whether its calls
+were approved with it or not. A token may reach no server only when it
+searches the web (`web_search` in its list).
 
 ## Web fetch
 
