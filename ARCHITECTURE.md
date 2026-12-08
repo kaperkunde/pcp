@@ -6206,6 +6206,21 @@ question again, after it was answered), did not let a rebuilt panel reach
 PCP, and did not act on `ui/message` or `request-teardown`. A link at the
 end of a reply works in every client.
 
+That is about prompts to the owner's apps. PCP as a _client_ of Google's
+Workspace MCP servers does answer elicitation, and only there
+(`upstream.ts upstreamClient`, `google/approval.ts`): those servers speak
+revision 2026-07-28 and withhold data or refuse a call (JSON-RPC -32021)
+unless the client declares form elicitation, then answer some calls with
+`input_required` and an `approval_choice` form. A call reaches them only
+after the owner's levels allowed it, or the owner said yes on PCP's page,
+so that gate is the confirmation: PCP answers `ALLOW_ONCE`, never one of
+Google's standing rules (`ALLOW_*_ALWAYS`; PCP's levels are the standing
+rule), and declines any other form or a URL request, the assistant being
+told so with Google's words quoted as untrusted text. Nothing reaches the
+owner's app. A Google tool list without the revision's cache hints is read
+as having them absent (`google/wire.ts`); every other server keeps the 2025
+handshake and declares no client capability.
+
 `propose_tool_access` lets an assistant suggest levels for its own token,
 many at once (`lib/core/access-requests.ts`): each change names a server,
 tool names or `*` patterns (none for the whole server) and a level, later
