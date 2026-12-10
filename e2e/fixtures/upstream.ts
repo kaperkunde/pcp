@@ -18,6 +18,10 @@ import {
   type FakeCalDav,
 } from "../../lib/core/caldav/fake-caldav"
 import { createFakeJmap, type FakeJmap } from "../../lib/core/mail/fake-jmap"
+import {
+  createFakeSignedApi,
+  type FakeSignedApi,
+} from "../../lib/core/signing/fake-signed-api"
 
 /**
  * A stand-in for the MCP servers PCP proxies to, for the e2e suite:
@@ -68,6 +72,12 @@ import { createFakeJmap, type FakeJmap } from "../../lib/core/mail/fake-jmap"
  *   does (`keyedKeys`). `/keyed/ping` answers with the secret key it got,
  *   as an API that echoes a credential back would, and records every
  *   request's headers in `keyedRequests`.
+ * - `/signed/openapi.json` and `/signed/*` — an API that wants signed
+ *   requests the way HYXi's cloud does (lib/core/signing/fake-signed-api.ts,
+ *   #228): an HMAC-SHA512 over the request with a nonce and a time, and a
+ *   token PCP gets from `/signed/api/authorization/v1/token` first. Its
+ *   keys, the tokens it handed out and what it made of each request are in
+ *   `signed`.
  * - `/page` — an HTML page for web_fetch, recording each request in
  *   `pageHits`. The server is on 127.0.0.1, which web_fetch refuses until
  *   the owner allows private addresses for the token, so `pageHits` stays
@@ -161,6 +171,12 @@ export type Upstream = {
   keyedKeys: { apiKey: string; secretKey: string }
   /** The two key headers of every request to /keyed/*, in order. */
   keyedRequests: Array<{ apiKey: string | null; secretKey: string | null }>
+  /** The OpenAPI document of the API that wants signed requests. */
+  signedSpecUrl: string
+  /** Where its requests go. */
+  signedUrl: string
+  /** Its keys, the tokens it handed out and every request it judged. */
+  signed: FakeSignedApi
   /** The JMAP session URLs: Basic sign-in, and OAuth. */
   jmapSessionUrl: string
   oauthJmapSessionUrl: string
@@ -772,6 +788,7 @@ export async function startUpstream({
       header ===
       `Basic ${Buffer.from(`ada@example.com:${expectedToken}`).toString("base64")}`,
   })
+  const signed = createFakeSignedApi({ base: "/signed" })
   const oauthJmap = createFakeJmap({
     base: "/oauth/jmap",
     authorize: (header) => {
@@ -1043,6 +1060,26 @@ export async function startUpstream({
 
       if (url.pathname === "/openapi.json") {
         return json(res, 200, petstoreSpec(origin))
+      }
+
+      if (url.pathname === "/signed/openapi.json") {
+        return json(res, 200, signed.spec(origin))
+      }
+
+      if (url.pathname.startsWith("/signed/")) {
+        const answer = signed.handle({
+          method: req.method ?? "GET",
+          url: req.url ?? "/",
+          headers: req.headers,
+          body,
+        })
+
+        if (answer) {
+          res.writeHead(answer.status, { "content-type": answer.type })
+          return res.end(answer.body)
+        }
+
+        return json(res, 404, { error: "not_found" })
       }
 
       if (url.pathname === "/keyed/openapi.json") {
@@ -1381,6 +1418,9 @@ export async function startUpstream({
     openapiUrl: `${origin}/openapi.json`,
     keyedKeys,
     keyedRequests,
+    signedSpecUrl: `${origin}/signed/openapi.json`,
+    signedUrl: `${origin}/signed`,
+    signed,
     pageUrl: `${origin}/page`,
     browserUrl: `${origin}/browser`,
     pageHits,

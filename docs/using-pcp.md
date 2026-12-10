@@ -87,7 +87,17 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    authentication, which PCP encodes), or, for an API whose schema declares an
    OAuth sign-in (Google's, Microsoft Graph, Stalwart), **Connect**: PCP
    registers itself with the provider when it lets apps do that, and otherwise
-   asks for your own OAuth client. **Read-only** offers only GET operations.
+   asks for your own OAuth client. **Signed requests** are for an API that
+   wants each call signed rather than a key sent: AWS Signature Version 4,
+   OAuth 1.0a (HMAC-SHA1, with a token you already have), or a **recipe**
+   for the many APIs that sign a few parts of each call with an HMAC, a time
+   and a nonce, often with a short-lived token PCP fetches first (Tuya's
+   cloud and those built like it, such as HYXi's). The recipe is JSON that
+   says which parts are signed in which order and which header each value
+   goes in; it holds no secret and runs nothing. You choose the key id and
+   the secret it signs with; PCP keeps the token in memory only, gets a new
+   one when the API says so, and never sends the secret itself.
+   **Read-only** offers only GET operations.
    Requests go to the base URL saved on the endpoint, which PCP never changes on
    its own when the schema does. A secret is only sent to an address you typed,
    or to the origin the schema was downloaded from, so with an uploaded file you
@@ -261,7 +271,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `get_version`           | Says which version this PCP runs, its commit and build date, whether a newer one is out on your channel (from the last check, asking GitHub nothing), what changed, whether this PCP can install an update itself, and how the last install went.                                                                                                                              |
 | `update_pcp`            | Asks you to install the newer version the last check found and restart; you see the version and its release notes, and answer Install and restart or Not now, every time; PCP checks again when you agree and installs nothing if a newer one came out since. Where this PCP cannot install it itself, or nothing newer is known, it says so with your steps and asks nothing. |
 | `read_result`           | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                           |
-| `register_server`       | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, or OAuth; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                     |
+| `register_server`       | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, OAuth, or signed requests; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                    |
 | `propose_tool_access`   | Proposes which tools its token may run, many at once and across servers, and hears which tools would change; you review and save it in PCP.                                                                                                                                                                                                                                    |
 | `request_secret`        | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                        |
 | `edit_secret`           | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                          |
@@ -379,7 +389,9 @@ for before anything is added: the address, how many tools and which
 operations, whether it can change things, and the secret it would send. A
 secret PCP does not hold yet, an API key or the password for a user name, is
 typed in by you on that page, so its value never passes through the
-assistant. An API added that way reaches public addresses only until you
+assistant. For an API with signed requests the page also shows how it signs,
+the recipe in full, and the key id by its name; a key id or token you do not
+hold yet the assistant asks you for first, on its own page. An API added that way reaches public addresses only until you
 allow private ones on the endpoint's page.
 
 With **read and change API endpoints**, `get_endpoint` and `update_endpoint`

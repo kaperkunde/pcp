@@ -44,12 +44,50 @@ function patchesFrom(formData: FormData): PatchOperation[] {
   return readPatches(parsed)
 }
 
+/**
+ * The signing fields (#228): the scheme and what it takes, as the shape
+ * signing/config.ts checks; endpoints.ts checks it through.
+ */
+function signingFrom(formData: FormData): unknown {
+  const scheme = field(formData, "signingScheme")
+
+  if (scheme === "aws-sigv4") {
+    return {
+      scheme,
+      region: field(formData, "signingRegion").trim(),
+      service: field(formData, "signingService").trim(),
+    }
+  }
+
+  if (scheme === "oauth1-hmac-sha1") {
+    const realm = field(formData, "signingRealm").trim()
+    return realm ? { scheme, realm } : { scheme }
+  }
+
+  const text = field(formData, "signingRecipe").trim()
+
+  if (!text) {
+    throw invalid("Enter the signing recipe.")
+  }
+
+  try {
+    return { scheme: "recipe", recipe: JSON.parse(text) as unknown }
+  } catch (error) {
+    throw invalid(
+      `The signing recipe is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
 async function inputFrom(formData: FormData): Promise<EndpointInput> {
   const specSource =
     field(formData, "specSource") === "upload" ? "upload" : "url"
   const chosen = field(formData, "authType")
   const authType =
-    chosen === "header" || chosen === "basic" || chosen === "oauth"
+    chosen === "header" ||
+    chosen === "basic" ||
+    chosen === "oauth" ||
+    chosen === "signed"
       ? chosen
       : ("none" as const)
   let specText: string | null = null
@@ -94,6 +132,17 @@ async function inputFrom(formData: FormData): Promise<EndpointInput> {
     oauthClientSecretValue: field(formData, "oauthClientSecretValue") || null,
     oauthScope: field(formData, "oauthScope") || null,
     oauthAuthorizeParams: field(formData, "oauthAuthorizeParams") || null,
+    ...(authType === "signed"
+      ? {
+          signing: signingFrom(formData),
+          signKeyIdSecretId: field(formData, "signKeyIdSecretId") || null,
+          signKeyIdSecretName: field(formData, "signKeyIdSecretName") || null,
+          signKeyIdSecretValue: field(formData, "signKeyIdSecretValue") || null,
+          signTokenSecretId: field(formData, "signTokenSecretId") || null,
+          signTokenSecretSecretId:
+            field(formData, "signTokenSecretSecretId") || null,
+        }
+      : {}),
   }
 }
 

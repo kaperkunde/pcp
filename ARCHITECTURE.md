@@ -439,6 +439,57 @@ with a link to connect it. The token is redacted from what the API answers, like
 secret, and the `Authorization` header is never one of an operation's
 arguments.
 
+**Signed requests** (#228, `lib/core/signing/`). Some APIs want each request
+signed rather than a secret sent: an HMAC over parts of the request with a
+time, a nonce and often a short-lived token PCP fetches first (Tuya's cloud
+and the many that copied it, HYXi's among them), AWS Signature Version 4, or
+OAuth 1.0a. An endpoint of `auth_type` `signed` holds three things apart:
+
+- **How it signs** (`signing/config.ts`): one of the built-in schemes, AWS
+  Signature V4 (`sigv4.ts`, checked against AWS's own test suite) and OAuth
+  1.0a with HMAC-SHA1 (`oauth1.ts`, RFC 5849's vectors; no three-legged
+  sign-in, the token is one the owner already holds), or a **recipe**: a
+  closed JSON shape over a fixed vocabulary of parts (method, path, query,
+  body, a body hash, a header, the time, a nonce, the token, the key id, a
+  literal), an HMAC and its encoding, the headers each value goes in, an
+  optional token call (method, path under the base URL, a fixed body, where
+  the token and its lifetime are in the answer) and the answer codes that
+  mean "renew the token" or "your clock is off". No code, no template, no
+  header PCP sets itself (`openapi/headers.ts`), every size bounded in
+  `signing/limits.ts`. It is part of the definition, beside the schema
+  (`openapi_spec.sealed_signing`, sealed under the vault key with
+  `openapi_spec:<server id>:sealedSigning`, `signing/rows.ts`), copied to
+  every instance by `applySpec`, and holds no secret.
+- **With what**: the owner's secrets, per instance: the key id
+  (`sign_key_id_secret_id`), the signing secret (`auth_secret_id`, never
+  sent), and for the built-ins a token and its secret
+  (`sign_token_secret_id`, `sign_token_secret_secret_id`). Each is found
+  through `resolveSecretRef` with the use `signing` and the endpoint as its
+  consumer, and listed by `secretUses` (via `signing`, the secret itself via
+  `auth`).
+- **The signing itself**: `upstream.ts endpointSigner` decrypts the secrets
+  and builds a `RequestSigner` (`signing/signer.ts`); `endpoints.ts
+callEndpointTool` hands it the finished request (method, URL, headers,
+  body as sent) and adds the headers it returns last, so no argument can set
+  one. A recipe's token call goes through the same `executeCall`, under the
+  endpoint's address rule, without redirects; the token is kept in memory
+  only (`signing/token.ts`, per endpoint and what it was got with, renewed `refresh_early_s`
+  before it ends, at most `MAX_CACHED_TOKENS`), never stored. An answer code
+  that says the token is no longer good forgets it and tries once more; one
+  that says the clock is off is an error that says so. The key id, the
+  secret and the token are scrubbed from every answer and error.
+
+An assistant may propose one (`register_server` with `auth_type` `signed`
+and `signing`: the scheme or recipe, `key_id` and, for the built-ins,
+`token` and `token_secret`, each a secret by name); the permission page
+shows the scheme in words and the recipe in full, and only the `secret` is
+typed in there, so a key id or token the vault does not hold yet is asked
+for first with `request_secret`. With `definition` the recipe is the
+definition's and cannot be given. It never changes a credential afterwards:
+`update_endpoint` takes no signing field. A linked repository carries the
+recipe in format 7 (`auth: {kind: signed, signing}`), never the secrets, and
+a change to it is never `textOnly`.
+
 Private addresses are allowed, as they are for MCP servers the owner adds:
 only the owner sets a schema URL or base URL, and a self-hosted PCP often
 talks to services on its own network. What an assistant proposes, an

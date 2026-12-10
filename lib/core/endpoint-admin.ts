@@ -43,6 +43,7 @@ import { readPatches, valueAt, type PatchOperation } from "./openapi/patch"
 import { readCallPlan } from "./openapi/plan"
 import { canonicalJson } from "./permission-rules"
 import { validateBaseUrl, validateSpecUrl } from "./openapi/urls"
+import type { SigningConfig } from "./signing/config"
 import {
   authHeaderNames,
   normalizeNameAndDescription,
@@ -862,10 +863,20 @@ export async function createApprovedEndpoint(
     name: string
     description?: string
     url: string
-    authType: "none" | "header" | "basic" | "oauth"
+    authType: "none" | "header" | "basic" | "oauth" | "signed"
     authHeaderName?: string | null
     authValueTemplate?: string | null
     authSecretId?: string | null
+    /**
+     * signed: how requests are signed (left to the definition's on another
+     * of its servers) and the other secrets, as the owner was shown them.
+     */
+    signing?: {
+      config: SigningConfig
+      keyIdSecretId: string
+      tokenSecretId?: string | null
+      tokenSecretSecretId?: string | null
+    }
     /** basic: the user name the secret (the password) goes with. */
     authUsername?: string | null
     authExtraHeaders?: ExtraAuthHeaderInput[] | null
@@ -912,6 +923,15 @@ export async function createApprovedEndpoint(
     authExtraHeaders: asked.authExtraHeaders,
     oauthClientId: asked.oauthClientId,
     oauthClientSecretId: asked.oauthClientSecretId,
+    ...(asked.signing
+      ? {
+          // Another server of a definition signs as the definition does.
+          ...(asked.definitionId ? {} : { signing: asked.signing.config }),
+          signKeyIdSecretId: asked.signing.keyIdSecretId,
+          signTokenSecretId: asked.signing.tokenSecretId ?? null,
+          signTokenSecretSecretId: asked.signing.tokenSecretSecretId ?? null,
+        }
+      : {}),
     // The scope the owner was shown, which is what the schema asked for when
     // none was given.
     oauthScope: asked.oauthScope ?? endpoint.preview.oauth?.scope ?? null,

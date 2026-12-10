@@ -187,6 +187,9 @@ function authSecrets(auth: EndpointAuthDocument): string[] {
       return auth.secret === null ? [] : [auth.secret]
     case "oauth":
       return auth.clientSecret === null ? [] : [auth.clientSecret]
+    // Its secrets are the instance's own, never in a document.
+    case "signed":
+      return []
   }
 }
 
@@ -593,6 +596,7 @@ function credentialInput(
   | "oauthClientSecretId"
   | "oauthScope"
   | "oauthAuthorizeParams"
+  | "signing"
 > {
   const id = (name: string | null) => (name === null ? null : ids.get(name))
 
@@ -676,6 +680,14 @@ function credentialInput(
         oauthAuthorizeParams: auth.authorizeParams,
       }
     }
+
+    case "signed":
+      // How it signs is the definition's and is kept; which secrets sign
+      // are the owner's to choose on its page.
+      notes.push(
+        `${what} signs its requests, so it was saved without a credential until you choose its key id and secret on its page.`,
+      )
+      return { authType: "none", signing: auth.signing }
   }
 }
 
@@ -787,8 +799,19 @@ async function applyEndpoint(
         specSource: "upload",
         specText: document.spec.text,
         ...credential,
+        // How it signs is the definition's, kept whatever the first
+        // instance sends until the owner chooses its secrets on its page.
+        ...(document.auth.kind === "signed"
+          ? { signing: document.auth.signing }
+          : {}),
       })
     ).id
+
+    if (instance && document.auth.kind === "signed") {
+      notes.push(
+        `${what} signs its requests: choose its key id and secret on its page.`,
+      )
+    }
 
     if (note) {
       await setPersonalNote(ctx, "server", serverId, note)
@@ -804,6 +827,10 @@ async function applyEndpoint(
     await changeEndpoint(ctx, id, {
       description: document.description,
       patches: document.patches,
+      // How it signs is the definition's, as the review showed it.
+      ...(document.auth.kind === "signed"
+        ? { signing: document.auth.signing }
+        : {}),
       ...(newText
         ? existing.specSource === "url" && existing.specUrl
           ? // A schema read from a URL keeps its address: the approved text

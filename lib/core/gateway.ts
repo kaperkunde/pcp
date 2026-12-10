@@ -57,7 +57,7 @@ import {
   type AnswerShape,
 } from "./answers"
 import { resultKeepers } from "./tool-results"
-import { isPcpError, passOnlyMessage } from "./errors"
+import { invalid, isPcpError, passOnlyMessage } from "./errors"
 import { maskKeptResult, maskKeptText } from "./kept-masks"
 import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import { instructionsBlock } from "./instructions-block"
@@ -167,6 +167,7 @@ import {
   type CodeCallOutcome,
   type PermissionExecutor,
   type RegisterArgs,
+  type RegisterSigning,
 } from "./permissions"
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
 import { ANSWERED_WINDOW_MS, MAX_ANSWERED_NOTED } from "./permission-rules"
@@ -499,7 +500,15 @@ import {
   placeholderCheck,
   type KeptResultsOf,
 } from "./call-arguments"
-import { endpointMigration } from "./endpoints"
+import { definitionSigning, endpointMigration } from "./endpoints"
+import {
+  checkSigning,
+  SIGNING_RECIPE_WORDS,
+  signingHeaderNames,
+  tokenRoles,
+  type SigningConfig,
+  type SigningScheme,
+} from "./signing/config"
 
 /**
  * The MCP server PCP exposes at /mcp: one per request, built for the token
@@ -6346,10 +6355,10 @@ export function buildGatewayServer(
         .optional()
         .describe("One sentence on what it is for; assistants see it."),
       auth_type: z
-        .enum(["none", "header", "basic", "oauth"])
+        .enum(["none", "header", "basic", "oauth", "signed"])
         .optional()
         .describe(
-          "none (the default; an open API or MCP server, not a mail or calendar account); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
+          "none (the default; an open API or MCP server, not a mail or calendar account); signed (an API whose requests are each signed with an HMAC of the owner's key pair, in signing: AWS Signature V4, OAuth 1.0a with HMAC-SHA1, or a recipe for the token-and-nonce schemes of Tuya, HYXi and many device and exchange APIs); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
         ),
       secret: z
         .string()
@@ -6419,6 +6428,62 @@ export function buildGatewayServer(
         .optional()
         .describe(
           "For header, when the credential has several parts, each in its own header (an API key and a secret key, as an OpenAPI security requirement naming several apiKey schemes asks): the headers sent besides the first, each with a secret the owner already stored, by NAME. Every part of a credential goes here, never in a tool argument.",
+        ),
+      signing: z
+        .strictObject({
+          scheme: z
+            .enum(["recipe", "aws-sigv4", "oauth1-hmac-sha1"])
+            .optional()
+            .describe(
+              "How requests are signed: aws-sigv4 (AWS Signature Version 4, with region and service), oauth1-hmac-sha1 (OAuth 1.0a with HMAC-SHA1: a consumer key and secret, and a token and its secret where the API issued them; no three-legged sign-in), or recipe (described in recipe). Left out with definition: the definition's.",
+            ),
+          region: z
+            .string()
+            .max(32)
+            .optional()
+            .describe("For aws-sigv4: the AWS region, like eu-west-1."),
+          service: z
+            .string()
+            .max(32)
+            .optional()
+            .describe(
+              "For aws-sigv4: the service's signing name, like execute-api, s3 or es.",
+            ),
+          realm: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For oauth1-hmac-sha1: the realm the API wants in the header, if any.",
+            ),
+          recipe: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe(SIGNING_RECIPE_WORDS),
+          key_id: z
+            .string()
+            .max(200)
+            .describe(
+              "The NAME of the secret holding the key id (an access key, client id, consumer key or access key id), one the owner already stored: ask for a new one with request_secret first. Never its value.",
+            ),
+          token: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For aws-sigv4, the NAME of a stored secret holding a session token; for oauth1-hmac-sha1, the token's. Left out: none.",
+            ),
+          token_secret: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For oauth1-hmac-sha1: the NAME of a stored secret holding the token's secret.",
+            ),
+        })
+        .optional()
+        .describe(
+          "For auth_type signed (kind api only): how requests are signed and the secrets besides secret, which names the secret the signature is made with (new or stored). The owner sees all of it in full before anything is made; you never see a value, and only the owner changes it afterwards.",
         ),
       oauth_scope: z
         .string()
@@ -6514,7 +6579,7 @@ export function buildGatewayServer(
       spec_patches?: unknown
       read_only?: boolean
       description?: string
-      auth_type?: AuthType
+      auth_type?: AuthType | "signed"
       secret?: string
       username?: string
       smtp_url?: string
@@ -6528,6 +6593,16 @@ export function buildGatewayServer(
       }>
       oauth_scope?: string
       client_id?: string
+      signing?: {
+        scheme?: SigningScheme
+        region?: string
+        service?: string
+        realm?: string
+        recipe?: Record<string, unknown>
+        key_id: string
+        token?: string
+        token_secret?: string
+      }
       definition?: string
       note?: string
       service?: Record<string, unknown>
@@ -6638,7 +6713,7 @@ export function buildGatewayServer(
         return asked({ kind: "service_change", input })
       }
 
-      const authType: AuthType = args.auth_type ?? "none"
+      const authType: RegisterArgs["authType"] = args.auth_type ?? "none"
       const isApi = kind === "api"
 
       let authSecretId: string | null = null
@@ -6662,7 +6737,11 @@ export function buildGatewayServer(
         scope: "ask",
       }
 
-      if (authType === "header" || authType === "basic") {
+      if (
+        authType === "header" ||
+        authType === "basic" ||
+        authType === "signed"
+      ) {
         const named = args.secret!.trim()
         const secret = await resolveSecretRef(scope.ctx, named, credential)
 
@@ -6753,6 +6832,103 @@ export function buildGatewayServer(
         }
       }
 
+      // Signed requests: the scheme or recipe (the definition's, on
+      // another of its servers), checked through, and the secrets it takes
+      // besides the one in secret, each one the owner holds.
+      let signing: RegisterSigning | undefined
+
+      if (authType === "signed") {
+        const given = args.signing!
+        let config: SigningConfig
+
+        if (bound) {
+          const shared = await definitionSigning(scope.ctx, bound.id)
+
+          if (!shared) {
+            return failure(
+              `${bound.name} does not sign its requests, so another of it cannot: register it with its own document and auth_type signed, or with the credential it sends.`,
+            )
+          }
+
+          config = shared
+        } else {
+          try {
+            config = checkSigning(
+              Object.fromEntries(
+                Object.entries({
+                  scheme: given.scheme,
+                  region: given.region,
+                  service: given.service,
+                  realm: given.realm,
+                  recipe: given.recipe,
+                }).filter(([, value]) => value !== undefined),
+              ),
+            )
+          } catch (error) {
+            if (isPcpError(error)) {
+              return failure(error.message)
+            }
+
+            throw error
+          }
+        }
+
+        const roles = tokenRoles(config)
+        const held = async (name: string, what: string) => {
+          const found = await resolveSecretRef(scope.ctx, name, credential)
+
+          if (!found) {
+            throw invalid(
+              `No secret called "${name.trim()}" for ${what}. It is one the owner stores first: ask for it with request_secret, then register again naming it. Only the secret named in secret can be typed in on PCP's page with this request.`,
+            )
+          }
+
+          return found
+        }
+
+        for (const [role, value] of [
+          ["token", given.token],
+          ["token_secret", given.token_secret],
+        ] as const) {
+          if (value !== undefined && !roles.includes(role)) {
+            return failure(
+              `signing.${role} is for ${role === "token" ? "aws-sigv4 (a session token) or oauth1-hmac-sha1" : "oauth1-hmac-sha1"}; this scheme takes none.`,
+            )
+          }
+        }
+
+        try {
+          const keyId = await held(given.key_id, "the key id")
+          const token = given.token
+            ? await held(given.token, "the token")
+            : null
+          const tokenSecret = given.token_secret
+            ? await held(given.token_secret, "the token secret")
+            : null
+
+          signing = {
+            config,
+            keyIdSecretId: keyId.id,
+            keyIdSecretName: keyId.name,
+            ...(token
+              ? { tokenSecretId: token.id, tokenSecretName: token.name }
+              : {}),
+            ...(tokenSecret
+              ? {
+                  tokenSecretSecretId: tokenSecret.id,
+                  tokenSecretSecretName: tokenSecret.name,
+                }
+              : {}),
+          }
+        } catch (error) {
+          if (isPcpError(error)) {
+            return failure(error.message)
+          }
+
+          throw error
+        }
+      }
+
       let oauthClientId: string | null = null
       let oauthClientSecretId: string | null = null
       let newSecretOptional = false
@@ -6823,6 +6999,7 @@ export function buildGatewayServer(
         authExtraHeaders,
         oauthClientId,
         oauthClientSecretId,
+        ...(signing ? { signing } : {}),
         ...(newSecretName ? { newSecretName } : {}),
         ...(newSecretOptional ? { newSecretOptional } : {}),
         ...(newSecretGenerate ? { newSecretGenerate } : {}),
@@ -6861,12 +7038,14 @@ export function buildGatewayServer(
         const authHeaderNames =
           authType === "basic"
             ? ["Authorization"]
-            : authHeaderName
-              ? [
-                  authHeaderName,
-                  ...authExtraHeaders.map((extra) => extra.headerName),
-                ]
-              : []
+            : signing
+              ? signingHeaderNames(signing.config)
+              : authHeaderName
+                ? [
+                    authHeaderName,
+                    ...authExtraHeaders.map((extra) => extra.headerName),
+                  ]
+                : []
 
         if (bound) {
           // The definition's schema and edits, at this endpoint's address.

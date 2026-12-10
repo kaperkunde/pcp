@@ -29,6 +29,7 @@ import { db } from "@/lib/core/db"
 import { isPcpError } from "@/lib/core/errors"
 import { oauthRedirectUrl } from "@/lib/core/oauth-client"
 import { storedSpec } from "@/lib/core/endpoints"
+import { storedSigning } from "@/lib/core/signing/rows"
 import { readCallPlan } from "@/lib/core/openapi/plan"
 import { serverLimitsView } from "@/lib/core/gate/proposals"
 import { pacingOverview, serverPacing } from "@/lib/core/pacing/config"
@@ -121,6 +122,8 @@ export default async function ServerPage({
   const patches = endpoint
     ? ((await storedSpec(ctx, server.id))?.patches ?? [])
     : []
+  // How it signs its requests (#228): the definition's, shown to edit.
+  const signing = endpoint ? await storedSigning(ctx, server.id) : null
 
   const authExtraHeaders = await extraAuthHeaders(ctx, server.id)
 
@@ -336,7 +339,8 @@ export default async function ServerPage({
           authType:
             server.authType === "header" ||
             server.authType === "basic" ||
-            server.authType === "oauth"
+            server.authType === "oauth" ||
+            server.authType === "signed"
               ? server.authType
               : "none",
           authUsername: server.authUsername ?? "",
@@ -348,6 +352,19 @@ export default async function ServerPage({
           oauthClientSecretId: server.oauthClientSecretId ?? "",
           oauthScope: server.oauthScope ?? "",
           oauthAuthorizeParams: server.oauthAuthorizeParams ?? "",
+          signingScheme: signing?.scheme ?? "recipe",
+          signingRegion: signing?.scheme === "aws-sigv4" ? signing.region : "",
+          signingService:
+            signing?.scheme === "aws-sigv4" ? signing.service : "",
+          signingRealm:
+            signing?.scheme === "oauth1-hmac-sha1" ? (signing.realm ?? "") : "",
+          signingRecipe:
+            signing?.scheme === "recipe"
+              ? JSON.stringify(signing.recipe, null, 2)
+              : "",
+          signKeyIdSecretId: server.signKeyIdSecretId ?? "",
+          signTokenSecretId: server.signTokenSecretId ?? "",
+          signTokenSecretSecretId: server.signTokenSecretSecretId ?? "",
         }}
         secrets={secrets}
         redirectUrl={redirectUrl}

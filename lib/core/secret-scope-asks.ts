@@ -75,6 +75,9 @@ async function namedSecrets(
       asked.authSecretId,
       asked.oauthClientSecretId,
       ...(asked.authExtraHeaders ?? []).map((extra) => extra.secretId),
+      asked.signing?.keyIdSecretId,
+      asked.signing?.tokenSecretId,
+      asked.signing?.tokenSecretSecretId,
     ].filter((id): id is string => typeof id === "string" && id !== "")
 
     return ids.map((id) => ({

@@ -37,6 +37,13 @@ import {
 export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
+  checkSigning,
+  signingHeaderNames,
+  tokenRoles,
+  type SigningConfig,
+} from "./signing/config"
+import { storedSigning } from "./signing/rows"
+import {
   openTools,
   sealedToolOverride,
   byToolName,
@@ -590,6 +597,134 @@ export async function normalizeBasicAuth(
   }
 }
 
+export type SignedAuthInput = {
+  /** How requests are signed (signing/config.ts), checked here. */
+  signing?: unknown
+  /** The secret the signature is made with; NEW_SECRET for one typed in. */
+  authSecretId?: string | null
+  authSecretName?: string | null
+  authSecretValue?: string | null
+  /** The key id's secret; NEW_SECRET for one typed in. */
+  signKeyIdSecretId?: string | null
+  signKeyIdSecretName?: string | null
+  signKeyIdSecretValue?: string | null
+  /** AWS's session token, or OAuth 1.0a's token: optional. */
+  signTokenSecretId?: string | null
+  /** OAuth 1.0a's token secret: optional. */
+  signTokenSecretSecretId?: string | null
+}
+
+export type SignedAuth = {
+  signing: SigningConfig
+  /** Null while newSecret is still to be saved. */
+  authSecretId: string | null
+  /** Null while newKeyIdSecret is still to be saved. */
+  signKeyIdSecretId: string | null
+  signTokenSecretId: string | null
+  signTokenSecretSecretId: string | null
+  newSecret: NewSecret | null
+  newKeyIdSecret: NewSecret | null
+}
+
+/** A secret typed into a form, checked, or one the owner holds. */
+async function typedOrHeld(
+  ctx: VaultContext,
+  id: string,
+  typed: { name?: string | null; value?: string | null },
+  made: { base: string; description: string },
+  kept: string | null,
+): Promise<NewSecret | null> {
+  if (id !== NEW_SECRET) {
+    await requireTextSecret(ctx, id, undefined, id === kept)
+    return null
+  }
+
+  const value = typed.value ?? ""
+  const name = typed.name?.trim() || null
+
+  if (name) {
+    await checkNewSecret(ctx, { name, value })
+  } else {
+    const problem = validateSecretValue(value)
+
+    if (problem) {
+      throw invalid(problem)
+    }
+  }
+
+  return { name, value, ...made }
+}
+
+/**
+ * Signed requests (#228): the scheme or recipe, the secret the signature is
+ * made with and the key id, each one of the owner's secrets (either may be
+ * typed into the owner's form), and the token and token secret a scheme
+ * takes besides, which must be held already. The configuration is checked
+ * through (signing/config.ts); a token or token secret the scheme does not
+ * take is dropped.
+ */
+export async function normalizeSignedAuth(
+  ctx: VaultContext,
+  input: SignedAuthInput,
+  sender: { name: string },
+  kept: string | null = null,
+): Promise<SignedAuth> {
+  const signing = checkSigning(input.signing)
+  const roles = tokenRoles(signing)
+
+  if (!input.signKeyIdSecretId) {
+    throw invalid(
+      "Choose the secret that holds the key id (the access key, client id or consumer key).",
+    )
+  }
+
+  if (!input.authSecretId) {
+    throw invalid("Choose the secret the requests are signed with.")
+  }
+
+  const newKeyIdSecret = await typedOrHeld(
+    ctx,
+    input.signKeyIdSecretId,
+    { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
+    {
+      base: `${sender.name} key id`,
+      description: `The key id ${sender.name}'s requests are signed for.`,
+    },
+    null,
+  )
+  const newSecret = await typedOrHeld(
+    ctx,
+    input.authSecretId,
+    { name: input.authSecretName, value: input.authSecretValue },
+    {
+      base: `${sender.name} signing secret`,
+      description: `What ${sender.name}'s requests are signed with.`,
+    },
+    kept,
+  )
+  const optional = async (id: string | null | undefined, role: string) => {
+    if (!id || !roles.includes(role as "token")) {
+      return null
+    }
+
+    await requireTextSecret(ctx, id)
+    return id
+  }
+
+  return {
+    signing,
+    authSecretId: newSecret ? null : input.authSecretId,
+    signKeyIdSecretId: newKeyIdSecret ? null : input.signKeyIdSecretId,
+    signTokenSecretId: await optional(input.signTokenSecretId, "token"),
+    signTokenSecretSecretId: await optional(
+      input.signTokenSecretSecretId,
+      "token_secret",
+    ),
+    newSecret,
+    newKeyIdSecret,
+  }
+}
+
 export type OAuthClientInput = Pick<
   ServerInput,
   | "oauthClientId"
@@ -628,6 +763,11 @@ export async function authHeaderNames(
   // Basic authentication is the Authorization header, whatever the row says.
   if (server.authType === "basic") {
     return ["Authorization"]
+  }
+
+  // Signed requests: the headers the scheme or recipe places.
+  if (server.authType === "signed") {
+    return signingHeaderNames(await storedSigning(ctx, server.id))
   }
 
   if (!server.authHeaderName) {

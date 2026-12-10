@@ -45,6 +45,7 @@ export const SECRET_REF_USES = [
   "mail",
   "caldav",
   "google_account",
+  "signing",
 ] as const
 
 export type SecretRefUseKind = (typeof SECRET_REF_USES)[number]
@@ -81,6 +82,11 @@ export type SecretRefUse = SecretRefConsumer &
     | { kind: "caldav" }
     /** The client secret of the owner's Google sign-in (lib/core/google/). */
     | { kind: "google_account" }
+    /**
+     * Signed requests (#228): the secret they are signed with, the key id,
+     * a token or a token secret.
+     */
+    | { kind: "signing" }
   )
 
 export type ResolvedSecret = {
@@ -108,6 +114,7 @@ export function secretKindsFor(use: SecretRefUse): readonly OwnerSecretKind[] {
     case "mail":
     case "caldav":
     case "google_account":
+    case "signing":
       return ["text"]
   }
 }
@@ -174,5 +181,7 @@ export function credentialUse(input: {
         ? { kind: "caldav" }
         : input.authType === "basic"
           ? { kind: "basic" }
-          : { kind: "header" }
+          : input.authType === "signed"
+            ? { kind: "signing" }
+            : { kind: "header" }
 }
