@@ -203,7 +203,6 @@ import { PCP_VERSION } from "./version"
 import {
   answerGoogleElicitation,
   declinedMessage,
-  GOOGLE_MCP_PROTOCOL_VERSION,
   unansweredRequest,
 } from "./google/approval"
 import { googleEndpoints, googleFetch } from "./google/endpoints"
@@ -2203,13 +2202,16 @@ export async function openUpstream(
 /**
  * The MCP client for a server. Every server but Google's gets the plain
  * one, as always: the 2025 handshake and no client capabilities. Google's
- * servers (`authType` "google") speak the 2026-07-28 revision and ask for a
- * confirmation on some calls with a form elicitation, without which they
- * withhold data or refuse the call (google/approval.ts). For them alone PCP
- * pins that revision (`server/discover`, then the per-request `_meta`
- * envelope with the client's capabilities), declares form elicitation and
- * answers it: the SDK fulfils an `input_required` answer through the
- * handler and calls again with Google's `requestState` and the answer.
+ * servers (`authType` "google") mostly speak the 2026-07-28 revision and ask
+ * for a confirmation on some calls with a form elicitation, without which
+ * they withhold data or refuse the call (google/approval.ts). For them alone
+ * PCP negotiates (`server/discover`, then the per-request `_meta` envelope
+ * with the client's capabilities), declares form elicitation and answers it:
+ * the SDK fulfils an `input_required` answer through the handler and calls
+ * again with Google's `requestState` and the answer. Negotiation, not a pin:
+ * People's server still answers `server/discover` with "Method not
+ * supported" and speaks only the 2025 handshake, which `auto` falls back to
+ * on that definite answer (a pin refused it, kaperkunde/pcp#230).
  */
 function upstreamClient(server: OpenServer, declined: string[]): Client {
   if (server.authType !== "google") {
@@ -2218,7 +2220,7 @@ function upstreamClient(server: OpenServer, declined: string[]): Client {
 
   const client = new Client(PCP_CLIENT_INFO, {
     capabilities: { elicitation: { form: {} } },
-    versionNegotiation: { mode: { pin: GOOGLE_MCP_PROTOCOL_VERSION } },
+    versionNegotiation: { mode: "auto" },
   })
 
   client.setRequestHandler("elicitation/create", (request) => {
