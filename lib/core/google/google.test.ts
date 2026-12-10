@@ -266,6 +266,16 @@ beforeEach(async () => {
 
     // Google answers the handshake and the tool list to anyone; the token is
     // checked on a call.
+    // People's server is still a 2025 one: it refuses server/discover as
+    // Google's real one does, and speaks only initialize.
+    if (method === "server/discover" && product === "people") {
+      return json(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: "Method not supported" },
+      })
+    }
+
     if (method === "server/discover") {
       return answer({
         supportedVersions: ["2026-07-28"],
@@ -821,6 +831,27 @@ describe("Google's confirmations", () => {
     expect((await servers()).every((server) => server.toolCount === 1)).toBe(
       true,
     )
+  })
+
+  it("falls back to the 2025 handshake for a Google server without server/discover (People)", async () => {
+    await connect()
+    // The 2025 transport also opens its event stream (a GET, no body).
+    const sent = google.requests
+      .filter((req) => req.url === "/mcp/people" && req.body)
+      .map((req) => JSON.parse(req.body) as { method: string })
+
+    expect(sent.map((body) => body.method)).toEqual([
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ])
+    expect(sent.find((body) => body.method === "initialize")).toMatchObject({
+      params: { capabilities: { elicitation: { form: {} } } },
+    })
+
+    const people = (await servers()).find((s) => s.slug === "google-people")!
+    expect(people.toolCount).toBe(1)
   })
 
   it("answers a call's approval_choice with ALLOW_ONCE and gets what it withheld", async () => {

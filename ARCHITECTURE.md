@@ -6260,7 +6260,9 @@ end of a reply works in every client.
 That is about prompts to the owner's apps. PCP as a _client_ of Google's
 Workspace MCP servers does answer elicitation, and only there
 (`upstream.ts upstreamClient`, `google/approval.ts`): those servers speak
-revision 2026-07-28 and withhold data or refuse a call (JSON-RPC -32021)
+revision 2026-07-28 (negotiated, not pinned: People's still answers
+`server/discover` with "Method not supported" and gets the 2025 handshake,
+with the same capability) and withhold data or refuse a call (JSON-RPC -32021)
 unless the client declares form elicitation, then answer some calls with
 `input_required` and an `approval_choice` form. A call reaches them only
 after the owner's levels allowed it, or the owner said yes on PCP's page,
