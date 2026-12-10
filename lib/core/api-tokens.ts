@@ -57,7 +57,7 @@ export type ApiTokenSummary = {
   manageWrappers: boolean
   /** May move files to and from its own computer by link (share_result). */
   shareFiles: boolean
-  /** PCP's own tools its programs may call (program-tools.ts). */
+  /** "Search the web": ["web_search"] when on, else none (program-tools.ts). */
   builtinTools: string[]
   servers: Array<{ id: string; name: string }>
   expiresAt: Date | null
@@ -96,9 +96,9 @@ export type TokenInput = {
   /** Left alone on an update when undefined. */
   shareFiles?: boolean
   /**
-   * PCP's own tools the token's programs may call (program-tools.ts); a
-   * token that reaches no server needs at least one. Left alone on an
-   * update when undefined.
+   * "Search the web": ["web_search"] when on (program-tools.ts; any other
+   * name is dropped). A token that reaches no server needs it. Left alone
+   * on an update when undefined.
    */
   builtinTools?: string[]
   /**
@@ -138,7 +138,7 @@ export type ResolvedToken = {
    * check_upload).
    */
   shareFiles: boolean
-  /** PCP's own tools its programs may call, and web_search by itself. */
+  /** "Search the web": ["web_search"] when on, else none. */
   builtinTools: string[]
   /**
    * The owner's instructions for the assistant (lib/core/instructions.ts),
@@ -321,13 +321,16 @@ async function validateTokenInput(
   const serverIds = input.allowAllServers ? [] : [...new Set(input.serverIds)]
 
   if (!input.allowAllServers) {
-    // A token may reach no server when it has built-in tools: one that
-    // only searches the web is a token (#164).
-    const builtin = input.builtinTools?.length ?? 0
+    // A token may reach no server when it searches the web: one that only
+    // searches is a token (#164). The other boxes only add PCP's tools to
+    // its programs, which is not a reason to make a token of its own.
+    const searches = parseBuiltinTools(input.builtinTools ?? []).includes(
+      "web_search",
+    )
 
-    if (serverIds.length === 0 && builtin === 0) {
+    if (serverIds.length === 0 && !searches) {
       throw invalid(
-        "Pick at least one server or built-in tool, or allow all servers.",
+        "Pick at least one server, turn on Search the web, or allow all servers.",
       )
     }
 

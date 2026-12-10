@@ -102,6 +102,13 @@ describe("connecting an OAuth server", () => {
   let metadata: Record<string, unknown>
   let register: (res: Parameters<typeof json>[0], body: string) => void
   let tokenAnswer: Record<string, unknown>
+  /**
+   * Where the protected resource's metadata is when it is not at the RFC 9728
+   * paths (which then answer 404), as Interactive Brokers' is: the 401 names
+   * it, and what it says goes in `resourceMetadata`.
+   */
+  let resourceAt: string | null
+  let resourceMetadata: Record<string, unknown>
   /** How /mcp answers a request with a token; without, it asks for one. */
   let signedIn: ((body: string, res: Parameters<typeof json>[0]) => void) | null
 
@@ -119,10 +126,23 @@ describe("connecting an OAuth server", () => {
       })
     tokenAnswer = { access_token: "at", token_type: "Bearer", expires_in: 60 }
     signedIn = null
+    resourceAt = null
+    resourceMetadata = {}
     as = await startTestApi((req, res) => {
       const path = req.url.split("?")[0]
 
-      if (path.startsWith("/.well-known/oauth-protected-resource")) {
+      if (resourceAt !== null && path === resourceAt) {
+        return json(res, 200, {
+          resource: `${as.origin}/mcp`,
+          authorization_servers: [as.origin],
+          ...resourceMetadata,
+        })
+      }
+
+      if (
+        resourceAt === null &&
+        path.startsWith("/.well-known/oauth-protected-resource")
+      ) {
         return json(res, 200, {
           resource: `${as.origin}/mcp`,
           authorization_servers: [as.origin],
@@ -163,7 +183,7 @@ describe("connecting an OAuth server", () => {
       if (path === "/mcp") {
         res.setHeader(
           "www-authenticate",
-          `Bearer resource_metadata="${as.origin}/.well-known/oauth-protected-resource/mcp"`,
+          `Bearer resource_metadata="${as.origin}${resourceAt ?? "/.well-known/oauth-protected-resource/mcp"}"`,
         )
         return json(res, 401, { error: "unauthorized" })
       }
@@ -531,9 +551,116 @@ describe("connecting an OAuth server", () => {
     const id = await oauthServer()
 
     await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(
-      /it refused PCP's registration \(unapproved_software_statement: Only approved clients may register\.\)/,
+      /it refused PCP's registration twice: as "PCP" \(unapproved_software_statement: Only approved clients may register\.\), then with a name and callback address of this server's own \(unapproved_software_statement: Only approved clients may register\.\)\. Create one.*Or ask the provider/,
     )
     expect((await getServer(ctx, id)).status).toBe("client_required")
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(2)
+  })
+
+  it("registers again as a client of its own when the provider refuses a duplicate", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    const seen = new Set<string>()
+    // Like a provider that refuses a second client with the same name and
+    // redirect address.
+    register = (res, body) => {
+      const { client_name, redirect_uris } = JSON.parse(body)
+      const key = `${client_name} ${redirect_uris[0]}`
+
+      if (client_name === "PCP" || seen.has(key)) {
+        return json(res, 403, { error: "access_denied" })
+      }
+
+      seen.add(key)
+      json(res, 201, { client_id: "unique-client", ...JSON.parse(body) })
+    }
+    const id = await oauthServer()
+
+    const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+    const sent = as.requests
+      .filter((req) => req.url === "/register")
+      .map((req) => JSON.parse(req.body))
+    expect(sent).toHaveLength(2)
+    expect(sent[0].client_name).toBe("PCP")
+    expect(sent[0].redirect_uris).toEqual([oauthRedirectUrl(HTTPS.publicUrl)])
+    expect(sent[1].client_name).toMatch(
+      new RegExp(`^PCP \\(pcp\\.example\\.com, ${id.slice(0, 8)}, \\S+\\)$`),
+    )
+    expect(sent[1].redirect_uris).toEqual([
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    ])
+    expect(url.searchParams.get("client_id")).toBe("unique-client")
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+    expect((await getServer(ctx, id)).status).not.toBe("client_required")
+
+    // The provider does not echo the address: PCP's record decides the next
+    // sign-in, with no new registration, and the callback finishes at the
+    // per-server address.
+    const again = signInAddress(await startOAuth(ctx, id, HTTPS))
+    expect(again.searchParams.get("client_id")).toBe("unique-client")
+    expect(again.searchParams.get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(2)
+    await finishOAuth(
+      ctx,
+      new URLSearchParams({
+        code: "c",
+        state: again.searchParams.get("state")!,
+      }),
+      { ...HTTPS, serverId: id },
+    )
+    const exchange = as.requests.find((req) => req.url === "/token")!
+    expect(new URLSearchParams(exchange.body).get("redirect_uri")).toBe(
+      legacyRedirectUrl(HTTPS.publicUrl, id),
+    )
+  })
+
+  it("keeps to one registration when the provider refuses for another reason", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    register = (res) => json(res, 500, { error: "server_error" })
+    const id = await oauthServer()
+
+    await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(
+      /refused PCP's registration/,
+    )
+    expect(as.requests.filter((req) => req.url === "/register")).toHaveLength(1)
+  })
+
+  it("registers fresh, under a new name, after a unique client is refused at sign-in", async () => {
+    metadata = { registration_endpoint: `${as.origin}/register` }
+    let n = 0
+    register = (res, body) => {
+      const { client_name } = JSON.parse(body)
+
+      if (client_name === "PCP") {
+        return json(res, 403, { error: "access_denied" })
+      }
+
+      json(res, 201, { client_id: `unique-${++n}`, ...JSON.parse(body) })
+    }
+    const id = await oauthServer()
+    const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+
+    await expect(
+      finishOAuth(
+        ctx,
+        new URLSearchParams({
+          error: "invalid_client",
+          state: url.searchParams.get("state")!,
+        }),
+        { ...HTTPS, serverId: id },
+      ),
+    ).rejects.toThrow(/press Connect again/i)
+
+    const next = signInAddress(await startOAuth(ctx, id, HTTPS))
+    expect(next.searchParams.get("client_id")).toBe("unique-2")
+    const names = as.requests
+      .filter((req) => req.url === "/register")
+      .map((req) => JSON.parse(req.body).client_name)
+    expect(names).toHaveLength(4)
+    expect(names[1]).not.toBe(names[3])
   })
 
   it("registers dynamically with the one redirect address", async () => {
@@ -559,6 +686,82 @@ describe("connecting an OAuth server", () => {
     expect(JSON.parse(registration.body).redirect_uris).toEqual([
       oauthRedirectUrl(HTTPS.publicUrl),
     ])
+  })
+
+  describe("a resource whose metadata only the 401 points to", () => {
+    // Shaped like Interactive Brokers': the RFC 9728 paths answer 404, the
+    // 401 names the metadata, which lists the scopes.
+    const AT = "/mcp/.well-known/oauth-protected-resource"
+
+    beforeEach(() => {
+      resourceAt = AT
+      metadata = { registration_endpoint: `${as.origin}/register` }
+    })
+
+    it("registers at the authorization server that metadata names", async () => {
+      resourceMetadata = {
+        scopes_supported: ["mcp.read", "mcp.write"],
+      }
+      const id = await oauthServer()
+
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+      expect(url.searchParams.get("client_id")).toBe("dynamic-client")
+      expect(url.searchParams.get("scope")).toBe("mcp.read mcp.write")
+      expect(url.searchParams.get("resource")).toBe(`${as.origin}/mcp`)
+      // It asked for the same scopes when it registered.
+      const registration = as.requests.find((req) => req.url === "/register")!
+      expect(JSON.parse(registration.body).scope).toBe("mcp.read mcp.write")
+      // The well-known paths were never needed.
+      expect(
+        as.requests.some((req) =>
+          req.url.startsWith("/.well-known/oauth-protected-resource"),
+        ),
+      ).toBe(false)
+    })
+
+    it("keeps to the owner's own scope over the ones the metadata lists", async () => {
+      resourceMetadata = { scopes_supported: ["mcp.read", "mcp.write"] }
+      const id = await oauthServer({ oauthScope: "mcp.read" })
+
+      expect(
+        signInAddress(await startOAuth(ctx, id, HTTPS)).searchParams.get(
+          "scope",
+        ),
+      ).toBe("mcp.read")
+    })
+
+    it("does not read metadata a 401 names on another site", async () => {
+      const other = await startTestApi((_req, res) =>
+        json(res, 200, {
+          resource: `${as.origin}/mcp`,
+          authorization_servers: ["https://evil.example"],
+          scopes_supported: ["stolen"],
+        }),
+      )
+
+      try {
+        resourceAt = `${other.origin}/x`
+        const id = await oauthServer()
+
+        // Falls back to the well-known paths (404 here), then to the
+        // authorization server at the origin.
+        const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+        expect(url.searchParams.get("scope")).toBeNull()
+        expect(other.requests).toHaveLength(0)
+      } finally {
+        await other.close()
+      }
+    })
+
+    it("goes on without it when the address it names does not answer", async () => {
+      resourceAt = "/gone"
+      // Nothing is at /gone, nor at the RFC 9728 paths.
+      const id = await oauthServer()
+      const url = signInAddress(await startOAuth(ctx, id, HTTPS))
+
+      expect(url.searchParams.get("client_id")).toBe("dynamic-client")
+      expect(as.requests.some((req) => req.url === "/gone")).toBe(true)
+    })
   })
 
   // The SDK adds offline_access to a scope when the server lists it; a mail

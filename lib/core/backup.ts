@@ -719,6 +719,9 @@ export async function wipeVault(
 
   await tx.setting.deleteMany(byVault)
   await tx.browserProfile.deleteMany(byVault)
+  // The browser's persistent profile and its sites are not exported (#205):
+  // a restore starts without them, signed out of those sites.
+  await tx.browserPersistentProfile.deleteMany(byVault)
   // Answers kept for read_result are not exported: a day's cache, bound to
   // the tokens this restore replaces.
   await tx.toolResult.deleteMany(byVault)

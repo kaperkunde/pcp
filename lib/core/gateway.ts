@@ -59,6 +59,7 @@ import {
 import { resultKeepers } from "./tool-results"
 import { isPcpError, passOnlyMessage } from "./errors"
 import { maskKeptResult, maskKeptText } from "./kept-masks"
+import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import { instructionsBlock } from "./instructions-block"
 import { receiveFile, shareResult } from "./file-links"
 import {
@@ -363,7 +364,9 @@ import {
   OWN_SERVER_ID,
   OWN_SERVER_SLUG,
   PROGRAM_TOOL_NAMES,
-  programTool,
+  isProgramTool,
+  ownToolMissing,
+  tokenHasOwnTool,
 } from "./program-tools"
 import {
   WEB_SEARCH_MAX_LIMIT,
@@ -422,6 +425,7 @@ import { readWrapperOperation } from "./wrappers/definition"
 import {
   FLOW_RUN_TIMEOUT_MS,
   MAX_PROGRAM_CHARS,
+  MAX_PROGRAM_EDITS,
   MAX_SECRET_BINDINGS,
   MAX_WRAPPER_TOOLS,
 } from "./wrappers/limits"
@@ -488,7 +492,13 @@ import {
   type OwnGuard,
 } from "./tools/guard"
 import { argumentsRefusal } from "./tools/validate"
-import { checkCallArguments, familyTool } from "./call-arguments"
+import {
+  checkCallArguments,
+  familyTool,
+  keptResultsOf,
+  placeholderCheck,
+  type KeptResultsOf,
+} from "./call-arguments"
 import { endpointMigration } from "./endpoints"
 
 /**
@@ -2719,7 +2729,7 @@ export function buildGatewayServer(
       .max(MAX_FIELDS)
       .optional()
       .describe(
-        'Keep these parts of a JSON answer as results instead of reading them, as paths of keys like decode\'s, matched at any depth and in every item of a list, never with an index: ["attachments.data", "token"]. Each comes back as a handle and nothing else, {"$result": "<id>", "type", "size" or "length", …}, with no preview of its value, even where fields leaves it out: pass it as it is in any later call\'s arguments where the value belongs. It is the way to move a credential one tool makes (a token, a password) into another without it passing through you: PCP never reads such a handle out (read_result, view_image, a link and the like refuse it, code pass_only), and the same value in the answer\'s other text shows as [kept: <path>]. An answer that is not JSON is kept whole as one handle; a part that cannot be kept is left out, never shown. Files sent as base64 are kept this way without asking. An error that is not JSON is shown as it came.',
+        'Keep these parts of a JSON answer as results instead of reading them, as paths of keys like decode\'s, matched at any depth and in every item of a list, never with an index: ["attachments.data", "token"]. Each comes back as a handle and nothing else, {"$result": "<id>", "type", "size" or "length", …}, with no preview of its value, even where fields leaves it out: pass it as it is in any later call\'s arguments where the value belongs. It is the way to move a credential one tool makes (a token, a password) into another without it passing through you: PCP never reads such a handle out (read_result, view_image, a link and the like refuse it, code pass_only), and the same value in the answer\'s other text shows as [kept: <path>]. For a day after, every answer to you (and what a program reads) shows that value as [kept: <id>] wherever it appears, if it looks like a credential (a common word or a short setting is left as it is), with a notice in front; a Write or Destructive call whose arguments hold such a placeholder is not sent but asks the owner, who may allow it once with the value put back, so pass a handle where you can. An answer that is not JSON is kept whole as one handle; a part that cannot be kept is left out, never shown. Files sent as base64 are kept this way without asking. An error that is not JSON is shown as it came.',
       ),
   })
 
@@ -2766,6 +2776,56 @@ export function buildGatewayServer(
       ],
     })
 
+  /** What a call's arguments come to once checked, or why they are refused. */
+  type CheckedArgs =
+    | { refusal: string }
+    | {
+        args: Record<string, unknown>
+        notes: string[]
+        /**
+         * Kept results whose [kept: <id>] placeholders the arguments hold:
+         * the call asks the owner, who may allow it once with the values
+         * put back (#208).
+         */
+        restore?: string[]
+      }
+
+  /**
+   * The token's live kept results, for a call to a server whose tools may
+   * have a kept value put back with the owner's yes (#208): never a store,
+   * which keeps files an assistant reads back, so a value put back there
+   * would be one it could read; PCP's own tools refuse placeholders whole
+   * (withoutPlaceholders).
+   */
+  function restorableIn(target: GatewayServer): KeptResultsOf | undefined {
+    return isStorageKind(target.kind)
+      ? undefined
+      : keptResultsOf(scope.ctx, scope.tokenId)
+  }
+
+  /**
+   * A call whose tool has no catalogue row to check it by: a Write or
+   * Destructive one holding a placeholder is still refused, or asks the
+   * owner to put kept values back (#206, #208).
+   */
+  async function unchecked(
+    target: GatewayServer,
+    tool: GatewayTool,
+    args: Record<string, unknown>,
+  ): Promise<CheckedArgs> {
+    const placeholder =
+      tool.tier === "read"
+        ? null
+        : await placeholderCheck(args, {
+            target: `${target.slug}/${tool.name}`,
+            kept: restorableIn(target),
+          })
+
+    return placeholder && "refusal" in placeholder
+      ? placeholder
+      : { args, notes: [], ...(placeholder ? placeholder : {}) }
+  }
+
   /**
    * What is wrong with a call's arguments against the tool's inputSchema
    * (tools/validate.ts), with the schema to fix them by, or null when they
@@ -2778,16 +2838,26 @@ export function buildGatewayServer(
     name: string,
     row: Pick<ToolRow, "inputSchema">,
     args: Record<string, unknown>,
-    { fix, showSchema = true }: { fix: string; showSchema?: boolean },
-  ): Promise<
-    { refusal: string } | { args: Record<string, unknown>; notes: string[] }
-  > {
+    {
+      fix,
+      showSchema = true,
+      tier,
+    }: {
+      fix: string
+      showSchema?: boolean
+      /** The tool's tier: a Write or Destructive one refuses placeholders. */
+      tier: ToolTier
+    },
+  ): Promise<CheckedArgs> {
     const checked = await checkCallArguments(
       target,
       name,
       row.inputSchema,
       args,
       {
+        writes: tier !== "read",
+        target: `${target.slug}/${name}`,
+        kept: restorableIn(target),
         // The browser's type takes a secret as its text, which PCP types
         // (resolveCall refuses one anywhere else).
         ...(target.kind === "browser" && name === "type"
@@ -2802,7 +2872,15 @@ export function buildGatewayServer(
     )
 
     if (checked.fits) {
-      return { args: checked.args, notes: checked.notes }
+      return {
+        args: checked.args,
+        notes: checked.notes,
+        ...(checked.restore ? { restore: checked.restore } : {}),
+      }
+    }
+
+    if (checked.placeholder) {
+      return { refusal: checked.placeholder }
     }
 
     const hint = [
@@ -2967,6 +3045,7 @@ export function buildGatewayServer(
 
     const unfit = await argumentsUnfit(target, tool.name, row, callArgs, {
       fix,
+      tier: tool.tier,
     })
     // An endpoint whose schema no longer builds says how to fix it, with
     // whatever its call comes to.
@@ -2979,6 +3058,10 @@ export function buildGatewayServer(
       )
     }
 
+    // Kept values to put back ask the owner, whatever the level (#208):
+    // allowed once, never for a while or always.
+    const restore = unfit.restore ?? []
+    const asks = tool.access === "ask" || restore.length > 0
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts).
     const guarded = guarding
@@ -2988,7 +3071,7 @@ export function buildGatewayServer(
           unfit.args,
           {
             rerun: guarding.rerun,
-            asking: tool.access === "ask",
+            asking: asks,
             again: RERUN_ON_CALL,
           },
         )
@@ -3012,7 +3095,7 @@ export function buildGatewayServer(
       leads.length > 0 ? withLead(leads.join("\n"), outcome) : outcome
     const before = noteBefore()
 
-    if (tool.access === "ask") {
+    if (asks) {
       let answer: CallToolResult
 
       try {
@@ -3024,6 +3107,7 @@ export function buildGatewayServer(
           fields,
           decode,
           keep,
+          ...(restore.length > 0 ? { restoreKept: true } : {}),
         })
       } catch (error) {
         // No request was made: nothing to hold the same call back by.
@@ -3153,14 +3237,18 @@ export function buildGatewayServer(
       ? await argumentsUnfit(found.server, found.tool.name, row, callArgs, {
           fix: fix(found.server, found.tool),
           showSchema: false,
+          tier: found.tool.tier,
         })
-      : { args: callArgs, notes: [] }
+      : await unchecked(found.server, found.tool, callArgs)
 
     if ("refusal" in unfit) {
       return { ok: false, error: unfit.refusal, refused: true }
     }
 
     const sent = unfit.args
+    // Kept values to put back ask the owner, whatever the level (#208).
+    const restoring = (unfit.restore ?? []).length > 0
+    const asks = found.tool.access === "ask" || restoring
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts): an
     // error the program may catch.
@@ -3175,7 +3263,7 @@ export function buildGatewayServer(
           sent,
           {
             rerun: guarding.rerun,
-            asking: found.tool.access === "ask",
+            asking: asks,
             again: RERUN_IN_CODE,
           },
         )
@@ -3215,33 +3303,31 @@ export function buildGatewayServer(
     try {
       // The owner is asked, unless this is the call they allowed once a
       // moment ago: then the caller gets what it answered.
-      const outcome =
-        found.tool.access === "ask"
-          ? await askCodeCall(scope, {
-              kind: "call",
-              server: found.server,
-              tool: found.tool,
-              args: sent,
+      const outcome = asks
+        ? await askCodeCall(scope, {
+            kind: "call",
+            server: found.server,
+            tool: found.tool,
+            args: sent,
+            ...shape,
+            ...(restoring ? { restoreKept: true } : {}),
+          })
+        : // A run's own signal, not the request's: a run that goes on past
+          // its call keeps its calls (and a wrapper's) going.
+          await asRerun(guarding?.rerun === true, () =>
+            runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
+              publicUrl: scope.publicUrl,
+              tokenId: scope.tokenId,
+              max,
+              executor: callsFor(run?.signal ?? signal),
+              ...(run ? { run } : {}),
               ...shape,
-            })
-          : // A run's own signal, not the request's: a run that goes on past
-            // its call keeps its calls (and a wrapper's) going.
-            await asRerun(guarding?.rerun === true, () =>
-              runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
-                publicUrl: scope.publicUrl,
-                tokenId: scope.tokenId,
-                max,
-                executor: callsFor(run?.signal ?? signal),
-                ...(run ? { run } : {}),
-                ...shape,
-              }),
-            )
+            }),
+          )
       const end = endOfOutcome(outcome, before)
       await endCall(
         guarded.ticket,
-        found.tool.access === "ask" && end.status !== "asked"
-          ? { status: "nothing" }
-          : end,
+        asks && end.status !== "asked" ? { status: "nothing" } : end,
       )
 
       return noted(outcome)
@@ -3363,25 +3449,53 @@ export function buildGatewayServer(
   const OWN_TARGET = { id: "pcp", slug: "pcp", kind: "pcp" }
 
   /**
+   * PCP's own Write or Destructive tool, refusing arguments that hold a
+   * placeholder PCP showed in place of a kept value before it runs (#206),
+   * as call-arguments.ts refuses them for every other tool. Its reading
+   * calls (memory's view) pass.
+   */
+  const withoutPlaceholders = (tool: Tool, tier: ToolTier): Tool =>
+    tier === "read"
+      ? tool
+      : {
+          ...tool,
+          async run(args, ctx) {
+            const placeholder = ownCallOnlyReads(
+              tool,
+              args as Record<string, unknown>,
+            )
+              ? null
+              : placeholderIn(args)
+
+            return placeholder
+              ? toolError(placeholderRefusal(`pcp/${tool.name}`, placeholder), {
+                  code: "invalid_arguments",
+                })
+              : tool.run(args, ctx)
+          },
+        }
+
+  /**
    * One of PCP's own tools as execute_<tier> runs it: a Write or
    * Destructive call made again with the same arguments (as checked) within
    * the guard's window is answered with how the first went instead of
    * running twice (calls/guard.ts), as a server's tool through
    * callResolved is; rerun with a reason makes it again.
    */
-  const guardedOwnTool = (tool: Tool, rerun: boolean): Tool => {
-    const tier = ownTierOf(tool)
+  const guardedOwnTool = (own: Tool, rerun: boolean): Tool => {
+    const tier = ownTierOf(own)
+    const tool = withoutPlaceholders(own, tier)
 
     // A tool that says a repeat does nothing more (withdraw_request)
     // answers a repeat itself.
-    if (!ownToolGuarded(tool, tier)) {
+    if (!ownToolGuarded(own, tier)) {
       return tool
     }
 
     return {
       ...tool,
       async run(args, ctx) {
-        if (ownCallOnlyReads(tool, args as Record<string, unknown>)) {
+        if (ownCallOnlyReads(own, args as Record<string, unknown>)) {
           return tool.run(args, ctx)
         }
 
@@ -3476,26 +3590,18 @@ export function buildGatewayServer(
       error,
       refused: true,
     })
-    const eligible = programTool(name)
-
-    if (!eligible) {
+    if (!isProgramTool(name)) {
       return refused(
         `pcp/${name} is not one of PCP's own tools a program may call. They are: ${PROGRAM_TOOL_NAMES.map((each) => `pcp/${each}`).join(", ")}.`,
       )
     }
 
-    if (!scope.builtinTools.includes(name)) {
-      return refused(
-        `This token's programs may not call pcp/${name}: the owner ticks "${eligible.label}" under Built-in tools on the token's page in PCP.`,
-      )
-    }
-
+    // A program calls one of these exactly when the token can call it
+    // itself: the same registration decides both (tokenHasOwnTool).
     const found = executable(name)
 
     if (!found) {
-      return refused(
-        `pcp/${name} is not available to this token (${name === "web_fetch" ? 'the owner ticks "Read web pages" on its page' : "the token does not have it"}).`,
-      )
+      return refused(ownToolMissing(name))
     }
 
     const own = ownTierOf(found.tool)
@@ -3518,6 +3624,8 @@ export function buildGatewayServer(
         notify: async () => {},
       },
     } as unknown as ServerContext
+    // A program reads it as a value: no notice in front (the run's own
+    // answer carries one when it shows a placeholder).
     const result = await maskKeptResult(
       scope.ctx,
       scope.tokenId,
@@ -3527,6 +3635,7 @@ export function buildGatewayServer(
         request,
         bare,
       ),
+      { notice: false },
     )
 
     if (
@@ -7409,7 +7518,61 @@ export function buildGatewayServer(
         ),
     })
     const wrapperPaceArg = wrapperPaceInput.optional()
+    /**
+     * update_wrapper's tool: whole, as create_wrapper takes it, or a tool it
+     * has with program_edits instead of a program (#215), its other fields
+     * kept unless given.
+     */
+    const wrapperToolChange = wrapperTool
+      .extend({
+        description: wrapperTool.shape.description.optional(),
+        input_schema: wrapperTool.shape.input_schema.optional(),
+        program: wrapperTool.shape.program.optional(),
+        calls: wrapperTool.shape.calls.optional(),
+        program_edits: z
+          .array(
+            z.object({
+              old: z
+                .string()
+                .min(1)
+                .max(MAX_PROGRAM_CHARS)
+                .describe(
+                  "The exact text to replace, white space and line ends included: it must be in the program exactly once, as the edits before this one left it. Copy it from get_wrapper's program.",
+                ),
+              new: z
+                .string()
+                .max(MAX_PROGRAM_CHARS)
+                .describe(
+                  "The text that goes in its place, as it is; empty takes it out.",
+                ),
+            }),
+          )
+          .min(1)
+          .max(MAX_PROGRAM_EDITS)
+          .optional()
+          .describe(
+            "Instead of program, for a tool the wrapper has: exact replacements in its program, applied in order. The program they make is checked as a whole one is, and the owner sees it in full with its diff. Fields left out beside it (description, input_schema, calls, and the rest) stay as they are.",
+          ),
+      })
+      // A whole program or edits to the one it has; a whole tool says all
+      // of what a new tool needs.
+      .meta({
+        allOf: [
+          {
+            if: { required: ["program_edits"] },
+            then: { properties: { program: false } },
+          },
+          {
+            anyOf: [{ required: ["program"] }, { required: ["program_edits"] }],
+          },
+          {
+            if: { required: ["program"] },
+            then: { required: ["description", "input_schema", "calls"] },
+          },
+        ],
+      })
     type WrapperToolArg = z.output<typeof wrapperTool>
+    type WrapperToolChangeArg = z.output<typeof wrapperToolChange>
     /** A tool as the assistant wrote it, as wrappers/ reads one. */
     const wrapperToolInput = ({
       input_schema: inputSchema,
@@ -7420,6 +7583,36 @@ export function buildGatewayServer(
       inputSchema,
       ...(outputSchema !== undefined ? { outputSchema } : {}),
     })
+    /** update_wrapper's tool, whole or as program edits, as admin.ts reads it. */
+    const wrapperToolChangeInput = ({
+      program,
+      program_edits: programEdits,
+      input_schema: inputSchema,
+      output_schema: outputSchema,
+      description,
+      calls,
+      ...rest
+    }: WrapperToolChangeArg) =>
+      programEdits !== undefined
+        ? {
+            ...rest,
+            programEdits,
+            ...(description !== undefined ? { description } : {}),
+            ...(inputSchema !== undefined ? { inputSchema } : {}),
+            ...(outputSchema !== undefined ? { outputSchema } : {}),
+            ...(calls !== undefined ? { calls } : {}),
+          }
+        : // The schema's allOf holds these for a whole tool.
+          wrapperToolInput({
+            ...rest,
+            program: program ?? "",
+            description: description ?? "",
+            input_schema: inputSchema ?? {},
+            calls: calls ?? [],
+            ...(outputSchema !== undefined
+              ? { output_schema: outputSchema }
+              : {}),
+          })
     /** The old names inside a wrapper's tools and of its levels. */
     const wrapperAliases = {
       callLevels: "call_levels",
@@ -7617,7 +7810,7 @@ export function buildGatewayServer(
                 scope.ctx,
                 { ...input, tools: tools.map(wrapperToolInput) },
                 servers,
-                scope.builtinTools,
+                scope,
               ),
               note,
             ),
@@ -7630,7 +7823,7 @@ export function buildGatewayServer(
     register({
       name: "update_wrapper",
       title: "Propose a change to a wrapper",
-      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
+      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), a tool's program changed by program_edits (exact replacements, so a small fix to a big program is a short call, and one call can fix every tool), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
       input: z.object({
         wrapper: z
           .string()
@@ -7649,11 +7842,11 @@ export function buildGatewayServer(
             "A new description: what the wrapper is for, as assistants see it in the list of servers.",
           ),
         tools: z
-          .array(wrapperTool)
+          .array(wrapperToolChange)
           .max(MAX_WRAPPER_TOOLS)
           .optional()
           .describe(
-            "Tools to add, or to replace whole: one with an existing tool's name replaces it.",
+            "Tools to add, or to replace whole: one with an existing tool's name replaces it. For a tool it has, program_edits in place of program changes only those parts of its program.",
           ),
         remove_tools: z
           .array(z.string())
@@ -7686,7 +7879,7 @@ export function buildGatewayServer(
         wrapper: string
         name?: string
         description?: string
-        tools?: WrapperToolArg[]
+        tools?: WrapperToolChangeArg[]
         remove_tools?: string[]
         secrets?: Parameters<typeof proposeWrapperChange>[2]["secrets"]
         call_levels?: "approved" | "token"
@@ -7776,14 +7969,14 @@ export function buildGatewayServer(
               {
                 name: args.name,
                 description: args.description,
-                tools: args.tools?.map(wrapperToolInput),
+                tools: args.tools?.map(wrapperToolChangeInput),
                 removeTools: args.remove_tools,
                 secrets: args.secrets,
                 callLevels: args.call_levels,
                 ...(args.pace !== undefined ? { pace: args.pace } : {}),
               },
               servers,
-              scope.builtinTools,
+              scope,
             ),
             toolAccess,
             // Its tools this token has blocked: hidden from it, as ever.
@@ -8058,7 +8251,7 @@ export function buildGatewayServer(
 
   // Only for a token the owner made with "fetch web pages". Which request
   // runs, asks or is refused is decided per site and method (web-fetch.ts).
-  if (scope.webFetch) {
+  if (tokenHasOwnTool(scope, "web_fetch")) {
     // Said only where the token has the browser (#178).
     const browserHint = servers.some(
       (entry) => entry.kind === "browser" && visibleTools(entry).length > 0,
@@ -8210,12 +8403,13 @@ export function buildGatewayServer(
     })
   }
 
-  // Only for a token the owner ticked "Search the web" for (builtinTools): the
+  // Only for a token the owner turned "Search the web" on for (under Can
+  // also on its page; stored in builtinTools): the
   // provider is the owner's, chosen on Settings → Web search. It spends the
   // owner's allowance at it, so it is not for every token as the
   // capabilities are. Pacing and the gate keep the provider's host
   // (websearch/search.ts); the query stays out of the request log.
-  if (scope.builtinTools.includes("web_search")) {
+  if (tokenHasOwnTool(scope, "web_search")) {
     register({
       name: "web_search",
       title: "Search the web",
@@ -8356,9 +8550,7 @@ export function buildGatewayServer(
     /** The token's servers, or one's tools, as list_tools gives them. */
     /** PCP's own tools the token's programs may call, as pcp.tools lists them. */
     const ownListed = () =>
-      PROGRAM_TOOL_NAMES.filter(
-        (name) => scope.builtinTools.includes(name) && executable(name),
-      ).map((name) => {
+      PROGRAM_TOOL_NAMES.filter((name) => executable(name)).map((name) => {
         const tool = executable(name)!.tool
         const tier = ownTierOf(tool)
 
@@ -8390,7 +8582,7 @@ export function buildGatewayServer(
                     server: OWN_SERVER_SLUG,
                     name: "PCP",
                     description:
-                      "PCP's own tools the owner let this token's programs call.",
+                      "PCP's own tools this token can call: its files in the stores it reaches, images and documents through its servers, and the web where the owner turned it on.",
                     tools: own.length,
                   },
                 ]
@@ -8433,7 +8625,7 @@ export function buildGatewayServer(
      */
     const describeForCode: CodeDescriber = async (slug, name) => {
       if (slug === OWN_SERVER_SLUG && !bySlug.has(slug)) {
-        const own = scope.builtinTools.includes(name) ? executable(name) : null
+        const own = isProgramTool(name) ? executable(name) : null
 
         return own
           ? {
@@ -8453,7 +8645,9 @@ export function buildGatewayServer(
             }
           : {
               ok: false,
-              error: `This token's programs may not call pcp/${name}: the owner ticks it under Built-in tools on the token's page.`,
+              error: isProgramTool(name)
+                ? ownToolMissing(name)
+                : `pcp/${name} is not one of PCP's own tools a program may call. They are: ${PROGRAM_TOOL_NAMES.map((each) => `pcp/${each}`).join(", ")}.`,
             }
       }
 
@@ -8482,7 +8676,7 @@ export function buildGatewayServer(
       "It has the JavaScript language, with atob, btoa, TextEncoder, TextDecoder (UTF-8), crypto.getRandomValues and crypto.randomUUID, and nothing else: no network, no files, no timers (no setTimeout), no require or import.",
       `await pcp.call(server, tool, args, { fields, decode, keep }) calls a tool as execute_* does, but by its server and name as search gives them (no call_handle), with the arguments its inputSchema asks for (pcp.describe gives it), and returns its answer as a value: the parsed JSON, or the text. The options are execute_*'s, and nothing is cut to a preview: the program gets the whole answer, up to ${limits.answerChars.toLocaleString("en")} characters of JSON. A tool's error, a refusal, arguments that do not fit its inputSchema and a blocked tool throw an Error the program may catch. A call that PCP's pacing holds waits, within the run; past the run's end, pcp.call throws an Error with code "paced" and retryAfterMs. A tool error with a code of its own carries it as error.code ("timeout", "browser_busy", …), with error.retryAfterMs where it says when to try again. A Write or Destructive call the token made with the same arguments within ${DUPLICATE_WINDOW_WORDS} is not made again: it throws an Error with code "duplicate_call" that says how the first one went; { rerun: true, reason: "why" } in the options makes it again on purpose.`,
       `Waiting: await pcp.sleep(ms) waits on PCP's clock, ${MAX_SLEEP_MS / 1000} seconds at most at once, counted in the run's time (a wait past the run's end is refused). await pcp.withTimeout(ms, () => pcp.call(…)) returns what the function returns, or throws an Error with code "timeout" when it has none in time; what the function started may still finish (a call under way is not taken back and may have gone through), so check before you try it again.`,
-      'Files in an answer (attachments, images) come back as handles, {"$result": id, "type", "size", …}: pass a handle as it is where a tool wants the file, and PCP puts the file there (as base64 where the tool wants a string). keep works as in execute_*: pcp.call(…, { keep: ["password"] }) hands the program a handle in place of that value, with no preview of it, so a secret one tool makes goes into another tool\'s arguments without the program or you ever reading it (pcp.read and pcp.image refuse such a handle, error.code "pass_only"); an answer that is not JSON comes back whole as one handle, and what keep could not do is printed as a [PCP] line. A handle stands for a whole string; to put a file inside a text you build (a MIME message), read its bytes.',
+      'Files in an answer (attachments, images) come back as handles, {"$result": id, "type", "size", …}: pass a handle as it is where a tool wants the file, and PCP puts the file there (as base64 where the tool wants a string). keep works as in execute_*: pcp.call(…, { keep: ["password"] }) hands the program a handle in place of that value, with no preview of it, so a secret one tool makes goes into another tool\'s arguments without the program or you ever reading it (pcp.read and pcp.image refuse such a handle, error.code "pass_only"); an answer that is not JSON comes back whole as one handle, and what keep could not do is printed as a [PCP] line. A handle stands for a whole string; to put a file inside a text you build (a MIME message), read its bytes. While such a kept value lives (a day), what the program reads shows it as [kept: <id>] wherever it appears, as every answer does: a Write or Destructive pcp.call whose arguments hold that placeholder stops the run to ask the owner, who may allow that call once with the value put back, and one holding [secret: <name>] throws, so pass handles rather than write back text you read with a placeholder in it.',
       'await pcp.read(handle) reads a kept text, and pcp.read(handle, { as: "base64" }) a file\'s bytes as base64 ({ as: "bytes" } as a Uint8Array); { offset, length } reads a part (bytes of a file, characters of a text). await pcp.keep(text, { name, type }) keeps a text and returns its handle; pcp.keep(base64, { encoding: "base64", name, type }), or a Uint8Array, keeps a file. await pcp.tools() lists the servers, and pcp.tools(server) every tool on one, as list_tools does. await pcp.describe(server, tool) gives one tool as search with its ref does, without a call_handle: its inputSchema (the arguments pcp.call takes), what it returns, its access and annotations; read it before calling a tool whose arguments you have not seen. await pcp.step("name", async () => { … }) runs a part under a name: its calls are listed under it, and an error from it reads "failed at step \'name\'" (error.step names it).',
       `Images and videos: await pcp.image.compress(handle, { maxWidth, maxHeight, crop: { x, y, width, height }, grayscale, format: "jpeg" | "webp" | "png", quality }) makes a smaller copy of a kept PNG, JPEG, WebP or GIF and returns { handle, width, height, bytes, type }; await pcp.video.frames(handle, { at: [seconds] | every: seconds | count, maxWidth }) returns { duration, width, height, frames: [{ t, handle }] }${shells.length > 0 ? "." : ", and needs PCP's sandbox, which is not running."} Compress an image before you read it or return it: to read text or a screen, crop to the part you need, grayscale, about 1200 pixels wide; to judge a layout or a design, keep the colour at a lower quality; to pass an image to another tool (OCR, an upload), send the original handle. From a video, take a few frames and compress those.`,
     ].join("\n\n")

@@ -44,6 +44,7 @@ import {
   MAX_SLEEP_MS,
   MAX_WAITS_PER_RUN,
 } from "./limits"
+import { maskedNotice } from "../kept-masks"
 import { checkRun, runCode, runProgram } from "./run"
 import { javaScriptExecutor } from "./quickjs"
 import { MAY_HAVE_TAKEN_EFFECT } from "./runs"
@@ -398,6 +399,83 @@ describe("a program's calls", () => {
     expect(returned(text)).toBe("The printer is on fire.")
   })
 
+  it("refuses a placeholder for a kept value in a call that changes things, as an error it may catch (#206)", async () => {
+    const { text } = await run(`
+      const page = "The AI [" + "kept: e6374ae0-96d2] workgroup."
+      const said = []
+      try { await pcp.call("postcards", "archive", { note: page }) } catch (error) { said.push(error.message) }
+      // A tool that only reads takes it as it is.
+      await pcp.call("postcards", "list_cards", { note: page })
+      return said
+    `)
+
+    expect(returned(text)).toEqual([
+      expect.stringContaining("postcards/archive was not called"),
+    ])
+    expect(ran.map((call) => call.tool)).toEqual(["list_cards"])
+  })
+
+  it("stops to ask the owner to put a kept value back, and puts it back on their yes (#208)", async () => {
+    const kept = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: "tok_8f3KdPq2ZxW91mLr",
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    const program = `
+      const note = "The AI [" + "kept: ${kept.id}] workgroup."
+      return await pcp.call("postcards", "archive", { note })
+    `
+    const asked = await run(program)
+
+    expect(asked.text).toContain("stopped at postcards/archive")
+    expect(asked.text).toContain("Not done yet")
+    expect(asked.text).toContain("with your kept values put back")
+    expect(asked.text.trimEnd()).toMatch(/\]\(\S+\/permissions\/[\w-]+\)$/)
+    expect(ran).toEqual([])
+
+    const request = await db().permissionRequest.findFirstOrThrow()
+    expect(request).toMatchObject({ kind: "call", restoreKept: true })
+    await decidePermission(
+      ctx,
+      request.id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      executor,
+    )
+    expect(ran).toEqual([
+      {
+        tool: "archive",
+        args: { note: "The AI tok_8f3KdPq2ZxW91mLr workgroup." },
+      },
+    ])
+
+    // Run again, the same call is answered with what that one did.
+    const again = await run(program)
+    expect(returned(again.text)).toBe("ran archive")
+    expect(ran).toHaveLength(1)
+    expect(again.text).not.toContain("tok_8f3KdPq2ZxW91mLr")
+  })
+
+  it("starts its answer with a notice when what it shows holds a masked value (#206)", async () => {
+    const kept = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: "tok_8f3KdPq2ZxW91mLr",
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    const { text } = await run(
+      `return "The AI [" + "kept: ${kept.id}] workgroup."`,
+    )
+
+    expect(text.startsWith(maskedNotice(1))).toBe(true)
+    expect(text).toContain(`The AI [kept: ${kept.id}] workgroup.`)
+  })
+
   it("refuses a blocked tool, and one the token cannot see, as errors", async () => {
     const { text } = await run(`
       const said = []
@@ -652,6 +730,14 @@ describe("a program's calls", () => {
           name: "Postcards",
           description: "",
           tools: 8,
+        },
+        // PCP's own tools the token can call, which its programs can call
+        // too: the store tools and capabilities every token has.
+        {
+          server: "pcp",
+          name: "PCP",
+          description: expect.stringContaining("PCP's own tools"),
+          tools: 10,
         },
       ],
       tools: [

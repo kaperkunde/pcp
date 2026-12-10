@@ -864,6 +864,27 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
     ).toBe(false)
   })
 
+  it("refuses a placeholder for a kept value in a change of its own, and lets reading calls pass (#206)", async () => {
+    const written = await said("execute_destructive", {
+      tool: "memory",
+      arguments: {
+        command: "create",
+        path: "/memories/page.md",
+        file_text: "The AI [kept: e6374ae0-96d2] workgroup.",
+      },
+    })
+    expect(written.isError).toBe(true)
+    expect(written.code).toBe("invalid_arguments")
+    expect(written.texts.join("\n")).toContain("pcp/memory was not called")
+
+    const view = await said("execute_destructive", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+    })
+    expect(view.isError).toBe(false)
+    expect(view.texts.join("\n")).not.toContain("page.md")
+  })
+
   it("refuses what is not one of PCP's own tools, an entry, both a handle and a tool, or neither", async () => {
     const unknown = await said("execute_destructive", { tool: "send_email" })
     expect(unknown.code).toBe("not_found")

@@ -352,6 +352,38 @@ describe("an MCP server that repeats its credential", () => {
     ).rejects.toThrow(/Unknown key: \[redacted\]/)
     expect((await getServer(ctx, server.id)).statusMessage).not.toContain(KEY)
   })
+
+  it("is spoken to as before: the 2025 handshake, no client capabilities", async () => {
+    // Form elicitation is declared to Google's servers alone
+    // (google/approval.ts); every other server sees the plain client.
+    const server = await echoServer()
+
+    await syncServerTools(ctx, server, PUBLIC)
+    await callServerTool(ctx, server, "whoami", {}, PUBLIC)
+    const sent = mcp.requests
+      .filter((request) => request.body)
+      .map(
+        (request) =>
+          JSON.parse(request.body) as {
+            method: string
+            params?: { capabilities?: unknown; _meta?: Record<string, unknown> }
+          },
+      )
+
+    expect(sent.map((body) => body.method)).not.toContain("server/discover")
+    const handshakes = sent.filter((body) => body.method === "initialize")
+    expect(handshakes).toHaveLength(2)
+
+    for (const handshake of handshakes) {
+      expect(handshake.params?.capabilities).toEqual({})
+    }
+
+    for (const body of sent) {
+      expect(
+        body.params?._meta?.["io.modelcontextprotocol/clientCapabilities"],
+      ).toBeUndefined()
+    }
+  })
 })
 
 describe("an MCP server limited to public addresses", () => {

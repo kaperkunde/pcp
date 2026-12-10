@@ -280,9 +280,9 @@ function ToolReview({ tool }: { tool: WrapperShownTool }) {
         <Chips names={tool.calls} />
         {tool.calls.some((call) => call.startsWith("pcp/")) ? (
           <p className="text-xs leading-relaxed text-muted-foreground">
-            pcp/… are PCP&apos;s own built-in tools. They run only for a token
-            whose page ticks them under Built-in tools, at that token&apos;s
-            levels, and never reach your secrets.
+            pcp/… are PCP&apos;s own tools: a token&apos;s programs call them
+            only where the token can call them itself, at its levels, and they
+            never reach your secrets.
           </p>
         ) : null}
       </Part>

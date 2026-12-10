@@ -47,6 +47,32 @@ export const MAX_PROFILE_BYTES = 8 * 1024 * 1024
 export const MAX_IMPORT_BYTES = MAX_SIGN_IN_IMPORT_BYTES
 export const MAX_IMPORT_COOKIES = 3_000
 export const MAX_IMPORT_ORIGINS = 500
+/** The sites the owner may name for the persistent profile (#205). */
+export const MAX_PERSISTENT_SITES = 50
+/**
+ * The persistent profile's folder as it is kept (profile-archive.ts): the
+ * bytes of its files, Chromium's caches left out, and how many files and
+ * folders. A save over either is refused and the last one kept; the
+ * Browser page says so.
+ */
+export const MAX_PERSISTENT_PROFILE_BYTES = 64 * 1024 * 1024
+export const MAX_PERSISTENT_PROFILE_FILES = 10_000
+/** A path inside the profile's folder, in bytes, and how deep it goes. */
+export const MAX_PERSISTENT_PATH_BYTES = 1_024
+export const MAX_PERSISTENT_PATH_DEPTH = 24
+/**
+ * How long Chromium is held still while the persistent profile's folder is
+ * read for a save (persistent.ts): its processes are stopped so the copy is
+ * whole, and let go after this at the latest, the copy then refused.
+ */
+export const PERSISTENT_PAUSE_MS = 5_000
+/**
+ * The persistent profile's archive is saved at most this often unless the
+ * save is forced (a close with the key, the owner's page, a hand-over's
+ * end): reading it stops Chromium for a moment and seals megabytes, too
+ * much for every two seconds of the owner's typing.
+ */
+export const PERSISTENT_SAVE_INTERVAL_MS = 30_000
 /** A profile is saved at most this often while input streams in. */
 export const PROFILE_SAVE_INTERVAL_MS = 2_000
 /**

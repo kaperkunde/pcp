@@ -1,0 +1,225 @@
+import { allowedReach, decideScript, scriptReaches } from "./browser-scripts"
+import { secretUseStands } from "./browser-secrets"
+import type {
+  BrowseAsk,
+  ExitUseAsk,
+  ScriptUseAsk,
+  SecretUseAsk,
+} from "./browser/types"
+import type { VaultContext } from "./context"
+import { db } from "./db"
+import type { FetchMethodGroup } from "./constants"
+import { decideExit, findExitByName } from "./exits/exits"
+import type { FetchArgs } from "./fetch/request"
+import {
+  methodGroup,
+  resolveFetchAccess,
+  type FetchRuleSet,
+} from "./fetch/rules"
+import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
+import { fetchHostOf, loadFetchRules } from "./web-fetch"
+
+/**
+ * Whether the owner's levels, as they stand now, would let a waiting
+ * request go through without asking (#211): what an answer that leaves a
+ * standing rule ("Always allow", "Allow for") checks every other request
+ * of the token against before it settles the ones it covers.
+ *
+ * Each kind is read by the same functions that decided to ask in the first
+ * place (the gateway's levels with allowances, web fetch's and the
+ * browser's site lines, an exit's level, scripts at a site and the hosts
+ * they reach, a secret's allowance at an origin), never by comparing
+ * names. Only these kinds are read; any other stays waiting.
+ */
+
+/** The kinds whose standing answer is a level an evaluation can read. */
+export const COVERABLE_KINDS = [
+  "call",
+  "fetch",
+  "browse",
+  "exit_use",
+  "script_use",
+  "secret_use",
+] as const
+
+export type CoverableKind = (typeof COVERABLE_KINDS)[number]
+
+export function isCoverableKind(kind: string): kind is CoverableKind {
+  return (COVERABLE_KINDS as readonly string[]).includes(kind)
+}
+
+/** A waiting request as the check reads it: its kind, token, tool and arguments. */
+export type CoverableRequest = {
+  kind: string
+  tokenId: string
+  serverId: string | null
+  toolName: string
+  restoreKept: boolean
+  args: unknown
+}
+
+/**
+ * The check, for one sweep: what it reads per token (servers and levels,
+ * site lines) is read once and kept for the sweep alone, so every request
+ * is held to the levels as they stood after the owner's save.
+ */
+export function coverage(
+  ctx: VaultContext,
+): (request: CoverableRequest) => Promise<boolean> {
+  const servers = new Map<string, Promise<GatewayServer[]>>()
+  const sites = new Map<string, Promise<FetchRuleSet>>()
+
+  const serversOf = (tokenId: string) => {
+    let found = servers.get(tokenId)
+
+    if (!found) {
+      found = loadServers(ctx, tokenId)
+      servers.set(tokenId, found)
+    }
+
+    return found
+  }
+
+  const rulesOf = (tokenId: string) => {
+    let found = sites.get(tokenId)
+
+    if (!found) {
+      found = loadFetchRules(ctx, tokenId)
+      sites.set(tokenId, found)
+    }
+
+    return found
+  }
+
+  async function siteAllowed(
+    tokenId: string,
+    url: string,
+    group: FetchMethodGroup,
+  ): Promise<boolean> {
+    let host: string
+
+    try {
+      host = fetchHostOf({ url })
+    } catch {
+      return false
+    }
+
+    return (
+      resolveFetchAccess(await rulesOf(tokenId), host, group).access ===
+      "allowed"
+    )
+  }
+
+  async function exitAllowed(tokenId: string, exitId: string) {
+    return (await decideExit(ctx.vaultId, tokenId, exitId)).access === "allowed"
+  }
+
+  async function exitNamed(tokenId: string, name: string) {
+    const exit = await findExitByName(ctx, name)
+
+    return exit !== null && exitAllowed(tokenId, exit.id)
+  }
+
+  return async (request) => {
+    if (!isCoverableKind(request.kind) || request.restoreKept) {
+      return false
+    }
+
+    const { tokenId } = request
+
+    switch (request.kind) {
+      case "call": {
+        const server = (await serversOf(tokenId)).find(
+          (entry) => entry.id === request.serverId,
+        )
+        const tool = server?.tools.find(
+          (entry) => entry.name === request.toolName,
+        )
+
+        return tool?.access === "allowed"
+      }
+
+      case "fetch": {
+        const args = request.args as FetchArgs
+
+        return (
+          (await siteAllowed(tokenId, args.url, methodGroup(args.method))) &&
+          (!args.exit || (await exitNamed(tokenId, args.exit)))
+        )
+      }
+
+      case "browse": {
+        const args = request.args as BrowseAsk
+
+        return (
+          (await siteAllowed(tokenId, args.url, "GET")) &&
+          (!args.exit || (await exitNamed(tokenId, args.exit)))
+        )
+      }
+
+      case "exit_use": {
+        const args = request.args as ExitUseAsk
+
+        if (!(await exitAllowed(tokenId, args.exitId))) {
+          return false
+        }
+
+        // With the exit allowed, the site is asked about on its own: the
+        // request is covered only where that would not ask either.
+        return args.fetch
+          ? siteAllowed(tokenId, args.fetch.url, methodGroup(args.fetch.method))
+          : args.browse
+            ? siteAllowed(tokenId, args.browse.url, "GET")
+            : false
+      }
+
+      case "script_use": {
+        const args = request.args as ScriptUseAsk
+
+        if ((await decideScript(ctx, tokenId, args.site)) !== "allowed") {
+          return false
+        }
+
+        const kept = await allowedReach(ctx, tokenId, args.site)
+
+        return (args.reach ?? []).every((host) =>
+          scriptReaches(args.site, host, kept),
+        )
+      }
+
+      case "secret_use": {
+        const args = request.args as SecretUseAsk
+
+        return secretUseStands(ctx, {
+          tokenId,
+          name: args.secretName,
+          origin: args.origin,
+          outOfScope: args.outOfScope === true,
+        })
+      }
+    }
+  }
+}
+
+/** The servers the token reaches, each tool at its level with allowances. */
+async function loadServers(
+  ctx: VaultContext,
+  tokenId: string,
+): Promise<GatewayServer[]> {
+  const token = await db().apiToken.findFirst({
+    where: { id: tokenId, vaultId: ctx.vaultId },
+    select: { allowAllServers: true, servers: { select: { serverId: true } } },
+  })
+
+  if (!token) {
+    return []
+  }
+
+  return loadGatewayServers({
+    ctx,
+    tokenId,
+    serverIds: token.allowAllServers
+      ? null
+      : token.servers.map((link) => link.serverId),
+  })
+}

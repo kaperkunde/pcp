@@ -564,3 +564,86 @@ export function maskResultWith(
       : {}),
   }
 }
+
+// ---- Which values are worth masking (#206) ---------------------------------
+
+/** The shortest value that looks like a credential, in characters. */
+export const MIN_CREDENTIAL_CHARS = 8
+/**
+ * Words and short phrases (letters only, joined by single spaces, dashes,
+ * underscores, dots or apostrophes, each word written as words are) shorter
+ * than this read as ordinary text, not as a credential: a setting, a place,
+ * a host name.
+ */
+export const PLAIN_WORDS_MAX_CHARS = 32
+/**
+ * The least a value's guessing space may come to, in bits, estimated from
+ * its length and the kinds of character it uses, separators left out.
+ */
+export const MIN_CREDENTIAL_BITS = 40
+
+/** A word as text writes one: lower case, upper case or Capitalised. */
+const PLAIN_WORD = /^(?:\p{Lu}?[\p{Ll}\p{M}]+|[\p{Lu}\p{M}]+)$/u
+/** What joins the words of a plain phrase or a host name. */
+const PLAIN_JOINER = /^(?:[ \-_.'’])$/u
+
+/**
+ * Whether a value reads as ordinary words: one or more plain words
+ * (PLAIN_WORD), each joined to the next by a single PLAIN_JOINER.
+ */
+export function readsAsWords(value: string): boolean {
+  const parts = value.split(/([ \-_.'’])/u)
+
+  return parts.every((part, index) =>
+    index % 2 === 0 ? PLAIN_WORD.test(part) : PLAIN_JOINER.test(part),
+  )
+}
+
+/**
+ * The guessing space of a value in bits, roughly: its length (separators
+ * left out, as normalised() does) times log2 of the characters its kinds
+ * could have been (lower and upper case letters, digits, other marks).
+ */
+export function estimatedBits(value: string): number {
+  const chars = [...value].filter((char) => !isSeparator(char.codePointAt(0)!))
+  let lower = false
+  let upper = false
+  let digit = false
+  let other = false
+
+  for (const char of chars) {
+    if (/\p{Ll}/u.test(char)) lower = true
+    else if (/\p{Lu}/u.test(char)) upper = true
+    else if (/\p{Nd}/u.test(char)) digit = true
+    else other = true
+  }
+
+  const pool =
+    (lower ? 26 : 0) + (upper ? 26 : 0) + (digit ? 10 : 0) + (other ? 33 : 0)
+
+  return pool > 1 ? chars.length * Math.log2(pool) : 0
+}
+
+/**
+ * Whether a value is plausibly a credential or other sensitive value, and
+ * so worth masking wherever a text repeats it: at least
+ * MIN_CREDENTIAL_CHARS long once trimmed, not ordinary words shorter than
+ * PLAIN_WORDS_MAX_CHARS ("development", "production", "Amsterdam",
+ * "kaperkunde.com"), and at least MIN_CREDENTIAL_BITS of guessing space
+ * (not "12345678" or a date). A value that is not is left alone: masking it
+ * would wipe ordinary words out of every answer, and out of what a program
+ * reads and writes back (#206).
+ */
+export function looksLikeCredential(value: string): boolean {
+  const trimmed = value.trim()
+
+  if ([...trimmed].length < MIN_CREDENTIAL_CHARS) {
+    return false
+  }
+
+  if (trimmed.length < PLAIN_WORDS_MAX_CHARS && readsAsWords(trimmed)) {
+    return false
+  }
+
+  return estimatedBits(trimmed) >= MIN_CREDENTIAL_BITS
+}

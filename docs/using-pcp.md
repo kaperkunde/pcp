@@ -296,12 +296,12 @@ entries the app lists; the rest are behind `execute`):
 | `list_secrets`                             | **read and change API endpoints**                   | Lists your secrets by name, with what uses each, so an assistant can name one when it proposes an endpoint; never a value.                                                                                  |
 | `get_wrapper`                              | **propose wrappers**                                | Reads a wrapper's tools as you approved them: each one's program, schemas, the tools it calls, and where a secret goes in (by name).                                                                        |
 | `create_wrapper`                           | **propose wrappers**                                | Proposes a wrapper, a server whose tools are short programs over your other tools, or another wrapper of one it sees (`definition`); you read every program first.                                          |
-| `update_wrapper`                           | **propose wrappers**                                | Proposes a change to a wrapper, shown to you in full before and after; asks you for your note on it, or to detach one.                                                                                      |
+| `update_wrapper`                           | **propose wrappers**                                | Proposes a change to a wrapper (a program whole, or as edits to the one it has), shown to you in full before and after; asks you for your note on it, or to detach one.                                     |
 | `delete_wrapper`                           | **propose wrappers**                                | Proposes deleting a wrapper.                                                                                                                                                                                |
 | `memory`                                   | **keep memories**                                   | Keeps notes under `/memories` that last between conversations and follow you from one assistant to the next.                                                                                                |
 | `read_memory`                              | **keep memories**                                   | Reads those notes (`every`, `view`, `search`) and nothing else; `search` with no arguments gives what `every` does.                                                                                         |
 | `web_fetch`                                | **fetch web pages**                                 | Fetches an address and returns the page as Markdown, a part at a time; with a method, headers and a body, other requests too.                                                                               |
-| `web_search`                               | **Search the web** (built-in tools)                 | Searches the web with the provider you chose on Settings → Web search and returns ranked results: title, address, a snippet and a date where there is one.                                                  |
+| `web_search`                               | **Search the web** (under Can also)                 | Searches the web with the provider you chose on Settings → Web search and returns ranked results: title, address, a snippet and a date where there is one.                                                  |
 | `run_read`, `run_write`, `run_destructive` | **run code that calls its tools**                   | Runs a program that calls the token's tools of that tier and below and works on their answers inside PCP.                                                                                                   |
 | `check_run`                                | **run code that calls its tools**                   | Says how one of its runs went, by the run's id: still running, with its calls so far, or how it ended.                                                                                                      |
 | `share_result`                             | **move files to and from its own computer by link** | A link the assistant's own computer downloads a file PCP keeps for it from with curl (a browser download, a mail attachment).                                                                               |
@@ -496,8 +496,8 @@ page, not in the request log.
 
 ## Web search, and PCP's own tools in programs
 
-`web_search` is a tool of PCP's, for a token you ticked **Search the web**
-for under **Built-in tools** on its page (or when you made it). PCP has no
+`web_search` is a tool of PCP's, for a token you turned **Search the web** on
+for under **Can also** on its page (or when you made it). PCP has no
 search of its own, so it answers with a link to **Settings → Web search**
 until you choose a provider there. You choose one, give it a key from your
 secrets (or, for a search server of your own, its address), and PCP tries one
@@ -532,20 +532,25 @@ same search made again within five minutes is answered from memory; and the
 query is never written to the request log. A result's address is only text:
 opening it is `web_fetch`'s job, with its own rules per site.
 
-**Built-in tools in programs.** The same box list is what a program may call
-of PCP's own tools: a wrapper's program and a `run_<tier>` program call one as
-`pcp.call("pcp", "web_search", { query })`, and a wrapper lists it in its
-`calls` as `pcp/web_search`. Only these tools can be ticked (each a checkbox,
-none by default): web_search, web_fetch, read_image, convert_document,
-edit_pdf, generate_image, list_folder, find_files, get_file, save_file,
-make_folder and move. Never one of the tools that propose or administer
+**PCP's own tools in programs.** A token's programs call PCP's own tools that
+the token can call itself, at the same levels: a wrapper's program and a
+`run_<tier>` program call one as `pcp.call("pcp", "get_file", { … })`, and a
+wrapper lists it in its `calls` as `pcp/get_file`. There is nothing extra to
+tick: web_search comes with **Search the web**, web_fetch with **Read web
+pages**, and the rest work through the servers the token reaches (the store
+tools in the stores it reaches, read_image, convert_document, edit_pdf and
+generate_image through the servers that do the work). **PCP's own tools** on
+a token's page lists them, each with whether it can call it and, where it
+cannot, what is missing. Only these tools: web_search, web_fetch, read_image,
+convert_document, edit_pdf, generate_image, list_folder, find_files,
+get_file, save_file, make_folder and move. Never one of the tools that propose or administer
 (register_server, the secret tools, memory, update_pcp, permissions). A call
 follows the token's levels and its tier (a program of `run_read` cannot call
 a Write tool), the arguments are checked first, a repeat of a Write call is
-held back, and every call has its line in the request log. A wrapper whose
-token lacks the box is refused, naming the setting. A token that is given
-built-in tools may reach no server at all: one with only **Search the web** is
-a token that only searches.
+held back, and every call has its line in the request log. A wrapper's tool
+that calls one the token cannot call is blocked for that token, and a call
+of it is refused naming the switch. A token with **Search the web** on may
+reach no server at all: it is a token that only searches.
 
 A token made with **Let an assistant with this token run code that calls its
 tools** gets the `run` tools, one per tier (`run_read`,

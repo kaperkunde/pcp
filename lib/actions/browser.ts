@@ -4,14 +4,19 @@ import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 
 import {
+  addGoogleSignIn,
+  addPersistentSite,
   browserOverview,
   closeOwnerTab,
+  forgetPersistentProfile,
   forgetSites,
   handBackTab,
   openOwnerTab,
   ownerBack,
   ownerNavigate,
   ownerReload,
+  removePersistentSite,
+  saveRegion,
   startChromiumInstall,
   stopBrowser,
   takeOverTab,
@@ -162,6 +167,66 @@ export async function closeBrowserAction(): Promise<ActionState> {
 export async function forgetSitesAction(): Promise<ActionState> {
   const ctx = await requireContext()
   return onTab(() => forgetSites(ctx))
+}
+
+/**
+ * The persistent profile's sites (#205): written here only, by the owner.
+ * A site is added from the form, removed by its row's button, and Google's
+ * added in one.
+ */
+export async function addPersistentSiteAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const ctx = await requireContext()
+  const result = await guarded(async () => {
+    await addPersistentSite(ctx, {
+      host: field(formData, "host"),
+      subdomains: formData.get("subdomains") === "on",
+    })
+    return {}
+  })
+  revalidateBrowser()
+  return result
+}
+
+export async function removePersistentSiteAction(
+  host: string,
+): Promise<ActionState> {
+  const ctx = await requireContext()
+  return onTab(async () => {
+    await removePersistentSite(ctx, String(host))
+  })
+}
+
+export async function addGoogleSignInAction(): Promise<ActionState> {
+  const ctx = await requireContext()
+  return onTab(async () => {
+    await addGoogleSignIn(ctx)
+  })
+}
+
+/** Deletes the persistent profile's archive; its sites stay. */
+export async function forgetPersistentProfileAction(): Promise<ActionState> {
+  const ctx = await requireContext()
+  return onTab(() => forgetPersistentProfile(ctx))
+}
+
+/** The browser's time zone and language; empty fields follow the machine. */
+export async function saveBrowserRegionAction(
+  _previous: ActionState<{ message: string }>,
+  formData: FormData,
+): Promise<ActionState<{ message: string }>> {
+  const ctx = await requireContext()
+  const result = await guarded(async () => {
+    await saveRegion(ctx, {
+      timeZone: field(formData, "timeZone"),
+      locale: field(formData, "locale"),
+    })
+    return { message: "Saved. The browser starts with it next time." }
+  })
+  revalidateBrowser()
+  return result
 }
 
 /**

@@ -68,6 +68,10 @@ associated data (a ciphertext cannot be moved to another row):
   `ssh_key`, owned by the server),
 - the browser's sign-ins (`browser_profile`, bound to the vault's id, as
   there is one per vault),
+- the browser's persistent profile and the sites the owner chose for it
+  (`browser_persistent_profile.archive` with
+  `browser_persistent_profile:<vaultId>`, `.sites` with
+  `browser_persistent_profile:<vaultId>:sites`),
 - the owner's note on a server or a skill (`mcp_server.personal_note`,
   `skill.personal_note` with `skill:<id>:note`),
 - the login name and note of one of the owner's secrets
@@ -2429,8 +2433,9 @@ version of PCP's suggested instructions they were copied or merged from.
 
 `web_search(query, limit?, region?, language?, freshness?)` is one of PCP's
 own tools (Read tier), registered only for a token whose `api_token.builtin_tools`
-(a JSON array of names, none by default) holds `web_search`; the owner ticks it
-on the token's create form or page. The provider is the vault's setting
+(a JSON array of names, none by default) holds `web_search`, the only name it
+still means; the owner turns on "Search the web" under Can also on the
+token's page (or its create form or consent page). The provider is the vault's setting
 `webSearch` (`websearch/config.ts`: `brave`, `tavily`, `exa`, `serper` or
 `searxng`, with a text secret by id and, for SearXNG, an address; Settings →
 Web search, `lib/actions/web-search.ts`, which tries one search before it
@@ -2446,9 +2451,20 @@ answer for five minutes under a hash, takes pacing (`paceSite`, class
 web fetch's request path does, and logs nothing of the query. Pacing and
 the gate therefore apply at one more place.
 
-**Built-in tools in programs (#164).** `program-tools.ts` is the one list of
-PCP's own tools a program may call (data tools only, each with its tier) and
-`api_token.builtin_tools` is which of them a token's programs may. A
+**PCP's own tools in programs (#164).** `program-tools.ts` is the one list of
+PCP's own tools a program may call (data tools only, each with its tier and
+the group the token's page lists it under). A token's programs call one
+exactly when the token can call it itself (`tokenHasOwnTool`, which the
+gateway's registration of web_search and web_fetch reads too): web_search
+with "Search the web" on, web_fetch with "Read web pages" on, the store
+tools and the capabilities always (the stores and providers among the
+servers it reaches, and its levels, decide each call). There is no setting
+for programs of their own: `api_token.builtin_tools` once held a box per
+tool for them, and now means `web_search` alone, any other name being
+ignored on read (`parseBuiltinTools`) and dropped on the next save. The
+token's page lists the tools read-only with whether it can call each
+(`own-tool-reach.ts`, by the same rules: a store among its servers, a
+provider through `capabilities/candidates.ts`). A
 `run_<tier>` program reaches one as `pcp.call("pcp", tool, args)`, a wrapper
 as `pcp/<tool>` in its `calls`, stored as `serverId` `pcp`
 (`OWN_SERVER_ID`). Both go through the gateway's `ownProgramCall`, which checks
@@ -2457,8 +2473,11 @@ tier, then serves it as execute_<tier> would: the one validator, the duplicate
 guard (`guardedOwnTool`) and the request log's line (`serveTool`). A wrapper
 tool's tier counts the tool's own (the owner's choice in Settings → PCP's own
 tools, else its list tier). A call the owner allowed on PCP's page has no
-token's request to run in, so it refuses `pcp/…` calls. A token may reach no
-server when it has a built-in tool.
+token's request to run in, so it refuses `pcp/…` calls. In a wrapper's
+level (`gateway-servers.ts`), a `pcp/<tool>` call counts as allowed where the
+token can call that tool and as blocked where it cannot, whether its calls
+were approved with it or not. A token may reach no server only when it
+searches the web (`web_search` in its list).
 
 ## Web fetch
 
@@ -2938,7 +2957,13 @@ reviewInVault`, `secret_binding`, so even a change of text only waits
   what was shown, and only to the wrapper as it was when the owner was
   asked (`basis`: the definition's hash, name and description), else
   nothing. The request's row names no server, so deleting the wrapper keeps
-  its outcome. A binding the owner approved keeps its secret through later
+  its outcome. `update_wrapper` takes a tool it has whole (with `program`)
+  or as `program_edits` (#215, `program-edits.ts`): exact replacements, each
+  `old` in the program exactly once as the edits before it left it, applied
+  in order, the tool's other fields kept unless given; the two are exclusive
+  per tool (its schema's `allOf`), a miss is refused naming the edit before
+  anything asks, and the program they make goes through every check a
+  whole one does and is shown whole, with its diff. A binding the owner approved keeps its secret through later
   changes, even if the secret is renamed. `create_wrapper` with `definition`
   proposes another wrapper of one the token sees, and `update_wrapper`'s
   `detach` and `note` ask for a definition of its own and the owner's note
@@ -3017,7 +3042,8 @@ headless anywhere else. The registry is on `globalThis`, as the network's is,
 because the gateway, the actions and the route handlers are bundled apart.
 Chromium runs with one in-memory context for the vault (and one more,
 made on the first page read for web_fetch, for all of those, below): no
-profile is written to disk.
+profile is written to disk, but for the persistent profile's, in memory
+(below).
 Its config and cache folders (`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`) are a
 private temporary folder of its own, removed once it has closed: its crash
 reporter keeps its database there, and without a folder it can write to
@@ -3025,7 +3051,8 @@ reporter keeps its database there, and without a folder it can write to
 as it starts. The folder (`pcp-chromium-<pid>-…`, `browser/scratch.ts`) also
 holds the file a `download` call waits for, and the virtual display's cookie
 is in one beside it (`pcp-display-<pid>-…`). Sign-ins never are: the contexts
-are off the record, their cookies and storage in memory. A PCP that crashes
+are off the record, their cookies and storage in memory; the persistent
+profile's folder (`pcp-profile-<pid>-…`) is under a folder in memory. A PCP that crashes
 or is killed leaves these folders behind, so the process's id is in their
 names and the cleanup removes those of a process that is gone, and the
 process's own that no browser or display holds (one from before the id was
@@ -3213,6 +3240,69 @@ written through `writeProfile`, encrypted as any save is.
 Starting the browser for a page read for web_fetch loads the profile into the
 vault's own context as any start does; the read happens in a context of its
 own, which never touches the profile and is never saved.
+
+**The persistent profile** (#205: `persistent.ts`, `persistent-sites.ts`,
+`profile-archive.ts`). A storage-state snapshot is not what a desktop
+browser keeps: Google, for one, rotates its sign-in cookies in the
+background, and a snapshot restored after an idle close replays older ones,
+which looks like a stolen cookie and ends the sign-in. So the owner can
+name sites (only on the Browser page; Google sign-in is one choice that
+adds `google.com` and `youtube.com` with their subdomains) that open in a
+real Chromium profile instead. The browser is then started with
+`launchPersistentContext` on that profile's folder: Chromium's own default
+context is the persistent one, and the snapshot context, the exits' and
+web_fetch's are made beside it as before, in the same Chromium, behind the
+same proxy, gate, address checks and downloads policy. The blank page
+Chromium opens there stays as PCP's own (never a tab): without a window,
+Chromium quits with its last tab.
+
+While the browser runs, the folder is plaintext in memory only: a folder of
+its own (mode 0700) under the system's temporary folder when that is a
+tmpfs (the container's `/tmp`), else `/dev/shm`. A machine with neither (a
+Mac, Windows) has no persistent profile, and the Browser page says so. It
+is removed when the browser closes, and by the cleanup if PCP stopped
+without closing it. At rest it is one row, `browser_persistent_profile`:
+the sites, and the folder as an archive, its files packed with Chromium's
+caches, crash reports, history and open-tab sessions left out, and the
+cookie jar Chromium held in memory beside them (its cookie database lags it
+by half a minute or so); gzipped, sealed with the vault id as associated
+data, at most 64 MB of files. A save reads the folder with Chromium's
+processes stopped (`SIGSTOP`, at most five seconds), so the copy is what a
+crash at that moment would leave, which its databases recover from. A
+changed archive does not open; the profile then starts empty and its next
+save replaces it. Its start puts the cookie jar back over the folder's.
+
+It is saved where the snapshot is (`saveVaultProfile`), only with a
+request's key, when it changed since its last save (requests its pages
+made, pages opened and closed, calls on its tabs) or always for a close
+with the key, the owner's Browser page and a hand-over's end. The idle
+close has no key: it leaves a browser whose persistent profile has unsaved
+changes open (`closeIfIdle`), and the next request with the key, from
+`/mcp` or the owner's pages (`settleIdleBrowser` in `after()`), saves and
+closes it unless something happened since. A close without a key (PCP
+stopping, a crash, the container restarting) loses what changed since the
+last save. Device-bound sessions (DBSC) are not covered: their key lives in
+the machine's hardware, which Chromium does not use for them on Linux (not
+checked against Chromium's source).
+
+Which context a tab is in follows the address PCP opens in it: `navigate`,
+`tabs` open and the owner's Open or address bar on one of the sites open in
+the persistent profile, any other address in the snapshot context, and a
+tab in the other one moves first (`placeTab`: its page closed and a blank
+one opened in the other context, the tab's id, token and allowed sites
+kept, as a reset does). What a page does itself (a link, a redirect, a
+form, a script, a window it opens) stays in the tab's context: a sign-in
+runs through several sites in one chain, and a form's POST cannot be sent
+again. A tab through an exit never uses it. Neither the archive nor the
+sites are exported; a restore and deleting the vault remove them
+(`wipeVault`); Forget all sites forgets it with the snapshot, and Forget it
+alone keeps the sites.
+
+The browser's time zone and language are the owner's (`region.ts`, the
+Browser page), else the machine's, which in a container is often UTC and
+American English wherever the owner is: the contexts' `timezoneId`, and
+Chromium's `--lang` and `--accept-lang` with `LANG` for its own locale.
+Saving either closes the browser with its sign-ins saved.
 
 **Which pages open** (the gate in `runtime.ts`). A page's main frame loads
 nothing the gate has not passed: the DevTools protocol pauses each document
@@ -5979,6 +6069,21 @@ nothing changes for it. The owner's answers to a request ("Always allow",
 "Block") write the asking token's own level, as before. The web fetch levels
 (above) work the same way.
 
+An answer that leaves a standing rule ("Always allow", "Allow for", or the
+same for a site, an exit, scripts at a site or a secret at a site) also
+settles the asking token's other waiting requests that rule now covers
+(#211): `settleCovered` in `permissions.ts` reads each against the levels as
+they stand after the save (`permission-cover.ts`: the gateway's tool levels
+with allowances, the site lines, the exit's level, scripts and the hosts they
+reach, the secret's lasting allowance), never by comparing names, claims each
+as allow-once does (one winner, however many answers race) and runs it as
+allow-once runs it, after the answer has gone (`after-answer.ts`), its
+outcome led by the id of the answer that allowed it. A call that puts kept
+values back (#208), a hand-over, a tab's pace and every proposal stay
+waiting, as does another token's request (an answer writes this token's
+level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
+names them and counts the rest it covers.
+
 A call to an "ask" tool becomes a `permission_request` row
 (`lib/core/permissions.ts`): the
 arguments encrypted under the vault's key with the row id as associated
@@ -6100,6 +6205,21 @@ the original result whenever the conversation was shown again (the first
 question again, after it was answered), did not let a rebuilt panel reach
 PCP, and did not act on `ui/message` or `request-teardown`. A link at the
 end of a reply works in every client.
+
+That is about prompts to the owner's apps. PCP as a _client_ of Google's
+Workspace MCP servers does answer elicitation, and only there
+(`upstream.ts upstreamClient`, `google/approval.ts`): those servers speak
+revision 2026-07-28 and withhold data or refuse a call (JSON-RPC -32021)
+unless the client declares form elicitation, then answer some calls with
+`input_required` and an `approval_choice` form. A call reaches them only
+after the owner's levels allowed it, or the owner said yes on PCP's page,
+so that gate is the confirmation: PCP answers `ALLOW_ONCE`, never one of
+Google's standing rules (`ALLOW_*_ALWAYS`; PCP's levels are the standing
+rule), and declines any other form or a URL request, the assistant being
+told so with Google's words quoted as untrusted text. Nothing reaches the
+owner's app. A Google tool list without the revision's cache hints is read
+as having them absent (`google/wire.ts`); every other server keeps the 2025
+handshake and declares no client capability.
 
 `propose_tool_access` lets an assistant suggest levels for its own token,
 many at once (`lib/core/access-requests.ts`): each change names a server,

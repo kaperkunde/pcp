@@ -186,9 +186,28 @@ test("a tool nobody decided on asks first, through a link, even for a client tha
     page.getByTestId("permission-lines").getByText("19", { exact: true }),
   ).toBeVisible()
   expect(callsOf("add_numbers")).toBe(0)
+  // Another call of the tool waits too: Always allow covers it, so it runs
+  // with this answer (#211), and the page names it.
+  const other = await callTool(baseURL!, token, "execute_destructive", {
+    ...args,
+    arguments: { a: 2, b: 3 },
+  })
+  const covered = permissionFrom(toolText(other)).id
+  expect(covered).not.toBe(id)
   await page.getByRole("button", { name: "Always allow" }).click()
   await expect(page.getByTestId("permission-outcome")).toContainText("42")
-  expect(callsOf("add_numbers")).toBe(1)
+  await expect(page.getByTestId("also-allowed")).toContainText(
+    "Also allowed 1 other waiting request this covers.",
+  )
+  await expect(page.getByTestId("also-allowed")).toContainText(
+    `${SLUG}/add_numbers · ${TOKEN_NAME}`,
+  )
+  const settled = await callTool(baseURL!, token, "check_permission", {
+    id: covered,
+  })
+  expect(toolText(settled)).toContain(`answer to request ${id}`)
+  expect(toolText(settled)).toContain("5")
+  expect(callsOf("add_numbers")).toBe(2)
 
   // Told they answered, the assistant checks, and has the result at once.
   const outcome = await callTool(baseURL!, token, "check_permission", { id })

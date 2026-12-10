@@ -11,6 +11,7 @@ import {
   TokenReachForm,
   TokenWaiting,
 } from "@/components/token-detail"
+import { TokenOwnTools } from "@/components/token-own-tools"
 import { TokenScriptSites } from "@/components/token-scripts"
 import { TokenSkillsForm } from "@/components/token-skills"
 import { TokenTools } from "@/components/token-tools"
@@ -19,6 +20,7 @@ import { ButtonLink } from "@kaperkunde/ui/button"
 import { List, ListRow } from "@kaperkunde/ui/list"
 import { listTokenAllowances } from "@/lib/core/allowances"
 import { listScriptSites } from "@/lib/core/browser-scripts"
+import { ownToolReach } from "@/lib/core/own-tool-reach"
 import { listOpenPermissions } from "@/lib/core/permissions"
 import { listSharedSkills, tokenSkills } from "@/lib/core/skills"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
@@ -48,16 +50,25 @@ export default async function TokenPage({
     id,
   )
   const publicUrl = await publicUrlFor(ctx)
-  const [access, waiting, allowances, fetchRules, skills, seen, scripts] =
-    await Promise.all([
-      listTokenToolAccess(ctx, id),
-      listOpenPermissions(ctx, id, publicUrl),
-      listTokenAllowances(ctx, id),
-      token.webFetch || browser ? listFetchRules(ctx, id) : null,
-      listSharedSkills(ctx),
-      tokenSkills(ctx, id),
-      browser ? listScriptSites(ctx, id) : [],
-    ])
+  const [
+    access,
+    waiting,
+    allowances,
+    fetchRules,
+    skills,
+    seen,
+    scripts,
+    ownTools,
+  ] = await Promise.all([
+    listTokenToolAccess(ctx, id),
+    listOpenPermissions(ctx, id, publicUrl),
+    listTokenAllowances(ctx, id),
+    token.webFetch || browser ? listFetchRules(ctx, id) : null,
+    listSharedSkills(ctx),
+    tokenSkills(ctx, id),
+    browser ? listScriptSites(ctx, id) : [],
+    ownToolReach(ctx, id),
+  ])
   const advanced = `/tokens/${id}/advanced`
 
   return (
@@ -184,6 +195,8 @@ export default async function TokenPage({
             : null
         }
       />
+
+      <TokenOwnTools tools={ownTools} />
 
       <TokenSkillsForm
         tokenId={id}

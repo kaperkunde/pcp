@@ -32,7 +32,10 @@ test("exports everything to a file, after asking for the password", async ({
   page,
 }) => {
   await unlock(page)
-  await addSecret(page, { name: `Kept ${RUN}`, value: `kept-value-${RUN}` })
+  await addSecret(page, {
+    name: `Kept ${RUN}`,
+    value: `kept-value-${RUN}-4096`,
+  })
   keptToken = await createToken(page, `Before export ${RUN}`)
 
   await page.goto("/settings")
@@ -65,7 +68,7 @@ test("exports everything to a file, after asking for the password", async ({
   // An envelope around ciphertext: nothing of the vault is readable in it.
   const text = readFileSync(EXPORT_FILE, "utf8")
   expect(text).toContain('"format":"pcp-export"')
-  expect(text).not.toContain(`kept-value-${RUN}`)
+  expect(text).not.toContain(`kept-value-${RUN}-4096`)
   expect(text).not.toContain(keptToken)
 })
 
@@ -74,7 +77,7 @@ test("restores the file, undoing what came after it", async ({
   baseURL,
 }) => {
   await unlock(page)
-  await addSecret(page, { name: `Marker ${RUN}`, value: "marker" })
+  await addSecret(page, { name: `Marker ${RUN}`, value: `marker-${RUN}-4096` })
   laterToken = await createToken(page, `After export ${RUN}`)
   expect((await mcpRequest(baseURL!, laterToken, "tools/list")).status).toBe(
     200,

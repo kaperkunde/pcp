@@ -14,6 +14,10 @@ import { createSecret } from "./secrets"
 import { createSshExit, writeExitAccess } from "./exits/exits"
 import { createSshServer } from "./ssh/hosts"
 import { saveGoogleSettings, startGoogleConnect } from "./google/account"
+import {
+  storePersistentArchive,
+  writePersistentSites,
+} from "./browser/persistent"
 import { loadGoogleAccount } from "./google/meta"
 import { createServer } from "./servers"
 import { createSkill, setTokenSkills } from "./skills"
@@ -173,6 +177,13 @@ async function populate() {
       accountId: (await loadGoogleAccount(ctx))!.id,
     }),
   })
+  // The browser's persistent profile: its sites and its archive (#205).
+  await writePersistentSites(ctx, ["google.com"])
+  await storePersistentArchive(ctx, {
+    entries: [{ path: "Local State", data: Buffer.from("{}") }],
+    cookies: [],
+    bytes: 2,
+  })
   await createMemory(ctx, { path: "notes.md", text: "Remember this." })
   const skill = await createSkill(ctx, {
     name: "release-notes",
@@ -266,6 +277,7 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.embedding_vector).toBe(1)
     expect(before.oauth_account).toBe(1)
     expect(before.oauth_account_state).toBe(1)
+    expect(before.browser_persistent_profile).toBe(1)
 
     await deleteVault(ctx)
 

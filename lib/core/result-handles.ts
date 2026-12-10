@@ -1,4 +1,5 @@
 import { invalid } from "./errors"
+import { isTextType } from "./media-types"
 import { resourceLimits } from "./resources/state"
 import type { OpenedResult, ResultOpener } from "./tool-results"
 
@@ -250,4 +251,97 @@ export async function resolveHandles(
       skip.includes(key) ? value : replace(value, 0),
     ]),
   )
+}
+
+/**
+ * `[kept: <id>]`: what PCP shows in place of a kept value it keeps from an
+ * assistant (kept-masks.ts keptLabel), as text inside a string. The id is
+ * the first group. Global: use it with replace or matchAll only.
+ */
+export const KEPT_PLACEHOLDER = /\[kept: ([^\]\r\n]{1,200})\]/g
+
+/** The form a placeholder's value goes back in: its text, else base64. */
+function restoredForm(opened: OpenedResult): string {
+  return opened.kind === "text" || isTextType(opened.mediaType)
+    ? opened.text()
+    : opened.bytes().toString("base64")
+}
+
+/**
+ * The arguments with each `[kept: <id>]` placeholder for one of `ids` put
+ * back as the kept value it stands for, inside whatever text it is in
+ * (#208): only for a call the owner allowed on PCP's page with these
+ * placeholders in front of them (permissions.ts executeCall, the call's
+ * `restoreKept`), with the opener of the request's own token, so the
+ * value is opened here, in PCP, and never reaches the assistant; the
+ * opener notes each pass-only value, which the call's answer is then
+ * scrubbed of (kept-masks.ts passOnlyTracker). Keys are left as they are,
+ * and so is a placeholder for any other id. An id the token no longer has
+ * is refused by name before anything is sent, as a missing handle is.
+ */
+export async function restoreKeptPlaceholders(
+  args: Record<string, unknown>,
+  open: ResultOpener,
+  ids: string[],
+): Promise<Record<string, unknown>> {
+  if (ids.length === 0) {
+    return args
+  }
+
+  const values = new Map<string, string>()
+
+  for (const id of new Set(ids)) {
+    const result = await open(id)
+
+    if (!result) {
+      throw invalid(missingResultMessage())
+    }
+
+    values.set(id, restoredForm(result))
+  }
+
+  let chars = 0
+  const { resolvedChars } = resourceLimits()
+  const walk: Walk = { nodes: 0 }
+
+  const replace = (value: unknown, depth: number): unknown => {
+    step(walk, depth)
+
+    if (typeof value === "string") {
+      return value.replace(KEPT_PLACEHOLDER, (placeholder, id: string) => {
+        const restored = values.get(id)
+
+        if (restored === undefined) {
+          return placeholder
+        }
+
+        chars += restored.length
+
+        if (chars > resolvedChars) {
+          throw invalid(
+            `The kept values in these arguments add up to more than ${resolvedChars.toLocaleString("en")} characters, more than PCP passes on in one call.`,
+          )
+        }
+
+        return restored
+      })
+    }
+
+    if (Array.isArray(value)) {
+      return value.map((item) => replace(item, depth + 1))
+    }
+
+    if (isRecord(value)) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          key,
+          replace(item, depth + 1),
+        ]),
+      )
+    }
+
+    return value
+  }
+
+  return replace(args, 0) as Record<string, unknown>
 }

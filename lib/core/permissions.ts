@@ -1,5 +1,7 @@
 import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
 import { hasRanLead, ranOutcomeLead } from "./call-outcome"
+import { afterAnswer } from "./after-answer"
+import { COVERABLE_KINDS, coverage } from "./permission-cover"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -120,6 +122,8 @@ import {
   isOpen,
   MAX_ANSWERED_LISTED,
   MAX_ANSWERED_SEEN,
+  MAX_SETTLE_CANDIDATES,
+  MAX_SETTLED_WITH,
   PERMISSION_KEEP_MS,
   PERMISSION_TTL_MS,
   previewArgs,
@@ -160,8 +164,10 @@ import {
 import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
-import { collectHandleIds } from "./result-handles"
+import { placeholdersIn } from "./masked-placeholders"
+import { collectHandleIds, restoreKeptPlaceholders } from "./result-handles"
 import {
+  describeResults,
   keepWholeAnswer,
   openResult,
   resultKeepers,
@@ -172,6 +178,7 @@ import {
 import {
   fileLine,
   requestFiles,
+  requestKeptValues,
   requestServes,
   type RequestFile,
 } from "./permission-files"
@@ -245,6 +252,7 @@ import {
   type ProposedAccessShown,
 } from "./proposed-access"
 import {
+  keptLabel,
   maskKeptError,
   maskKeptJson,
   maskKeptText,
@@ -426,6 +434,12 @@ export type PermissionAsk =
       /** Only the name is read: the gateway keeps a slimmer tool than the row. */
       tool: { name: string }
       args: Record<string, unknown>
+      /**
+       * A Write or Destructive call whose arguments hold [kept: <id>]
+       * placeholders for the token's own kept results (#208): the owner may
+       * allow it once, and PCP puts the values back before it runs.
+       */
+      restoreKept?: boolean
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -513,6 +527,12 @@ export type PermissionView = {
    * (permission-files.ts). Empty for anything but a call.
    */
   files: RequestFile[]
+  /**
+   * A call whose [kept: <id>] placeholders PCP puts back on a yes (#208):
+   * each kept result by id, the tool that kept it, its type and length,
+   * never its value, and never to open. Empty for anything else.
+   */
+  keptValues: RequestFile[]
   /** A memory request's memory, for the page to show its text first. */
   memory: MemoryShown | null
   /** A skill request's skill as it would be, and what changes, in full. */
@@ -703,12 +723,19 @@ export async function runCall(
     deadline = callDeadline(),
     handles,
     tracked = passOnlyTracker(resultOpener(ctx, tokenId)),
+    restore = [],
   }: {
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
     /** The owner allowed this very call, its arguments shown to them. */
     ownerAllowed?: boolean
+    /**
+     * Kept results whose [kept: <id>] placeholders the owner allowed PCP to
+     * put back in this call (#208): opened through `tracked`, so the answer
+     * is scrubbed of each pass-only value as for a handle.
+     */
+    restore?: string[]
     /**
      * What watches the pass-only results the call is handed (#158), for a
      * caller that shapes the same answer again (a call the owner allowed,
@@ -741,7 +768,13 @@ export async function runCall(
     const kept = resultKeepers(ctx, tokenId)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
-    const answer = await executor.callTool(ctx, server, toolName, args, {
+    // The values the owner allowed back in, opened here (result-handles.ts),
+    // never shown to the assistant (#208).
+    const sent =
+      restore.length > 0 && tracked.open
+        ? await restoreKeptPlaceholders(args, tracked.open, restore)
+        : args
+    const answer = await executor.callTool(ctx, server, toolName, sent, {
       publicUrl,
       tokenId,
       keep: keepers.text,
@@ -793,12 +826,14 @@ export async function runCall(
     // A site the owner just saw: a site is asked about only for the address
     // in the call's arguments, so when they allowed the call, they allowed
     // it for this tab. Not when the arguments held a kept result: the owner
-    // saw its name, not the address in it, so the site is asked about.
+    // saw its name, not the address in it, so the site is asked about;
+    // nor a kept value put back (#208).
     if (
       ownerAllowed &&
       isOwnerNeeded(error) &&
       error.ask.kind === "browse" &&
-      collectHandleIds(args).length === 0
+      collectHandleIds(args).length === 0 &&
+      restore.length === 0
     ) {
       const { tabId, url, exit } = error.ask.input
 
@@ -1058,7 +1093,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1410,6 +1445,7 @@ async function summarizeRow(
   warning: string | null
   full?: ShownText[] | null
   files?: RequestFile[]
+  kept?: RequestFile[]
   memory?: MemoryShown
   skill?: SkillShown
   wrapper?: WrapperShown
@@ -1837,9 +1873,15 @@ async function summarizeRow(
       ? stdinAsText(args)
       : null
   const files = await requestFiles(ctx, row.tokenId, args)
+  // Kept values to put back (#208): what each is, never the value.
+  const kept = row.restoreKept
+    ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
+    : []
 
   return {
-    title: `Allow ${toolLabel(row)}?`,
+    title: row.restoreKept
+      ? `Allow ${toolLabel(row)} with your kept values put back?`
+      : `Allow ${toolLabel(row)}?`,
     lines: [
       ...(row.server && row.server.kind !== "wrapper"
         ? [`Server: ${row.server.name} (${row.server.url})`]
@@ -1848,10 +1890,12 @@ async function summarizeRow(
       ...(row.server?.kind === "wrapper"
         ? await wrapperCallLines(ctx, row.server, tool?.operation ?? null)
         : []),
+      ...(row.restoreKept ? restoreKeptLines(kept) : []),
       asker,
       ...previewArgs(args),
     ],
     files,
+    kept,
     warning: destructive
       ? "This is a Destructive tool: it can change or delete things for good."
       : null,
@@ -1865,6 +1909,42 @@ async function summarizeRow(
       { always: files.length > 0 },
     ),
   }
+}
+
+/**
+ * The answers to a call with kept values to put back (#208): this one
+ * call, or not; never for a while, always or a level for the tool.
+ */
+function restoreKeptDecisions(): Array<{
+  value: PermissionDecision
+  label: string
+}> {
+  return decisionsFor("call").flatMap((decision) =>
+    decision.value === "allow_once"
+      ? [{ ...decision, label: "Put them back and run it once" }]
+      : decision.value === "decline"
+        ? [decision]
+        : [],
+  )
+}
+
+/**
+ * What a call with kept values to put back says (#208): what PCP does with
+ * them on a yes, and that it is this one call. The values themselves are
+ * never shown, to the owner or the assistant; the page lists each by id,
+ * the tool that kept it, its type and its length (`kept`).
+ */
+function restoreKeptLines(kept: RequestFile[]): string[] {
+  const ids = kept.map((value) => keptLabel(value.id)).join(", ")
+
+  return [
+    `Puts back: ${ids}. The assistant was shown ${kept.length === 1 ? "this placeholder" : "these placeholders"} in place of ${kept.length === 1 ? "a value" : "values"} PCP keeps from it, and its call has ${kept.length === 1 ? "it" : "them"} in its arguments. If you allow it, PCP puts each value back in its place and runs the call once; the assistant never sees the values, and its answer shows them as placeholders again.`,
+    ...(kept.some((value) => !value.found)
+      ? [
+          "A value is no longer kept, so nothing would run: answer Not now, and the assistant can ask again.",
+        ]
+      : []),
+  ]
 }
 
 /**
@@ -1894,7 +1974,7 @@ async function wrapperCallLines(
     `Runs the program you approved for the wrapper ${server.name}, which may call: ${calls.map((call) => `${call.serverId === OWN_SERVER_ID ? `${OWN_SERVER_SLUG}` : (slugs.get(call.serverId) ?? "(removed server)")}/${call.tool}`).join(", ")}`,
     ...(calls.some((call) => call.serverId === OWN_SERVER_ID)
       ? [
-          "pcp/… are PCP's own built-in tools: they run only because this token's page ticks them under Built-in tools, whatever else you allow here.",
+          "pcp/… are PCP's own tools: they run only where this token can call them itself (web_search with Search the web on, web_fetch with Read web pages on), at its levels, whatever else you allow here.",
         ]
       : []),
     callLevels === "approved"
@@ -1915,6 +1995,7 @@ async function toView(
     repo = null,
     full = null,
     files = [],
+    kept = [],
     ownerOnly = [],
     ...summary
   } = await summarizeRow(ctx, row, publicUrl)
@@ -1947,6 +2028,7 @@ async function toView(
     ownerOnly: ownerOnly.map((line) => visible(line)),
     full,
     files,
+    keptValues: kept,
     memory,
     skill,
     wrapper,
@@ -1965,8 +2047,9 @@ async function toView(
     decidedAt: row.decidedAt,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
-    decisions:
-      kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+    decisions: row.restoreKept
+      ? restoreKeptDecisions()
+      : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
         ? decisionsFor(kind).map((decision) =>
             decision.value === "allow_once"
               ? { ...decision, label: "Update it" }
@@ -2521,6 +2604,7 @@ export async function withPermission(
         decode:
           ask.kind === "call" && ask.decode ? JSON.stringify(ask.decode) : null,
         keep: ask.kind === "call" && ask.keep ? JSON.stringify(ask.keep) : null,
+        restoreKept: ask.kind === "call" && ask.restoreKept === true,
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
@@ -2830,6 +2914,7 @@ export async function decidePermission(
     allowPrivate,
     access,
     limits,
+    settled,
   }: {
     publicUrl: string
     tokenId?: string
@@ -2882,6 +2967,12 @@ export async function decidePermission(
      * a limits_change. Checked before anything is written.
      */
     limits?: unknown
+    /**
+     * Filled in with the other waiting requests this answer settled, when
+     * it leaves a standing rule that covers them (#211), for the owner's
+     * page to name.
+     */
+    settled?: SettledWith
   },
   executor: PermissionExecutor = defaultExecutor,
 ): Promise<CallToolResult> {
@@ -2931,6 +3022,10 @@ export async function decidePermission(
 
   if (
     !decisionsFor(kind).some((offered) => offered.value === choice) ||
+    // Kept values are put back for this one call, never for a while or
+    // always (#208).
+    (row.restoreKept &&
+      !restoreKeptDecisions().some((offered) => offered.value === choice)) ||
     // A secret outside its scope is typed once, or its site added; never
     // for a while (#162).
     (kind === "secret_use" &&
@@ -3547,6 +3642,241 @@ export async function decidePermission(
     )
   }
 
+  await recordRun(ctx, row, kind, choice, result, answered)
+
+  // An answer that leaves a standing rule settles the token's other waiting
+  // requests it covers, as if each had been allowed once (#211).
+  if (settles && (choice === "always" || choice === "allow_for")) {
+    const also = await settleCovered(ctx, row, publicUrl, executor)
+
+    if (settled) {
+      settled.requests.push(...also.requests)
+      settled.left += also.left
+    }
+  }
+
+  return result
+}
+
+/** Another waiting request an owner's answer settled, as their page names it. */
+export type SettledRequest = {
+  id: string
+  /** The tool ("server/tool"), or the site, exit, script or secret it is about. */
+  what: string
+  tokenName: string
+}
+
+export type SettledWith = {
+  requests: SettledRequest[]
+  /** Covered too, past MAX_SETTLED_WITH: still waiting for the owner. */
+  left: number
+}
+
+/** What a settled request is about, for the owner's page. */
+function settledWhat(ctx: VaultContext, row: Row): string {
+  const args = readArgs(ctx, row)
+
+  try {
+    switch (row.kind) {
+      case "fetch":
+        return fetchHostOf(args as FetchArgs)
+      case "browse":
+        return fetchHostOf(args as BrowseAsk)
+      case "exit_use": {
+        const ask = args as ExitUseAsk
+        const url = ask.fetch?.url ?? ask.browse?.url
+        return `${url ? fetchHostOf({ url }) : "a request"} through the exit ${ask.exitName}`
+      }
+      case "script_use":
+        return `a script at ${(args as ScriptUseAsk).site}`
+      case "secret_use": {
+        const ask = args as SecretUseAsk
+        return `the secret "${ask.secretName}" at ${ask.origin}`
+      }
+    }
+  } catch {
+    // An address that does not read as one: named by the tool instead.
+  }
+
+  return toolLabel(row)
+}
+
+/**
+ * The token's other waiting requests that the levels, as they stand after
+ * the owner's answer to `by`, would no longer ask about (#211), each
+ * claimed as allow-once claims it (one winner, however many answers race),
+ * then run as allow-once runs it, after the answer has gone when the
+ * request that answered can hand it on (after-answer.ts), else here.
+ *
+ * Only the kinds a level settles (permission-cover.ts), never one put back
+ * from kept values (#208), and only this token's: an answer writes the
+ * token's own level, so it covers no other token. At most
+ * MAX_SETTLED_WITH; the rest it covers stay waiting, counted.
+ */
+async function settleCovered(
+  ctx: VaultContext,
+  by: Row,
+  publicUrl: string,
+  executor: PermissionExecutor,
+): Promise<SettledWith> {
+  const now = new Date()
+  const waiting = await db().permissionRequest.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId: by.tokenId,
+      id: { not: by.id },
+      kind: { in: [...COVERABLE_KINDS] },
+      restoreKept: false,
+      status: "pending",
+      expiresAt: { gt: now },
+    },
+    include: ROW_INCLUDE,
+    orderBy: { createdAt: "asc" },
+    take: MAX_SETTLE_CANDIDATES,
+  })
+  const covers = coverage(ctx)
+  const claimed: Row[] = []
+  let left = 0
+
+  for (const loaded of waiting) {
+    const row = named(ctx, loaded)
+
+    if (
+      !tokenIsLive(row.token, now) ||
+      !(await covers({ ...row, args: readArgs(ctx, row) }))
+    ) {
+      continue
+    }
+
+    if (claimed.length >= MAX_SETTLED_WITH) {
+      left += 1
+      continue
+    }
+
+    if ((await claim(row.id)).count === 1) {
+      claimed.push(row)
+    }
+  }
+
+  const run = async () => {
+    for (const row of claimed) {
+      await runSettled(ctx, row, by.id, publicUrl, executor)
+    }
+  }
+
+  if (claimed.length > 0 && !afterAnswer(run)) {
+    await run()
+  }
+
+  return {
+    requests: claimed.map((row) => ({
+      id: row.id,
+      what: settledWhat(ctx, row),
+      tokenName: row.token.name,
+    })),
+    left,
+  }
+}
+
+/** The lead of a settled request's outcome: which answer let it run. */
+export function settledNote(by: string): string {
+  return `The owner allowed this with their answer to request ${by}, which covers it too, so PCP ran it.`
+}
+
+/**
+ * One request settled by the owner's answer to another, claimed already:
+ * run as allow-once runs its kind, its outcome led by which answer allowed
+ * it and stored as allow-once stores it. Never throws: a failure is the
+ * request's outcome.
+ */
+async function runSettled(
+  ctx: VaultContext,
+  row: Row,
+  by: string,
+  publicUrl: string,
+  executor: PermissionExecutor,
+): Promise<void> {
+  const kind = row.kind as PermissionKind
+  const answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] }
+  let result: CallToolResult
+
+  try {
+    result =
+      kind === "call"
+        ? await executeCall(ctx, row, publicUrl, executor, answered)
+        : kind === "fetch"
+          ? await executeFetch(ctx, row, publicUrl, executor)
+          : kind === "browse"
+            ? await executeBrowse(ctx, row, publicUrl, executor)
+            : kind === "exit_use"
+              ? await executeExitUse(ctx, row, publicUrl, executor)
+              : kind === "script_use"
+                ? await executeScriptUse(
+                    ctx,
+                    row,
+                    "allow_once",
+                    publicUrl,
+                    executor,
+                    // The hosts it named are allowed now: covered, it reaches them.
+                    (readArgs(ctx, row) as ScriptUseAsk).reach,
+                  )
+                : kind === "secret_use"
+                  ? await executeSecretUse(ctx, row, null, publicUrl, executor)
+                  : text("This request cannot be run.", true)
+  } catch (error) {
+    if (!isPcpError(error)) {
+      console.error("[permissions] running a covered request failed", {
+        id: row.id,
+        error,
+      })
+    }
+
+    result = text(
+      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      true,
+    )
+  }
+
+  try {
+    await recordRun(
+      ctx,
+      row,
+      kind,
+      "allow_once",
+      withLeadNote(result, settledNote(by)),
+      answered,
+    )
+  } catch (error) {
+    console.error("[permissions] storing a covered request's outcome failed", {
+      id: row.id,
+      error,
+    })
+  }
+}
+
+/**
+ * What a request the owner allowed came to, stored on it: executed or
+ * failed, its outcome sealed (with the handles a call made), and a call
+ * allowed once that went through kept a while for the same call made again
+ * (reuseExecuted). The request was claimed first (claim), so one run writes
+ * this, however many answers raced for it.
+ */
+async function recordRun(
+  ctx: VaultContext,
+  row: Row,
+  kind: PermissionKind,
+  choice: PermissionDecision,
+  result: CallToolResult,
+  answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  },
+): Promise<void> {
   // A call that reached an unconnected server did not run; a new server that
   // now needs connecting was added, which is what the owner agreed to.
   const failed =
@@ -3601,8 +3931,6 @@ export async function decidePermission(
         : {}),
     },
   })
-
-  return result
 }
 
 async function executeCall(
@@ -3645,7 +3973,28 @@ async function executeCall(
       })
     : executor
 
-  return runCall(ctx, row.server, row.toolName, readArgs(ctx, row), {
+  const args = readArgs(ctx, row)
+  // Kept values the owner allowed back in (#208): each still kept for the
+  // token, or nothing runs.
+  const restore = row.restoreKept ? placeholdersIn(args).kept : []
+
+  if (restore.length > 0) {
+    const live = new Set(
+      (await describeResults(ctx, row.tokenId, restore)).flatMap((info) =>
+        info.found ? [info.id] : [],
+      ),
+    )
+    const gone = restore.filter((id) => !live.has(id))
+
+    if (gone.length > 0) {
+      return text(
+        `${gone.map(keptLabel).join(", ")} ${gone.length === 1 ? "is" : "are"} no longer kept for the token (kept results last a day), so there was nothing to put back and the call did not run. Make the call again from the start, with the tool that produced the value.`,
+        true,
+      )
+    }
+  }
+
+  return runCall(ctx, row.server, row.toolName, args, {
     publicUrl,
     tokenId: row.tokenId,
     fields: readStoredFields(row.fields),
@@ -3658,6 +4007,7 @@ async function executeCall(
     tracked: (answered.tracked = passOnlyTracker(
       resultOpener(ctx, row.tokenId),
     )),
+    restore,
   })
 }
 
@@ -3718,7 +4068,12 @@ function secretLevel(choice: PermissionDecision): SecretUseLevel {
 async function executeSecretUse(
   ctx: VaultContext,
   row: Row,
-  level: SecretUseLevel,
+  /**
+   * The owner's answer to this request; null when it is settled by their
+   * answer to another (#211): the standing allowance that answer left lets
+   * the type through, and nothing is granted or dropped here.
+   */
+  level: SecretUseLevel | null,
   publicUrl: string,
   executor: PermissionExecutor,
 ): Promise<CallToolResult> {
@@ -3763,7 +4118,10 @@ async function executeSecretUse(
     secretId: secret.id,
     origin: asked.origin,
   }
-  await grantSecretUse(ctx, { ...use, level })
+
+  if (level) {
+    await grantSecretUse(ctx, { ...use, level })
+  }
 
   try {
     return await runCall(

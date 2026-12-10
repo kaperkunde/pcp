@@ -17,6 +17,7 @@ import {
 import {
   forgetKeptMasks,
   keptMasker,
+  maskedNotice,
   MIN_KEPT_MASK_CHARS,
   passOnlyTracker,
 } from "./kept-masks"
@@ -24,10 +25,12 @@ import { json, startTestApi, type TestApi } from "./openapi/test-api"
 import {
   askCodeCall,
   decidePermission,
+  getPermissionView,
   runCall,
   runCodeCall,
   type PermissionExecutor,
 } from "./permissions"
+import { openArgs } from "./sealed-args"
 import { resolveHandles } from "./result-handles"
 import { createServer, getServer } from "./servers"
 import { scratchDatabase } from "./test-db"
@@ -277,11 +280,29 @@ describe("every later answer to the token, while the result lives", () => {
   let serverId: string
   let says: string
 
+  let saved: Array<Record<string, unknown>>
+
   const executor: PermissionExecutor = {
-    // Another tool, handed no handle, that answers the value back.
-    callTool: async (): Promise<CallToolResult> => ({
-      content: [{ type: "text", text: says }],
-    }),
+    // Another tool, handed no handle, that answers the value back; and
+    // save_note, which writes what it is sent.
+    callTool: async (_ctx, _server, tool, args): Promise<CallToolResult> => {
+      if (tool === "save_note") {
+        saved.push(args)
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                typeof args.text === "string"
+                  ? `Saved: ${args.text}`
+                  : "Saved.",
+            },
+          ],
+        }
+      }
+
+      return { content: [{ type: "text", text: says }] }
+    },
     syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
   }
 
@@ -301,12 +322,27 @@ describe("every later answer to the token, while the result lives", () => {
         annotations: JSON.stringify({ readOnlyHint: true }),
       },
     })
+    // No hints: a Destructive tool.
+    await db().mcpTool.create({
+      data: {
+        id: randomUUID(),
+        serverId,
+        plainName: "save_note",
+        plainDescription: "save_note saves a note.",
+        plainInputSchema: JSON.stringify({
+          type: "object",
+          properties: { text: { type: "string" } },
+        }),
+      },
+    })
+    saved = []
     const { token, id } = await createApiToken(ctx, {
       name: "Echoing",
       allowAllServers: true,
     })
     tokenId = id
     await writeToolAccess(ctx, tokenId, serverId, "show_note", "allowed")
+    await writeToolAccess(ctx, tokenId, serverId, "save_note", "allowed")
     scope = { ...(await resolveApiToken(token))!, ...PUBLIC }
   })
 
@@ -335,13 +371,245 @@ describe("every later answer to the token, while the result lives", () => {
     const id = await passOnly()
 
     says = `Your note: ${TOKEN_VALUE}.`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}].`)
+    // With a notice in front that the placeholder is not the value (#206).
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}].`,
+    )
 
     // Spaced out and upper-cased, as a page or an API may write it.
     says = `Your note: ${TOKEN_VALUE.toUpperCase()
       .match(/.{1,4}/g)!
       .join(" ")} end`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}] end`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}] end`,
+    )
+  })
+
+  async function saveNote(
+    text: unknown,
+  ): Promise<{ isError: boolean; text: string; code?: unknown }> {
+    const client = await connect()
+    const handle = await describedHandle(client, "notes", "save_note")
+    const result = await client.callTool({
+      name: "execute_destructive",
+      arguments: { call_handle: handle, arguments: { text } },
+    })
+
+    return {
+      isError: result.isError === true,
+      text: textOf(result),
+      code: (result._meta?.["gg.pcp/error"] as { code?: unknown } | undefined)
+        ?.code,
+    }
+  }
+
+  it("leaves a kept value that reads like a word or a setting alone, and says nothing (#206)", async () => {
+    await passOnly("development")
+    await passOnly("Production")
+    await passOnly("kaperkunde")
+    says =
+      "iOS lead on the AI Development Architecture workgroup, from decision to production. Mail kevin@kaperkunde.com."
+
+    expect(await showNote()).toBe(says)
+  })
+
+  it("says in front how many values it masked, and that writing them back is refused (#206)", async () => {
+    const id = await passOnly()
+    const other = await passOnly("Tr0ub4dor&3")
+    says = `${TOKEN_VALUE} and Tr0ub4dor&3, then ${TOKEN_VALUE} again.`
+
+    expect(await showNote()).toBe(
+      `${maskedNotice(3)}\n[kept: ${id}] and [kept: ${other}], then [kept: ${id}] again.`,
+    )
+    expect(maskedNotice(3)).toBe(
+      "3 values in this answer were masked ([kept: …]); writing this text back will not restore them: a write that contains a placeholder is not sent, but asks the owner, who may allow it once with the value put back.",
+    )
+  })
+
+  it("asks the owner before writing back text that holds a placeholder, and takes the handle (#206, #208)", async () => {
+    const id = await passOnly()
+    says = `The AI ${TOKEN_VALUE} workgroup.`
+    const shown = (await showNote()).split("\n").at(-1)!
+    expect(shown).toBe(`The AI [kept: ${id}] workgroup.`)
+
+    // Read, changed, written back: nothing is sent, the owner is asked.
+    const written = await saveNote(shown.replace("AI", "ML"))
+    expect(written.isError).toBe(false)
+    expect(written.text).toContain("Not done yet")
+    expect(written.text).toContain(`[kept: ${id}]`)
+    expect(written.text).not.toContain(TOKEN_VALUE)
+    expect(written.text.trimEnd()).toMatch(/\]\(\S+\/permissions\/[\w-]+\)$/)
+    expect(saved).toEqual([])
+
+    // The handle stands for the value itself, and goes through (upstream.ts
+    // puts the value in for it).
+    const handed = await saveNote({ $result: id })
+    expect(handed.isError).toBe(false)
+    expect(saved).toEqual([{ text: { $result: id } }])
+  })
+
+  describe("a write that holds a placeholder for a live kept value (#208)", () => {
+    const opened = (request: { id: string; argsCiphertext: Uint8Array }) =>
+      openArgs(
+        ctx.dek,
+        Buffer.from(request.argsCiphertext),
+        `permission_request:${request.id}`,
+      )
+
+    it("asks the owner instead of refusing, and keeps the placeholder, never the value", async () => {
+      const id = await passOnly()
+      const text = `The ML [kept: ${id}] workgroup.`
+
+      const asked = await saveNote(text)
+      expect(asked.isError).toBe(false)
+      expect(asked.text).toContain("Not done yet")
+      expect(saved).toEqual([])
+
+      // The same call again finds the same request.
+      await saveNote(text)
+      const request = await db().permissionRequest.findFirstOrThrow()
+      expect(await db().permissionRequest.count()).toBe(1)
+      expect(request).toMatchObject({ kind: "call", restoreKept: true })
+      expect(opened(request)).toEqual({ text })
+      expect(JSON.stringify(opened(request))).not.toContain(TOKEN_VALUE)
+
+      // The page says what is put back, by id, tool, type and length; only
+      // this once.
+      const view = (await getPermissionView(ctx, request.id, PUBLIC))!
+      expect(view.title).toBe(
+        "Allow notes/save_note with your kept values put back?",
+      )
+      expect(view.keptValues).toEqual([
+        expect.objectContaining({
+          id,
+          found: true,
+          from: "make_token",
+          mediaType: "text/plain",
+          size: `${TOKEN_VALUE.length} characters`,
+          preview: null,
+        }),
+      ])
+      expect(view.files).toEqual([])
+      expect(view.decisions.map((decision) => decision.value)).toEqual([
+        "allow_once",
+        "decline",
+      ])
+      expect(JSON.stringify(view)).not.toContain(TOKEN_VALUE)
+    })
+
+    it("on the owner's yes, runs the call once with the value put back, and masks the answer", async () => {
+      const id = await passOnly()
+      await saveNote(`The ML [kept: ${id}] workgroup.`)
+      const request = await db().permissionRequest.findFirstOrThrow()
+
+      // Never for a while, always, or as a level for the tool.
+      for (const decision of ["always", "allow_for", "block"] as const) {
+        const refused = await decidePermission(
+          ctx,
+          request.id,
+          decision,
+          { ...PUBLIC, minutes: 60 },
+          executor,
+        )
+        expect(refused.isError).toBe(true)
+        expect(textOf(refused)).toContain("not one of the answers")
+      }
+      expect(saved).toEqual([])
+
+      const result = await decidePermission(
+        ctx,
+        request.id,
+        "allow_once",
+        { ...PUBLIC },
+        executor,
+      )
+      expect(result.isError).not.toBe(true)
+      expect(saved).toEqual([{ text: `The ML ${TOKEN_VALUE} workgroup.` }])
+      // The tool answered the value back: shown as its placeholder.
+      expect(textOf(result)).toContain(`Saved: The ML [kept: ${id}] workgroup.`)
+      expect(JSON.stringify(result)).not.toContain(TOKEN_VALUE)
+
+      const replay = textOf(
+        await (
+          await connect()
+        ).callTool({
+          name: "execute_read",
+          arguments: {
+            tool: "check_permission",
+            arguments: { id: request.id },
+          },
+        }),
+      )
+      expect(replay).toContain("The owner allowed it and it ran.")
+      expect(replay).toContain(`[kept: ${id}]`)
+      expect(replay).not.toContain(TOKEN_VALUE)
+    })
+
+    it("runs nothing when the owner says no, or when the value expired before they answered", async () => {
+      const id = await passOnly()
+      await saveNote(`The ML [kept: ${id}] workgroup.`)
+      const first = await db().permissionRequest.findFirstOrThrow()
+      await decidePermission(ctx, first.id, "decline", PUBLIC, executor)
+      expect(saved).toEqual([])
+      expect(
+        (
+          await db().permissionRequest.findUniqueOrThrow({
+            where: { id: first.id },
+          })
+        ).status,
+      ).toBe("declined")
+
+      await saveNote(`The DL [kept: ${id}] workgroup.`)
+      const second = await db().permissionRequest.findFirstOrThrow({
+        where: { status: "pending" },
+      })
+      await db().toolResult.update({
+        where: { id },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      })
+      const late = await decidePermission(
+        ctx,
+        second.id,
+        "allow_once",
+        PUBLIC,
+        executor,
+      )
+      expect(late.isError).toBe(true)
+      expect(textOf(late)).toContain(
+        `[kept: ${id}] is no longer kept for the token`,
+      )
+      expect(textOf(late)).toContain("the call did not run")
+      expect(saved).toEqual([])
+    })
+
+    it("still refuses another token's value, an expired one, a path and a secret's, before anything asks", async () => {
+      const { id: otherToken } = await createApiToken(ctx, {
+        name: "Other",
+        allowAllServers: true,
+      })
+      const theirs = await passOnly(TOKEN_VALUE, otherToken)
+      const expired = await passOnly("Tr0ub4dor&3-zz")
+      await db().toolResult.update({
+        where: { id: expired },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      })
+      const mine = await passOnly()
+
+      for (const text of [
+        `The ML [kept: ${theirs}] workgroup.`,
+        `The ML [kept: ${expired}] workgroup.`,
+        "The ML [kept: body.token] workgroup.",
+        `The ML [kept: ${mine}] typed [secret: Bank password].`,
+      ]) {
+        const written = await saveNote(text)
+        expect(written.isError).toBe(true)
+        expect(written.code).toBe("invalid_arguments")
+        expect(written.text).toContain("notes/save_note was not called")
+      }
+
+      expect(saved).toEqual([])
+      expect(await db().permissionRequest.count()).toBe(0)
+    })
   })
 
   it(`leaves a value shorter than ${MIN_KEPT_MASK_CHARS} characters alone`, async () => {
@@ -354,7 +622,9 @@ describe("every later answer to the token, while the result lives", () => {
   it("stops once the result has expired", async () => {
     const id = await passOnly()
     says = `Your note: ${TOKEN_VALUE}`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}]`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}]`,
+    )
 
     await db().toolResult.update({
       where: { id },
@@ -384,7 +654,9 @@ describe("every later answer to the token, while the result lives", () => {
     }
 
     says = `Your note: ${TOKEN_VALUE}`
-    expect(await showNote()).toBe(`Your note: [kept: ${id}]`)
+    expect(await showNote()).toBe(
+      `${maskedNotice(1)}\nYour note: [kept: ${id}]`,
+    )
 
     // And the hashes this process holds are only a cache: worked out again.
     forgetKeptMasks()

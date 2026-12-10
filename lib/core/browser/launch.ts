@@ -94,9 +94,9 @@ export function launchArgs(
     "--disable-dev-shm-usage",
     // The contexts are off the record (newBrowserContext), so their cache
     // is in memory; this keeps the one of Chromium's own profile, in
-    // Playwright's folder under the temporary folder, from holding pages
-    // a crash would leave on disk (#100). No --media-cache-size: Chromium
-    // no longer has it.
+    // Playwright's folder under the temporary folder (or the persistent
+    // profile's, in memory, #205), from holding pages a crash would leave
+    // on disk (#100). No --media-cache-size: Chromium no longer has it.
     "--disk-cache-size=1",
     // UDP would go around the proxy: no QUIC, and WebRTC only through it.
     "--disable-quic",
@@ -181,6 +181,7 @@ export function launchOptions({
   display,
   renderer = "software",
   languages = browserLanguages(),
+  lang = null,
   env = process.env,
 }: {
   mode: BrowserMode
@@ -193,6 +194,12 @@ export function launchOptions({
   renderer?: Renderer
   /** The browser's languages (browserLanguages, from the host's locale). */
   languages?: string[]
+  /**
+   * LANG for Chromium, where the owner chose the browser's language
+   * (region.ts): on Linux it also sets the pages' Intl locale. Null keeps
+   * the machine's.
+   */
+  lang?: string | null
   env?: Environment
 }): LaunchOptions {
   return {
@@ -203,6 +210,7 @@ export function launchOptions({
       ...env,
       XDG_CONFIG_HOME: path.join(scratchDir, "config"),
       XDG_CACHE_HOME: path.join(scratchDir, "cache"),
+      ...(lang ? { LANG: lang, LC_ALL: lang } : {}),
       ...(mode === "virtual" && display
         ? { DISPLAY: display.display, XAUTHORITY: display.authFile }
         : {}),
@@ -237,8 +245,9 @@ function platformToken(platform: NodeJS.Platform): string {
 /**
  * What every context starts with, the vault's and web_fetch's alike: a
  * desktop Chrome's user agent without "Headless", a screen larger than the
- * viewport as a desktop's is, the host's time zone. The host's locale is
- * Chromium's own languages (launchArgs), not a context's `locale`.
+ * viewport as a desktop's is, the owner's time zone for the browser
+ * (region.ts), else the host's. The language is Chromium's own
+ * (launchArgs), not a context's `locale`.
  *
  * With a window (on the virtual display or of its own) the browser keeps
  * its own user agent: overriding it makes Playwright send client hints
@@ -256,9 +265,9 @@ export function contextOptions(
   browserVersion: string,
   mode: BrowserMode,
   platform: NodeJS.Platform = process.platform,
+  timeZone: string = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ): BrowserContextOptions {
   const major = browserVersion.split(".")[0] || "141"
-  const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
 
   return {
     viewport: { ...VIEWPORT },
@@ -285,9 +294,10 @@ export function exitContextOptions(
   mode: BrowserMode,
   proxyPort: number,
   platform: NodeJS.Platform = process.platform,
+  timeZone?: string,
 ): BrowserContextOptions {
   return {
-    ...contextOptions(browserVersion, mode, platform),
+    ...contextOptions(browserVersion, mode, platform, timeZone),
     proxy: { server: `http://127.0.0.1:${proxyPort}`, bypass: "<-loopback>" },
   }
 }
@@ -393,6 +403,32 @@ export async function newBrowserContext(
     return context
   } finally {
     await session?.detach().catch(() => {})
+  }
+}
+
+/**
+ * The persistent profile's context (#205) is Chromium's own default one,
+ * which newBrowserContext did not make: its id is the default context's,
+ * kept for openPage in "window" mode as newBrowserContext keeps the others.
+ */
+export async function rememberDefaultContext(
+  browser: Browser,
+  context: BrowserContext,
+): Promise<void> {
+  const session = await browser.newBrowserCDPSession().catch(() => null)
+  if (!session) return
+
+  try {
+    const { defaultBrowserContextId } = await session.send(
+      "Target.getBrowserContexts",
+    )
+    if (defaultBrowserContextId) {
+      contextIds.set(context, defaultBrowserContextId)
+    }
+  } catch {
+    // Its pages open as Playwright opens them (openPage).
+  } finally {
+    await session.detach().catch(() => {})
   }
 }
 

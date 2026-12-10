@@ -98,8 +98,17 @@ export type Downloads = {
   session: CDPSession
   /** Where Chromium writes a download while a call waits for it. */
   dir: string
-  /** The vault's context, as DevTools names it; read from the first tab. */
+  /**
+   * The context of the tab a download call waits on, as DevTools names it
+   * (cancel's); null before the first.
+   */
   contextId: Promise<string> | null
+  /**
+   * The contexts whose downloads are refused and heard (watchDownloads):
+   * the snapshot's, the persistent profile's (#205), an exit's, each from
+   * its first tab.
+   */
+  denied: Map<string, Promise<void>>
   waiter: Waiter | null
   /** Downloads begun while a call waited, by Chromium's id. */
   entries: Map<string, Entry>
@@ -236,6 +245,7 @@ export async function openDownloads(
     session,
     dir,
     contextId: null,
+    denied: new Map(),
     waiter: null,
     entries: new Map(),
     openers: new Map(),
@@ -339,36 +349,36 @@ export async function openDownloads(
 }
 
 /**
- * Hears the downloads of the vault's context, which a tab's session names:
- * once, from the first tab. Downloads stay refused.
+ * Hears the downloads of a tab's context, which its session names: once
+ * per context, from its first tab. Downloads stay refused.
  */
-export function watchDownloads(
+export async function watchDownloads(
   downloads: Downloads,
   tabSession: CDPSession,
 ): Promise<string> {
-  if (!downloads.contextId) {
-    downloads.contextId = tabSession
-      .send("Target.getTargetInfo")
-      .then(async ({ targetInfo }) => {
-        const browserContextId = targetInfo.browserContextId
+  const { targetInfo } = await tabSession.send("Target.getTargetInfo")
+  const browserContextId = targetInfo.browserContextId
 
-        if (!browserContextId) {
-          throw new Error("The tab's context has no id.")
-        }
-
-        await downloads.session.send("Browser.setDownloadBehavior", {
-          behavior: "deny",
-          browserContextId,
-          eventsEnabled: true,
-        })
-        return browserContextId
-      })
-    downloads.contextId.catch(() => {
-      downloads.contextId = null
-    })
+  if (!browserContextId) {
+    throw new Error("The tab's context has no id.")
   }
 
-  return downloads.contextId
+  let denied = downloads.denied.get(browserContextId)
+
+  if (!denied) {
+    denied = downloads.session
+      .send("Browser.setDownloadBehavior", {
+        behavior: "deny",
+        browserContextId,
+        eventsEnabled: true,
+      })
+      .then(() => {})
+    downloads.denied.set(browserContextId, denied)
+    denied.catch(() => downloads.denied.delete(browserContextId))
+  }
+
+  await denied
+  return browserContextId
 }
 
 /**
@@ -768,6 +778,7 @@ export async function catchDownload(
 
   try {
     browserContextId = await watchDownloads(downloads, tabSession)
+    downloads.contextId = Promise.resolve(browserContextId)
   } catch (error) {
     downloads.waiter = null
     throw error

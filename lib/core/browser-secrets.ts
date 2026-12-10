@@ -851,8 +851,11 @@ export async function takeSecretUse(
   return (await takeAllowance(ctx, target, now)) !== false
 }
 
-/** takeSecretUse, saying whether what it used was a once allowance. */
-async function takeAllowance(
+/**
+ * The token's allowance for the secret at the origin that holds now, used
+ * up or not: an "always" only while the origin is the secret's.
+ */
+async function heldAllowance(
   ctx: VaultContext,
   {
     tokenId,
@@ -860,21 +863,79 @@ async function takeAllowance(
     origin,
   }: { tokenId: string; secretId: string; origin: string },
   now: Date,
-): Promise<false | "once" | "lasting"> {
-  const keys = allowanceOrigins(ctx, origin)
+): Promise<{ origin: string; once: boolean } | null> {
   const row = await db().apiTokenSecretAllowance.findFirst({
-    where: { tokenId, secretId, origin: { in: keys } },
+    where: { tokenId, secretId, origin: { in: allowanceOrigins(ctx, origin) } },
   })
 
   if (!row) {
-    return false
+    return null
   }
 
   if (row.until === null) {
-    return (await isBoundOrigin(ctx, secretId, origin)) ? "lasting" : false
+    return (await isBoundOrigin(ctx, secretId, origin)) ? row : null
   }
 
-  if (row.until.getTime() <= now.getTime()) {
+  return row.until.getTime() > now.getTime() ? row : null
+}
+
+/**
+ * Whether the gate (admitSecretUse) would now let the token have the
+ * secret typed at the origin on a lasting allowance (an hour, or always),
+ * without asking the owner: what a waiting `secret_use` request is checked
+ * against when the owner's answer to another one may cover it (#211).
+ * Nothing is used up, and a once allowance never counts: it is one
+ * answer's, for one sign-in.
+ */
+export async function secretUseStands(
+  ctx: VaultContext,
+  {
+    tokenId,
+    name,
+    origin,
+    outOfScope,
+  }: {
+    tokenId: string
+    name: string
+    origin: string
+    /** As the request recorded it: false for a wrapper's place for it. */
+    outOfScope: boolean
+  },
+  now = new Date(),
+): Promise<boolean> {
+  const secret = await findTypableSecret(ctx, name)
+
+  if (!secret) {
+    return false
+  }
+
+  const held = await heldAllowance(
+    ctx,
+    { tokenId, secretId: secret.id, origin },
+    now,
+  )
+
+  if (!held || held.once) {
+    return false
+  }
+
+  return !(
+    outOfScope &&
+    !(await hasSites(ctx, secret.id)) &&
+    !(await isAnywhere(ctx, secret.id))
+  )
+}
+
+/** takeSecretUse, saying whether what it used was a once allowance. */
+async function takeAllowance(
+  ctx: VaultContext,
+  target: { tokenId: string; secretId: string; origin: string },
+  now: Date,
+): Promise<false | "once" | "lasting"> {
+  const { tokenId, secretId } = target
+  const row = await heldAllowance(ctx, target, now)
+
+  if (!row) {
     return false
   }
 

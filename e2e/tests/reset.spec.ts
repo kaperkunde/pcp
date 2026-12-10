@@ -24,7 +24,10 @@ test("deletes the vault after the box and the password, and starts over", async 
   baseURL,
 }) => {
   await unlock(page)
-  await addSecret(page, { name: `Gone ${RUN}`, value: `gone-value-${RUN}` })
+  await addSecret(page, {
+    name: `Gone ${RUN}`,
+    value: `gone-value-${RUN}-4096`,
+  })
   const token = await createToken(page, `Before reset ${RUN}`)
   expect((await mcpRequest(baseURL!, token, "tools/list")).status).toBe(200)
 

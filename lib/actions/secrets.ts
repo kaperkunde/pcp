@@ -15,6 +15,7 @@ import {
   deleteSecret,
   revealSecret,
   revealTotpCode,
+  settingLikeValueWarning,
   updateSecret,
 } from "@/lib/core/secrets"
 import {
@@ -55,7 +56,10 @@ export async function createSecretAction(
       await bindOrigin(ctx, created.id, origin)
     }
 
-    return created
+    // A value that reads like a setting is saved, and the owner told (#206).
+    const warning = settingLikeValueWarning(field(formData, "value"), kind)
+
+    return warning ? { ...created, message: `Saved. ${warning}` } : created
   })
 
   revalidatePath("/secrets")
@@ -73,7 +77,7 @@ export async function updateSecretAction(
   const id = field(formData, "id")
 
   const result = await guarded(async () => {
-    await updateSecret(ctx, id, {
+    const { kind } = await updateSecret(ctx, id, {
       name: field(formData, "name"),
       description: field(formData, "description"),
       ...(value ? { value } : {}),
@@ -93,20 +97,27 @@ export async function updateSecretAction(
       return {}
     }
 
+    // A value that reads like a setting is saved, and the owner told (#206).
+    const warning =
+      kind === "text" ? settingLikeValueWarning(value, "text") : null
+
     // A service keeps the value it was started with: each one whose
     // variables take this secret is made again with the new one, once this
     // answer is sent, while the request still holds the key.
     const services = await servicesUsingSecret(ctx, id)
 
     if (services.length === 0) {
-      return {}
+      return warning ? { message: `Saved. ${warning}` } : {}
     }
 
     const publicUrl = await publicUrlFor(ctx)
     after(() => restartServicesUsingSecret(ctx, id, { publicUrl }))
 
     return {
-      message: `Saved. ${services.length === 1 ? "The service that uses it is" : `The ${services.length} services that use it are`} being restarted with the new value; their pages show how that went.`,
+      message: [
+        `Saved. ${services.length === 1 ? "The service that uses it is" : `The ${services.length} services that use it are`} being restarted with the new value; their pages show how that went.`,
+        ...(warning ? [warning] : []),
+      ].join(" "),
     }
   })
 

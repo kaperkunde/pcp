@@ -134,7 +134,41 @@ export async function requestFiles(
   args: Record<string, unknown>,
   now = new Date(),
 ): Promise<RequestFile[]> {
-  const infos = await describeResults(ctx, tokenId, namedResultIds(args), now)
+  return describedFiles(
+    ctx,
+    tokenId,
+    namedResultIds(args),
+    givenNames(args),
+    now,
+  )
+}
+
+/**
+ * The kept results a call's [kept: <id>] placeholders stand for, which PCP
+ * puts back on the owner's yes (#208), as the page lists them: by id, the
+ * tool that kept it, type and length, never with a preview. Nothing here
+ * reads a value, and nothing serves one: `requestServes` names handles
+ * only.
+ */
+export async function requestKeptValues(
+  ctx: VaultContext,
+  tokenId: string,
+  ids: string[],
+  now = new Date(),
+): Promise<RequestFile[]> {
+  return (await describedFiles(ctx, tokenId, ids, new Map(), now)).map(
+    (file) => (file.found ? { ...file, preview: null } : file),
+  )
+}
+
+async function describedFiles(
+  ctx: VaultContext,
+  tokenId: string,
+  ids: string[],
+  given: Map<string, string>,
+  now: Date,
+): Promise<RequestFile[]> {
+  const infos = await describeResults(ctx, tokenId, ids, now)
   const serverIds = infos.flatMap((info) =>
     info.found && info.serverId ? [info.serverId] : [],
   )
@@ -144,7 +178,6 @@ export async function requestFiles(
         select: SERVER_META_SELECT,
       })
     : []
-  const given = givenNames(args)
   const slugs = new Map(
     servers.map((server) => [server.id, serverSlug(ctx, server)]),
   )

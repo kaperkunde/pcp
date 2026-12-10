@@ -1,6 +1,5 @@
 "use client"
 
-import { BuiltinToolFields } from "@/components/builtin-tool-fields"
 import { Check, Copy, Lock, Plus, type LucideIcon } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useActionState, useRef, useState, type FormEvent } from "react"
@@ -12,7 +11,11 @@ import { OwnerConfirmFields } from "@/components/owner-confirm-fields"
 import { ServerScopeFields } from "@/components/server-scope-fields"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { ThingsToSay } from "@/components/things-to-say"
-import { TokenOptionRow, TOKEN_OPTION_NAMES } from "@/components/token-options"
+import {
+  SearchTheWebRow,
+  TokenOptionRow,
+  TOKEN_OPTION_NAMES,
+} from "@/components/token-options"
 import { Button, buttonVariants } from "@kaperkunde/ui/button"
 import {
   Dialog,
@@ -197,12 +200,12 @@ function ConnectSteps({
   const chosen = (key: string) =>
     draft?.find(([name]) => name === key)?.[1] ?? null
   const ticked = (key: string) => draft?.some(([name]) => name === key) ?? false
-  const builtinChosen = (draft ?? [])
-    .filter(([name]) => name === "builtinTools")
-    .map(([, value]) => value)
+  const searchChosen = (draft ?? []).some(
+    ([name, value]) => name === "builtinTools" && value === "web_search",
+  )
   const moreChosen =
     TOKEN_OPTION_NAMES.some(ticked) ||
-    builtinChosen.length > 0 ||
+    searchChosen ||
     Boolean(chosen("expiresIn"))
 
   return (
@@ -257,7 +260,7 @@ function ConnectSteps({
           chosen={chosen}
           ticked={ticked}
           moreChosen={moreChosen}
-          builtinChosen={builtinChosen}
+          searchChosen={searchChosen}
           serverIds={(draft ?? [])
             .filter(([name]) => name === "serverIds")
             .map(([, value]) => value)}
@@ -281,7 +284,7 @@ function TokenFields({
   chosen,
   ticked,
   moreChosen,
-  builtinChosen,
+  searchChosen,
   serverIds,
 }: {
   app: App
@@ -290,7 +293,7 @@ function TokenFields({
   chosen: (key: string) => string | null
   ticked: (key: string) => boolean
   moreChosen: boolean
-  builtinChosen: string[]
+  searchChosen: boolean
 }) {
   return (
     <>
@@ -320,20 +323,29 @@ function TokenFields({
 
       <Disclosure
         title="More options"
-        description="Expiry, memories, web pages, code, API endpoints, wrappers"
+        description="Expiry, memories, web pages and search, code, files, API endpoints, wrappers"
         defaultOpen={moreChosen}
         className="bg-field"
         contentClassName="gap-0 divide-y divide-separator p-0"
       >
-        {TOKEN_OPTION_NAMES.map((option) => (
+        {TOKEN_OPTION_NAMES.flatMap((option) => [
           <TokenOptionRow
             key={option}
             option={option}
             id={`token-${option}`}
             defaultChecked={ticked(option)}
-          />
-        ))}
-        <BuiltinToolFields selected={builtinChosen} idPrefix="token-builtin" />
+          />,
+          // Search the web beside Read web pages, as on the token's page.
+          ...(option === "webFetch"
+            ? [
+                <SearchTheWebRow
+                  key="search"
+                  id="token-search"
+                  defaultChecked={searchChosen}
+                />,
+              ]
+            : []),
+        ])}
         <div className="flex min-h-14 flex-wrap items-center gap-3.5 px-4 py-2.5">
           <label
             htmlFor="token-expires"

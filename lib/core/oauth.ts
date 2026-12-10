@@ -17,6 +17,7 @@ import {
   oauthRedirectUrl,
   registrationVerdict,
   rejectsRegisteredClient,
+  retriesRegistration,
 } from "./oauth-client"
 import { getServer, setServerStatus } from "./servers"
 import { syncEndpointTools } from "./endpoints"
@@ -24,11 +25,17 @@ import {
   endpointDiscovery,
   forgetOAuthTokens,
   serverFetch,
+  unredirectedServerFetch,
   PcpOAuthProvider,
   syncServerTools,
   verifiedEndpointDiscovery,
 } from "./upstream"
 import type { OpenServer } from "./server-meta"
+import {
+  boundedFetch,
+  challengedMetadataUrl,
+  probeChallenge,
+} from "./oauth-resource"
 
 /**
  * Connecting an OAuth-protected MCP server: PCP discovers the authorization
@@ -75,6 +82,7 @@ export async function startOAuth(
   // registered again here. One from before the address was recorded can only
   // be judged once the server needs connecting; a connected one is left.
   const held = storedClient ? await probe.registration() : null
+  let recorded = held?.recorded
 
   if (held) {
     const verdict = registrationVerdict({
@@ -91,6 +99,7 @@ export async function startOAuth(
     ) {
       await probe.forgetRegisteredClient()
       storedClient = undefined
+      recorded = undefined
     }
   }
 
@@ -128,7 +137,7 @@ export async function startOAuth(
   }
 
   const provider = new PcpOAuthProvider(ctx, server, {
-    redirectUrl: redirectFor(storedClient, publicUrl, server.id),
+    redirectUrl: redirectFor(storedClient, recorded, publicUrl, server.id),
     publicUrl,
     stateId,
     ...(method === "metadata-document"
@@ -142,6 +151,7 @@ export async function startOAuth(
   }
 
   let result: Awaited<ReturnType<typeof auth>>
+  let signing = provider
 
   try {
     result = await auth(provider, {
@@ -150,21 +160,62 @@ export async function startOAuth(
       fetchFn: serverFetch(server),
     })
   } catch (error) {
-    // A registration endpoint that refuses PCP (an allow-list of clients,
-    // or a guessed /register that is not there) leaves the same way out.
-    if (error instanceof RegistrationRejectedError) {
-      throw await needsClient(ctx, server, publicUrl, rejection(error))
-    }
+    // A registration endpoint that refuses PCP may be refusing a duplicate
+    // of an earlier client (same name, same address): one more try, as a
+    // client of this server's own, before the owner is asked for anything.
+    if (
+      error instanceof RegistrationRejectedError &&
+      method === "dynamic" &&
+      retriesRegistration(error.status, error.body)
+    ) {
+      const again = new PcpOAuthProvider(ctx, server, {
+        redirectUrl: legacyRedirectUrl(publicUrl, server.id),
+        publicUrl,
+        stateId,
+        uniqueNonce: randomSecret(3),
+      })
 
-    throw await droppedClient(provider, server, error)
+      if (discovery) {
+        await again.saveDiscoveryState(discovery)
+      }
+
+      signing = again
+
+      try {
+        result = await auth(again, {
+          serverUrl: server.url,
+          scope: server.oauthScope ?? undefined,
+          fetchFn: serverFetch(server),
+        })
+      } catch (second) {
+        if (second instanceof RegistrationRejectedError) {
+          throw await needsClient(
+            ctx,
+            server,
+            publicUrl,
+            `it refused PCP's registration twice: as "PCP" (${refusalDetail(error)}), then with a name and callback address of this server's own (${refusalDetail(second)})`,
+            "Or ask the provider to allow PCP's registration, or the callback address " +
+              legacyRedirectUrl(publicUrl, server.id) +
+              ".",
+          )
+        }
+
+        throw await droppedClient(again, server, second)
+      }
+    } else if (error instanceof RegistrationRejectedError) {
+      // An allow-list of clients, or a guessed /register that is not there.
+      throw await needsClient(ctx, server, publicUrl, rejection(error))
+    } else {
+      throw await droppedClient(provider, server, error)
+    }
   }
 
   if (result === "REDIRECT") {
-    if (!provider.authorizationUrl) {
+    if (!signing.authorizationUrl) {
       throw new PcpError("upstream", "The server did not say where to sign in.")
     }
 
-    return { redirectTo: provider.authorizationUrl.toString() }
+    return { redirectTo: signing.authorizationUrl.toString() }
   }
 
   await afterConnecting(ctx, server, publicUrl)
@@ -175,11 +226,39 @@ export async function startOAuth(
 async function discover(
   server: Pick<OpenServer, "url" | "kind" | "publicOnly">,
 ): Promise<OAuthDiscoveryState | undefined> {
+  const fetchFn = serverFetch(server)
+
+  try {
+    // The address the server's own 401 names comes first (the MCP spec), then
+    // the RFC 9728 paths the SDK tries. Each lookup is under the server's
+    // address rule, the first without following a redirect.
+    const named = challengedMetadataUrl(
+      server.url,
+      await probeChallenge(server.url, unredirectedServerFetch(server)),
+    )
+
+    if (named) {
+      const info = await discoverOAuthServerInfo(server.url, {
+        resourceMetadataUrl: named,
+        fetchFn: boundedFetch(unredirectedServerFetch(server)),
+      }).catch(() => undefined)
+
+      if (info?.resourceMetadata) {
+        return {
+          authorizationServerUrl: String(info.authorizationServerUrl),
+          resourceMetadataUrl: named.toString(),
+          resourceMetadata: info.resourceMetadata,
+          authorizationServerMetadata: info.authorizationServerMetadata,
+        }
+      }
+    }
+  } catch {
+    // Not named, or not usable: the well-known paths next.
+  }
+
   try {
     // Under the server's address rule, like everything else it reaches.
-    const info = await discoverOAuthServerInfo(server.url, {
-      fetchFn: serverFetch(server),
-    })
+    const info = await discoverOAuthServerInfo(server.url, { fetchFn })
 
     return {
       authorizationServerUrl: String(info.authorizationServerUrl),
@@ -199,6 +278,7 @@ async function discover(
  */
 function redirectFor(
   storedClient: object | undefined,
+  recorded: { redirectUri?: string } | undefined,
   publicUrl: string,
   serverId: string,
 ): string {
@@ -206,7 +286,9 @@ function redirectFor(
   const legacy = legacyRedirectUrl(publicUrl, serverId)
   const listed = (storedClient as { redirect_uris?: unknown } | undefined)
     ?.redirect_uris
-  const registered = Array.isArray(listed) ? listed : []
+  const echoed = Array.isArray(listed) ? listed : []
+  // What PCP recorded wins over what the server echoed (it may echo nothing).
+  const registered = recorded?.redirectUri ? [recorded.redirectUri] : echoed
 
   return registered.includes(legacy) && !registered.includes(current)
     ? legacy
@@ -247,6 +329,10 @@ async function droppedClient(
 }
 
 function rejection(error: RegistrationRejectedError): string {
+  return `it refused PCP's registration (${refusalDetail(error)})`
+}
+
+function refusalDetail(error: RegistrationRejectedError): string {
   try {
     const body = JSON.parse(error.body) as {
       error?: string
@@ -255,13 +341,13 @@ function rejection(error: RegistrationRejectedError): string {
     const said = [body.error, body.error_description].filter(Boolean).join(": ")
 
     if (said) {
-      return `it refused PCP's registration (${said.slice(0, 200)})`
+      return said.slice(0, 200)
     }
   } catch {
     // Not JSON: say only the status.
   }
 
-  return `it refused PCP's registration (HTTP ${error.status})`
+  return `HTTP ${error.status}`
 }
 
 /**
@@ -273,8 +359,11 @@ async function needsClient(
   server: { id: string; name: string },
   publicUrl: string,
   why = "it does not let apps register themselves",
+  hint = "",
 ): Promise<PcpError> {
-  const message = `${server.name} needs an OAuth client from you: ${why}. Create one in the provider's developer settings with ${oauthRedirectUrl(publicUrl)} as its redirect URI, then give PCP its client ID and secret on the server's page.`
+  const message =
+    `${server.name} needs an OAuth client from you: ${why}. Create one in the provider's developer settings with ${oauthRedirectUrl(publicUrl)} as its redirect URI, then give PCP its client ID and secret on the server's page.` +
+    (hint ? ` ${hint}` : "")
 
   await setServerStatus(ctx, server.id, "client_required", message)
 

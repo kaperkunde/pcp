@@ -67,7 +67,7 @@ import {
 import { writeToolAccess } from "../tool-access"
 import { setToolTier, toolTier, toolTierInfo } from "../tool-tiers"
 import { tierNotices } from "../owner-notices"
-import { keepBytes } from "../tool-results"
+import { keepBytes, keepResult } from "../tool-results"
 import { setupVault } from "../vault"
 import { setAssistantPaceBounds, setPacingServer } from "../pacing/config"
 import { resetPacing, setPacingClock } from "../pacing/pace"
@@ -80,7 +80,11 @@ import {
   readDefinition,
 } from "./definition"
 import { flowSites } from "./flow-sites"
-import { FLOW_RUN_TIMEOUT_MS, WRAPPER_RUN_TIMEOUT_MS } from "./limits"
+import {
+  FLOW_RUN_TIMEOUT_MS,
+  MAX_PROGRAM_CHARS,
+  WRAPPER_RUN_TIMEOUT_MS,
+} from "./limits"
 import { callPace, withWrappers, wrapperRunTimeout } from "./run"
 import { openTools } from "../tool-rows"
 
@@ -641,6 +645,123 @@ describe("calling a wrapper's tool", () => {
     expect(api.requests).toHaveLength(0)
   })
 
+  it("refuses a placeholder for a kept value in a call that changes things, before anything is sent (#206)", async () => {
+    // A program that writes back text an answer showed it masked (made
+    // up as it runs: create_wrapper refuses the placeholder written out).
+    const wrapper = await approvedWrapper({
+      ...ECHO_TOOL,
+      program:
+        'return await pcp.call("things", "echo", { key: { $secret: "Things key" }, q: "the AI [" + "kept: e6374ae0-96d2] " + args.word })',
+    })
+    await setToolTier(ctx, endpointId, "echo", "write")
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "lookup",
+      "allowed",
+    )
+
+    const result = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "workgroup" },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("things/echo was not called")
+    expect(result.text).toContain("[kept: e6374ae0-96d2]")
+    expect(api.requests).toHaveLength(0)
+
+    // The wrapper's own tool is Write now too: refused on the way in.
+    const handed = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "[kept: e6374ae0-96d2]" },
+    })
+
+    expect(handed.isError).toBe(true)
+    expect(handed.text).toContain("lookup/lookup was not called")
+
+    // A tool that only reads takes the text as it is.
+    await setToolTier(ctx, endpointId, "echo", "read")
+    const read = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "workgroup" },
+    })
+
+    expect(read.isError).toBe(false)
+    expect(api.requests).toHaveLength(1)
+  })
+
+  it("asks the owner to put a kept value back in a call it makes, and puts it back on their yes (#208)", async () => {
+    const value = "tok_8f3KdPq2ZxW91mLr"
+    const { id } = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: value,
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    // The program builds the placeholder itself, from text it read.
+    const wrapper = await approvedWrapper({
+      ...ECHO_TOOL,
+      program:
+        'return await pcp.call("things", "echo", { key: "plain", q: "the AI [" + "kept: " + args.word + "] workgroup" })',
+    })
+    await setToolTier(ctx, endpointId, "echo", "write")
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "lookup",
+      "allowed",
+    )
+
+    const asked = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+    })
+
+    expect(asked.isError).toBe(false)
+    expect(asked.text).toContain("calls things/echo, which needs the owner")
+    expect(asked.text).toContain("with your kept values put back")
+    expect(api.requests).toHaveLength(0)
+
+    const request = await newestRequest()
+    expect(request).toMatchObject({ kind: "call", restoreKept: true })
+    expect(request.serverId).toBe(endpointId)
+    await decidePermission(ctx, request.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    expect(api.requests).toHaveLength(1)
+    expect(api.requests[0]!.url).toContain(`q=the+AI+${value}+workgroup`)
+
+    // The wrapper's call is held back as any repeat of a call that asked
+    // (calls/guard.ts); made again on purpose, the program's call is
+    // answered with that run, masked.
+    const held = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+    })
+    expect(held.text).toContain("The owner allowed it and it ran")
+    const again = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: id },
+      rerun: true,
+      reason: "The owner allowed the call it stopped at.",
+    })
+    expect(again.isError).toBe(false)
+    expect(again.text).toContain(`[kept: ${id}]`)
+    expect(again.text).not.toContain(value)
+    expect(api.requests).toHaveLength(1)
+  })
+
   it("never takes a secret placeholder from an assistant", async () => {
     await approvedWrapper()
     const result = await call("execute_destructive", {
@@ -783,6 +904,168 @@ describe("changing a wrapper", () => {
     })
     expect(stale.isError).toBe(true)
     expect(JSON.stringify(stale.content)).toContain("has changed since")
+  })
+
+  it("takes a tool's program as edits, shows the whole program, and makes it as shown (#215)", async () => {
+    await approvedWrapper()
+    const before = await db().permissionRequest.count()
+
+    const asked = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [
+        {
+          name: "lookup",
+          program_edits: [
+            { old: "q: args.word", new: "q: args.word.trim()" },
+            { old: "return answer", new: "return { answer }" },
+            // On what the edit before it made.
+            { old: "args.word.trim()", new: "args.word.trim().toLowerCase()" },
+          ],
+        },
+      ],
+    })
+    expect(asked.text).toContain("Not done yet")
+    expect(await db().permissionRequest.count()).toBe(before + 1)
+
+    const edited =
+      'const answer = await pcp.call("things", "echo", { key: { $secret: "Things key" }, q: args.word.trim().toLowerCase() }); return { answer }'
+    const row = await newestRequest()
+    const view = await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    })
+    // The program in full and the one before it, for the diff; the rest of
+    // the tool as it was.
+    expect(view!.wrapper!.tools[0]).toMatchObject({
+      name: "lookup",
+      status: "changed",
+      program: edited,
+      previousProgram: ECHO_TOOL.program,
+      description: ECHO_TOOL.description,
+      calls: ["things/echo"],
+      replaces: ["things/echo"],
+    })
+
+    const done = await decidePermission(ctx, row.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    expect(done.isError, JSON.stringify(done)).not.toBe(true)
+    const tool = readDefinition(
+      openWrapperSpec(ctx, await db().wrapperSpec.findFirstOrThrow())
+        .definition,
+    ).tools[0]!
+    expect(tool.program).toBe(edited)
+    expect(tool.description).toBe(ECHO_TOOL.description)
+    expect(tool.replaces.map((ref) => ref.tool)).toEqual(["echo"])
+  })
+
+  it("refuses program edits that miss, before anything asks (#215)", async () => {
+    await approvedWrapper()
+    const before = await db().permissionRequest.count()
+
+    const missing = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [
+        {
+          name: "lookup",
+          program_edits: [
+            { old: "return answer", new: "return { answer }" },
+            { old: "return answer", new: "return [answer]" },
+          ],
+        },
+      ],
+    })
+    expect(missing.isError).toBe(true)
+    expect(missing.text).toContain(
+      "lookup's program_edits[1] (the 2nd): its old text is not in the program",
+    )
+
+    const twice = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [{ name: "lookup", program_edits: [{ old: "answer", new: "a" }] }],
+    })
+    expect(twice.isError).toBe(true)
+    expect(twice.text).toContain(
+      "lookup's program_edits[0] (the 1st): its old text is in the program 2 times",
+    )
+
+    const noTool = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [{ name: "other", program_edits: [{ old: "answer", new: "a" }] }],
+    })
+    expect(noTool.isError).toBe(true)
+    expect(noTool.text).toContain("lookup has no tool called other to edit")
+
+    expect(await db().permissionRequest.count()).toBe(before)
+  })
+
+  it("refuses program with program_edits, and a whole tool without its parts (#215)", async () => {
+    await approvedWrapper()
+    const before = await db().permissionRequest.count()
+
+    const both = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [
+        {
+          ...ECHO_TOOL,
+          program_edits: [{ old: "return answer", new: "return 1" }],
+        },
+      ],
+    })
+    expect(both.isError).toBe(true)
+    expect(both.text).toContain('"tools/0/program" is not allowed')
+
+    const neither = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [{ name: "lookup", description: "Only this." }],
+    })
+    expect(neither.isError).toBe(true)
+    expect(neither.text).toContain('"tools/0/program" is missing')
+
+    const { description: _description, ...noDescription } = ECHO_TOOL
+    const whole = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [noDescription],
+    })
+    expect(whole.isError).toBe(true)
+    expect(whole.text).toContain("description")
+
+    expect(await db().permissionRequest.count()).toBe(before)
+  })
+
+  it("checks an edited program as it checks a whole one (#215)", async () => {
+    await approvedWrapper()
+    const before = await db().permissionRequest.count()
+
+    const broken = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [
+        {
+          name: "lookup",
+          program_edits: [{ old: "return answer", new: "return answer)" }],
+        },
+      ],
+    })
+    expect(broken.isError).toBe(true)
+    expect(broken.text).toContain("lookup's program does not compile")
+
+    const tooLong = await call("update_wrapper", {
+      wrapper: "lookup",
+      tools: [
+        {
+          name: "lookup",
+          program_edits: [
+            {
+              old: "return answer",
+              new: `return answer // ${"x".repeat(MAX_PROGRAM_CHARS - 50)}`,
+            },
+          ],
+        },
+      ],
+    })
+    expect(tooLong.isError).toBe(true)
+    expect(tooLong.text).toContain("characters; a wrapper's tool has")
+
+    expect(await db().permissionRequest.count()).toBe(before)
   })
 
   it("deletes a wrapper only when the owner agrees, keeping the request", async () => {

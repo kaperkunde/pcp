@@ -239,14 +239,20 @@ so in the summary; the bump itself waits for the request.
   keep is the service. A request that finds it unreachable starts it once
   (`wake`, `wakeLoaded`, as embeddings do), only while its `intended_state`
   is "running".
-- Built-in tools in programs (#164, `lib/core/program-tools.ts`): a wrapper's
-  program and a `run_<tier>` program call PCP's own tools only from that one
-  list (data tools, never an admin or owner tool) and only those ticked in the
-  token's `builtin_tools` (create form, token page, consent page), through
+- PCP's own tools in programs (#164, `lib/core/program-tools.ts`): a
+  wrapper's program and a `run_<tier>` program call PCP's own tools only from
+  that one list (data tools, never an admin or owner tool) and only those the
+  token can call itself (`tokenHasOwnTool`: web_search with 'Search the web'
+  on, web_fetch with 'Read web pages' on, the rest always; no setting of
+  their own), through
   `gateway.ts ownProgramCall` (the validator, the tier gate, the duplicate
   guard, the request log), as `pcp.call("pcp", tool)` or `pcp/<tool>` in a
   wrapper's `calls` (`serverId` `pcp`). A tool added to the list gets its tier
-  in it (`gateway-tools.test.ts` checks it against the tool).
+  in it (`gateway-tools.test.ts` checks it against the tool). The token's
+  `builtin_tools` holds only `web_search` (the Search the web switch, under
+  Can also; the only one that lets a token reach no server); any other name
+  in it is ignored and dropped on the next save. The token's page lists the
+  list read-only, can or can't call, from `own-tool-reach.ts`.
 - Pacing (`lib/core/pacing/`) applies only in `upstream.ts callServerTool`
   (the browser by the tab's site, in `browser/call.ts`, as a turn taken on
   the tab's lane and held until the action ends, so actions at a site never
@@ -744,8 +750,25 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   keyed rolling fingerprint (`value-masks.ts`, as `maskTyped`), the values
   opened from the token's rows inside a request and only their hashes held
   in memory, never stored; at least `MIN_KEPT_MASK_CHARS`, every live one
-  up to what a token can hold. A new way an answer reaches an assistant
-  goes through `maskKeptResult`. `save_file` of one marks the file in an
+  up to what a token can hold, and only a value that looks like a credential
+  (`value-masks.ts looksLikeCredential`, #206: not a common word, a short
+  phrase, a host name or a short number), case-insensitive and normalised
+  as `maskTyped` (whose typed secrets keep masking whatever they look
+  like). The masking reaches what a program reads too, so an answer that
+  shows one starts with `maskedNotice`, and a Write or Destructive call
+  whose arguments hold `[kept: …]` or `[secret: …]` text is refused before
+  anything runs or asks (`masked-placeholders.ts`, in `checkCallArguments`
+  and for PCP's own tools `withoutPlaceholders`): a handle passes, the
+  placeholder is never written back. The one exception (#208): where every
+  placeholder is a `[kept: <id>]` for a live result of the calling token
+  (execute, `pcp.call`, a wrapper's call outside an owner-approved run;
+  never a store or PCP's own tools), the call is a `call` request with
+  `restoreKept`, the placeholders stored as they are, its page naming each
+  result (never its value), allowed once only, and on the yes
+  `executeCall` puts the values back through the request's own opener
+  (`result-handles.ts restoreKeptPlaceholders`), or runs nothing once one
+  expired. A new way an answer reaches an
+  assistant goes through `maskKeptResult`. `save_file` of one marks the file in an
   encrypted store's index (`storage_entry.pass_only` and its sealed meta,
   either one counting), so `get_file` answers a pass-only handle again and
   `share_file` and a conversion to plain refuse it; a plain folder refuses
@@ -921,16 +944,40 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`basis`). Add a test for each new field an assistant can set
   (`wrappers.test.ts`).
 - The browser (`lib/core/browser/`) runs Chromium for the vault and keeps
-  nothing on disk: its sign-ins are the vault's `browser_profile`,
-  encrypted, saved only by a save a request started with its key (one the
-  request stopped waiting for finishes within `PROFILE_SAVE_TIMEOUT_MS`,
-  then lets the key go; never a timer's). They come from the
-  browser's use or from the owner's import on the Browser page
+  no sign-in on disk in the clear: its sign-ins are the vault's
+  `browser_profile`, encrypted, saved only by a save a request started with
+  its key (one the request stopped waiting for finishes within
+  `PROFILE_SAVE_TIMEOUT_MS`, then lets the key go; never a timer's). They
+  come from the browser's use or from the owner's import on the Browser page
   (`sign-in-import.ts`: storage state or a cookie export, checked as
   Chromium takes a cookie, PCP's own site left out, merged per site as
-  previewed, with the browser closed); never a tool. Its languages are
-  Chromium's own switches from the host's locale (`--lang`,
-  `--accept-lang`), never Playwright's `locale`. Every connection goes
+  previewed, with the browser closed); never a tool. The one exception is
+  the persistent profile (#205, `persistent.ts`): the sites the owner lists
+  on the Browser page (only there: no tool, argument or linked repository
+  sets them; `persistent-sites.ts`, a host or its subdomains by
+  `siteCovers`'s rule) open in Chromium's own default context, a real
+  profile (`launchPersistentContext`, one Chromium, the same proxy, gate,
+  address checks and downloads policy). While the browser runs, that
+  profile is plaintext in a folder of kind `profile` (`scratch.ts`, mode 0700) under a folder in memory (`memoryBase`: a tmpfs, the container's
+  `/tmp` or `/dev/shm`; none on a Mac, and then there is no persistent
+  profile), removed when it closes and by the cleanup after a crash. At
+  rest it is `browser_persistent_profile`: the sites and the folder as an
+  archive (`profile-archive.ts`: caches, history and sessions left out, the
+  cookie jar beside it, bounded by `MAX_PERSISTENT_PROFILE_BYTES`), each
+  sealed under the vault key with the vault id, saved only as the snapshot
+  is (`saveVaultProfile`), with Chromium's processes stopped while the
+  folder is read; in `wipeVault`, never exported. The address PCP opens in
+  a tab (navigate, tabs open, the owner's Open) decides its context
+  (`placeTab`, which moves the tab as a reset does); what a page does
+  itself stays in its tab's; an exit's tab never uses it. The idle close
+  never closes a browser whose persistent profile has unsaved changes
+  (`closeIfIdle`): the next request with the key saves and closes it
+  (`settleIdleBrowser`, `after()` from `/mcp` and the owner's pages). A
+  close without a key (PCP stopping, a crash) loses what changed since the
+  last save. Its languages are Chromium's own switches (`--lang`,
+  `--accept-lang`, and `LANG` where the owner chose one), never
+  Playwright's `locale`, and its time zone the contexts' `timezoneId`:
+  the owner's on the Browser page (`region.ts`), else the host's. Every connection goes
   through its proxy (`proxy.ts`), which checks the address it dials as web
   fetch does, and every page a tab's main frame opens passes the gate in
   `runtime.ts`: the driving token's web fetch site lines, a site the owner
@@ -1130,7 +1177,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only). A refused refresh token (`invalid_grant`) marks the account
   `needs_reconnect`, deletes its tokens and makes the servers read as not
   connected; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
-  levels (nothing is allowed by connecting). The account is in the export
+  levels (nothing is allowed by connecting). Google's servers ask per call
+  (form elicitation, `approval_choice`): PCP declares form elicitation for
+  them only (protocol revision 2026-07-28, pinned) and answers `ALLOW_ONCE`
+  for a call that passed the owner's levels (`google/approval.ts`), never an
+  ALWAYS, and declines any other form, telling the assistant so in Google's
+  words as untrusted text. The account is in the export
   (`oauthAccounts`), in `wipeVault`, and its flows in flight are pruned with
   `oauth_state`. Add a test for each new product, scope or way a call gets
   its token (`google/google.test.ts`).
@@ -1155,7 +1207,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   the token's own always wins. An owner's answer to a request writes the
   token's own level. "Allow for" (`lib/core/allowances.ts`) is not a level:
   it is read only where the levels come out at "ask", lifts that to allowed
-  until it ends, never lifts a block, and is not exported.
+  until it ends, never lifts a block, and is not exported. An answer that
+  leaves a standing rule (Always allow, Allow for, a site's, an exit's,
+  scripts at a site, a secret at a site) then settles the token's other
+  waiting requests the levels as they stand no longer ask about
+  (`decidePermission` → `settleCovered`, checked by `permission-cover.ts`
+  with the gateway's own reads, never by name; never `restoreKept`, a
+  hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
+  as allow-once runs it, its outcome naming the answer (#211).
 - Server Actions live in `lib/actions/`, read the session with
   `requireContext()`, call `lib/core`, and return an `ActionState`. Forms
   use `useActionState`. Route handlers exist only for the gateway, OAuth
