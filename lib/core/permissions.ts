@@ -161,6 +161,7 @@ import {
   type ExtraAuthHeader,
   type ServerInput,
 } from "./servers"
+import { schemeWords, signingText, type SigningConfig } from "./signing/config"
 import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
@@ -369,7 +370,28 @@ export type PermissionScope = {
  * `newSecretName` it sends a secret PCP does not hold yet: the owner types
  * its value in on PCP's page when they agree, and it is saved by that name.
  */
-export type RegisterArgs = Omit<ServerInput, "authExtraHeaders"> & {
+/**
+ * Signed requests an assistant proposed (#228): how they are signed, shown
+ * to the owner in full, and the owner's secrets they take besides the one
+ * in `secret` (which may be new), each by its id and name, held already.
+ */
+export type RegisterSigning = {
+  config: SigningConfig
+  keyIdSecretId: string
+  keyIdSecretName: string
+  tokenSecretId?: string | null
+  tokenSecretName?: string | null
+  tokenSecretSecretId?: string | null
+  tokenSecretSecretName?: string | null
+}
+
+export type RegisterArgs = Omit<
+  ServerInput,
+  "authExtraHeaders" | "authType"
+> & {
+  authType: ServerInput["authType"] | "signed"
+  /** signed: the scheme or recipe and its other secrets. */
+  signing?: RegisterSigning
   secretName?: string | null
   /** basic: the user name the secret (the password) goes with. */
   authUsername?: string | null
@@ -1395,6 +1417,58 @@ function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
  * For a register request still open: a line for each secret the owner
  * already holds that it would send, naming what already uses it.
  */
+/** Signed requests' other secrets a request names, by id: their names. */
+export function signingSecrets(input: RegisterArgs): Array<[string, string]> {
+  const signing = input.signing
+
+  if (!signing) {
+    return []
+  }
+
+  return [
+    [signing.keyIdSecretId, signing.keyIdSecretName],
+    [signing.tokenSecretId, signing.tokenSecretName],
+    [signing.tokenSecretSecretId, signing.tokenSecretSecretName],
+  ]
+    .filter((pair): pair is [string, string] => Boolean(pair[0]))
+    .map(([id, name]) => [id, name ?? "?"])
+}
+
+/**
+ * What signed requests are, for the owner: the scheme, each secret by name
+ * and what it is for, and a recipe in full.
+ */
+function signingLines(input: RegisterArgs): string[] {
+  const signing = input.signing
+
+  if (!signing) {
+    return []
+  }
+
+  const secret = input.newSecretName
+    ? `a new secret, saved as "${input.newSecretName}", which you enter here when you agree`
+    : `your secret "${input.secretName ?? "?"}"`
+  const tokenWords =
+    signing.config.scheme === "aws-sigv4" ? "session token" : "token"
+
+  return [
+    `Authentication: signed requests, with ${schemeWords(signing.config)}`,
+    `Key id: your secret "${signing.keyIdSecretName}"`,
+    `Signed with: ${secret} (never sent itself)`,
+    ...(signing.tokenSecretName
+      ? [`The ${tokenWords}: your secret "${signing.tokenSecretName}"`]
+      : []),
+    ...(signing.tokenSecretSecretName
+      ? [`The token secret: your secret "${signing.tokenSecretSecretName}"`]
+      : []),
+    ...(signing.config.scheme === "recipe"
+      ? [
+          `The recipe, which says what PCP signs and sends in which header (shared by every server of its definition):\n${signingText(signing.config)}`,
+        ]
+      : []),
+  ]
+}
+
 async function reusedSecretLines(
   ctx: VaultContext,
   row: Row,
@@ -1416,6 +1490,10 @@ async function reusedSecretLines(
 
   for (const extra of input.authExtraHeaders ?? []) {
     named.set(extra.secretId, extra.secretName)
+  }
+
+  for (const [id, name] of signingSecrets(input)) {
+    named.set(id, name)
   }
 
   if (named.size === 0) {
@@ -1679,7 +1757,9 @@ async function summarizeRow(
                 ? `Authentication: sends your secret "${input.secretName ?? "?"}" in the ${input.authHeaderName || "Authorization"} header${andExtras}`
                 : input.authType === "oauth"
                   ? oauthLines[0]!
-                  : "Authentication: none"
+                  : input.authType === "signed"
+                    ? signingLines(input)[0]!
+                    : "Authentication: none"
     // A secret the owner already holds is sent as it is: they are told what
     // already uses it. So is the assistant, when its token may manage
     // endpoints (list_secrets tells it as much); otherwise it is the
@@ -1714,7 +1794,9 @@ async function summarizeRow(
           : input.authType === "oauth" &&
               (input.endpoint || input.mail || input.calendar)
             ? `PCP will send your OAuth token for this account to ${where} with every call. Only add it if you trust the address${input.endpoint ? " and the sign-in addresses" : ""}.`
-            : null
+            : input.authType === "signed" && input.signing
+              ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
+              : null
 
     if (input.mail) {
       const { protocol, smtpUrl, readOnly, mailFrom, checked, privateAddress } =
@@ -1817,6 +1899,7 @@ async function summarizeRow(
             ? "Read-only: only GET operations become tools"
             : "Can change things: its tools may create, change and delete at this address",
           auth,
+          ...signingLines(input).slice(1),
           ...reused,
           ...oauthLines.slice(1),
           ...(input.description ? [`Description: ${input.description}`] : []),
@@ -2350,9 +2433,10 @@ function newSecretOf(
         login: args.authType === "basic" ? (args.authUsername ?? null) : null,
         use: registerSecretUse(args),
         generate: args.newSecretGenerate ?? null,
-        // An OAuth client's secret is the provider's to issue.
+        // An OAuth client's secret, or a signing secret, is the provider's
+        // to issue.
         defaultRecipe:
-          args.authType === "oauth"
+          args.authType === "oauth" || args.authType === "signed"
             ? null
             : args.authType === "basic"
               ? DEFAULT_PASSWORD_RECIPE
@@ -4549,11 +4633,13 @@ async function secretForRegister(
     description:
       asked.authType === "oauth"
         ? `Client secret for the OAuth client ${asked.oauthClientId ?? "?"}.`
-        : asked.authType === "basic"
-          ? `The password for ${asked.authUsername ?? "?"} at ${asked.name}.`
-          : asked.mail || asked.calendar
-            ? `Sent to ${asked.name} as a bearer token.`
-            : `Sent to ${asked.name} in the ${asked.authHeaderName || "Authorization"} header.`,
+        : asked.authType === "signed"
+          ? `What ${asked.name}'s requests are signed with.`
+          : asked.authType === "basic"
+            ? `The password for ${asked.authUsername ?? "?"} at ${asked.name}.`
+            : asked.mail || asked.calendar
+              ? `Sent to ${asked.name} as a bearer token.`
+              : `Sent to ${asked.name} in the ${asked.authHeaderName || "Authorization"} header.`,
   })
 
   return { id: saved.id, saved }
@@ -4616,6 +4702,7 @@ async function executeRegister(
           authValueTemplate: asked.authValueTemplate,
           authExtraHeaders: asked.authExtraHeaders,
           ...secretFields(asked, secret.id),
+          ...(asked.signing ? { signing: asked.signing } : {}),
           endpoint: asked.endpoint,
           definitionId: asked.definition?.id ?? null,
           publicOnly,
@@ -4647,7 +4734,8 @@ async function executeRegister(
               name: asked.name,
               url: asked.url,
               description: asked.description,
-              authType: asked.authType,
+              // Signed requests are an API endpoint's alone (register-rules.ts).
+              authType: asked.authType === "signed" ? "none" : asked.authType,
               authHeaderName: asked.authHeaderName,
               authValueTemplate: asked.authValueTemplate,
               authExtraHeaders: asked.authExtraHeaders,

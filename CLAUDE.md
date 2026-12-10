@@ -68,7 +68,16 @@ so in the summary; the bump itself waits for the request.
   (`lib/core/endpoints.ts`, `lib/core/openapi/`) are handed their finished
   header by `upstream.ts` and never read a secret; `openapi/call.ts` scrubs
   the secret from what the API answers, and refuses a file answer (kept as
-  a result, its handle answered) whose bytes hold it.
+  a result, its handle answered) whose bytes hold it. An endpoint with
+  signed requests (#228, `lib/core/signing/`, "Signed requests" in the UI)
+  is handed a signer instead (`upstream.ts endpointSigner`): AWS Signature
+  V4 and OAuth 1.0a HMAC-SHA1 as code, or a recipe, a closed shape with no
+  code or template (`signing/config.ts`, bounds in `signing/limits.ts`),
+  kept on the definition (`openapi_spec.sealed_signing`) and never holding
+  a secret; the key id, the secret and any token are the instance's
+  secrets (use `signing`), and a recipe's token lives in memory only
+  (`signing/token.ts`). A new part, scheme or field gets a vector in
+  `signing/*.test.ts` and a test against `fake-signed-api.ts`.
 - What an assistant may do to an endpoint through the gateway
   (`lib/core/endpoint-admin.ts`) is narrower than what the owner may do, on
   purpose. It registers one through `register_server` with OpenAPI text or a
@@ -353,7 +362,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   says where it goes past the owner's bounds). Format 6 adds a service's
   `signin` and a variable's `generated`; only a service document that has
   either is written as format 6 (`serviceFormat`), and an older-format one
-  naming either is refused. PCP's common items,
+  naming either is refused. Format 7 adds an endpoint's signed requests
+  (`auth: {kind: signed, signing}`, the recipe or scheme, never its
+  secrets); only an endpoint document that signs is written as format 7
+  (`endpointFormat`), an older-format one naming it is refused, and a
+  change to it is shown whole on the review. PCP's common items,
   `kaperkunde/pcp-gg-common` (`repos/common.ts`), are offered in one click,
   linked read-only and untrusted (pinned imports), read without a sign-in.
   A push is one commit per item, fast-forward only, and

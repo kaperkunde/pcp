@@ -64,7 +64,7 @@ export type ServerDetailProps = {
     publicOnly: boolean
     specSource: "url" | "upload" | null
     specUrl: string | null
-    authType: AuthType | "google"
+    authType: AuthType | "google" | "signed"
     status: ServerStatus
     statusMessage: string
     /** When the alert last happened. */
@@ -555,7 +555,9 @@ function SignInRow({
             ? "A secret in a header"
             : server.authType === "basic"
               ? "User name and password"
-              : "None"}
+              : server.authType === "signed"
+                ? "Signed requests"
+                : "None"}
         </RowValue>
       }
     />

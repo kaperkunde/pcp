@@ -1,3 +1,4 @@
+import { storedSigning } from "../signing/rows"
 import { SECRET_PLACEHOLDER } from "../constants"
 import type { VaultContext } from "../context"
 import { db } from "../db"
@@ -326,6 +327,12 @@ async function endpointDocument(
     case "oauth":
       auth = oauthAuth(row)
       break
+    case "signed": {
+      // How it signs, never with what: the secrets are the instance's.
+      const signing = await storedSigning(ctx, row.id)
+      auth = signing ? { kind: "signed", signing } : { kind: "none" }
+      break
+    }
     default:
       auth = { kind: "none" }
   }

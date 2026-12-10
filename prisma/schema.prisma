@@ -652,16 +652,19 @@ model Secret {
   /// key works it out from its uses (none: anywhere).
   scopeAnywhere    Boolean?  @default(false) @map("scope_anywhere")
 
-  authFor          McpServer[]               @relation("ServerAuthSecret")
-  authHeaderFor    ServerAuthHeader[]
-  oauthClientFor   McpServer[]               @relation("ServerOAuthClientSecret")
-  oauthTokensFor   McpServer[]               @relation("ServerOAuthTokens")
-  repos            Repo[]
-  browserOrigins   SecretBrowserOrigin[]
-  allowances       ApiTokenSecretAllowance[]
-  scope            SecretScope[]
-  accountClientFor OAuthAccount[]            @relation("AccountClientSecret")
-  accountTokensFor OAuthAccount[]            @relation("AccountTokens")
+  authFor            McpServer[]               @relation("ServerAuthSecret")
+  authHeaderFor      ServerAuthHeader[]
+  oauthClientFor     McpServer[]               @relation("ServerOAuthClientSecret")
+  oauthTokensFor     McpServer[]               @relation("ServerOAuthTokens")
+  signKeyIdFor       McpServer[]               @relation("ServerSignKeyIdSecret")
+  signTokenFor       McpServer[]               @relation("ServerSignTokenSecret")
+  signTokenSecretFor McpServer[]               @relation("ServerSignTokenSecretSecret")
+  repos              Repo[]
+  browserOrigins     SecretBrowserOrigin[]
+  allowances         ApiTokenSecretAllowance[]
+  scope              SecretScope[]
+  accountClientFor   OAuthAccount[]            @relation("AccountClientSecret")
+  accountTokensFor   OAuthAccount[]            @relation("AccountTokens")
 
   @@unique([vaultId, nameKey])
   @@map("secret")
@@ -743,18 +746,30 @@ model McpServer {
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 
-  /// none | header | oauth | basic | key (ssh: PCP's own key, in a managed
-  /// secret)
-  authType               String  @default("none") @map("auth_type")
+  /// none | header | oauth | basic | signed (openapi, #228) | key (ssh:
+  /// PCP's own key, in a managed secret)
+  authType                String  @default("none") @map("auth_type")
   /// header auth: the header to send and how the secret goes into it. From
   /// before they were sealed (#96): null once they are in `meta`.
-  plainAuthHeaderName    String? @map("auth_header_name")
-  plainAuthValueTemplate String? @map("auth_value_template")
-  authSecretId           String? @map("auth_secret_id")
-  authSecret             Secret? @relation("ServerAuthSecret", fields: [authSecretId], references: [id], onDelete: SetNull)
+  plainAuthHeaderName     String? @map("auth_header_name")
+  plainAuthValueTemplate  String? @map("auth_value_template")
+  authSecretId            String? @map("auth_secret_id")
+  authSecret              Secret? @relation("ServerAuthSecret", fields: [authSecretId], references: [id], onDelete: SetNull)
   /// basic auth: the user name sent with the secret (a JMAP server's Basic
   /// authentication, an IMAP and SMTP login). key: the SSH login.
-  plainAuthUsername      String? @map("auth_username")
+  plainAuthUsername       String? @map("auth_username")
+  /// signed (an API endpoint whose requests are signed, #228,
+  /// lib/core/signing/): authSecret is the secret the signature is made
+  /// with, and these the owner's other secrets the scheme takes: the key id
+  /// (an access key, a client id, a consumer key), and for AWS the session
+  /// token, for OAuth 1.0a the token and its secret. How it signs is the
+  /// definition's, sealed beside its schema (openapi_spec.sealed_signing).
+  signKeyIdSecretId       String? @map("sign_key_id_secret_id")
+  signKeyIdSecret         Secret? @relation("ServerSignKeyIdSecret", fields: [signKeyIdSecretId], references: [id], onDelete: SetNull)
+  signTokenSecretId       String? @map("sign_token_secret_id")
+  signTokenSecret         Secret? @relation("ServerSignTokenSecret", fields: [signTokenSecretId], references: [id], onDelete: SetNull)
+  signTokenSecretSecretId String? @map("sign_token_secret_secret_id")
+  signTokenSecretSecret   Secret? @relation("ServerSignTokenSecretSecret", fields: [signTokenSecretSecretId], references: [id], onDelete: SetNull)
 
   /// oauth (an MCP server, or a jmap account that signs in with OAuth): an
   /// optional pre-registered client. Without one PCP registers itself
@@ -1124,6 +1139,11 @@ model OpenApiSpec {
   sealedText    Bytes?    @map("sealed_text")
   /// The edits, sealed as "openapi_spec:<server id>:sealedPatches".
   sealedPatches Bytes?    @map("sealed_patches")
+  /// How the endpoint's requests are signed (#228, lib/core/signing/
+  /// config.ts), shared with its schema by every instance of its definition:
+  /// JSON sealed as "openapi_spec:<server id>:sealedSigning". Null for an
+  /// endpoint whose requests are not signed. Never a secret.
+  sealedSigning Bytes?    @map("sealed_signing")
   /// A keyed hash of text under the vault's key, hex; a row from before
   /// holds its plain SHA-256 until it is sealed.
   hash          String

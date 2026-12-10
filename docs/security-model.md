@@ -26,4 +26,7 @@ Consequences worth knowing:
   the recovery key, or a token). Nothing is decrypted to make it.
 - The gateway never returns a secret to an assistant, only what the upstream
   server answered. An API's answer is scrubbed of the secret or token first,
-  in case it echoes the key back in an error.
+  in case it echoes the key back in an error. An API with signed requests
+  gets a signature PCP works out from the secret, never the secret; how it
+  signs (a recipe or a standard scheme) is data with no code in it, and a
+  token PCP fetches for it lives in memory only.

@@ -69,6 +69,11 @@ import {
   type RepoProblem,
 } from "./layout"
 import { MAX_DOCUMENT_DEPTH } from "./limits"
+import {
+  checkSigning,
+  signingHeaderNames,
+  type SigningConfig,
+} from "../signing/config"
 
 /**
  * Shared items as files in a linked repository, and back: a skill, a
@@ -139,10 +144,17 @@ import { MAX_DOCUMENT_DEPTH } from "./limits"
  * (`generated` on one of its `env`). Only a service document that has
  * either is written as format 6 (`serviceFormat`), and a document of an
  * older format that names either is refused.
+ *
+ * Format 7 adds an endpoint that signs its requests (#228): `auth: {kind:
+ * signed, signing}`, the scheme or recipe (signing/config.ts), which is the
+ * definition's; which secrets sign is each instance's own, never in a
+ * document. Only an endpoint document that signs is written as format 7
+ * (`endpointFormat`), and a document of an older format that names it is
+ * refused.
  */
 
 /** The newest document format this PCP reads and writes. */
-export const PCP_FORMAT = 6
+export const PCP_FORMAT = 7
 
 /**
  * The format each kind is written in: the first that holds it. A kind
@@ -179,6 +191,16 @@ export function serviceFormat(definition: ServiceDefinition): number {
     definition.files
     ? 4
     : FORMAT_OF_KIND.service
+}
+
+/**
+ * The format of an endpoint's document: 7 when it signs its requests,
+ * which format 7 added, else the one its kind was first written in.
+ */
+export function endpointFormat(
+  document: Pick<EndpointDocument, "auth">,
+): number {
+  return document.auth.kind === "signed" ? 7 : FORMAT_OF_KIND.endpoint
 }
 
 /**
@@ -269,6 +291,8 @@ export type EndpointAuthDocument =
   /** username null: the instance's own (format 2 names none). */
   | { kind: "basic"; username: string | null; secret: string | null }
   | OAuthDocument
+  /** Format 7: how requests are signed; its secrets are the instance's. */
+  | { kind: "signed"; signing: SigningConfig }
 
 export type ServerAuthDocument =
   { kind: "none" } | HeaderAuthDocument | OAuthDocument
@@ -425,6 +449,8 @@ function authYaml(auth: EndpointAuthDocument) {
           ? { authorizeParams: auth.authorizeParams }
           : {}),
       }
+    case "signed":
+      return { kind: "signed", signing: auth.signing }
   }
 }
 
@@ -627,7 +653,7 @@ export function serializeItem(document: ItemDocument): RepoFiles {
         itemPath(ref, document.spec.format === "json" ? SPEC_JSON : SPEC_YAML)
       ] = document.spec.text
       files[itemPath(ref, ENDPOINT_YAML)] = yaml({
-        pcp_format: FORMAT_OF_KIND.endpoint,
+        pcp_format: endpointFormat(document),
         version: document.version,
         name: document.displayName,
         description: document.description,
@@ -819,6 +845,11 @@ const oauthAuth = z.strictObject({
   scope: text.nullable().default(null),
   authorizeParams: text.nullable().default(null),
 })
+// Format 7: checked through by checkSigning (signing/config.ts).
+const signedAuth = z.strictObject({
+  kind: z.literal("signed"),
+  signing: z.unknown(),
+})
 
 const wrapperSchema = z.strictObject({
   pcp_format: z.number(),
@@ -879,6 +910,7 @@ const endpointSchema = z.strictObject({
     headerAuth,
     basicAuth,
     oauthAuth,
+    signedAuth,
   ]),
   patches: z.array(z.unknown()).default([]),
   toolDescriptions: z.record(z.string(), text).default({}),
@@ -1029,6 +1061,12 @@ function checkAuth(
         authorizeParams,
       }
     }
+    case "signed":
+      try {
+        return { kind: "signed", signing: checkSigning(auth.signing) }
+      } catch (error) {
+        throw withWhere(error, what)
+      }
   }
 }
 
@@ -1054,6 +1092,9 @@ function instanceNames(auth: EndpointAuthDocument): string[] {
         ...(auth.clientId !== null ? ["an OAuth client ID"] : []),
         ...(auth.clientSecret !== null ? ["an OAuth client secret"] : []),
       ]
+    case "signed":
+      // The signing configuration names no secret: nothing to leave out.
+      return []
   }
 }
 
@@ -1106,6 +1147,8 @@ export function authHeaders(auth: EndpointAuthDocument): string[] {
     case "basic":
     case "oauth":
       return ["Authorization"]
+    case "signed":
+      return signingHeaderNames(auth.signing)
   }
 }
 
@@ -1431,6 +1474,13 @@ async function parseEndpoint(item: ItemFiles): Promise<EndpointDocument> {
   const parsed = parseWith(endpointSchema, raw, what)
   const { displayName, description } = nameAndDescription(parsed, what)
   const auth = checkAuth(parsed.auth, what)
+
+  if (auth.kind === "signed" && format < 7) {
+    throw invalid(
+      `${what} is in format ${format}, which has no signed requests (format 7 added them): write it as format 7.`,
+    )
+  }
+
   checkInstanceFields(format, parsed, auth, what, "baseUrl")
   let instance: InstanceHint | null = null
   let patches: PatchOperation[]

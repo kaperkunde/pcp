@@ -19,6 +19,11 @@ import {
 } from "@/components/header-auth-fields"
 import { LocalDate } from "@/components/local-date"
 import {
+  EMPTY_SIGNED,
+  SignedAuthFields,
+  type SignedAuthValues,
+} from "@/components/signed-auth-fields"
+import {
   OAuthClientFields,
   type OAuthClientValues,
 } from "@/components/oauth-client-fields"
@@ -37,7 +42,7 @@ import {
   SPEC_FILE_ACCEPT,
 } from "@/lib/core/constants"
 
-type AuthType = "none" | "header" | "basic" | "oauth"
+type AuthType = "none" | "header" | "basic" | "oauth" | "signed"
 
 export type EndpointFormValues = {
   id?: string
@@ -65,7 +70,8 @@ export type EndpointFormValues = {
   authValueTemplate: string
   authSecretId: string
   authExtraHeaders: ExtraHeaderValues[]
-} & OAuthClientValues
+} & OAuthClientValues &
+  Omit<SignedAuthValues, "authSecretId">
 
 /**
  * A new endpoint starts read-only: the safe choice, and the one most owners
@@ -90,6 +96,14 @@ export const EMPTY_ENDPOINT: EndpointFormValues = {
   oauthClientSecretId: "",
   oauthScope: "",
   oauthAuthorizeParams: "",
+  signingScheme: EMPTY_SIGNED.signingScheme,
+  signingRegion: "",
+  signingService: "",
+  signingRealm: "",
+  signingRecipe: "",
+  signKeyIdSecretId: "",
+  signTokenSecretId: "",
+  signTokenSecretSecretId: "",
 }
 
 const SIGN_IN: ReadonlyArray<{ value: AuthType; label: string }> = [
@@ -97,6 +111,7 @@ const SIGN_IN: ReadonlyArray<{ value: AuthType; label: string }> = [
   { value: "header", label: "Secret in a header" },
   { value: "basic", label: "User name and password" },
   { value: "oauth", label: "OAuth" },
+  { value: "signed", label: "Signed requests" },
 ]
 
 const SIGN_IN_HINT: Record<AuthType, string> = {
@@ -105,6 +120,8 @@ const SIGN_IN_HINT: Record<AuthType, string> = {
   basic: "HTTP Basic authentication, sent with every call.",
   oauth:
     "You sign in with your account, as the schema says; PCP keeps the token and renews it.",
+  signed:
+    "PCP signs every call with your secrets, as the API's scheme says, and never sends the secret itself.",
 }
 
 /**
@@ -300,6 +317,9 @@ export function EndpointForm({
       ) : null}
       {authType === "basic" ? (
         <BasicAuthFields prefix={prefix} secrets={secrets} initial={initial} />
+      ) : null}
+      {authType === "signed" ? (
+        <SignedAuthFields prefix={prefix} secrets={secrets} initial={initial} />
       ) : null}
       {authType === "oauth" ? (
         <OAuthClientFields

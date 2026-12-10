@@ -14,6 +14,7 @@ import {
   readRepo,
   serializeItem,
   programHeader,
+  type EndpointDocument,
   type ItemDocument,
   type ServiceDocument,
   type SkillDocument,
@@ -864,7 +865,7 @@ describe("format 3: services", () => {
     const text = files["services/docling-service.yaml"]!
     expect(text).toContain(`pcp_format: ${FORMAT_OF_KIND.service}\n`)
     expect(FORMAT_OF_KIND.service).toBe(3)
-    expect(PCP_FORMAT).toBe(6)
+    expect(PCP_FORMAT).toBe(7)
     expect(text).toContain(`image: ${DOCLING.image}`)
     // Nothing of the instance: not its SSH server, address, container,
     // secrets or what it registered.
@@ -1162,5 +1163,117 @@ describe("format 3: services", () => {
         })
       ).problems[0]?.message,
     ).toMatch(/one file, services\/<name>\.yaml/)
+  })
+})
+
+describe("an endpoint that signs its requests (format 7, #228)", () => {
+  it("writes how it signs in format 7, never with what, reads it back and applies it to a new and an existing endpoint", async () => {
+    const ctx = await freshVault()
+    const { createEndpoint } = await import("../endpoints")
+    const { createSecret } = await import("../secrets")
+    const { HYXI_SIGNING } = await import("../signing/examples")
+    const { storedSigning } = await import("../signing/rows")
+    const keyId = await createSecret(ctx, {
+      name: "HYXi access key",
+      value: "AK-VALUE-0123",
+    })
+    const secret = await createSecret(ctx, {
+      name: "HYXi secret key",
+      value: "SK-VALUE-0123",
+    })
+    const { id } = await createEndpoint(ctx, {
+      name: "HYXi",
+      specSource: "upload",
+      specText: PETS_SPEC,
+      baseUrl: "https://open.hyxicloud.com",
+      readOnly: true,
+      authType: "signed",
+      signing: HYXI_SIGNING,
+      signKeyIdSecretId: keyId.id,
+      authSecretId: secret.id,
+    })
+
+    const item = await localItem(ctx, "endpoint", id)
+    const files = serializeItem(item.document)
+    const text = files["endpoints/hyxi/pcp.yaml"]!
+
+    expect(text).toContain("pcp_format: 7\n")
+    expect(text).toContain("kind: signed")
+    expect(text).toContain("hmac-sha512")
+    for (const own of [
+      "HYXi access key",
+      "HYXi secret key",
+      "AK-VALUE-0123",
+      "SK-VALUE-0123",
+      "open.hyxicloud.com",
+    ]) {
+      expect(text).not.toContain(own)
+    }
+
+    const read = await readRepo(files)
+    expect(read.problems).toEqual([])
+    expect(read.items).toEqual([item.document])
+
+    // A changed recipe reaches the endpoint the vault has.
+    const changed = {
+      ...HYXI_SIGNING,
+      recipe: { ...HYXI_SIGNING.recipe, timestamp: "s" as const },
+    }
+    await applyItem(
+      ctx,
+      {
+        ...(item.document as EndpointDocument),
+        auth: { kind: "signed", signing: changed },
+      },
+      { id },
+    )
+    expect(await storedSigning(ctx, id)).toEqual(changed)
+    // Its secrets stay its own.
+    const { getServer } = await import("../servers")
+    expect((await getServer(ctx, id)).signKeyIdSecretId).toBe(keyId.id)
+
+    // A new vault gets the definition's recipe, without a credential until
+    // the owner chooses the secrets.
+    const second = await freshVault()
+    const { id: made, notes } = await applyItem(second, read.items[0]!, {
+      id: null,
+      instance: {
+        name: "HYXi",
+        url: "https://open.hyxicloud.com",
+        authType: "none",
+        readOnly: true,
+      },
+    })
+    expect(notes.join(" ")).toMatch(/signs its requests/)
+    expect(await storedSigning(second, made)).toEqual(HYXI_SIGNING)
+  })
+
+  it("refuses signed requests in an older format, and a recipe outside the vocabulary", async () => {
+    const pcpYaml = (fields: Record<string, unknown>) => ({
+      "endpoints/api/openapi.json": PETS_SPEC,
+      "endpoints/api/pcp.yaml": yamlText({ name: "API", ...fields }),
+    })
+    const signing = { scheme: "aws-sigv4", region: "eu-west-1", service: "s3" }
+
+    expect(
+      await problemOf(
+        pcpYaml({ pcp_format: 6, auth: { kind: "signed", signing } }),
+      ),
+    ).toMatch(/format 6, which has no signed requests/)
+    expect(
+      await problemOf(
+        pcpYaml({
+          pcp_format: 7,
+          auth: { kind: "signed", signing: { ...signing, script: "x" } },
+        }),
+      ),
+    ).toMatch(/signing configuration/)
+    expect(
+      (
+        await readRepo(
+          pcpYaml({ pcp_format: 7, auth: { kind: "signed", signing } }),
+        )
+      ).problems,
+    ).toEqual([])
   })
 })

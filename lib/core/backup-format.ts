@@ -481,6 +481,11 @@ const McpServerRow = renamedFrom(
     // The Google sign-in a server sends the token of (lib/core/google/),
     // added with it: absent from older exports, which had none.
     accountId: id.nullable().default(null),
+    // Signed requests' other secrets (#228, lib/core/signing/), added with
+    // them: absent from older exports, which had none.
+    signKeyIdSecretId: id.nullable().default(null),
+    signTokenSecretId: id.nullable().default(null),
+    signTokenSecretSecretId: id.nullable().default(null),
     // The sealed values: absent from older files, whose servers hold them in
     // the plain columns until the vault's rows are sealed.
     meta: bytesOrNull.default(null),
@@ -590,6 +595,9 @@ const OpenApiSpecRow = renamedFrom(
     plainPatches: str,
     sealedText: bytesOrNull.default(null),
     sealedPatches: bytesOrNull.default(null),
+    // How the endpoint's requests are signed (#228): absent from older
+    // exports, whose endpoints signed none.
+    sealedSigning: bytesOrNull.default(null),
     hash: str,
     fetchedAt: date,
     builtWith: str.nullable(),
@@ -1086,6 +1094,13 @@ export function checkReferences(payload: ExportPayload): void {
     pointsAt(server.authSecretId, secrets, "a server's secret")
     pointsAt(server.oauthClientSecretId, secrets, "a server's client secret")
     pointsAt(server.oauthTokensId, secrets, "a server's OAuth tokens")
+    pointsAt(server.signKeyIdSecretId, secrets, "a server's key id")
+    pointsAt(server.signTokenSecretId, secrets, "a server's signing token")
+    pointsAt(
+      server.signTokenSecretSecretId,
+      secrets,
+      "a server's signing token secret",
+    )
     pointsAt(server.definitionId, definitions, "a server's definition")
   }
 

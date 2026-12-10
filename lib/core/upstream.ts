@@ -229,6 +229,8 @@ import {
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
+import { storedSigning } from "./signing/rows"
+import { makeSigner, type RequestSigner } from "./signing/signer"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -1562,6 +1564,48 @@ async function credential(
 }
 
 /**
+ * What signs an API endpoint's requests (#228): its signing configuration
+ * (the definition's) and the owner's secrets it names, decrypted here and
+ * handed to the signer, never to the call: endpoints.ts gets the finished
+ * headers for each request and the values to scrub from the answer.
+ */
+async function endpointSigner(
+  ctx: VaultContext,
+  server: OpenServer,
+): Promise<RequestSigner> {
+  const config = await storedSigning(ctx, server.id)
+
+  if (!config) {
+    throw new PcpError(
+      "state",
+      `${server.name} signs its requests but has no signing configuration. Choose how it signs on its page in PCP.`,
+    )
+  }
+
+  // A secret deleted from under the endpoint leaves it without one.
+  if (!server.signKeyIdSecretId || !server.authSecretId) {
+    throw new PcpError(
+      "state",
+      `${server.name} has no ${server.signKeyIdSecretId ? "secret to sign with" : "key id"} configured. Choose it on its page in PCP.`,
+    )
+  }
+
+  const optional = (id: string | null) =>
+    id ? readSecretValue(ctx, id) : Promise.resolve("")
+
+  return makeSigner(
+    config,
+    {
+      keyId: await readSecretValue(ctx, server.signKeyIdSecretId),
+      secret: await readSecretValue(ctx, server.authSecretId),
+      token: await optional(server.signTokenSecretId),
+      tokenSecret: await optional(server.signTokenSecretSecretId),
+    },
+    { id: server.id, name: server.name, url: server.url },
+  )
+}
+
+/**
  * What PCP signs in to GitHub with for a linked repository
  * (lib/core/repos/github.ts): the Authorization header made from the secret
  * the owner chose for it, and the values to keep out of what is repeated.
@@ -2882,10 +2926,15 @@ async function callEndpoint(
   try {
     const { headers, redact } = await credential(ctx, server, { publicUrl })
     const reach = await serviceTunnel(ctx, server, publicUrl)
+    const signer =
+      server.authType === "signed"
+        ? await endpointSigner(ctx, server)
+        : undefined
 
     return await callEndpointTool(ctx, server, toolName, args, {
       authHeaders: headers,
       redact: [...redact, ...placed],
+      ...(signer ? { signer } : {}),
       open,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(keepBytes ? { keepBytes } : {}),

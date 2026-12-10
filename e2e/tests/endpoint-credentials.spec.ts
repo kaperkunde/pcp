@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 
 import { keyedSpec, startUpstream, type Upstream } from "../fixtures/upstream"
+import { HYXI_SIGNING } from "../../lib/core/signing/examples"
 import { callTool, toolText } from "../lib/mcp"
 import { addSecret, allowAllTools, createToken } from "../lib/ui"
 
@@ -222,4 +223,78 @@ test("an assistant proposes an API with a key and a secret key in two headers, a
   expect(answer).toContain("[redacted]")
   expect(answer).not.toContain(upstream.keyedKeys.secretKey)
   expect(answer).not.toContain(upstream.keyedKeys.apiKey)
+})
+
+test("an assistant proposes an API that signs its requests, the owner reads the recipe and types the secret, and every call is signed", async ({
+  page,
+  baseURL,
+}) => {
+  const { accessKey, secretKey } = upstream.signed.keys
+  const keyIdName = `Signed access key ${RUN}`
+  const secretName = `Signed secret key ${RUN}`
+  const proposed = `Proposed signed ${RUN}`
+  const slug = `proposed-signed-${RUN}`
+  // The key id is a secret the owner stores first; the signing secret is
+  // the one typed in on the approval page.
+  await addSecret(page, { name: keyIdName, value: accessKey })
+
+  const asked = await callTool(baseURL!, token, "register_server", {
+    name: proposed,
+    url: upstream.signedUrl,
+    openapi_schema: await (await fetch(upstream.signedSpecUrl)).text(),
+    auth_type: "signed",
+    secret: secretName,
+    signing: {
+      scheme: "recipe",
+      recipe: HYXI_SIGNING.recipe,
+      key_id: keyIdName,
+    },
+  })
+  expect(asked.body.result?.isError ?? false, toolText(asked)).toBe(false)
+  const id = permissionId(toolText(asked))
+
+  // The owner reads how it signs, the recipe in full and the key id by
+  // name, and types the secret.
+  await page.goto(`/permissions/${id}`)
+  await expect(
+    page.getByText(
+      "Authentication: signed requests, with a signing recipe (HMAC-SHA512, with a token from POST /api/authorization/v1/token)",
+    ),
+  ).toBeVisible()
+  await expect(
+    page.getByText(`Key id: your secret "${keyIdName}"`),
+  ).toBeVisible()
+  await expect(
+    page.getByText('"token_path": "data.access_token"'),
+  ).toBeVisible()
+  await page.getByLabel(`Value of the secret "${secretName}"`).fill(secretKey)
+  await page.getByRole("button", { name: "Add server" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    `Added ${proposed}`,
+  )
+
+  await allowPrivateAddresses(page, proposed)
+  await allowAllTools(page, TOKEN_NAME, slug)
+
+  const result = await callTool(baseURL!, token, "execute_destructive", {
+    server: slug,
+    tool: "queryDeviceData",
+    arguments: { deviceSn: "SN-1" },
+  })
+  expect(result.body.result?.isError ?? false, toolText(result)).toBe(false)
+  // PCP got a token first, then signed the call with it.
+  expect(upstream.signed.tokens).toHaveLength(1)
+  expect(upstream.signed.seen.map((seen) => seen.outcome)).toEqual([
+    "token",
+    "ok",
+  ])
+
+  const answer = JSON.stringify(result.body)
+  expect(answer).not.toContain(secretKey)
+  expect(answer).not.toContain(upstream.signed.tokens[0])
+
+  // The owner's page says how it signs in.
+  await page.goto("/servers")
+  await page.getByRole("link").filter({ hasText: proposed }).click()
+  await expect(page.getByText("Signed requests").first()).toBeVisible()
 })
