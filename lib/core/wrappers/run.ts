@@ -729,17 +729,7 @@ async function innerCall(
       }
     }
 
-    if (decided.groups.length === 0 && !decided.unreadable) {
-      // No group decided anything: as before groups, a tool that asks is
-      // refused in a wrapper that follows the token's levels (#232).
-      if (!onApproval && grouped.base === "ask" && !env.approved) {
-        return {
-          ok: false,
-          refused: true,
-          error: `${slug}/${name} asks the owner first for this token. Call the wrapper's tool again: it asks the owner for the whole call.`,
-        }
-      }
-    } else if (decided.access === "ask" && (!env.approved || env.settled)) {
+    if (decided.access === "ask" && (!env.approved || env.settled)) {
       groupAsk = decided.unreadable
         ? {
             groups: [],
@@ -818,7 +808,9 @@ async function innerCall(
         tool: { name },
         args: sent,
         ...(restoring ? { restoreKept: true } : {}),
-        ...(groupAsk ? { group: groupAsk } : {}),
+        ...(groupAsk && (groupAsk.groups.length > 0 || groupAsk.unreadable)
+          ? { group: groupAsk }
+          : {}),
         ...shape,
       })
       const end = endOfOutcome(outcome, before)

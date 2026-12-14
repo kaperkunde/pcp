@@ -2191,16 +2191,9 @@ describe("whose levels a wrapper's calls follow", () => {
 
         expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
 
-        // Matching no group, anyone else is as before groups: on the
-        // wrapper's approval in "approved" mode, asked in "token" mode.
         const other = await lookup("eve")
-        if (mode === "approved") {
-          expect(other.isError, other.text).toBe(false)
-          expect(api.requests).toHaveLength(2)
-        } else {
-          expect(other.text).toContain("Not done yet")
-          expect(api.requests).toHaveLength(0)
-        }
+        expect(other.text).toContain("Not done yet")
+        expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
       }
     },
   )

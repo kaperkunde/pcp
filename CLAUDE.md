@@ -424,8 +424,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   beside the current one, written only as shown while its `basis` holds, never
   a level) and is told only that a tool's level depends on the arguments, never
   a group, value, label or program. A wrapper's call of a grouped tool meets the
-  group's level in both modes; the owner's approval of a wrapper covers an Ask,
-  never a Block. Add a test for each new field an assistant can set
+  group's level in both modes, matched or not, once any group has a level for
+  the token (else the tool is as before groups): an Ask stops the run and asks
+  about that inner call, a Block refuses it. Only the owner allowing that
+  wrapper call on PCP's page (an approved run) covers an inner Ask, never a
+  Block; the wrapper's approval does not. Add a test for each new field an assistant can set
   (`tool-groups/tool-groups.test.ts`).
 - Tool levels and tiers an assistant proposes (`propose_tool_access`,
   `lib/core/access-requests.ts`: `access`, `tier` or both per change; PCP's
