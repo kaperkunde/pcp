@@ -17,15 +17,23 @@ import type { ScriptRunner } from "./run"
  *    own, else all tokens', else ask, an allowance lifting ask to allowed).
  * 2. No grouping: `base`. A Blocked tool stays blocked: groups never lift.
  * 3. The value at the grouping's argument in the call's checked arguments:
- *    text or a number. Missing, anything else, or unreadable (a result
- *    handle, a secret placeholder) matches no group: `base`.
+ *    text or a number. Missing: `base`. Present but unreadable now (a result
+ *    handle, a secret or a kept-value placeholder, anything but text or a
+ *    number) is "unreadable", below.
  * 4. The `canonical` program turns it into its canonical id. Any failure
  *    (it throws, runs out of time, returns no string, a call it made was
- *    refused or failed): `base`.
+ *    refused or failed, the run was busy or refused by the gate) is
+ *    "unreadable" too. The id is exactly what the program returned.
  * 5. The groups whose values hold that id, exactly, each at the level the
- *    token's own, else all tokens', gives it; a group with none is inert.
+ *    token's own, else all tokens', gives it; a group with none is inert,
+ *    and a grouping none of whose groups has a level is inert.
  * 6. No such group: `base`. Otherwise the strictest of those levels, in
  *    place of `base`.
+ *
+ * Unreadable (an assistant could otherwise steer a call past a group by
+ * making its value unreadable): if any group has a level stricter than
+ * `base`, the call gets the strictest such level (Blocked refuses, Ask
+ * asks, with no group to answer for); otherwise `base`.
  */
 
 /** A tool's grouping with the token's level for each group that has one. */
@@ -37,6 +45,8 @@ export type LevelDecision = {
   groups: Array<{ id: string; name: string; access: ToolAccess }>
   /** The canonical id, when the call's value was read and made one. */
   canonical: string | null
+  /** The value could not be read or made an id, and a group's level was applied. */
+  unreadable?: boolean
 }
 
 const STRICTNESS: Record<ToolAccess, number> = {
@@ -61,6 +71,13 @@ export function withLevels(
   }
 
   return { ...grouping, levels: resolved }
+}
+
+const KEPT_PLACEHOLDER = /\[kept: [^\]]+\]/
+
+/** Whether the text holds a kept value's placeholder (#208). */
+export function holdsKeptPlaceholder(text: string): boolean {
+  return KEPT_PLACEHOLDER.test(text)
 }
 
 /** The text or number at a JSON Pointer in the arguments, as text, or null. */
@@ -93,10 +110,51 @@ export function readArgument(
   }
 
   if (typeof at === "string") {
-    return at
+    // A kept value to be put back later (#208) cannot be read as it is.
+    return KEPT_PLACEHOLDER.test(at) ? null : at
   }
 
   return typeof at === "number" && Number.isFinite(at) ? String(at) : null
+}
+
+/** The text at the pointer even if it is a placeholder, or null. */
+export function rawArgument(
+  args: Record<string, unknown>,
+  pointer: string,
+): string | null {
+  try {
+    let at: unknown = args
+
+    for (const token of parsePointer(pointer)) {
+      at =
+        at !== null && typeof at === "object"
+          ? (at as Record<string, unknown>)[token]
+          : undefined
+    }
+
+    return typeof at === "string" ? at : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether the call has a value at the pointer at all. */
+function hasArgument(args: Record<string, unknown>, pointer: string): boolean {
+  try {
+    let at: unknown = args
+
+    for (const token of parsePointer(pointer)) {
+      if (at === null || typeof at !== "object") {
+        return false
+      }
+
+      at = (at as Record<string, unknown>)[token]
+    }
+
+    return at !== undefined && at !== null
+  } catch {
+    return false
+  }
 }
 
 /** The level a call gets, and the groups that gave it (see above). */
@@ -122,16 +180,28 @@ export async function decideLevel({
     return own
   }
 
+  // A value PCP cannot read, or an id it cannot make, is never a way past
+  // a stricter group: the strictest level of any group applies.
+  const unreadable = (): LevelDecision => {
+    const strictest = [...grouping.levels.values()].reduce<ToolAccess>(
+      (found, level) => (STRICTNESS[level] > STRICTNESS[found] ? level : found),
+      base,
+    )
+
+    return strictest === base
+      ? own
+      : { access: strictest, groups: [], canonical: null, unreadable: true }
+  }
   const value = readArgument(args, grouping.argument)
 
   if (value === null) {
-    return own
+    return hasArgument(args, grouping.argument) ? unreadable() : own
   }
 
   const canonical = await run(grouping, "canonical", value)
 
   if (canonical === null) {
-    return own
+    return unreadable()
   }
 
   const matched = groupsHolding(grouping, canonical).flatMap((group) => {
@@ -151,7 +221,13 @@ export async function decideLevel({
     matched[0]!.access,
   )
 
-  return { access, groups: matched, canonical }
+  // Only the groups that gave the level: an Always allow or a Block answers
+  // for those, never for a group that allowed the call.
+  return {
+    access,
+    groups: matched.filter((group) => group.access === access),
+    canonical,
+  }
 }
 
 /**

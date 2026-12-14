@@ -212,7 +212,8 @@ async function runScript(
     return cleanLabel(returned)
   }
 
-  const id = returned.trim()
+  // Exactly what the program returned: a value is never tidied here.
+  const id = returned
 
   return id !== "" &&
     id.length <= MAX_GROUP_VALUE_CHARS &&

@@ -2191,12 +2191,106 @@ describe("whose levels a wrapper's calls follow", () => {
 
         expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
 
+        // Matching no group, anyone else is as before groups: on the
+        // wrapper's approval in "approved" mode, asked in "token" mode.
         const other = await lookup("eve")
-        expect(other.text).toContain("Not done yet")
-        expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
+        if (mode === "approved") {
+          expect(other.isError, other.text).toBe(false)
+          expect(api.requests).toHaveLength(2)
+        } else {
+          expect(other.text).toContain("Not done yet")
+          expect(api.requests).toHaveLength(0)
+        }
       }
     },
   )
+
+  it("applies the strictest group level when a grouped call's program fails", async () => {
+    await saveGrouping(ctx, endpointId, "echo", {
+      argument: "/q",
+      canonical: 'if (args === "boom") { throw new Error("no") } return args',
+      label: "return args",
+      calls: [],
+      groups: [{ name: "Spam", values: [{ id: "spammer" }] }],
+    })
+    const spam = (await readGrouping(ctx, endpointId, "echo"))!.groups[0]!.id
+    await writeGroupLevel(ctx, scope.tokenId, spam, "blocked")
+    const wrapper = await approvedWrapper()
+    await writeToolAccess(ctx, scope.tokenId, wrapper.id, "lookup", "allowed")
+    await writeToolAccess(ctx, scope.tokenId, endpointId, "echo", "allowed")
+    api.requests.length = 0
+    const result = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "boom" },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("blocked")
+    expect(api.requests).toHaveLength(0)
+  })
+
+  it("is not changed by a grouping no group has a level for", async () => {
+    await saveGrouping(ctx, endpointId, "echo", {
+      argument: "/q",
+      canonical: "return args",
+      label: "return args",
+      calls: [],
+      groups: [{ name: "Kin", values: [{ id: "mom" }] }],
+    })
+    const wrapper = await approvedWrapper()
+    await writeToolAccess(ctx, scope.tokenId, wrapper.id, "lookup", "allowed")
+    await writeToolAccess(ctx, scope.tokenId, endpointId, "echo", "ask")
+    const result = await call("execute_destructive", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: "eve" },
+    })
+
+    expect(result.isError, result.text).toBe(false)
+    expect(api.requests).toHaveLength(1)
+  })
+
+  it("still asks about a grouped call inside a request another answer settled", async () => {
+    await saveGrouping(ctx, endpointId, "echo", {
+      argument: "/q",
+      canonical: "return args.toLowerCase()",
+      label: "return args",
+      calls: [],
+      groups: [{ name: "Kin", values: [{ id: "mom" }] }],
+    })
+    const kin = (await readGrouping(ctx, endpointId, "echo"))!.groups[0]!.id
+    await writeGroupLevel(ctx, scope.tokenId, kin, "ask")
+    await approvedWrapper()
+
+    // Two waiting requests for the wrapper's tool, the same member twice.
+    for (const word of ["mom", "MOM"]) {
+      const asked = await call("execute_destructive", {
+        server: "lookup",
+        tool: "lookup",
+        arguments: { word },
+      })
+      expect(asked.text).toContain("Not done yet")
+    }
+    const waiting = await db().permissionRequest.findMany({
+      where: { status: "pending" },
+      orderBy: { createdAt: "asc" },
+    })
+    expect(waiting).toHaveLength(2)
+    await decidePermission(ctx, waiting[0]!.id, "always", {
+      publicUrl: PUBLIC_URL,
+      tokenId: scope.tokenId,
+    })
+
+    // The answered call ran on the owner's word; the settled one stopped at
+    // its inner call and asked about it.
+    expect(api.requests).toHaveLength(1)
+    const open = await db().permissionRequest.findMany({
+      where: { status: "pending" },
+    })
+    expect(open).toHaveLength(1)
+    expect(open[0]!.id).not.toBe(waiting[1]!.id)
+  })
 
   it("needs the token to reach the wrapper only, not the server behind it", async () => {
     const wrapper = await approvedWrapper()

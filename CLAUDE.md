@@ -397,8 +397,21 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   winning, and a group with none is inert. `decideLevel` is the one place the
   level of a call is worked out (`gateway.ts` callResolved and forwardCall, a
   wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
-  else the tool's level on a value it cannot read, a program that fails, or no
-  matched group with a level; a Blocked tool never lifts, a Blocked group is
+  else the tool's level when no matched group has a level (a grouping none of
+  whose groups has a level is inert, and a missing argument matches nothing).
+  A value PCP cannot read (a `$result` handle, a `$secret`, a `[kept:]`
+  placeholder), a canonical program that fails or throws, and a run refused as
+  busy, timed out or refused by the gate are never a way past a group: where
+  any group has a level stricter than the tool's own for the token, the call
+  gets the strictest such level (Blocked refuses, Ask asks, and the request
+  says the argument could not be read for grouping, offering Allow once and
+  Decline only), else the tool's own. The grouped argument is text or a
+  number (the owner's save and `propose_tool_groups` refuse any other), and
+  the canonical id is exactly what the program returned. The group lines of a
+  request are `ownerOnly`: no text an assistant reads carries a group's name,
+  label or id. A Block or Always allow on a group's ask writes only the groups
+  that gave the level. A wrapper's inner call is decided the same way, also in
+  a request another answer settled (`settled`); a Blocked tool never lifts, a Blocked group is
   refused before the duplicate guard and before anything asks. The programs run
   through `runProgram` (`label: "group"`, `bare`), call only the listed Read
   tools of their own server through `callServerTool` (pacing and the gate), and

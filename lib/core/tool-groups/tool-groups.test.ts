@@ -13,6 +13,8 @@ import {
   type GatewayScope,
 } from "../gateway"
 import {
+  checkPermission,
+  checkPermissions,
   decidePermission,
   listPendingRequests,
   getPermissionView,
@@ -248,6 +250,50 @@ describe("a tool's groups", () => {
     expect(ran).toHaveLength(1)
   })
 
+  it("keeps the id exactly as the program returned it", async () => {
+    const run = scriptRunner({ ctx, publicUrl: PUBLIC_URL, executor })
+    const grouping = {
+      serverId,
+      canonical: 'return args + " "',
+      label: "return args",
+      calls: [],
+    }
+
+    expect(await run(grouping, "canonical", "mom")).toBe("mom ")
+  })
+
+  it("refuses a grouping by an argument that is not text or a number", async () => {
+    await db().mcpTool.create({
+      data: {
+        id: randomUUID(),
+        serverId,
+        plainName: "send_many",
+        plainDescription: "send_many does one thing.",
+        plainInputSchema: JSON.stringify({
+          type: "object",
+          properties: {
+            to: { type: "array", items: { type: "string" } },
+            who: { type: "object", properties: { a: { type: "string" } } },
+            n: { type: "integer" },
+          },
+        }),
+        annotations: JSON.stringify({ readOnlyHint: false }),
+      },
+    })
+    const input = { ...GROUPING, groups: [] }
+
+    for (const argument of ["/to", "/to/0", "/who"]) {
+      await expect(
+        saveGrouping(ctx, serverId, "send_many", { ...input, argument }),
+      ).rejects.toThrow(/not text or a number/)
+    }
+    await saveGrouping(ctx, serverId, "send_many", {
+      ...input,
+      argument: "/who/a",
+    })
+    await saveGrouping(ctx, serverId, "send_many", { ...input, argument: "/n" })
+  })
+
   it("refuses a program that does not compile or a call to an unknown tool", async () => {
     await expect(
       saveGrouping(ctx, serverId, "send_postcard", {
@@ -388,6 +434,102 @@ describe("a call of a grouped tool", () => {
     )
     expect((await listPendingRequests(ctx, PUBLIC_URL)).total).toBe(0)
     expect(ran.map((r) => r.args.to).sort()).toEqual(["MOM ", "mom"])
+  })
+
+  it("tells an assistant nothing of the groups, in any text it reads", async () => {
+    const { Family } = await groups()
+    await writeGroupLevel(ctx, tokenId, Family!, "ask")
+    await writeToolAccess(ctx, tokenId, serverId, "send_postcard", "allowed")
+    await reconnect()
+    const first = await send("mom")
+    const {
+      requests: [pending],
+    } = await listPendingRequests(ctx, PUBLIC_URL)
+    const check = await checkPermission(scope, pending!.id, { waitMs: 0 })
+    const checked = await checkPermissions(scope, [pending!.id], { waitMs: 0 })
+    const texts = [first, JSON.stringify(check), JSON.stringify(checked)]
+    expect(texts[1]).toContain("Still waiting")
+
+    for (const text of texts) {
+      expect(text).not.toMatch(/Family|Person mom|\bmom\b.*group|in the group/)
+    }
+    // The owner still reads it.
+    const view = await getPermissionView(ctx, pending!.id, {
+      publicUrl: PUBLIC_URL,
+    })
+    expect(view!.lines.join("\n")).toContain("Family")
+  })
+
+  it("applies the strictest group level when the program fails, and says it could not read the value", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      canonical:
+        'if (args.startsWith("boom")) { throw new Error("no") } return args.trim().toLowerCase()',
+      groups: [
+        { name: "Family", values: [{ id: "mom" }] },
+        { name: "Strangers", values: [{ id: "spammer" }] },
+      ],
+    })
+    const { Family, Strangers } = await groups()
+    await writeToolAccess(ctx, tokenId, serverId, "send_postcard", "allowed")
+
+    // No group has a level: the tool's own, allowed.
+    await reconnect()
+    expect(await send("boom")).toContain("ran send_postcard")
+
+    // An Ask group: asked, with nothing for the groups to answer.
+    await writeGroupLevel(ctx, tokenId, Family!, "ask")
+    await reconnect()
+    const asked = await send("boom2")
+    expect(asked).toMatch(/Not done yet/)
+    expect(asked).not.toMatch(/Family|Strangers/)
+    const {
+      requests: [pending],
+    } = await listPendingRequests(ctx, PUBLIC_URL)
+    const view = (await getPermissionView(ctx, pending!.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(view.lines.join("\n")).toContain("could not be read for grouping")
+    expect(view.decisions.map((d) => d.value).sort()).toEqual([
+      "allow_once",
+      "decline",
+    ])
+
+    // A Block group: refused outright.
+    await writeGroupLevel(ctx, tokenId, Strangers!, "blocked")
+    await reconnect()
+    const before = ran.length
+    expect(await send("boom3")).toContain("blocked")
+    expect(ran).toHaveLength(before)
+  })
+
+  it("blocks only the group that asked, never one that allowed the call", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      groups: [
+        { name: "Family", values: [{ id: "mom" }] },
+        { name: "Friends", values: [{ id: "mom" }] },
+      ],
+    })
+    const { Family, Friends } = await groups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await writeGroupLevel(ctx, tokenId, Friends!, "ask")
+    await reconnect()
+    await send("mom")
+    const {
+      requests: [pending],
+    } = await listPendingRequests(ctx, PUBLIC_URL)
+    await decidePermission(
+      ctx,
+      pending!.id,
+      "block",
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+    const levels = await loadGroupLevels(ctx, tokenId)
+
+    expect(levels.own.get(Friends!)).toBe("blocked")
+    expect(levels.own.get(Family!)).toBe("allowed")
   })
 
   it("answers a Block on a group's ask by blocking the group, not the tool", async () => {

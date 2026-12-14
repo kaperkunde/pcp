@@ -1335,7 +1335,8 @@ export function buildGatewayServer(
   /**
    * A call's level (tool-groups/decide.ts): the tool's own, or where the
    * tool has groups, the strictest of those its argument's value falls in.
-   * A program that fails leaves it the tool's own, and says nothing.
+   * A value or program that cannot be read gets the strictest group level
+   * above the tool's own, if any has one (decide.ts).
    */
   const groupScripts = (signal?: AbortSignal) =>
     scriptRunner({
@@ -1364,12 +1365,24 @@ export function buildGatewayServer(
       run,
     })
 
-    if (
-      !tool.grouping ||
-      decided.access !== "ask" ||
-      decided.groups.length === 0 ||
-      decided.canonical === null
-    ) {
+    if (!tool.grouping || decided.access !== "ask") {
+      return { decided }
+    }
+
+    if (decided.unreadable) {
+      return {
+        decided,
+        group: {
+          groups: [],
+          canonical: null,
+          label: null,
+          unreadable: true,
+          argument: tool.grouping.argument,
+        },
+      }
+    }
+
+    if (decided.groups.length === 0 || decided.canonical === null) {
       return { decided }
     }
 

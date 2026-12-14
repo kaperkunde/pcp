@@ -45,6 +45,8 @@ describe("readArgument", () => {
     expect(readArgument({}, "/to")).toBeNull()
     expect(readArgument({ to: ["x"] }, "/to/1")).toBeNull()
     expect(readArgument({ to: ["x"] }, "/to/0")).toBe("x")
+    // A kept value to put back later cannot be read as it is.
+    expect(readArgument({ to: "[kept: abc-123]" }, "/to")).toBeNull()
   })
 })
 
@@ -59,6 +61,17 @@ describe("decideLevel", () => {
     expect(decided.access).toBe("allowed")
     expect(decided.groups.map((g) => g.id)).toEqual(["g1"])
     expect(decided.canonical).toBe("mom")
+  })
+
+  it("carries only the groups that gave the level", async () => {
+    const decided = await decideLevel({
+      grouping: grouping({ g1: "allowed", g2: "ask" }),
+      args: { to: "mom" },
+      base: "allowed",
+      run: identity,
+    })
+    expect(decided.access).toBe("ask")
+    expect(decided.groups.map((g) => g.id)).toEqual(["g2"])
   })
 
   it("takes the strictest of the matched groups", async () => {
@@ -106,6 +119,42 @@ describe("decideLevel", () => {
         run: identity,
       })
       expect(decided.access).toBe("ask")
+    }
+  })
+
+  it("gives the strictest group level to a value or program that cannot be read", async () => {
+    const unreadable = [
+      { args: { to: { $result: "x" } }, run: identity },
+      { args: { to: "[kept: abc]" }, run: identity },
+      { args: { to: "mom" }, run: async () => null },
+    ]
+
+    for (const { args, run } of unreadable) {
+      const blocking = await decideLevel({
+        grouping: grouping({ g1: "ask", g2: "blocked" }),
+        args,
+        base: "allowed",
+        run,
+      })
+      expect(blocking.access).toBe("blocked")
+      const asking = await decideLevel({
+        grouping: grouping({ g1: "allowed", g2: "ask" }),
+        args,
+        base: "allowed",
+        run,
+      })
+      expect(asking.access).toBe("ask")
+      expect(asking.unreadable).toBe(true)
+      expect(asking.groups).toEqual([])
+      // Nothing stricter than the tool's own: the tool's own.
+      const own = await decideLevel({
+        grouping: grouping({ g1: "allowed" }),
+        args,
+        base: "ask",
+        run,
+      })
+      expect(own.access).toBe("ask")
+      expect(own.unreadable).toBeUndefined()
     }
   })
 

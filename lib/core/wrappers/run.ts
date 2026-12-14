@@ -119,6 +119,12 @@ export type WrapperEnv = {
    * program calls them (up to MAX_CALLS_PER_RUN in all), never asked again.
    */
   approved: boolean
+  /**
+   * The call was let through by the owner's answer to another request (a
+   * settled one), not by their reading this call: a call inside it that a
+   * group makes ask still asks (#232).
+   */
+  settled?: boolean
   /** The token's servers and levels, when the caller has them already. */
   servers?: GatewayServer[]
   signal?: AbortSignal
@@ -560,7 +566,7 @@ async function innerCall(
     }
 
     // A tool with groups is asked about by its call below (#232).
-    if (level === "ask" && !env.approved && !entry?.grouping) {
+    if (level === "ask" && !env.approved && !entry?.grouping?.levels.size) {
       return {
         ok: false,
         refused: true,
@@ -695,9 +701,11 @@ async function innerCall(
           ? { grouping: entry.grouping, base: entry.access }
           : null
       })()
+  // A grouping no group has a level for is inert, as in the gateway.
+  const inert = grouped !== null && grouped.grouping.levels.size === 0
   let groupAsk: GroupAsk | undefined
 
-  if (grouped) {
+  if (grouped && !inert) {
     const run = scriptRunner({
       ctx: env.ctx,
       tokenId: env.tokenId,
@@ -721,19 +729,37 @@ async function innerCall(
       }
     }
 
-    if (decided.access === "ask" && !env.approved) {
-      groupAsk = {
-        groups: decided.groups.map(({ id, name: groupName }) => ({
-          id,
-          name: groupName,
-        })),
-        canonical: decided.canonical ?? "",
-        label:
-          decided.canonical === null
-            ? null
-            : await labelFor(grouped.grouping, decided.canonical, run),
-        argument: grouped.grouping.argument,
+    if (decided.groups.length === 0 && !decided.unreadable) {
+      // No group decided anything: as before groups, a tool that asks is
+      // refused in a wrapper that follows the token's levels (#232).
+      if (!onApproval && grouped.base === "ask" && !env.approved) {
+        return {
+          ok: false,
+          refused: true,
+          error: `${slug}/${name} asks the owner first for this token. Call the wrapper's tool again: it asks the owner for the whole call.`,
+        }
       }
+    } else if (decided.access === "ask" && (!env.approved || env.settled)) {
+      groupAsk = decided.unreadable
+        ? {
+            groups: [],
+            canonical: null,
+            label: null,
+            unreadable: true,
+            argument: grouped.grouping.argument,
+          }
+        : {
+            groups: decided.groups.map(({ id, name: groupName }) => ({
+              id,
+              name: groupName,
+            })),
+            canonical: decided.canonical ?? "",
+            label:
+              decided.canonical === null
+                ? null
+                : await labelFor(grouped.grouping, decided.canonical, run),
+            argument: grouped.grouping.argument,
+          }
     }
   }
 
@@ -792,7 +818,7 @@ async function innerCall(
         tool: { name },
         args: sent,
         ...(restoring ? { restoreKept: true } : {}),
-        ...(groupAsk && groupAsk.groups.length > 0 ? { group: groupAsk } : {}),
+        ...(groupAsk ? { group: groupAsk } : {}),
         ...shape,
       })
       const end = endOfOutcome(outcome, before)

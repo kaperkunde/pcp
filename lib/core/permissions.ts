@@ -367,10 +367,16 @@ import {
 
 /** The groups a call's level came from, as the request keeps them (#232). */
 export type GroupAsk = {
-  /** The groups whose level asks, by id and name. */
+  /** The groups whose level asks, by id and name; none when unreadable. */
   groups: Array<{ id: string; name: string }>
-  /** The canonical id of the argument's value. */
-  canonical: string
+  /** The canonical id of the argument's value; null when unreadable. */
+  canonical: string | null
+  /**
+   * The value could not be read for grouping (a handle, a placeholder, a
+   * program that failed), so the strictest group level applies: answered
+   * for this call only, never for a group.
+   */
+  unreadable?: boolean
   /** The name shown for it; null when none could be made. */
   label: string | null
   /** The grouped argument's JSON Pointer. */
@@ -1387,13 +1393,17 @@ function groupDecisions(group: GroupAsk): Array<{
   const names = groupNames(group)
 
   return decisionsFor("call").flatMap((decision) =>
-    decision.value === "allow_for"
-      ? []
-      : decision.value === "always"
-        ? [{ ...decision, label: `Always allow for ${names}` }]
-        : decision.value === "block"
-          ? [{ ...decision, label: `Block ${names}` }]
-          : [decision],
+    group.unreadable
+      ? decision.value === "allow_once" || decision.value === "decline"
+        ? [decision]
+        : []
+      : decision.value === "allow_for"
+        ? []
+        : decision.value === "always"
+          ? [{ ...decision, label: `Always allow for ${names}` }]
+          : decision.value === "block"
+            ? [{ ...decision, label: `Block ${names}` }]
+            : [decision],
   )
 }
 
@@ -2097,6 +2107,9 @@ async function summarizeRow(
       asker,
       ...previewArgs(args),
     ],
+    // What the groups are is the owner's to read; an assistant is told only
+    // that the level depends on the arguments (#232).
+    ownerOnly: groupLines(readGroupAsk(ctx, row)),
     files,
     kept,
     warning: destructive
@@ -2114,16 +2127,31 @@ async function summarizeRow(
   }
 }
 
+/** A request's summary as an assistant may read it: never the owner-only lines. */
+function assistantSummary(view: PermissionView): string {
+  return summaryText({
+    ...view,
+    lines: view.lines.filter((line) => !view.ownerOnly.includes(line)),
+  })
+}
+
 /** What a call that asks because of its groups says of them (#232). */
 function groupLines(group: GroupAsk | null): string[] {
   if (!group) {
     return []
   }
 
+  const argument = group.argument.split("/").at(-1) || "value"
+
+  if (group.unreadable || group.canonical === null) {
+    return [
+      `The ${argument} could not be read for grouping (it is a kept or secret value, or the program that names its group failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+    ]
+  }
+
   const who = group.label
     ? `${group.label} (${group.canonical})`
     : group.canonical
-  const argument = group.argument.split("/").at(-1) || "value"
 
   return [
     `The ${argument} is ${who}, in the ${group.groups.length === 1 ? "group" : "groups"} ${groupNames(group)}, which ${group.groups.length === 1 ? "asks" : "ask"} you first. Always allow and Block apply to ${group.groups.length === 1 ? "that group" : "those groups"}, not to the tool.`,
@@ -3255,6 +3283,9 @@ export async function decidePermission(
   if (
     !decisionsFor(kind).some((offered) => offered.value === choice) ||
     (groupAsk !== null && choice === "allow_for") ||
+    (groupAsk?.unreadable === true &&
+      choice !== "allow_once" &&
+      choice !== "decline") ||
     // Kept values are put back for this one call, never for a while or
     // always (#208).
     (row.restoreKept &&
@@ -4002,7 +4033,7 @@ async function settleCovered(
       !(await covers({
         ...row,
         args: readArgs(ctx, row),
-        canonical: readGroupAsk(ctx, row)?.canonical ?? null,
+        canonical: readGroupAsk(ctx, row)?.canonical || null,
       }))
     ) {
       continue
@@ -4067,7 +4098,7 @@ async function runSettled(
   try {
     result =
       kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered)
+        ? await executeCall(ctx, row, publicUrl, executor, answered, true)
         : kind === "fetch"
           ? await executeFetch(ctx, row, publicUrl, executor)
           : kind === "browse"
@@ -4203,6 +4234,7 @@ async function executeCall(
     handles: Array<{ path: string; id: string }>
     tracked?: PassOnlyTracker
   } = { handles: [] },
+  settled = false,
 ): Promise<CallToolResult> {
   if (!row.server) {
     return text(
@@ -4230,6 +4262,7 @@ async function executeCall(
         publicUrl,
         serverIds: await wrappers.tokenServerIds(ctx, row.tokenId),
         approved: true,
+        ...(settled ? { settled: true } : {}),
       })
     : executor
 
@@ -5310,7 +5343,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${summaryText(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -5438,7 +5471,7 @@ export async function checkPermissions(
     } else if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
-        `Request ${id}: still waiting for the owner. ${summaryText(view)}`,
+        `Request ${id}: still waiting for the owner. ${assistantSummary(view)}`,
       )
       if (view.status === "pending") {
         links.push(markdownLink(view.title, view.url))

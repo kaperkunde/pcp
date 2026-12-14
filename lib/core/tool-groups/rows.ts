@@ -454,6 +454,43 @@ function checkArgumentInSchema(
       `${tool} has no argument "${tokens[0]}". Its arguments: ${Object.keys(properties).slice(0, 30).join(", ")}.`,
     )
   }
+
+  // Exact values only: the argument is text or a number, never a list (a
+  // pointer into one would decide by its first item alone) or an object.
+  let node: unknown = schema
+
+  for (const token of tokens) {
+    const type = (node as { type?: unknown } | null)?.type
+    const kinds = Array.isArray(type) ? type : type === undefined ? [] : [type]
+
+    if (kinds.length > 0 && kinds.some((kind) => kind !== "object")) {
+      throw invalid(
+        `${tool}'s argument ${tokens.map((each) => `/${each}`).join("")} is not text or a number, so its values cannot be grouped exactly.`,
+      )
+    }
+
+    const next = (node as { properties?: Record<string, unknown> } | null)
+      ?.properties
+    node = next && Object.hasOwn(next, token) ? next[token] : undefined
+
+    if (node === undefined) {
+      return
+    }
+  }
+
+  const type = (node as { type?: unknown } | null)?.type
+  const kinds = Array.isArray(type) ? type : type === undefined ? [] : [type]
+
+  if (
+    kinds.length > 0 &&
+    !kinds.every((kind) =>
+      ["string", "number", "integer", "null"].includes(String(kind)),
+    )
+  ) {
+    throw invalid(
+      `${tool}'s argument ${tokens.map((each) => `/${each}`).join("")} is not text or a number, so its values cannot be grouped exactly.`,
+    )
+  }
 }
 
 /**
