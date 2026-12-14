@@ -20,6 +20,10 @@ import {
 } from "@/lib/actions/servers"
 import { setToolTierAction } from "@/lib/actions/tool-tiers"
 import { showReplacedToolAction } from "@/lib/actions/wrappers"
+import {
+  ToolGroupsEditor,
+  type ShownGrouping,
+} from "@/components/tool-groups-editor"
 import { ToolTierSelect, type ShownTier } from "@/components/tool-tier-select"
 import type { ServerKind } from "@/lib/core/servers"
 import { cn } from "@/lib/utils"
@@ -35,6 +39,10 @@ export type ServerTool = {
   replacedBy?: Array<{ id: string; name: string; tool: string }>
   /** Its tier: Read, Write or Destructive, and whether you chose it. */
   tier: ShownTier
+  /** The groups its level depends on, if the owner made some (#232). */
+  grouping?: ShownGrouping | null
+  /** The names of the arguments its schema lists, to group by. */
+  argumentNames?: string[]
 }
 
 /** What a tool's tier is for, under every server's tools. */
@@ -157,7 +165,14 @@ export function ServerTools({
       ) : (
         <List as="ul" id={listId}>
           {shown.map((tool) => (
-            <ToolRow key={tool.name} serverId={serverId} tool={tool} />
+            <ToolRow
+              key={tool.name}
+              serverId={serverId}
+              tool={tool}
+              readTools={tools
+                .filter((each) => each.tier.tier === "read")
+                .map((each) => each.name)}
+            />
           ))}
         </List>
       )}
@@ -165,7 +180,15 @@ export function ServerTools({
   )
 }
 
-function ToolRow({ serverId, tool }: { serverId: string; tool: ServerTool }) {
+function ToolRow({
+  serverId,
+  tool,
+  readTools,
+}: {
+  serverId: string
+  tool: ServerTool
+  readTools: string[]
+}) {
   const [editing, setEditing] = useState(false)
   const [state, action] = useActionState<ServerActionResult, FormData>(
     setToolDescriptionAction,
@@ -269,6 +292,15 @@ function ToolRow({ serverId, tool }: { serverId: string; tool: ServerTool }) {
         >
           {tool.descriptionOverride ?? tool.description}
         </p>
+      ) : null}
+      {tool.argumentNames && tool.argumentNames.length > 0 ? (
+        <ToolGroupsEditor
+          serverId={serverId}
+          tool={tool.name}
+          grouping={tool.grouping ?? null}
+          argumentNames={tool.argumentNames}
+          readTools={readTools.filter((name) => name !== tool.name)}
+        />
       ) : null}
       {replaced ? (
         <ReplacedNote

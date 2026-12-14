@@ -16,6 +16,8 @@ import {
 } from "@kaperkunde/ui/segmented-control"
 import { refreshToolsAction } from "@/lib/actions/servers"
 import {
+  setGroupAccessAction,
+  setGroupAccessSharedAction,
   setServerToolAccessAction,
   setToolAccessAction,
   setToolAccessSharedAction,
@@ -405,6 +407,98 @@ function ToolRow({
           disabled={locked || pending}
           label={`All tokens for ${slug}/${tool.name}`}
           sharedLevel={tool.shared ? TOOL_ACCESS_LABELS[tool.shared] : null}
+          onChange={share}
+        />
+      ) : null}
+      <FormError error={error} className="basis-full" />
+      {tool.groups && tool.groups.length > 0 ? (
+        <ul className="m-0 flex basis-full list-none flex-col gap-1.5 p-0 pl-4">
+          {tool.groups.map((group) => (
+            <GroupRow
+              key={group.id}
+              tokenId={tokenId}
+              slug={slug}
+              tool={tool.name}
+              group={group}
+              locked={locked}
+              advanced={advanced}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  )
+}
+
+type GroupLevel = "default" | ToolAccess
+
+const GROUP_OPTIONS: ReadonlyArray<SegmentedOption<GroupLevel>> = [
+  { value: "default", label: "Same as the tool" },
+  ...LEVEL_OPTIONS,
+]
+
+/**
+ * A group of a tool's values (#232) and its level for this token: the
+ * token's own, else the one for all tokens, else the tool's own.
+ */
+function GroupRow({
+  tokenId,
+  slug,
+  tool,
+  group,
+  locked,
+  advanced,
+}: {
+  tokenId: string
+  slug: string
+  tool: string
+  group: NonNullable<TokenToolAccess["groups"]>[number]
+  locked: boolean
+  advanced: boolean
+}) {
+  const [pending, startTransition] = useTransition()
+  const [shown, setShown] = useOptimistic({
+    level: (group.own ?? group.shared ?? "default") as GroupLevel,
+    shared: group.own === null && group.shared !== null,
+  })
+  const [error, setError] = useState<string | null>(null)
+
+  function change(level: GroupLevel) {
+    startTransition(async () => {
+      setShown({ level, shared: false })
+      const result = await setGroupAccessAction(tokenId, group.id, level)
+      setError(result.status === "error" ? result.error : null)
+    })
+  }
+
+  function share(shared: boolean) {
+    startTransition(async () => {
+      setShown({ ...shown, shared })
+      const result = await setGroupAccessSharedAction(tokenId, group.id, shared)
+      setError(result.status === "error" ? result.error : null)
+    })
+  }
+
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+      <span className="min-w-0 flex-1 basis-40 text-[13px] break-words">
+        {group.name}
+      </span>
+      <SegmentedControl<GroupLevel>
+        name={`${advanced ? "advanced" : "tool"}:${slug}/${tool}:group:${group.id}`}
+        legend={`Level of ${slug}/${tool} for the group ${group.name}`}
+        size="sm"
+        options={GROUP_OPTIONS}
+        value={shown.level}
+        onValueChange={change}
+        disabled={locked || pending}
+      />
+      {advanced ? (
+        <AllTokensCheckbox
+          checked={shown.shared}
+          disabled={locked || pending || shown.level === "default"}
+          label={`All tokens for ${slug}/${tool}, ${group.name}`}
+          sharedLevel={group.shared ? TOOL_ACCESS_LABELS[group.shared] : null}
           onChange={share}
         />
       ) : null}

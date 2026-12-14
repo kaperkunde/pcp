@@ -389,6 +389,31 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   Confirm on the push's review (`confirmProposedShare`, which is
   `confirmShare` unchanged). A new way in gets a test against
   `fake-github.ts`.
+- Groups by argument (`lib/core/tool-groups/`, #232): a tool's level can depend
+  on one argument's value. A grouping (`tool_grouping`: a JSON Pointer, a
+  `canonical` and a `label` program, the Read tools of the same server they may
+  call, sealed under `tool_grouping:<id>`) holds groups (`tool_group`) of exact
+  canonical ids; a group's level is a token's own or all tokens', the token's
+  winning, and a group with none is inert. `decideLevel` is the one place the
+  level of a call is worked out (`gateway.ts` callResolved and forwardCall, a
+  wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
+  else the tool's level on a value it cannot read, a program that fails, or no
+  matched group with a level; a Blocked tool never lifts, a Blocked group is
+  refused before the duplicate guard and before anything asks. The programs run
+  through `runProgram` (`label: "group"`, `bare`), call only the listed Read
+  tools of their own server through `callServerTool` (pacing and the gate), and
+  run on the owner's approval of the grouping, never as the token. Values are
+  made canonical on the owner's save (a value the program cannot make an id of
+  is refused by name) and pages never run a program while rendering. A request
+  that asks because of a group offers Always allow and Block for the group (its
+  level, never the tool's), never Allow for. An assistant only proposes a
+  grouping (`propose_tool_groups`, a `tool_groups_change` request shown whole
+  beside the current one, written only as shown while its `basis` holds, never
+  a level) and is told only that a tool's level depends on the arguments, never
+  a group, value, label or program. A wrapper's call of a grouped tool meets the
+  group's level in both modes; the owner's approval of a wrapper covers an Ask,
+  never a Block. Add a test for each new field an assistant can set
+  (`tool-groups/tool-groups.test.ts`).
 - Tool levels and tiers an assistant proposes (`propose_tool_access`,
   `lib/core/access-requests.ts`: `access`, `tier` or both per change; PCP's
   own tools by tier only, on the server "pcp") are written only by the

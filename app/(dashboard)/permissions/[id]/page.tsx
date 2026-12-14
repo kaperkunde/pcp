@@ -37,6 +37,7 @@ import { IconTile } from "@/components/ui/icon-tile"
 import { ShownInFull } from "@/components/shown-in-full"
 import { SkillReview } from "@/components/skill-review"
 import { SecretChangeReview } from "@/components/secret-change-review"
+import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
 import { tabFor } from "@/lib/core/browser/owner"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
@@ -151,6 +152,7 @@ export default async function PermissionPage({
     view.proposedAccess !== null ||
     view.proposedLimits !== null ||
     view.wrapper !== null ||
+    view.toolGroups !== null ||
     view.skill !== null ||
     view.repo !== null,
   )
@@ -244,6 +246,7 @@ export default async function PermissionPage({
           </p>
         ) : null}
         {view.wrapper ? <WrapperReview shown={view.wrapper} /> : null}
+        {view.toolGroups ? <ToolGroupsReview shown={view.toolGroups} /> : null}
         {view.secretChange ? (
           <SecretChangeReview shown={view.secretChange} />
         ) : null}
