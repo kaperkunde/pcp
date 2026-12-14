@@ -1,0 +1,306 @@
+import type { VaultContext } from "../context"
+import { invalid, PcpError } from "../errors"
+
+import { MAX_SCRIPTED_VALUES_PER_SAVE } from "./limits"
+import {
+  checkGroupingInput,
+  cleanLabel,
+  groupingBasis,
+  readGrouping,
+  saveGrouping,
+  type Grouping,
+  type GroupingInput,
+} from "./rows"
+import { scriptRunner, type ScriptEnv, type ScriptRunner } from "./run"
+
+/**
+ * Who writes a tool's groups (#232): the owner on the server's page, and an
+ * assistant's proposal the owner agrees to. Neither sets a level: those are
+ * the token's page's.
+ */
+
+/** A grouping as a proposal states it: the values are canonical ids. */
+export type ProposedGrouping = {
+  argument: string
+  canonical: string
+  label: string
+  calls: string[]
+  groups: Array<{ name: string; values: string[] }>
+}
+
+/**
+ * An assistant's proposal, as the request keeps it: shown to the owner in
+ * full beside what the tool has now, and written only as shown, to the
+ * grouping as it was (`basis`).
+ */
+export type ToolGroupsChangeAsk = {
+  serverId: string
+  serverName: string
+  tool: string
+  /** groupingBasis of the tool's grouping when the owner was asked. */
+  basis: string
+  proposed: ProposedGrouping
+}
+
+/** What the owner is shown of one, worked out when the page is read. */
+export type ToolGroupsShown = {
+  title: string
+  lines: string[]
+  serverName: string
+  tool: string
+  proposed: ProposedGrouping
+  /** The tool's groups now, to read beside it; null when it has none. */
+  current: ProposedGrouping | null
+  /** The tool's groups changed since it was proposed: nothing will be written. */
+  moved: boolean
+}
+
+function proposedOf(grouping: Grouping): ProposedGrouping {
+  return {
+    argument: grouping.argument,
+    canonical: grouping.canonical,
+    label: grouping.label,
+    calls: grouping.calls,
+    groups: grouping.groups.map((group) => ({
+      name: group.name,
+      values: group.values.map((value) => value.id),
+    })),
+  }
+}
+
+/** The proposal checked, as an assistant may send it: throws what is wrong. */
+export async function checkProposal(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  proposed: ProposedGrouping,
+): Promise<ProposedGrouping> {
+  const checked = await checkGroupingInput(ctx, serverId, tool, {
+    argument: proposed.argument,
+    canonical: proposed.canonical,
+    label: proposed.label,
+    calls: proposed.calls,
+    groups: proposed.groups.map((group) => ({
+      name: group.name,
+      values: group.values.map((id) => ({ id })),
+    })),
+  })
+
+  return {
+    argument: checked.argument,
+    canonical: checked.canonical,
+    label: checked.label,
+    calls: checked.calls,
+    groups: checked.groups.map((group) => ({
+      name: group.name,
+      values: group.values.map((value) => value.id),
+    })),
+  }
+}
+
+/** The request for a proposal: what the tool's groups are now is its basis. */
+export async function proposeToolGroups(
+  ctx: VaultContext,
+  server: { id: string; name: string },
+  tool: string,
+  proposed: ProposedGrouping,
+): Promise<ToolGroupsChangeAsk> {
+  const checked = await checkProposal(ctx, server.id, tool, proposed)
+
+  return {
+    serverId: server.id,
+    serverName: server.name,
+    tool,
+    basis: groupingBasis(ctx, await readGrouping(ctx, server.id, tool)),
+    proposed: checked,
+  }
+}
+
+/** What the owner is shown of a proposal: all of it, and what is there now. */
+export async function showToolGroupsChange(
+  ctx: VaultContext,
+  ask: ToolGroupsChangeAsk,
+): Promise<ToolGroupsShown> {
+  const current = await readGrouping(ctx, ask.serverId, ask.tool)
+
+  return {
+    title: `Set the groups of ${ask.serverName}/${ask.tool}?`,
+    lines: [
+      `The assistant proposes groups for ${ask.serverName}/${ask.tool}, decided by its ${ask.proposed.argument} argument.`,
+      "Nothing about levels is set here: each group follows the tool's level until you give it one, on the token's page.",
+      "Both programs run on your machine when a call needs them, and may call only the Read tools listed below, of this server. Read them before you agree.",
+    ],
+    serverName: ask.serverName,
+    tool: ask.tool,
+    proposed: ask.proposed,
+    current: current ? proposedOf(current) : null,
+    moved: groupingBasis(ctx, current) !== ask.basis,
+  }
+}
+
+/** The names made for values a save adds, a few at a time. */
+async function labelsFor(
+  run: ScriptRunner,
+  grouping: Pick<Grouping, "serverId" | "calls" | "canonical" | "label">,
+  ids: string[],
+): Promise<Map<string, string | null>> {
+  const labels = new Map<string, string | null>()
+
+  for (const id of ids.slice(0, MAX_SCRIPTED_VALUES_PER_SAVE)) {
+    labels.set(id, cleanLabel(await run(grouping, "label", id)))
+  }
+
+  return labels
+}
+
+/**
+ * The owner's yes to a proposal: written as it was shown, to the grouping as
+ * it was, or nothing. A value the tool's groups already hold keeps its name;
+ * a new one gets its name from the grouping's `label` program, as far as a
+ * save runs it. A group by the same name keeps its levels; no level is set.
+ */
+export async function applyToolGroupsChange(
+  ctx: VaultContext,
+  ask: ToolGroupsChangeAsk,
+  scripts: ScriptEnv,
+): Promise<string> {
+  const current = await readGrouping(ctx, ask.serverId, ask.tool)
+
+  if (groupingBasis(ctx, current) !== ask.basis) {
+    throw new PcpError(
+      "state",
+      `The groups of ${ask.serverName}/${ask.tool} have changed since this was asked, so nothing was saved. The assistant can ask again.`,
+    )
+  }
+
+  const known = new Map(
+    (current?.groups ?? []).flatMap((group) =>
+      group.values.map((value) => [value.id, value.label] as const),
+    ),
+  )
+  const added = [
+    ...new Set(
+      ask.proposed.groups.flatMap((group) =>
+        group.values.filter((id) => !known.has(id)),
+      ),
+    ),
+  ]
+  const run = scriptRunner(scripts)
+  const labels = await labelsFor(
+    run,
+    {
+      serverId: ask.serverId,
+      calls: ask.proposed.calls,
+      canonical: ask.proposed.canonical,
+      label: ask.proposed.label,
+    },
+    added,
+  )
+  const saved = await saveGrouping(
+    ctx,
+    ask.serverId,
+    ask.tool,
+    {
+      ...ask.proposed,
+      groups: ask.proposed.groups.map((group) => ({
+        name: group.name,
+        values: group.values.map((id) => ({
+          id,
+          label: known.get(id) ?? labels.get(id) ?? null,
+        })),
+      })),
+    },
+    { basis: ask.basis },
+  )
+
+  return `Saved the groups of ${ask.serverName}/${ask.tool}: ${saved.groups.length === 1 ? "1 group" : `${saved.groups.length} groups`}. No level was set: each group follows the tool's level until the owner gives it one on the token's page.`
+}
+
+/** What the owner's page sends for one group. */
+export type OwnerGroupInput = {
+  id?: string
+  name: string
+  /** Canonical ids the group holds already, and keeps. */
+  keep: string[]
+  /** Values typed in, each made a canonical id by the `canonical` program. */
+  add: string[]
+}
+
+/**
+ * The owner's save of a tool's groups: a typed value is put through the
+ * `canonical` program first, so what is stored is the canonical id, and one
+ * it cannot make an id of is refused by name; each new id gets its name from
+ * `label`. Throws what is wrong.
+ */
+export async function saveOwnerGrouping(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  input: Omit<GroupingInput, "groups"> & { groups: OwnerGroupInput[] },
+  scripts: ScriptEnv,
+): Promise<Grouping> {
+  const current = await readGrouping(ctx, serverId, tool)
+  const known = new Map(
+    (current?.groups ?? []).flatMap((group) =>
+      group.values.map((value) => [value.id, value.label] as const),
+    ),
+  )
+  const typed = input.groups.flatMap((group) => group.add)
+
+  if (typed.length > MAX_SCRIPTED_VALUES_PER_SAVE) {
+    throw invalid(
+      `Add at most ${MAX_SCRIPTED_VALUES_PER_SAVE} values at a time.`,
+    )
+  }
+
+  // The programs as they are being saved, checked before they are run.
+  const checked = await checkGroupingInput(ctx, serverId, tool, {
+    ...input,
+    groups: input.groups.map((group) => ({
+      ...(group.id ? { id: group.id } : {}),
+      name: group.name,
+      values: group.keep.map((id) => ({ id })),
+    })),
+  })
+  const run = scriptRunner(scripts)
+  const grouping = {
+    serverId,
+    calls: checked.calls,
+    canonical: checked.canonical,
+    label: checked.label,
+  }
+  const made = new Map<string, string>()
+
+  for (const value of new Set(typed)) {
+    const id = await run(grouping, "canonical", value)
+
+    if (id === null) {
+      throw invalid(
+        `The canonical program made no id of "${value.slice(0, 80)}". Check the value, or the program.`,
+      )
+    }
+
+    made.set(value, id)
+  }
+
+  const fresh = [...new Set([...made.values()].filter((id) => !known.has(id)))]
+  const labels = await labelsFor(run, grouping, fresh)
+
+  return saveGrouping(ctx, serverId, tool, {
+    argument: checked.argument,
+    canonical: checked.canonical,
+    label: checked.label,
+    calls: checked.calls,
+    groups: input.groups.map((group, index) => ({
+      ...(group.id ? { id: group.id } : {}),
+      name: checked.groups[index]!.name,
+      values: [
+        ...group.keep.map((id) => ({ id, label: known.get(id) ?? null })),
+        ...group.add.map((value) => {
+          const id = made.get(value)!
+          return { id, label: known.get(id) ?? labels.get(id) ?? null }
+        }),
+      ],
+    })),
+  })
+}

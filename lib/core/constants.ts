@@ -207,6 +207,7 @@ export type PermissionKind =
   | "script_use"
   | "tab_pace"
   | "limits_change"
+  | "tool_groups_change"
   | "pcp_update"
   | "wrapper_change"
   | "skill_change"

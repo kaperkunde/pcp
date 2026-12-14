@@ -436,6 +436,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Save the limits",
     decline: "Not now",
   },
+  // A tool's groups an assistant proposed (#232), saved as shown. No level
+  // is set by it.
+  tool_groups_change: {
+    allow_once: "Save the groups",
+    decline: "Not now",
+  },
   // A newer PCP an assistant asked to install (update_pcp): this install
   // only, never a standing yes, whatever the levels.
   pcp_update: {

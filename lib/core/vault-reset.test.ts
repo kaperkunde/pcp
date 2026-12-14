@@ -29,6 +29,11 @@ import { keepResult } from "./tool-results"
 import { createUploadLink } from "./upload-links"
 import { setExcluded } from "./repos/store"
 import { addLinkedRepo } from "./repos/test-vault"
+import {
+  saveGrouping,
+  setGroupLevelShared,
+  writeGroupLevel,
+} from "./tool-groups/rows"
 import { setToolTier } from "./tool-tiers"
 import { isSetUp, ownerVault, setupVault, unlockOwnerVault } from "./vault"
 import { deleteVault } from "./vault-reset"
@@ -215,6 +220,17 @@ async function populate() {
   await writeExitAccess(vaultId, tokenId, exitId, "allowed")
   // The owner's tier for a tool, kept apart from its row.
   await setToolTier(ctx, server.id, "alpha", "read")
+  // A tool's groups, and the token's and everyone's level for them.
+  const grouping = await saveGrouping(ctx, server.id, "alpha", {
+    argument: "/to",
+    canonical: "return args",
+    label: "return args",
+    calls: [],
+    groups: [{ name: "Kin", values: [{ id: "mom" }] }],
+  })
+  await writeGroupLevel(ctx, tokenId, grouping.groups[0]!.id, "allowed")
+  await setGroupLevelShared(ctx, tokenId, grouping.groups[0]!.id, true)
+  await writeGroupLevel(ctx, tokenId, grouping.groups[0]!.id, "ask")
   await setSetting(ctx, SETTING_PUBLIC_URL, "https://pcp.example")
   // A call the duplicate guard remembers.
   await db().callRecord.create({
@@ -274,6 +290,10 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.exit).toBe(1)
     expect(before.upload_link).toBe(1)
     expect(before.tool_tier).toBe(1)
+    expect(before.tool_grouping).toBe(1)
+    expect(before.tool_group).toBe(1)
+    expect(before.api_token_tool_group_access).toBe(1)
+    expect(before.vault_tool_group_access).toBe(1)
     expect(before.embedding_vector).toBe(1)
     expect(before.oauth_account).toBe(1)
     expect(before.oauth_account_state).toBe(1)

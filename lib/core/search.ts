@@ -954,6 +954,8 @@ export type ListedTool = {
   title: string | null
   description: string
   access: "allowed" | "ask"
+  /** The owner set levels for groups of its calls (#232): the level depends on the arguments. */
+  byArguments?: true
   /** Its tier (tool-tiers.ts): which execute_<tier> runs it. */
   tier?: "read" | "write" | "destructive"
 }
@@ -1007,7 +1009,7 @@ export function listTools(
     }`,
     ...page.map(
       (tool) =>
-        `${server}/${tool.name} [${tool.access}${tool.tier ? `, ${tool.tier}: execute_${tool.tier}` : ""}]${tool.title ? ` (${tool.title})` : ""} — ${summarize(tool.description) || "no description"}`,
+        `${server}/${tool.name} [${tool.access}${tool.byArguments ? " by default, or by the arguments" : ""}${tool.tier ? `, ${tool.tier}: execute_${tool.tier}` : ""}]${tool.title ? ` (${tool.title})` : ""} — ${summarize(tool.description) || "no description"}`,
     ),
     ...(end < sorted.length
       ? [`More: call list_tools again with offset ${end}.`]

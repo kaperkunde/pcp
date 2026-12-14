@@ -17,6 +17,8 @@ import {
   type FetchRuleSet,
 } from "./fetch/rules"
 import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
+import { decideLevel } from "./tool-groups/decide"
+import { scriptRunner, type ScriptRunner } from "./tool-groups/run"
 import { fetchHostOf, loadFetchRules } from "./web-fetch"
 
 /**
@@ -56,6 +58,11 @@ export type CoverableRequest = {
   toolName: string
   restoreKept: boolean
   args: unknown
+  /**
+   * The canonical id the request's call made when it asked because of a
+   * group (#232): reused, so no program runs to read it again.
+   */
+  canonical?: string | null
 }
 
 /**
@@ -65,6 +72,14 @@ export type CoverableRequest = {
  */
 export function coverage(
   ctx: VaultContext,
+  {
+    publicUrl = "",
+    scripts = (tokenId: string) => scriptRunner({ ctx, tokenId, publicUrl }),
+  }: {
+    publicUrl?: string
+    /** Runs a group's programs for a token; replaced in tests. */
+    scripts?: (tokenId: string) => ScriptRunner
+  } = {},
 ): (request: CoverableRequest) => Promise<boolean> {
   const servers = new Map<string, Promise<GatewayServer[]>>()
   const sites = new Map<string, Promise<FetchRuleSet>>()
@@ -136,7 +151,29 @@ export function coverage(
           (entry) => entry.name === request.toolName,
         )
 
-        return tool?.access === "allowed"
+        if (!tool) {
+          return false
+        }
+
+        // A tool with groups is read as a call of it would be (#232): the
+        // canonical id the request made is reused, else its program runs.
+        const stored = request.canonical ?? null
+        const run: ScriptRunner =
+          stored !== null
+            ? async (_grouping, which) =>
+                which === "canonical" ? stored : null
+            : scripts(tokenId)
+
+        return (
+          (
+            await decideLevel({
+              grouping: tool.grouping,
+              args: (request.args ?? {}) as Record<string, unknown>,
+              base: tool.access,
+              run,
+            })
+          ).access === "allowed"
+        )
       }
 
       case "fetch": {

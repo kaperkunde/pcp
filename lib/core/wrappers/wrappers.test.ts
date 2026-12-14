@@ -87,6 +87,11 @@ import {
 } from "./limits"
 import { callPace, withWrappers, wrapperRunTimeout } from "./run"
 import { openTools } from "../tool-rows"
+import {
+  readGrouping,
+  saveGrouping,
+  writeGroupLevel,
+} from "../tool-groups/rows"
 
 /** The run limits as tests set them; the real ones unless a test says. */
 const timeouts = vi.hoisted(() => ({
@@ -2117,6 +2122,81 @@ describe("whose levels a wrapper's calls follow", () => {
     })
     expect(described.text).toContain('"access": "allowed"')
   })
+
+  it.each(["approved", "token"] as const)(
+    "meets a group's level on a call it makes, in %s mode",
+    async (mode) => {
+      await saveGrouping(ctx, endpointId, "echo", {
+        argument: "/q",
+        canonical: "return args.trim().toLowerCase()",
+        label: "return args",
+        calls: [],
+        groups: [
+          { name: "Kin", values: [{ id: "mom" }] },
+          { name: "Spam", values: [{ id: "spammer" }] },
+        ],
+      })
+      const grouping = (await readGrouping(ctx, endpointId, "echo"))!
+      const kin = grouping.groups.find((g) => g.name === "Kin")!.id
+      const spam = grouping.groups.find((g) => g.name === "Spam")!.id
+      const lookup = async (word: string) =>
+        call("execute_destructive", {
+          server: "lookup",
+          tool: "lookup",
+          arguments: { word },
+        })
+
+      {
+        const wrapper = await approvedWrapper(ECHO_TOOL, { call_levels: mode })
+        await writeToolAccess(
+          ctx,
+          scope.tokenId,
+          wrapper.id,
+          "lookup",
+          "allowed",
+        )
+        await writeToolAccess(ctx, scope.tokenId, endpointId, "echo", "ask")
+        await writeGroupLevel(ctx, scope.tokenId, kin, "allowed")
+        await writeGroupLevel(ctx, scope.tokenId, spam, "blocked")
+        api.requests.length = 0
+
+        // In "approved" mode the call's level is the group's, so a member of
+        // the Allowed group runs unasked and anyone else asks; in "token" mode
+        // the wrapper's own level is the strictest of its calls' (Ask here).
+        const member = await lookup("Mom ")
+        if (mode === "approved") {
+          expect(member.isError, member.text).toBe(false)
+          expect(api.requests).toHaveLength(1)
+        } else {
+          expect(member.text).toContain("Not done yet")
+          expect(api.requests).toHaveLength(0)
+        }
+
+        // A member of the Blocked group is never run: refused at once in
+        // "approved" mode, and in "token" mode even the owner's yes to the
+        // wrapper covers an Ask, never a Block.
+        const blocked = await lookup("Spammer")
+
+        if (mode === "approved") {
+          expect(blocked.isError).toBe(true)
+          expect(blocked.text).toContain("blocked")
+        } else {
+          expect(blocked.text).toContain("Not done yet")
+          const row = await newestRequest()
+          const yes = await decidePermission(ctx, row.id, "allow_once", {
+            publicUrl: PUBLIC_URL,
+          })
+          expect(JSON.stringify(yes)).toContain("blocked")
+        }
+
+        expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
+
+        const other = await lookup("eve")
+        expect(other.text).toContain("Not done yet")
+        expect(api.requests).toHaveLength(mode === "approved" ? 1 : 0)
+      }
+    },
+  )
 
   it("needs the token to reach the wrapper only, not the server behind it", async () => {
     const wrapper = await approvedWrapper()

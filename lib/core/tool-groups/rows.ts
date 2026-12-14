@@ -1,0 +1,816 @@
+import { TOOL_ACCESS_LEVELS, type ToolAccess } from "../constants"
+import type { VaultContext } from "../context"
+import { keyedHash } from "../crypto"
+import { db } from "../db"
+import { invalid, notFound } from "../errors"
+import { newId } from "../ids"
+import { levelNameKey } from "../level-names"
+import { hiddenCharacter } from "../memories"
+import { parsePointer } from "../openapi/patch"
+import { openJson, sealJson } from "../sealed"
+import { checkSyntax } from "../code/quickjs"
+import {
+  openTool,
+  openTools,
+  TOOL_ABOUT_SELECT,
+  TOOL_SCHEMA_SELECT,
+  toolNameWhere,
+} from "../tool-rows"
+
+import {
+  MAX_GROUP_ARGUMENT_CHARS,
+  MAX_GROUP_CALLS,
+  MAX_GROUP_LABEL_CHARS,
+  MAX_GROUP_NAME_CHARS,
+  MAX_GROUP_VALUE_CHARS,
+  MAX_GROUPS_PER_TOOL,
+  MAX_SCRIPT_CHARS,
+  MAX_VALUES_PER_GROUP,
+} from "./limits"
+
+/**
+ * A tool's groups (#232): one argument of the tool, two programs, and groups
+ * of the canonical values that argument can have, each group with a level
+ * of its own (the owner's, per token or for all tokens). Kept per server
+ * instance and tool, sealed, never in a linked repository.
+ *
+ * What a call's level comes to is decide.ts; this file is the rows: reading
+ * and writing a grouping and its groups' levels.
+ */
+
+const TABLE = "tool_grouping"
+
+/** One value in a group: its canonical id, and the name shown for it. */
+export type GroupValue = { id: string; label: string | null }
+
+export type ToolGroup = { id: string; name: string; values: GroupValue[] }
+
+export type Grouping = {
+  id: string
+  serverId: string
+  /** The tool the groups are for. */
+  tool: string
+  /** A JSON Pointer into the call's arguments. */
+  argument: string
+  /** The program that turns the argument's value into its canonical id. */
+  canonical: string
+  /** The program that turns a canonical id into a name to show. */
+  label: string
+  /** The tools of the same server the programs may call (each Read). */
+  calls: string[]
+  groups: ToolGroup[]
+}
+
+/** A grouping as the owner or an assistant gives it, before it is checked. */
+export type GroupingInput = {
+  argument: string
+  canonical: string
+  label: string
+  calls: string[]
+  groups: Array<{
+    /** A group it already has, to keep its levels; else matched by name. */
+    id?: string
+    name: string
+    values: Array<{ id: string; label?: string | null }>
+  }>
+}
+
+type Sealed = {
+  tool: string
+  argument: string
+  canonical: string
+  label: string
+  calls: string[]
+}
+type SealedGroup = { name: string; values: GroupValue[] }
+
+function groupingAad(id: string): string {
+  return `${TABLE}:${id}`
+}
+
+function groupAad(id: string): string {
+  return `tool_group:${id}`
+}
+
+/** The key a tool's grouping is kept under on its server. */
+function toolKey(ctx: VaultContext, serverId: string, tool: string): string {
+  return levelNameKey(ctx, serverId, tool)
+}
+
+function open(
+  ctx: VaultContext,
+  row: {
+    id: string
+    serverId: string
+    sealed: Uint8Array
+    groups: Array<{ id: string; position: number; sealed: Uint8Array }>
+  },
+): Grouping {
+  const head = openJson<Sealed>(ctx.dek, groupingAad(row.id), row.sealed)!
+
+  return {
+    id: row.id,
+    serverId: row.serverId,
+    tool: head.tool,
+    argument: head.argument,
+    canonical: head.canonical,
+    label: head.label,
+    calls: head.calls,
+    groups: [...row.groups]
+      .sort((a, b) => a.position - b.position)
+      .map((group) => {
+        const body = openJson<SealedGroup>(
+          ctx.dek,
+          groupAad(group.id),
+          group.sealed,
+        )!
+
+        return { id: group.id, name: body.name, values: body.values }
+      }),
+  }
+}
+
+/** accessKey's shape, without its imports: "<server id>/<tool>". */
+export function groupingKey(serverId: string, tool: string): string {
+  return `${serverId}/${tool}`
+}
+
+/** Every grouping on these servers, by groupingKey. */
+export async function loadGroupings(
+  ctx: VaultContext,
+  serverIds: readonly string[],
+): Promise<Map<string, Grouping>> {
+  if (serverIds.length === 0) {
+    return new Map()
+  }
+
+  const rows = await db().toolGrouping.findMany({
+    where: { vaultId: ctx.vaultId, serverId: { in: [...serverIds] } },
+    include: { groups: true },
+  })
+
+  return new Map(
+    rows.map((row) => {
+      const grouping = open(ctx, row)
+      return [groupingKey(row.serverId, grouping.tool), grouping] as const
+    }),
+  )
+}
+
+/** One tool's grouping, or null. */
+export async function readGrouping(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+): Promise<Grouping | null> {
+  const row = await db().toolGrouping.findFirst({
+    where: {
+      vaultId: ctx.vaultId,
+      serverId,
+      toolName: toolKey(ctx, serverId, tool),
+    },
+    include: { groups: true },
+  })
+
+  return row ? open(ctx, row) : null
+}
+
+/**
+ * What a request or a proposal was made against: a keyed hash of the
+ * grouping's content (not its ids or its groups' levels), or "none". A
+ * change moves it, and what was shown is then written no more.
+ */
+export function groupingBasis(
+  ctx: VaultContext,
+  grouping: Grouping | null,
+): string {
+  if (!grouping) {
+    return "none"
+  }
+
+  return keyedHash(
+    ctx.dek,
+    "pcp tool grouping basis",
+    JSON.stringify({
+      tool: grouping.tool,
+      argument: grouping.argument,
+      canonical: grouping.canonical,
+      label: grouping.label,
+      calls: grouping.calls,
+      groups: grouping.groups.map((group) => ({
+        name: group.name,
+        values: group.values.map((value) => value.id),
+      })),
+    }),
+  )
+}
+
+function shown(text: string, what: string): void {
+  const hidden = hiddenCharacter(text)
+
+  if (hidden) {
+    throw invalid(
+      `${what} has a character that does not show on screen (${hidden}); the owner reads it as it is, so take it out.`,
+    )
+  }
+}
+
+/**
+ * A value a group holds, as the owner or an assistant wrote it: text that
+ * shows on screen, one line, bounded. What it is compared with is the
+ * canonical id a program makes of an argument, so it is exact.
+ */
+export function checkGroupValue(text: unknown, what = "A value"): string {
+  if (typeof text !== "string" || text.trim() === "") {
+    throw invalid(`${what} is text, and not empty.`)
+  }
+
+  if (text.length > MAX_GROUP_VALUE_CHARS || /[\r\n]/.test(text)) {
+    throw invalid(
+      `${what} is one line of ${MAX_GROUP_VALUE_CHARS} characters at most.`,
+    )
+  }
+
+  shown(text, what)
+
+  return text
+}
+
+/** A name shown for a value: untrusted text, bounded, one line. */
+export function cleanLabel(text: unknown): string | null {
+  if (typeof text !== "string") {
+    return null
+  }
+
+  const one = text
+    .replace(/[\u0000-\u001f\u007f\u0080-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿]+/g, " ")
+    .trim()
+    .slice(0, MAX_GROUP_LABEL_CHARS)
+
+  return one === "" ? null : one
+}
+
+/**
+ * The input checked and cleaned, for the tool of this server: the argument
+ * one of its inputSchema's (when it says), two programs that compile and
+ * show on screen, calls that are tools of the same server, groups with
+ * names and exact values. Throws what is wrong, for the asker to fix.
+ */
+export async function checkGroupingInput(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  input: GroupingInput,
+): Promise<GroupingInput> {
+  const server = await db().mcpServer.findFirst({
+    where: { id: serverId, vaultId: ctx.vaultId },
+    select: { id: true, kind: true },
+  })
+
+  if (!server) {
+    throw notFound("That server")
+  }
+
+  const row = await db()
+    .mcpTool.findFirst({
+      where: toolNameWhere(ctx, serverId, tool),
+      select: TOOL_SCHEMA_SELECT,
+    })
+    .then((found) => found && openTool(ctx, found))
+
+  if (!row) {
+    throw notFound("That tool")
+  }
+
+  const argument = String(input.argument ?? "")
+
+  if (
+    !argument.startsWith("/") ||
+    argument === "/" ||
+    argument.length > MAX_GROUP_ARGUMENT_CHARS
+  ) {
+    throw invalid(
+      `The argument is named by a JSON Pointer like "/recipient" or "/owner".`,
+    )
+  }
+
+  shown(argument, "The argument")
+  const tokens = parsePointer(argument)
+  checkArgumentInSchema(row.inputSchema, tokens, tool)
+
+  const programs = {
+    canonical: input.canonical,
+    label: input.label,
+  }
+
+  for (const [name, program] of Object.entries(programs)) {
+    if (typeof program !== "string" || program.trim() === "") {
+      throw invalid(`The ${name} program is JavaScript, and not empty.`)
+    }
+
+    if (program.length > MAX_SCRIPT_CHARS) {
+      throw invalid(
+        `The ${name} program is ${program.length.toLocaleString("en")} characters; ${MAX_SCRIPT_CHARS.toLocaleString("en")} at most, for the owner to read.`,
+      )
+    }
+
+    shown(program, `The ${name} program`)
+
+    const problem = await checkSyntax(program)
+
+    if (problem) {
+      throw invalid(`The ${name} program does not compile: ${problem}`)
+    }
+  }
+
+  const calls = [...new Set((input.calls ?? []).map(String))]
+
+  if (calls.length > MAX_GROUP_CALLS) {
+    throw invalid(
+      `A grouping's programs may call ${MAX_GROUP_CALLS} tools at most.`,
+    )
+  }
+
+  if (calls.length > 0) {
+    if (server.kind === "wrapper") {
+      throw invalid(
+        "A wrapper's tool lists no calls for its programs: a program never calls a wrapper's tool.",
+      )
+    }
+
+    const known = new Set(
+      openTools(
+        ctx,
+        await db().mcpTool.findMany({
+          where: { serverId },
+          select: TOOL_ABOUT_SELECT,
+        }),
+      ).map((entry) => entry.name),
+    )
+
+    for (const call of calls) {
+      if (!known.has(call)) {
+        throw invalid(
+          `The programs may call only tools of this server, and it has no tool "${call.slice(0, 80)}".`,
+        )
+      }
+
+      shown(call, "A call")
+    }
+  }
+
+  const groups = input.groups ?? []
+
+  if (groups.length > MAX_GROUPS_PER_TOOL) {
+    throw invalid(`A tool has ${MAX_GROUPS_PER_TOOL} groups at most.`)
+  }
+
+  const names = new Set<string>()
+  const cleaned = groups.map((group) => {
+    const name = typeof group.name === "string" ? group.name.trim() : ""
+
+    if (
+      name === "" ||
+      name.length > MAX_GROUP_NAME_CHARS ||
+      /[\r\n]/.test(name)
+    ) {
+      throw invalid(
+        `A group has a name of ${MAX_GROUP_NAME_CHARS} characters at most, on one line.`,
+      )
+    }
+
+    shown(name, "A group's name")
+
+    if (names.has(name)) {
+      throw invalid(`Two groups are called "${name}".`)
+    }
+
+    names.add(name)
+
+    if ((group.values ?? []).length > MAX_VALUES_PER_GROUP) {
+      throw invalid(
+        `The group "${name}" holds ${MAX_VALUES_PER_GROUP} values at most.`,
+      )
+    }
+
+    const seen = new Set<string>()
+    const values = (group.values ?? []).flatMap((value) => {
+      const id = checkGroupValue(value.id, `A value in "${name}"`)
+
+      if (seen.has(id)) {
+        return []
+      }
+
+      seen.add(id)
+
+      return [{ id, label: cleanLabel(value.label) }]
+    })
+
+    return { ...(group.id ? { id: group.id } : {}), name, values }
+  })
+
+  return {
+    argument,
+    canonical: input.canonical,
+    label: input.label,
+    calls,
+    groups: cleaned,
+  }
+}
+
+/**
+ * The argument as the tool's own schema describes it, where it says: the
+ * first step has to be one of its properties when it takes no others.
+ */
+function checkArgumentInSchema(
+  schemaText: string | undefined,
+  tokens: string[],
+  tool: string,
+): void {
+  let schema: unknown
+
+  try {
+    schema = JSON.parse(schemaText ?? "")
+  } catch {
+    return
+  }
+
+  if (schema === null || typeof schema !== "object") {
+    return
+  }
+
+  const { properties, additionalProperties } = schema as {
+    properties?: Record<string, unknown>
+    additionalProperties?: unknown
+  }
+
+  if (
+    properties &&
+    typeof properties === "object" &&
+    additionalProperties === false &&
+    !Object.hasOwn(properties, tokens[0]!)
+  ) {
+    throw invalid(
+      `${tool} has no argument "${tokens[0]}". Its arguments: ${Object.keys(properties).slice(0, 30).join(", ")}.`,
+    )
+  }
+}
+
+/**
+ * Writes a tool's grouping whole: what the input says, to the grouping as it
+ * is (a group it names by id, or by the name it has, keeps its levels; one
+ * it no longer names goes with its levels). `basis`, when given, is what the
+ * grouping was when the owner was shown the change: moved since, nothing is
+ * written. Returns the grouping as written.
+ */
+export async function saveGrouping(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  input: GroupingInput,
+  { basis }: { basis?: string } = {},
+): Promise<Grouping> {
+  const checked = await checkGroupingInput(ctx, serverId, tool, input)
+  const key = toolKey(ctx, serverId, tool)
+
+  return db().$transaction(async (tx) => {
+    const existing = await tx.toolGrouping.findFirst({
+      where: { vaultId: ctx.vaultId, serverId, toolName: key },
+      include: { groups: true },
+    })
+
+    if (
+      basis !== undefined &&
+      groupingBasis(ctx, existing ? open(ctx, existing) : null) !== basis
+    ) {
+      throw invalid(
+        "The tool's groups changed since they were shown, so nothing was written.",
+      )
+    }
+
+    const id = existing?.id ?? newId()
+    const sealed = sealJson(ctx.dek, groupingAad(id), {
+      tool,
+      argument: checked.argument,
+      canonical: checked.canonical,
+      label: checked.label,
+      calls: checked.calls,
+    } satisfies Sealed)
+
+    if (existing) {
+      await tx.toolGrouping.update({ where: { id }, data: { sealed } })
+    } else {
+      await tx.toolGrouping.create({
+        data: { id, vaultId: ctx.vaultId, serverId, toolName: key, sealed },
+      })
+    }
+
+    const had = new Map(
+      (existing?.groups ?? []).map((group) => [
+        group.id,
+        openJson<SealedGroup>(ctx.dek, groupAad(group.id), group.sealed)!,
+      ]),
+    )
+    const kept = new Set<string>()
+
+    for (const [position, group] of checked.groups.entries()) {
+      const byId = group.id && had.has(group.id) && !kept.has(group.id)
+      const byName = byId
+        ? null
+        : [...had].find(
+            ([hadId, body]) => body.name === group.name && !kept.has(hadId),
+          )?.[0]
+      const groupId = byId ? group.id! : (byName ?? newId())
+      const body = sealJson(ctx.dek, groupAad(groupId), {
+        name: group.name,
+        values: group.values.map((value) => ({
+          id: value.id,
+          label: value.label ?? null,
+        })),
+      } satisfies SealedGroup)
+
+      if (had.has(groupId)) {
+        kept.add(groupId)
+        await tx.toolGroup.update({
+          where: { id: groupId },
+          data: { position, sealed: body },
+        })
+      } else {
+        await tx.toolGroup.create({
+          data: { id: groupId, groupingId: id, position, sealed: body },
+        })
+      }
+    }
+
+    const gone = [...had.keys()].filter((groupId) => !kept.has(groupId))
+
+    if (gone.length > 0) {
+      await tx.toolGroup.deleteMany({ where: { id: { in: gone } } })
+    }
+
+    const row = await tx.toolGrouping.findUniqueOrThrow({
+      where: { id },
+      include: { groups: true },
+    })
+
+    return open(ctx, row)
+  })
+}
+
+/** Takes a tool's grouping away, with its groups and their levels. */
+export async function removeGrouping(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+): Promise<void> {
+  await db().toolGrouping.deleteMany({
+    where: {
+      vaultId: ctx.vaultId,
+      serverId,
+      toolName: toolKey(ctx, serverId, tool),
+    },
+  })
+}
+
+// ---- Levels -----------------------------------------------------------------
+
+/** A group's levels for one token: its own and the ones for all tokens. */
+export type GroupLevels = {
+  own: Map<string, ToolAccess>
+  shared: Map<string, ToolAccess>
+}
+
+function isLevel(value: string): value is ToolAccess {
+  return (TOOL_ACCESS_LEVELS as readonly string[]).includes(value)
+}
+
+/** Every group level for one token: its own, and the ones for all tokens. */
+export async function loadGroupLevels(
+  ctx: VaultContext,
+  tokenId: string,
+): Promise<GroupLevels> {
+  const [own, shared] = await Promise.all([
+    db().apiTokenToolGroupAccess.findMany({
+      where: { tokenId },
+      select: { groupId: true, access: true },
+    }),
+    db().vaultToolGroupAccess.findMany({
+      where: { vaultId: ctx.vaultId },
+      select: { groupId: true, access: true },
+    }),
+  ])
+  const map = (rows: Array<{ groupId: string; access: string }>) =>
+    new Map(
+      rows.flatMap((row) =>
+        isLevel(row.access) ? [[row.groupId, row.access] as const] : [],
+      ),
+    )
+
+  return { own: map(own), shared: map(shared) }
+}
+
+/** What applies to a group: the token's own level, else all tokens', else none. */
+export function effectiveGroupLevel(
+  levels: GroupLevels,
+  groupId: string,
+): ToolAccess | null {
+  return levels.own.get(groupId) ?? levels.shared.get(groupId) ?? null
+}
+
+async function requireGroup(ctx: VaultContext, groupId: string): Promise<void> {
+  const found = await db().toolGroup.findFirst({
+    where: { id: groupId, grouping: { vaultId: ctx.vaultId } },
+    select: { id: true },
+  })
+
+  if (!found) {
+    throw notFound("That group")
+  }
+}
+
+/**
+ * One of the token's own levels for a group; null takes it away, so the
+ * group follows the level for all tokens, or the tool's own.
+ */
+export async function writeGroupLevel(
+  ctx: VaultContext,
+  tokenId: string,
+  groupId: string,
+  access: ToolAccess | null,
+): Promise<void> {
+  await requireGroup(ctx, groupId)
+
+  if (access === null) {
+    await db().apiTokenToolGroupAccess.deleteMany({
+      where: { tokenId, groupId },
+    })
+    return
+  }
+
+  await db().apiTokenToolGroupAccess.upsert({
+    where: { tokenId_groupId: { tokenId, groupId } },
+    create: { tokenId, groupId, access },
+    update: { access },
+  })
+}
+
+/**
+ * The "All tokens" box on a group's row, as a tool's: ticked, the level that
+ * applies to this token becomes the group's level for every token and the
+ * token's own goes; unticked, the level for all tokens goes and this token
+ * keeps what it had as its own.
+ */
+export async function setGroupLevelShared(
+  ctx: VaultContext,
+  tokenId: string,
+  groupId: string,
+  shared: boolean,
+): Promise<void> {
+  await requireGroup(ctx, groupId)
+  const level = effectiveGroupLevel(
+    await loadGroupLevels(ctx, tokenId),
+    groupId,
+  )
+
+  if (shared) {
+    if (level === null) {
+      return
+    }
+
+    await db().$transaction([
+      db().vaultToolGroupAccess.upsert({
+        where: { groupId },
+        create: { groupId, vaultId: ctx.vaultId, access: level },
+        update: { access: level },
+      }),
+      db().apiTokenToolGroupAccess.deleteMany({ where: { tokenId, groupId } }),
+    ])
+    return
+  }
+
+  await db().$transaction([
+    db().vaultToolGroupAccess.deleteMany({ where: { groupId } }),
+    ...(level !== null
+      ? [
+          db().apiTokenToolGroupAccess.upsert({
+            where: { tokenId_groupId: { tokenId, groupId } },
+            create: { tokenId, groupId, access: level },
+            update: { access: level },
+          }),
+        ]
+      : []),
+  ])
+}
+
+/** The groups that hold one canonical id, among a grouping's. */
+export function groupsHolding(grouping: Grouping, id: string): ToolGroup[] {
+  return grouping.groups.filter((group) =>
+    group.values.some((value) => value.id === id),
+  )
+}
+
+/**
+ * A server's groupings, their groups and every level of those groups (each
+ * token's own, and for all tokens) onto another server, as made on a
+ * definition's other instance (definitions.ts): new ids, everything sealed
+ * again for its new row. The tools are the same, so nothing else changes.
+ */
+export async function copyGroupings(
+  ctx: VaultContext,
+  fromId: string,
+  toId: string,
+): Promise<void> {
+  const rows = await db().toolGrouping.findMany({
+    where: { vaultId: ctx.vaultId, serverId: fromId },
+    include: {
+      groups: {
+        include: { tokenAccess: true, sharedAccess: true },
+      },
+    },
+  })
+
+  if (rows.length === 0) {
+    return
+  }
+
+  await db().$transaction(async (tx) => {
+    for (const row of rows) {
+      const grouping = open(ctx, row)
+      const id = newId()
+
+      await tx.toolGrouping.create({
+        data: {
+          id,
+          vaultId: ctx.vaultId,
+          serverId: toId,
+          toolName: toolKey(ctx, toId, grouping.tool),
+          sealed: sealJson(ctx.dek, groupingAad(id), {
+            tool: grouping.tool,
+            argument: grouping.argument,
+            canonical: grouping.canonical,
+            label: grouping.label,
+            calls: grouping.calls,
+          } satisfies Sealed),
+        },
+      })
+
+      for (const group of row.groups) {
+        const body = openJson<SealedGroup>(
+          ctx.dek,
+          groupAad(group.id),
+          group.sealed,
+        )!
+        const groupId = newId()
+
+        await tx.toolGroup.create({
+          data: {
+            id: groupId,
+            groupingId: id,
+            position: group.position,
+            sealed: sealJson(ctx.dek, groupAad(groupId), body),
+          },
+        })
+
+        if (group.tokenAccess.length > 0) {
+          await tx.apiTokenToolGroupAccess.createMany({
+            data: group.tokenAccess.map((level) => ({
+              tokenId: level.tokenId,
+              groupId,
+              access: level.access,
+            })),
+          })
+        }
+
+        for (const level of group.sharedAccess) {
+          await tx.vaultToolGroupAccess.create({
+            data: { groupId, vaultId: level.vaultId, access: level.access },
+          })
+        }
+      }
+    }
+  })
+}
+
+/**
+ * One token's own group levels made another's, as copyTokenAccess makes its
+ * tool levels: what the target had is replaced.
+ */
+export function copyTokenGroupLevels(
+  targetId: string,
+  rows: Array<{ groupId: string; access: string }>,
+) {
+  return [
+    db().apiTokenToolGroupAccess.deleteMany({ where: { tokenId: targetId } }),
+    ...(rows.length > 0
+      ? [
+          db().apiTokenToolGroupAccess.createMany({
+            data: rows.map((row) => ({
+              tokenId: targetId,
+              groupId: row.groupId,
+              access: row.access,
+            })),
+          }),
+        ]
+      : []),
+  ]
+}

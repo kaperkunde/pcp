@@ -717,6 +717,12 @@ export type RunOptions = {
    * Anywhere else the option is refused.
    */
   takesPace?: boolean
+  /**
+   * A tool group's program (lib/core/tool-groups/run.ts): its calls only,
+   * with no kept values, files or listing, and no log line where it has no
+   * token (the owner's page saving a group).
+   */
+  bare?: boolean
 }
 
 /** How one program's run went, before it is put into words. */
@@ -738,7 +744,7 @@ export type ProgramRun =
   | { busy: string }
 
 /** Programs under way in this process, run_code's and wrappers' apart. */
-const runningBy = { run_code: 0, wrapper: 0 }
+const runningBy = { run_code: 0, wrapper: 0, group: 0 }
 
 /**
  * Runs a program with the bridge: run_code's, or a wrapper tool's
@@ -748,7 +754,7 @@ const runningBy = { run_code: 0, wrapper: 0 }
  * wrapper does not wait on itself.
  */
 export async function runProgram(
-  scope: PermissionScope,
+  scope: Omit<PermissionScope, "tokenId"> & { tokenId?: string },
   {
     code,
     input,
@@ -757,7 +763,7 @@ export async function runProgram(
   }: {
     code: string
     input?: string
-    label?: "run_code" | "wrapper"
+    label?: "run_code" | "wrapper" | "group"
     /** The tool its calls are logged under: the entry it came through. */
     logAs?: string
   },
@@ -772,8 +778,11 @@ export async function runProgram(
     trace = [],
     deadline: outerDeadline,
     takesPace = false,
+    bare = false,
   }: RunOptions,
 ): Promise<ProgramRun> {
+  /** The token the run is for; a bare run may have none (tool-groups/run.ts). */
+  const tokenId = scope.tokenId ?? ""
   const limits = await loadResourceLimits()
 
   if (runningBy[label] >= limits.programsAtOnce) {
@@ -1020,22 +1029,24 @@ export async function runProgram(
         noteOwnerAsked(note.request)
       }
 
-      void appendRequestLog({
-        vaultId: scope.ctx.vaultId,
-        dek: scope.ctx.dek,
-        tokenId: scope.tokenId,
-        tool: logAs,
-        server,
-        upstreamTool: tool,
-        ok: owner || outcome.ok,
-        ms: Date.now() - at,
-        ...(!owner && !outcome.ok ? { error: "The call failed." } : {}),
-        ...(owner || note.asked ? { asked: true } : {}),
-        ...(note.request ? { request: note.request } : {}),
-        ...(note.secret ? { secret: note.secret, origin: note.origin } : {}),
-        ...(note.exit ? { exit: note.exit } : {}),
-        ...(note.rerun ? { rerun: true } : {}),
-      })
+      if (scope.tokenId !== undefined) {
+        void appendRequestLog({
+          vaultId: scope.ctx.vaultId,
+          dek: scope.ctx.dek,
+          tokenId,
+          tool: logAs,
+          server,
+          upstreamTool: tool,
+          ok: owner || outcome.ok,
+          ms: Date.now() - at,
+          ...(!owner && !outcome.ok ? { error: "The call failed." } : {}),
+          ...(owner || note.asked ? { asked: true } : {}),
+          ...(note.request ? { request: note.request } : {}),
+          ...(note.secret ? { secret: note.secret, origin: note.origin } : {}),
+          ...(note.exit ? { exit: note.exit } : {}),
+          ...(note.rerun ? { rerun: true } : {}),
+        })
+      }
 
       if ("owner" in outcome) {
         halt.stop ??= { at: `${server}/${tool}`, result: outcome.owner }
@@ -1106,7 +1117,7 @@ export async function runProgram(
       return refuse(`A run reads at most ${MAX_READS_PER_RUN} kept results.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId: scope.tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1147,9 +1158,7 @@ export async function runProgram(
       // A text shows the token's pass-only values as [kept: <id>] (#158);
       // bytes as base64 go on as they are.
       const value =
-        as === "base64"
-          ? read
-          : await maskKeptText(scope.ctx, scope.tokenId, read)
+        as === "base64" ? read : await maskKeptText(scope.ctx, tokenId, read)
 
       if (value.length > limits.answerChars) {
         return refuse(
@@ -1212,7 +1221,7 @@ export async function runProgram(
     }
 
     const kept = await keepResult(scope.ctx, {
-      tokenId: scope.tokenId,
+      tokenId,
       serverId: null,
       toolName: label,
       text: payload.value,
@@ -1251,7 +1260,7 @@ export async function runProgram(
 
     try {
       const kept = await keepBytes(scope.ctx, {
-        tokenId: scope.tokenId,
+        tokenId,
         serverId: null,
         toolName: label,
         bytes: Buffer.from(bare, "base64"),
@@ -1316,7 +1325,7 @@ export async function runProgram(
       return refuse(`A run keeps at most ${MAX_KEEPS_PER_RUN} values.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId: scope.tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1349,7 +1358,7 @@ export async function runProgram(
 
     try {
       const kept = await keepBytes(scope.ctx, {
-        tokenId: scope.tokenId,
+        tokenId,
         serverId: null,
         toolName: label,
         bytes: made.image.bytes,
@@ -1393,7 +1402,7 @@ export async function runProgram(
       )
     }
 
-    const opened = await openResult(scope.ctx, { tokenId: scope.tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1605,6 +1614,16 @@ export async function runProgram(
   }
 
   const bridge: Bridge = async (op, payload) => {
+    if (
+      bare &&
+      op !== "call" &&
+      op !== "sleep" &&
+      op !== "deadline" &&
+      op !== "cancel"
+    ) {
+      return refuse("A group's program can only call the tools it lists.")
+    }
+
     switch (op) {
       case "call":
         return callTool(payload)

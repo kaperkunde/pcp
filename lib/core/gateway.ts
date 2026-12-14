@@ -167,6 +167,7 @@ import {
   type CodeCallOutcome,
   type PermissionExecutor,
   type RegisterArgs,
+  type GroupAsk,
   type RegisterSigning,
 } from "./permissions"
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
@@ -439,6 +440,18 @@ import {
 } from "./storage/tools"
 import { findPlaceholders } from "./wrappers/placeholders"
 import { withWrappers } from "./wrappers/run"
+import { decideLevel, labelFor, type LevelDecision } from "./tool-groups/decide"
+import { scriptRunner } from "./tool-groups/run"
+import { proposeToolGroups } from "./tool-groups/admin"
+import {
+  MAX_GROUP_ARGUMENT_CHARS,
+  MAX_GROUP_CALLS,
+  MAX_GROUP_NAME_CHARS,
+  MAX_GROUP_VALUE_CHARS,
+  MAX_GROUPS_PER_TOOL,
+  MAX_SCRIPT_CHARS,
+  MAX_VALUES_PER_GROUP,
+} from "./tool-groups/limits"
 import {
   answeredCursor,
   lookedForAnswers,
@@ -1213,6 +1226,14 @@ export { markedReadOnly }
 /** PCP's own tools each built gateway registered, for ownToolsOf. */
 const OWN_TOOLS = new WeakMap<McpServer, Tool[]>()
 
+/**
+ * Whether the owner set levels for groups of this tool's calls (#232): its
+ * level then depends on the arguments. All an assistant is told of it.
+ */
+function dependsOnArguments(tool: GatewayTool): boolean {
+  return tool.grouping !== undefined && tool.grouping.levels.size > 0
+}
+
 /** PCP's own tools a gateway built by buildGatewayServer has. */
 export function ownToolsOf(server: McpServer): Tool[] {
   return OWN_TOOLS.get(server) ?? []
@@ -1310,6 +1331,58 @@ export function buildGatewayServer(
       ...(signal ? { signal } : {}),
       ...(codeExecutor ? { codeExecutor } : {}),
     })
+
+  /**
+   * A call's level (tool-groups/decide.ts): the tool's own, or where the
+   * tool has groups, the strictest of those its argument's value falls in.
+   * A program that fails leaves it the tool's own, and says nothing.
+   */
+  const groupScripts = (signal?: AbortSignal) =>
+    scriptRunner({
+      ctx: scope.ctx,
+      tokenId: scope.tokenId,
+      publicUrl: scope.publicUrl,
+      ...(signal ? { signal } : {}),
+      ...(executor ? { executor } : {}),
+      ...(codeExecutor ? { codeExecutor } : {}),
+    })
+
+  async function levelOf(
+    tool: GatewayTool,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{
+    decided: LevelDecision
+    /** What a request for the call carries when its level is a group's ask. */
+    group?: GroupAsk
+  }> {
+    const run = groupScripts(signal)
+    const decided = await decideLevel({
+      grouping: tool.grouping,
+      args,
+      base: tool.access,
+      run,
+    })
+
+    if (
+      !tool.grouping ||
+      decided.access !== "ask" ||
+      decided.groups.length === 0 ||
+      decided.canonical === null
+    ) {
+      return { decided }
+    }
+
+    return {
+      decided,
+      group: {
+        groups: decided.groups.map(({ id, name }) => ({ id, name })),
+        canonical: decided.canonical,
+        label: await labelFor(tool.grouping, decided.canonical, run),
+        argument: tool.grouping.argument,
+      },
+    }
+  }
 
   /** findTool, re-reading the server once when it lacks the tool. */
   async function lookup(
@@ -2211,6 +2284,7 @@ export function buildGatewayServer(
             title: tool.title,
             description: tool.descriptionOverride ?? tool.description,
             access: tool.access === "allowed" ? "allowed" : "ask",
+            ...(dependsOnArguments(tool) ? { byArguments: true as const } : {}),
             tier: tool.tier,
           })),
           {
@@ -2302,7 +2376,7 @@ export function buildGatewayServer(
 
         return "error" in found || !row
           ? `- ${ref}: not a tool this token can call`
-          : `- ${ref} (${found.tool.access === "allowed" ? "runs at once" : "asks the owner first"}; ${TOOL_TIER_LABELS[found.tool.tier]}, run with ${callEntryFor(found.tool.tier)}): call_handle ${handleFor(found.server, row)}`
+          : `- ${ref} (${found.tool.access === "allowed" ? "runs at once" : "asks the owner first"}${dependsOnArguments(found.tool) ? ", or otherwise by the arguments" : ""}; ${TOOL_TIER_LABELS[found.tool.tier]}, run with ${callEntryFor(found.tool.tier)}): call_handle ${handleFor(found.server, row)}`
       }),
     )
 
@@ -2551,6 +2625,11 @@ export function buildGatewayServer(
       title: tool.title ?? undefined,
       description: tool.descriptionOverride ?? tool.description,
       access: tool.access,
+      // Where the owner set levels for groups of its calls, the level above
+      // is the tool's own and a call may get another (#232): never which.
+      ...(dependsOnArguments(tool)
+        ? { access_depends_on_arguments: true }
+        : {}),
       // How much it can do, and the entry tool that runs it (tool-tiers.ts).
       tier: tool.tier,
       run_with: handle ? callEntryFor(tool.tier) : runEntryFor(tool.tier),
@@ -3067,10 +3146,22 @@ export function buildGatewayServer(
       )
     }
 
+    // The tool's level, or its group's where its argument falls in one
+    // (#232); a blocked group is refused before the duplicate guard and
+    // before anything asks.
+    const { decided, group } = await levelOf(tool, unfit.args, signal)
+
+    if (decided.access === "blocked") {
+      return failure(
+        `The owner has blocked this call of ${target.slug}/${tool.name} for this token.`,
+        "forbidden",
+      )
+    }
+
     // Kept values to put back ask the owner, whatever the level (#208):
     // allowed once, never for a while or always.
     const restore = unfit.restore ?? []
-    const asks = tool.access === "ask" || restore.length > 0
+    const asks = decided.access === "ask" || restore.length > 0
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts).
     const guarded = guarding
@@ -3117,6 +3208,7 @@ export function buildGatewayServer(
           decode,
           keep,
           ...(restore.length > 0 ? { restoreKept: true } : {}),
+          ...(group ? { group } : {}),
         })
       } catch (error) {
         // No request was made: nothing to hold the same call back by.
@@ -3255,9 +3347,24 @@ export function buildGatewayServer(
     }
 
     const sent = unfit.args
+    // The tool's level, or its group's (#232), as execute_<tier>'s.
+    const { decided, group } = await levelOf(
+      found.tool,
+      sent,
+      run?.signal ?? signal,
+    )
+
+    if (decided.access === "blocked") {
+      return {
+        ok: false,
+        error: `The owner has blocked this call of ${found.server.slug}/${found.tool.name} for this token.`,
+        refused: true,
+      }
+    }
+
     // Kept values to put back ask the owner, whatever the level (#208).
     const restoring = (unfit.restore ?? []).length > 0
-    const asks = found.tool.access === "ask" || restoring
+    const asks = decided.access === "ask" || restoring
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts): an
     // error the program may catch.
@@ -3320,6 +3427,7 @@ export function buildGatewayServer(
             args: sent,
             ...shape,
             ...(restoring ? { restoreKept: true } : {}),
+            ...(group ? { group } : {}),
           })
         : // A run's own signal, not the request's: a run that goes on past
           // its call keeps its calls (and a wrapper's) going.
@@ -7318,6 +7426,118 @@ export function buildGatewayServer(
     },
   })
 
+  register({
+    name: "propose_tool_groups",
+    title: "Propose groups for a tool",
+    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on one of its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"), a canonical program that turns the argument's value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe("The server's short name, as in server/tool."),
+      tool: z.string().min(1).max(200).describe("The tool the groups are for."),
+      argument: z
+        .string()
+        .min(2)
+        .max(MAX_GROUP_ARGUMENT_CHARS)
+        .describe(
+          'The argument the groups are decided by, as a JSON Pointer into the tool\'s arguments: "/recipient", "/owner".',
+        ),
+      canonical: z
+        .string()
+        .min(1)
+        .max(MAX_SCRIPT_CHARS)
+        .describe(
+          "JavaScript, the body of a function: the argument's value is the text `args`, and the program returns its canonical id as a string (every spelling of one thing the same id). It may call pcp.call(server, tool, args) for the tools in calls, and nothing else.",
+        ),
+      label: z
+        .string()
+        .min(1)
+        .max(MAX_SCRIPT_CHARS)
+        .describe(
+          "JavaScript, the body of a function: a canonical id is the text `args`, and the program returns the name to show the owner for it (a person's name), as a string. Same calls as the canonical program.",
+        ),
+      calls: z
+        .array(z.string().min(1).max(200))
+        .max(MAX_GROUP_CALLS)
+        .describe(
+          "The tools of this same server the two programs may call; each must be a Read tool when it is called. Leave empty when they call none.",
+        ),
+      groups: z
+        .array(
+          z.object({
+            name: z
+              .string()
+              .min(1)
+              .max(MAX_GROUP_NAME_CHARS)
+              .describe('The group\'s name: "Tegan", "Kaperkunde repos".'),
+            values: z
+              .array(z.string().min(1).max(MAX_GROUP_VALUE_CHARS))
+              .max(MAX_VALUES_PER_GROUP)
+              .describe(
+                "The canonical ids it holds, as the canonical program makes them: matched exactly.",
+              ),
+          }),
+        )
+        .max(MAX_GROUPS_PER_TOOL)
+        .describe("The tool's groups; each gets its level from the owner."),
+    }),
+    output: z.discriminatedUnion("kind", [NEEDS_OWNER]),
+    annotations: PROPOSES,
+    log: serverNamed("server"),
+    async run(args: {
+      server: string
+      tool: string
+      argument: string
+      canonical: string
+      label: string
+      calls: string[]
+      groups: Array<{ name: string; values: string[] }>
+    }) {
+      if (
+        !checkRateLimit(`groups-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const target = bySlug.get(args.server.trim())
+
+      if (!target) {
+        return failure(
+          `No server called ${args.server.trim()}. Servers: ${slugs.join(", ") || "(none)"}.`,
+          "not_found",
+        )
+      }
+
+      const found = findTool(bySlug, target.slug, args.tool)
+
+      if ("error" in found) {
+        return failure(found.error, "not_found")
+      }
+
+      try {
+        return await asked({
+          kind: "tool_groups_change",
+          input: await proposeToolGroups(scope.ctx, target, found.tool.name, {
+            argument: args.argument,
+            canonical: args.canonical,
+            label: args.label,
+            calls: args.calls,
+            groups: args.groups,
+          }),
+        })
+      } catch (error) {
+        if (isPcpError(error)) {
+          return failure(error.message, "invalid_arguments")
+        }
+
+        throw error
+      }
+    },
+  })
+
   // Only for a token the owner made with "read and change API endpoints".
   // Registering an endpoint is register_server, which asks the owner; these
   // are about what happens after. What they may do is decided in
@@ -8791,6 +9011,9 @@ export function buildGatewayServer(
             title: tool.title,
             description: tool.descriptionOverride ?? tool.description,
             access: tool.access === "allowed" ? "allowed" : "ask",
+            ...(dependsOnArguments(tool)
+              ? { access_depends_on_arguments: true }
+              : {}),
             tier: tool.tier,
             run_with: runEntryFor(tool.tier),
           }))
