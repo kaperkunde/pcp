@@ -89,6 +89,7 @@ function shownGrouping(grouping: Grouping | undefined) {
         canonical: grouping.canonical,
         label: grouping.label,
         calls: grouping.calls,
+        perValue: grouping.perValue === true,
         groups: grouping.groups,
       }
     : null

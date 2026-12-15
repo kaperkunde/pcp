@@ -194,6 +194,113 @@ describe("decideLevel", () => {
   })
 })
 
+describe("decideLevel, one group per value", () => {
+  const perValue = (levels: Record<string, ToolAccess>): GatewayGrouping => ({
+    ...grouping(levels),
+    perValue: true,
+  })
+
+  it("asks about a value no group decides yet, carrying its canonical id", async () => {
+    let ran = 0
+    const decided = await decideLevel({
+      grouping: perValue({}),
+      args: { to: "eve" },
+      base: "ask",
+      run: async (_g, _w, value) => {
+        ran++
+        return value
+      },
+    })
+
+    // Not inert for want of levels: the program ran, and the ask may be
+    // answered for "eve" alone.
+    expect(ran).toBe(1)
+    expect(decided).toEqual({
+      access: "ask",
+      groups: [],
+      canonical: "eve",
+      perValue: true,
+    })
+  })
+
+  it("leaves a tool that does not ask as it is, running nothing", async () => {
+    let ran = 0
+    const decided = await decideLevel({
+      grouping: perValue({}),
+      args: { to: "eve" },
+      base: "allowed",
+      run: async (_g, _w, value) => {
+        ran++
+        return value
+      },
+    })
+    expect(decided).toEqual({ access: "allowed", groups: [], canonical: null })
+    expect(ran).toBe(0)
+  })
+
+  it("takes a matched group's level, allowed or blocked, as before", async () => {
+    const allowed = await decideLevel({
+      grouping: perValue({ g1: "allowed" }),
+      args: { to: "mom" },
+      base: "ask",
+      run: identity,
+    })
+    expect(allowed.access).toBe("allowed")
+    expect(allowed.groups.map((g) => g.id)).toEqual(["g1"])
+    expect(allowed.perValue).toBeUndefined()
+
+    const blocked = await decideLevel({
+      grouping: perValue({ g2: "blocked" }),
+      args: { to: "boss" },
+      base: "ask",
+      run: identity,
+    })
+    expect(blocked.access).toBe("blocked")
+    expect(blocked.perValue).toBeUndefined()
+  })
+
+  it("gives a value in a group with no level for the token the tool's level, as per value", async () => {
+    const decided = await decideLevel({
+      grouping: perValue({ g1: "allowed" }),
+      args: { to: "boss" },
+      base: "ask",
+      run: identity,
+    })
+    expect(decided).toMatchObject({
+      access: "ask",
+      canonical: "boss",
+      perValue: true,
+    })
+  })
+
+  it("applies a blocked group to a value it cannot read", async () => {
+    for (const { args, run } of [
+      { args: { to: { $result: "x" } }, run: identity },
+      { args: { to: "mom" }, run: async () => null },
+    ]) {
+      const decided = await decideLevel({
+        grouping: perValue({ g2: "blocked" }),
+        args,
+        base: "ask",
+        run,
+      })
+      expect(decided.access).toBe("blocked")
+      expect(decided.unreadable).toBe(true)
+      expect(decided.perValue).toBeUndefined()
+    }
+  })
+
+  it("never lifts a blocked tool", async () => {
+    const decided = await decideLevel({
+      grouping: perValue({ g1: "allowed" }),
+      args: { to: "mom" },
+      base: "blocked",
+      run: identity,
+    })
+    expect(decided.access).toBe("blocked")
+  })
+})
+
 describe("labelFor", () => {
   it("prefers the stored label, then the program", async () => {
     expect(await labelFor(grouping({}), "mom", identity)).toBe("Mom")

@@ -30,6 +30,12 @@ import type { ScriptRunner } from "./run"
  * 6. No such group: `base`. Otherwise the strictest of those levels, in
  *    place of `base`.
  *
+ * A per-value grouping (`perValue`) is never inert for want of levels: a
+ * value no group with a level decides gets `base`, and the decision says
+ * so (`perValue`, with the canonical id), so that an ask can offer the
+ * owner an answer for that value alone (writeValueGroup). Everything else
+ * is as above.
+ *
  * Unreadable (an assistant could otherwise steer a call past a group by
  * making its value unreadable): if any group has a level stricter than
  * `base`, the call gets the strictest such level (Blocked refuses, Ask
@@ -47,6 +53,11 @@ export type LevelDecision = {
   canonical: string | null
   /** The value could not be read or made an id, and a group's level was applied. */
   unreadable?: boolean
+  /**
+   * A per-value grouping's value that no group with a level decided: the
+   * level is `base`, and an ask may be answered for `canonical` alone.
+   */
+  perValue?: boolean
 }
 
 const STRICTNESS: Record<ToolAccess, number> = {
@@ -175,8 +186,9 @@ export async function decideLevel({
     return own
   }
 
-  // Nothing to decide by while no group has a level.
-  if (grouping.levels.size === 0) {
+  // Nothing to decide by while no group has a level, unless the grouping
+  // is per value and the call would ask: then the ask is about its value.
+  if (grouping.levels.size === 0 && (!grouping.perValue || base !== "ask")) {
     return own
   }
 
@@ -210,7 +222,9 @@ export async function decideLevel({
   })
 
   if (matched.length === 0) {
-    return { ...own, canonical }
+    return grouping.perValue
+      ? { ...own, canonical, perValue: true }
+      : { ...own, canonical }
   }
 
   const access = matched.reduce<ToolAccess>(

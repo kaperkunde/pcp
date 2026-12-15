@@ -6,8 +6,15 @@
  * limits (code/limits.ts) and these.
  */
 
-/** Groups one tool has. */
+/** Groups one tool has, besides those made one per value. */
 export const MAX_GROUPS_PER_TOOL = 20
+/**
+ * Groups a per-value grouping holds that the owner's answers made, one per
+ * value (each person a message went to): counted apart from
+ * MAX_GROUPS_PER_TOOL, since a group is made by an answer rather than
+ * typed. At the bound an ask offers no answer for the value alone.
+ */
+export const MAX_VALUE_GROUPS_PER_GROUPING = 1000
 /** Values one group holds. */
 export const MAX_VALUES_PER_GROUP = 200
 /** One value (a canonical id), in characters. */

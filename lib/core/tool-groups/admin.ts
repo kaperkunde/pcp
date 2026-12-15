@@ -1,7 +1,7 @@
 import type { VaultContext } from "../context"
 import { invalid, PcpError } from "../errors"
 
-import { MAX_SCRIPTED_VALUES_PER_SAVE } from "./limits"
+import { MAX_GROUPS_PER_TOOL, MAX_SCRIPTED_VALUES_PER_SAVE } from "./limits"
 import {
   checkGroupingInput,
   cleanLabel,
@@ -25,6 +25,11 @@ export type ProposedGrouping = {
   canonical: string
   label: string
   calls: string[]
+  /**
+   * One group per value (Grouping `perValue`); left out by a proposal made
+   * before it existed, which reads as false.
+   */
+  perValue?: boolean
   groups: Array<{ name: string; values: string[] }>
 }
 
@@ -51,6 +56,11 @@ export type ToolGroupsShown = {
   proposed: ProposedGrouping
   /** The tool's groups now, to read beside it; null when it has none. */
   current: ProposedGrouping | null
+  /**
+   * The groups your answers made one per value, which the proposal keeps
+   * as they are (not in `current`).
+   */
+  valueGroups: number
   /** The tool's groups changed since it was proposed: nothing will be written. */
   moved: boolean
 }
@@ -61,10 +71,13 @@ function proposedOf(grouping: Grouping): ProposedGrouping {
     canonical: grouping.canonical,
     label: grouping.label,
     calls: grouping.calls,
-    groups: grouping.groups.map((group) => ({
-      name: group.name,
-      values: group.values.map((value) => value.id),
-    })),
+    perValue: grouping.perValue === true,
+    groups: grouping.groups
+      .filter((group) => !group.valueGroup)
+      .map((group) => ({
+        name: group.name,
+        values: group.values.map((value) => value.id),
+      })),
   }
 }
 
@@ -75,11 +88,16 @@ export async function checkProposal(
   tool: string,
   proposed: ProposedGrouping,
 ): Promise<ProposedGrouping> {
+  if (proposed.groups.length > MAX_GROUPS_PER_TOOL) {
+    throw invalid(`A tool has ${MAX_GROUPS_PER_TOOL} groups at most.`)
+  }
+
   const checked = await checkGroupingInput(ctx, serverId, tool, {
     argument: proposed.argument,
     canonical: proposed.canonical,
     label: proposed.label,
     calls: proposed.calls,
+    perValue: proposed.perValue === true,
     groups: proposed.groups.map((group) => ({
       name: group.name,
       values: group.values.map((id) => ({ id })),
@@ -91,6 +109,7 @@ export async function checkProposal(
     canonical: checked.canonical,
     label: checked.label,
     calls: checked.calls,
+    perValue: checked.perValue === true,
     groups: checked.groups.map((group) => ({
       name: group.name,
       values: group.values.map((value) => value.id),
@@ -127,6 +146,11 @@ export async function showToolGroupsChange(
     title: `Set the groups of ${ask.serverName}/${ask.tool}?`,
     lines: [
       `The assistant proposes groups for ${ask.serverName}/${ask.tool}, decided by its ${ask.proposed.argument} argument.`,
+      ...(ask.proposed.perValue
+        ? [
+            "It asks about each value separately: a call whose value no group decides asks you, and you can answer for that value alone, which makes a group of it.",
+          ]
+        : []),
       "Nothing about levels is set here: each group follows the tool's level until you give it one, on the token's page.",
       "Both programs run on your machine when a call needs them, and may call only the Read tools listed below, of this server. Read them before you agree.",
     ],
@@ -134,6 +158,8 @@ export async function showToolGroupsChange(
     tool: ask.tool,
     proposed: ask.proposed,
     current: current ? proposedOf(current) : null,
+    valueGroups:
+      current?.groups.filter((group) => group.valueGroup).length ?? 0,
     moved: groupingBasis(ctx, current) !== ask.basis,
   }
 }
@@ -202,18 +228,33 @@ export async function applyToolGroupsChange(
     ask.tool,
     {
       ...ask.proposed,
-      groups: ask.proposed.groups.map((group) => ({
-        name: group.name,
-        values: group.values.map((id) => ({
-          id,
-          label: known.get(id) ?? labels.get(id) ?? null,
+      perValue: ask.proposed.perValue === true,
+      groups: [
+        ...ask.proposed.groups.map((group) => ({
+          name: group.name,
+          values: group.values.map((id) => ({
+            id,
+            label: known.get(id) ?? labels.get(id) ?? null,
+          })),
         })),
-      })),
+        // The groups the owner's answers made one per value stay, by id,
+        // with their levels: a proposal neither shows nor changes them.
+        ...(current?.groups ?? [])
+          .filter((group) => group.valueGroup)
+          .map((group) => ({
+            id: group.id,
+            name: group.name,
+            values: group.values,
+          })),
+      ],
     },
     { basis: ask.basis },
   )
 
-  return `Saved the groups of ${ask.serverName}/${ask.tool}: ${saved.groups.length === 1 ? "1 group" : `${saved.groups.length} groups`}. No level was set: each group follows the tool's level until the owner gives it one on the token's page.`
+  // As many as were proposed: never the groups the owner's answers made.
+  const count = saved.groups.filter((group) => !group.valueGroup).length
+
+  return `Saved the groups of ${ask.serverName}/${ask.tool}: ${count === 1 ? "1 group" : `${count} groups`}. No level was set: each group follows the tool's level until the owner gives it one on the token's page.`
 }
 
 /** What the owner's page sends for one group. */
@@ -291,6 +332,7 @@ export async function saveOwnerGrouping(
     canonical: checked.canonical,
     label: checked.label,
     calls: checked.calls,
+    perValue: checked.perValue === true,
     groups: input.groups.map((group, index) => ({
       ...(group.id ? { id: group.id } : {}),
       name: checked.groups[index]!.name,

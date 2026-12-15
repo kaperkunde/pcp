@@ -25,6 +25,7 @@ import {
   MAX_GROUP_VALUE_CHARS,
   MAX_GROUPS_PER_TOOL,
   MAX_SCRIPT_CHARS,
+  MAX_VALUE_GROUPS_PER_GROUPING,
   MAX_VALUES_PER_GROUP,
 } from "./limits"
 
@@ -43,7 +44,18 @@ const TABLE = "tool_grouping"
 /** One value in a group: its canonical id, and the name shown for it. */
 export type GroupValue = { id: string; label: string | null }
 
-export type ToolGroup = { id: string; name: string; values: GroupValue[] }
+export type ToolGroup = {
+  id: string
+  name: string
+  values: GroupValue[]
+  /**
+   * Made by the owner's answer to a per-value grouping's ask, for one value
+   * (writeValueGroup); otherwise an ordinary group, counted apart from the
+   * others (MAX_VALUE_GROUPS_PER_GROUPING) and kept when an assistant's
+   * proposal is saved.
+   */
+  valueGroup?: boolean
+}
 
 export type Grouping = {
   id: string
@@ -58,6 +70,11 @@ export type Grouping = {
   label: string
   /** The tools of the same server the programs may call (each Read). */
   calls: string[]
+  /**
+   * One group per value: a call whose value no group decides asks the
+   * owner, who may answer for that value alone, which makes a group of it.
+   */
+  perValue?: boolean
   groups: ToolGroup[]
 }
 
@@ -67,6 +84,8 @@ export type GroupingInput = {
   canonical: string
   label: string
   calls: string[]
+  /** One group per value (Grouping `perValue`); false when left out. */
+  perValue?: boolean
   groups: Array<{
     /** A group it already has, to keep its levels; else matched by name. */
     id?: string
@@ -81,8 +100,10 @@ type Sealed = {
   canonical: string
   label: string
   calls: string[]
+  /** Only when true, so a grouping from before reads as it did. */
+  perValue?: true
 }
-type SealedGroup = { name: string; values: GroupValue[] }
+type SealedGroup = { name: string; values: GroupValue[]; valueGroup?: true }
 
 function groupingAad(id: string): string {
   return `${TABLE}:${id}`
@@ -116,6 +137,7 @@ function open(
     canonical: head.canonical,
     label: head.label,
     calls: head.calls,
+    perValue: head.perValue === true,
     groups: [...row.groups]
       .sort((a, b) => a.position - b.position)
       .map((group) => {
@@ -125,7 +147,12 @@ function open(
           group.sealed,
         )!
 
-        return { id: group.id, name: body.name, values: body.values }
+        return {
+          id: group.id,
+          name: body.name,
+          values: body.values,
+          ...(body.valueGroup ? { valueGroup: true } : {}),
+        }
       }),
   }
 }
@@ -177,8 +204,9 @@ export async function readGrouping(
 
 /**
  * What a request or a proposal was made against: a keyed hash of the
- * grouping's content (not its ids or its groups' levels), or "none". A
- * change moves it, and what was shown is then written no more.
+ * grouping's content (not its ids, its groups' levels, or the groups the
+ * owner's answers made one per value, which a proposal keeps), or "none".
+ * A change moves it, and what was shown is then written no more.
  */
 export function groupingBasis(
   ctx: VaultContext,
@@ -197,10 +225,13 @@ export function groupingBasis(
       canonical: grouping.canonical,
       label: grouping.label,
       calls: grouping.calls,
-      groups: grouping.groups.map((group) => ({
-        name: group.name,
-        values: group.values.map((value) => value.id),
-      })),
+      ...(grouping.perValue ? { perValue: true } : {}),
+      groups: grouping.groups
+        .filter((group) => !group.valueGroup)
+        .map((group) => ({
+          name: group.name,
+          values: group.values.map((value) => value.id),
+        })),
     }),
   )
 }
@@ -361,7 +392,9 @@ export async function checkGroupingInput(
 
   const groups = input.groups ?? []
 
-  if (groups.length > MAX_GROUPS_PER_TOOL) {
+  // Which of them were made one per value is known to saveGrouping, which
+  // counts each kind against its own bound.
+  if (groups.length > MAX_GROUPS_PER_TOOL + MAX_VALUE_GROUPS_PER_GROUPING) {
     throw invalid(`A tool has ${MAX_GROUPS_PER_TOOL} groups at most.`)
   }
 
@@ -414,6 +447,7 @@ export async function checkGroupingInput(
     canonical: input.canonical,
     label: input.label,
     calls,
+    perValue: input.perValue === true,
     groups: cleaned,
   }
 }
@@ -493,12 +527,30 @@ function checkArgumentInSchema(
   }
 }
 
+/** The grouping's head as it is sealed: `perValue` only when true. */
+function sealedHead(
+  tool: string,
+  head: Pick<Grouping, "argument" | "canonical" | "label" | "calls"> & {
+    perValue?: boolean
+  },
+): Sealed {
+  return {
+    tool,
+    argument: head.argument,
+    canonical: head.canonical,
+    label: head.label,
+    calls: head.calls,
+    ...(head.perValue ? { perValue: true as const } : {}),
+  }
+}
+
 /**
  * Writes a tool's grouping whole: what the input says, to the grouping as it
- * is (a group it names by id, or by the name it has, keeps its levels; one
- * it no longer names goes with its levels). `basis`, when given, is what the
- * grouping was when the owner was shown the change: moved since, nothing is
- * written. Returns the grouping as written.
+ * is (a group it names by id, or by the name it has, keeps its levels and
+ * whether an answer made it for one value; one it no longer names goes with
+ * its levels). `basis`, when given, is what the grouping was when the owner
+ * was shown the change: moved since, nothing is written. Returns the
+ * grouping as written.
  */
 export async function saveGrouping(
   ctx: VaultContext,
@@ -526,13 +578,7 @@ export async function saveGrouping(
     }
 
     const id = existing?.id ?? newId()
-    const sealed = sealJson(ctx.dek, groupingAad(id), {
-      tool,
-      argument: checked.argument,
-      canonical: checked.canonical,
-      label: checked.label,
-      calls: checked.calls,
-    } satisfies Sealed)
+    const sealed = sealJson(ctx.dek, groupingAad(id), sealedHead(tool, checked))
 
     if (existing) {
       await tx.toolGrouping.update({ where: { id }, data: { sealed } })
@@ -549,6 +595,8 @@ export async function saveGrouping(
       ]),
     )
     const kept = new Set<string>()
+    let ordinary = 0
+    let byValue = 0
 
     for (const [position, group] of checked.groups.entries()) {
       const byId = group.id && had.has(group.id) && !kept.has(group.id)
@@ -558,12 +606,21 @@ export async function saveGrouping(
             ([hadId, body]) => body.name === group.name && !kept.has(hadId),
           )?.[0]
       const groupId = byId ? group.id! : (byName ?? newId())
+      const valueGroup = had.get(groupId)?.valueGroup === true
+
+      if (valueGroup) {
+        byValue += 1
+      } else {
+        ordinary += 1
+      }
+
       const body = sealJson(ctx.dek, groupAad(groupId), {
         name: group.name,
         values: group.values.map((value) => ({
           id: value.id,
           label: value.label ?? null,
         })),
+        ...(valueGroup ? { valueGroup: true as const } : {}),
       } satisfies SealedGroup)
 
       if (had.has(groupId)) {
@@ -577,6 +634,16 @@ export async function saveGrouping(
           data: { id: groupId, groupingId: id, position, sealed: body },
         })
       }
+    }
+
+    if (ordinary > MAX_GROUPS_PER_TOOL) {
+      throw invalid(`A tool has ${MAX_GROUPS_PER_TOOL} groups at most.`)
+    }
+
+    if (byValue > MAX_VALUE_GROUPS_PER_GROUPING) {
+      throw invalid(
+        `A tool keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value at most.`,
+      )
     }
 
     const gone = [...had.keys()].filter((groupId) => !kept.has(groupId))
@@ -739,6 +806,149 @@ export async function setGroupLevelShared(
   ])
 }
 
+/** The group that holds this one value and nothing else, if any. */
+export function groupOfValue(
+  grouping: Grouping,
+  id: string,
+): ToolGroup | undefined {
+  return grouping.groups.find(
+    (group) => group.values.length === 1 && group.values[0]!.id === id,
+  )
+}
+
+/** The groups the owner's answers made one per value. */
+export function valueGroupCount(grouping: Grouping): number {
+  return grouping.groups.filter((group) => group.valueGroup).length
+}
+
+/**
+ * Whether an ask about one value of a per-value grouping may be answered
+ * for that value alone: the grouping is still the one asked about and
+ * still per value, and a group holds just that value or one more may be
+ * made. `full` when only the bound is in the way.
+ */
+export function valueAnswer(
+  grouping: Grouping | null,
+  groupingId: string,
+  canonical: string,
+): { offer: boolean; full: boolean } {
+  if (!grouping || grouping.id !== groupingId || !grouping.perValue) {
+    return { offer: false, full: false }
+  }
+
+  if (groupOfValue(grouping, canonical)) {
+    return { offer: true, full: false }
+  }
+
+  const full = valueGroupCount(grouping) >= MAX_VALUE_GROUPS_PER_GROUPING
+
+  return { offer: !full, full }
+}
+
+/** A group name made of a value's label, unique among the grouping's. */
+function valueGroupName(
+  label: string | null,
+  canonical: string,
+  taken: Set<string>,
+): string {
+  const shows = (text: string | null): text is string =>
+    text !== null && text.trim() !== "" && hiddenCharacter(text) === null
+  const base = (shows(label) ? label : canonical)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_GROUP_NAME_CHARS)
+
+  if (!taken.has(base)) {
+    return base
+  }
+
+  for (let n = 2; ; n += 1) {
+    const suffix = ` (${n})`
+    const name = `${base.slice(0, MAX_GROUP_NAME_CHARS - suffix.length)}${suffix}`
+
+    if (!taken.has(name)) {
+      return name
+    }
+  }
+}
+
+/**
+ * The owner's answer for one value of a per-value grouping (#232): the
+ * token's own level on the group that holds just that value, made for it
+ * when none does (named by its label, holding exactly that canonical id,
+ * marked as made one per value), never the tool's level or another
+ * group's. Refused, writing nothing, when the grouping changed since the
+ * ask (another id, or no longer per value) or a new group would pass
+ * MAX_VALUE_GROUPS_PER_GROUPING. Returns the group's id.
+ */
+export async function writeValueGroup(
+  ctx: VaultContext,
+  tokenId: string,
+  ask: {
+    serverId: string
+    tool: string
+    groupingId: string
+    canonical: string
+    label: string | null
+  },
+  access: ToolAccess,
+): Promise<string> {
+  const canonical = checkGroupValue(ask.canonical)
+  const label = cleanLabel(ask.label)
+
+  return db().$transaction(async (tx) => {
+    const row = await tx.toolGrouping.findFirst({
+      where: {
+        vaultId: ctx.vaultId,
+        serverId: ask.serverId,
+        toolName: toolKey(ctx, ask.serverId, ask.tool),
+      },
+      include: { groups: true },
+    })
+    const grouping = row ? open(ctx, row) : null
+    const answer = valueAnswer(grouping, ask.groupingId, canonical)
+
+    if (!answer.offer || !grouping) {
+      throw invalid(
+        answer.full
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value, so no group was made. Remove some on the server's page, or answer for the tool.`
+          : "The tool's groups changed since this was asked, so no group was made.",
+      )
+    }
+
+    let groupId = groupOfValue(grouping, canonical)?.id
+
+    if (!groupId) {
+      groupId = newId()
+      await tx.toolGroup.create({
+        data: {
+          id: groupId,
+          groupingId: grouping.id,
+          position:
+            Math.max(-1, ...(row?.groups ?? []).map((g) => g.position)) + 1,
+          sealed: sealJson(ctx.dek, groupAad(groupId), {
+            name: valueGroupName(
+              label,
+              canonical,
+              new Set(grouping.groups.map((group) => group.name)),
+            ),
+            values: [{ id: canonical, label }],
+            valueGroup: true,
+          } satisfies SealedGroup),
+        },
+      })
+    }
+
+    await tx.apiTokenToolGroupAccess.upsert({
+      where: { tokenId_groupId: { tokenId, groupId } },
+      create: { tokenId, groupId, access },
+      update: { access },
+    })
+
+    return groupId
+  })
+}
+
 /** The groups that hold one canonical id, among a grouping's. */
 export function groupsHolding(grouping: Grouping, id: string): ToolGroup[] {
   return grouping.groups.filter((group) =>
@@ -781,13 +991,11 @@ export async function copyGroupings(
           vaultId: ctx.vaultId,
           serverId: toId,
           toolName: toolKey(ctx, toId, grouping.tool),
-          sealed: sealJson(ctx.dek, groupingAad(id), {
-            tool: grouping.tool,
-            argument: grouping.argument,
-            canonical: grouping.canonical,
-            label: grouping.label,
-            calls: grouping.calls,
-          } satisfies Sealed),
+          sealed: sealJson(
+            ctx.dek,
+            groupingAad(id),
+            sealedHead(grouping.tool, grouping),
+          ),
         },
       })
 

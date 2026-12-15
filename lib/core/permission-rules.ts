@@ -479,11 +479,18 @@ export function decisionsFor(
   ).map((value) => ({ value, label: DECISION_LABELS[kind][value] }))
 }
 
+/**
+ * The owner's answer, one of those offered: the kind's, or the ones the
+ * request's page offered (`shown`, a view's `decisions`), which may differ.
+ */
 export function parseDecision(
   kind: PermissionKind,
   value: unknown,
+  shown?: ReadonlyArray<{ value: PermissionDecision }>,
 ): PermissionDecision {
-  const offered = decisionsFor(kind).map((decision) => decision.value)
+  const offered = (shown ?? decisionsFor(kind)).map(
+    (decision) => decision.value,
+  )
 
   if (typeof value === "string" && offered.includes(value as never)) {
     return value as PermissionDecision

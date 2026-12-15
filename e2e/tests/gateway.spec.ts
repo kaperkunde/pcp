@@ -480,6 +480,61 @@ test("a group of values decides the level of a call for a token", async ({
   expect(toolText(described)).not.toContain("Family")
 })
 
+test("one group per value lets the owner answer for each recipient", async ({
+  page,
+  baseURL,
+}) => {
+  // The groups from the test before, now asking about each value.
+  await page.goto(serverPath)
+  await showServerTools(page)
+  const row = page.locator("#tool-send_postcard")
+  await row.getByRole("button", { name: /^Groups/ }).click()
+  await row
+    .getByLabel(
+      "Ask about each value separately (for example, each person a message goes to)",
+    )
+    .check()
+  await row.getByRole("button", { name: "Save groups" }).click()
+  await expect(row.getByText("Groups saved.")).toBeVisible()
+
+  const postcard = (to: string) =>
+    callTool(baseURL!, token, "execute_destructive", {
+      server: SLUG,
+      tool: "send_postcard",
+      arguments: { to, message: "Hi" },
+    })
+  const before = upstream.calls.length
+
+  // Someone in no group asks, and the owner answers for that person alone.
+  const asked = await postcard("Bob")
+  expect(toolText(asked)).toContain("Not done yet")
+  expect(toolText(asked)).not.toMatch(/\bbob\b/)
+  const id = toolText(asked).match(/\/permissions\/([\w-]+)/)?.[1]
+  expect(id).toBeTruthy()
+  await page.goto(`/permissions/${id}`)
+  await expect(page.getByTestId("value-decisions")).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Always allow", exact: true }),
+  ).toBeVisible()
+  await page.getByRole("button", { name: "Always allow for bob" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(upstream.calls.length).toBe(before + 1)
+
+  // From now on that person goes through unasked; anyone else still asks.
+  const again = await postcard("BOB")
+  expect(again.body.result?.isError ?? false, toolText(again)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 2)
+  expect(toolText(await postcard("carol"))).toContain("Not done yet")
+  expect(upstream.calls.length).toBe(before + 2)
+
+  // The answer made a group of its own on the server's page.
+  await page.goto(serverPath)
+  await showServerTools(page)
+  await row.getByRole("button", { name: /^Groups/ }).click()
+  await expect(row.getByTestId("per-value-mode")).toBeVisible()
+  await expect(row.getByLabel("Name of group 2")).toHaveValue("bob")
+})
+
 test("revoking the token locks the gateway", async ({ page, baseURL }) => {
   await openToken(page, TOKEN_NAME)
   page.once("dialog", (dialog) => dialog.accept())

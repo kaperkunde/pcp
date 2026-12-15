@@ -379,8 +379,9 @@ model ToolGrouping {
   /// The tool's name as a keyed hash under the vault's key, bound to the
   /// server (lib/core/level-names.ts); the name is in `sealed`.
   toolName  String      @map("tool_name")
-  /// {tool, argument, canonical, label, calls} as JSON, AES-256-GCM under
-  /// the vault's data key with "tool_grouping:<id>" as associated data.
+  /// {tool, argument, canonical, label, calls, perValue?} as JSON,
+  /// AES-256-GCM under the vault's data key with "tool_grouping:<id>" as
+  /// associated data.
   sealed    Bytes
   updatedAt DateTime    @updatedAt @map("updated_at")
   groups    ToolGroup[]
@@ -396,8 +397,9 @@ model ToolGroup {
   groupingId   String                    @map("grouping_id")
   grouping     ToolGrouping              @relation(fields: [groupingId], references: [id], onDelete: Cascade)
   position     Int
-  /// {name, values: [{id, label}]} as JSON, AES-256-GCM under the vault's
-  /// data key with "tool_group:<id>" as associated data.
+  /// {name, values: [{id, label}], valueGroup?} as JSON, AES-256-GCM under
+  /// the vault's data key with "tool_group:<id>" as associated data.
+  /// valueGroup: made by the owner's answer about one value.
   sealed       Bytes
   tokenAccess  ApiTokenToolGroupAccess[]
   sharedAccess VaultToolGroupAccess[]

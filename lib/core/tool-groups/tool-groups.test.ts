@@ -46,6 +46,12 @@ import {
 } from "./rows"
 import { scriptRunner } from "./run"
 
+// Two groups made one per value at most, so the bound is reached in a test.
+vi.mock("./limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./limits")>()),
+  MAX_VALUE_GROUPS_PER_GROUPING: 2,
+}))
+
 vi.mock("../request-log", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../request-log")>()),
   appendRequestLog: vi.fn(async () => {}),
@@ -141,6 +147,22 @@ async function send(to: string) {
     entryCall(
       "execute_write",
       await withCallHandle(client, {
+        server: "postcards",
+        tool: "send_postcard",
+        arguments: { to },
+      }),
+    ),
+  )
+  return (result.content as Array<{ text?: string }>)
+    .map((part) => part.text ?? "")
+    .join("")
+}
+
+async function sendAs(gateway: Client, to: string) {
+  const result = await gateway.callTool(
+    entryCall(
+      "execute_write",
+      await withCallHandle(gateway, {
         server: "postcards",
         tool: "send_postcard",
         arguments: { to },
@@ -580,6 +602,282 @@ describe("a call of a grouped tool", () => {
   })
 })
 
+describe("one group per value", () => {
+  beforeEach(async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      perValue: true,
+      groups: [],
+    })
+    await reconnect()
+  })
+
+  async function pending() {
+    return (await listPendingRequests(ctx, PUBLIC_URL)).requests
+  }
+
+  async function view(id: string) {
+    return (await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }))!
+  }
+
+  function answer(id: string, decision: "always_value" | "block_value") {
+    return decidePermission(
+      ctx,
+      id,
+      decision,
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+  }
+
+  it("asks about a value no group decides, offering it alone first and the tool's answers after", async () => {
+    const asked = await send("Eve")
+    expect(asked).toMatch(/Not done yet/)
+    const [request] = await pending()
+    const shown = await view(request!.id)
+
+    expect(shown.decisions.map((d) => d.value)).toEqual([
+      "always_value",
+      "block_value",
+      "allow_once",
+      "allow_for",
+      "always",
+      "block",
+      "decline",
+    ])
+    expect(shown.decisions[0]!.label).toBe("Always allow for Person eve")
+    expect(shown.decisions[1]!.label).toBe("Block Person eve")
+    expect(shown.lines.join("\n")).toContain("Person eve (eve)")
+
+    // An assistant reads nothing of the value's group or name.
+    const check = await checkPermission(scope, request!.id, { waitMs: 0 })
+    for (const text of [asked, JSON.stringify(check)]) {
+      expect(text).not.toMatch(/Person|per value|group/i)
+    }
+  })
+
+  it("makes a group of the value on Always allow, for that token only, and runs the call", async () => {
+    await send("Eve")
+    const [request] = await pending()
+    await answer(request!.id, "always_value")
+
+    const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
+    expect(
+      grouping.groups.map((g) => [g.name, g.values, g.valueGroup]),
+    ).toEqual([["Person eve", [{ id: "eve", label: "Person eve" }], true]])
+    const group = grouping.groups[0]!.id
+    expect((await loadGroupLevels(ctx, tokenId)).own.get(group)).toBe("allowed")
+    expect(await db().vaultToolGroupAccess.count()).toBe(0)
+    // The tool's own level is as it was.
+    expect(
+      effectiveAccess(
+        await loadToolAccess(ctx, tokenId),
+        serverId,
+        "send_postcard",
+      ),
+    ).toBe("ask")
+    expect(ran.map((r) => r.args.to)).toEqual(["Eve"])
+
+    // That person from now on; anyone else still asks.
+    await reconnect()
+    expect(await send(" EVE")).toContain("ran send_postcard")
+    expect(await send("bob")).toMatch(/Not done yet/)
+
+    // Another token is asked about the same person, and its yes sets its own
+    // level on that group rather than making another.
+    const other = await createApiToken(ctx, {
+      name: "Other",
+      allowAllServers: true,
+    })
+    await writeToolAccess(ctx, other.id, serverId, "send_postcard", "ask")
+    const otherScope = {
+      ...(await resolveApiToken(other.token))!,
+      publicUrl: PUBLIC_URL,
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(otherScope, await loadGatewayServers(otherScope), {
+      executor,
+    }).connect(serverSide)
+    const otherClient = new Client({ name: "other", version: "1.0.0" })
+    await otherClient.connect(clientSide)
+    expect(await sendAs(otherClient, "eve")).toMatch(/Not done yet/)
+    const theirs = (await pending()).find((r) => r.tokenName === "Other")!
+    await decidePermission(
+      ctx,
+      theirs.id,
+      "always_value",
+      { publicUrl: PUBLIC_URL, tokenId: other.id },
+      executor,
+    )
+    await otherClient.close()
+    expect(
+      (await readGrouping(ctx, serverId, "send_postcard"))!.groups.map(
+        (g) => g.id,
+      ),
+    ).toEqual([group])
+    expect((await loadGroupLevels(ctx, other.id)).own.get(group)).toBe(
+      "allowed",
+    )
+  })
+
+  it("blocks the value alone on Block, never the tool, and runs nothing", async () => {
+    await send("spammer")
+    const [request] = await pending()
+    const outcome = await answer(request!.id, "block_value")
+
+    expect(JSON.stringify(outcome)).not.toMatch(/Person|spammer/)
+    expect(ran).toEqual([])
+    const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
+    const group = grouping.groups[0]!
+    expect(group.values.map((v) => v.id)).toEqual(["spammer"])
+    expect((await loadGroupLevels(ctx, tokenId)).own.get(group.id)).toBe(
+      "blocked",
+    )
+    expect(
+      effectiveAccess(
+        await loadToolAccess(ctx, tokenId),
+        serverId,
+        "send_postcard",
+      ),
+    ).toBe("ask")
+
+    await reconnect()
+    expect(await send("Spammer")).toContain("blocked")
+    expect(await send("eve")).toMatch(/Not done yet/)
+  })
+
+  it("sets the level of a group that holds the value already, but has none for the token", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      perValue: true,
+      groups: [{ name: "Mother", values: [{ id: "mom", label: "Mom" }] }],
+    })
+    await reconnect()
+    await send("mom")
+    const [request] = await pending()
+    expect((await view(request!.id)).decisions[0]!.label).toBe(
+      "Always allow for Mom",
+    )
+    await answer(request!.id, "always_value")
+    const { Mother } = await groups()
+
+    expect(Object.keys(await groups())).toEqual(["Mother"])
+    expect((await loadGroupLevels(ctx, tokenId)).own.get(Mother!)).toBe(
+      "allowed",
+    )
+  })
+
+  it("asks about a value in a per-value group set to Ask as a group's ask", async () => {
+    await send("eve")
+    await answer((await pending())[0]!.id, "always_value")
+    const { "Person eve": eve } = await groups()
+    await writeGroupLevel(ctx, tokenId, eve!, "ask")
+    await reconnect()
+    // Another spelling: the same call again would be a repeat (calls/guard.ts).
+    await send("Eve ")
+    const shown = await view((await pending())[0]!.id)
+
+    expect(shown.decisions.map((d) => d.value)).toEqual([
+      "allow_once",
+      "always",
+      "block",
+      "decline",
+    ])
+    expect(shown.decisions[1]!.label).toBe("Always allow for Person eve")
+  })
+
+  it("settles the token's other waiting calls to that value once it is always allowed", async () => {
+    await send("eve")
+    await send(" EVE ")
+    await send("bob")
+    const waiting = await pending()
+    expect(waiting).toHaveLength(3)
+    const eve = (
+      await Promise.all(
+        waiting.map(async (r) => ({ r, lines: (await view(r.id)).lines })),
+      )
+    ).find(({ lines }) => lines.join("\n").includes("(eve)"))!.r
+
+    await answer(eve.id, "always_value")
+    const left = await pending()
+
+    expect(left).toHaveLength(1)
+    expect(ran.map((r) => r.args.to).sort()).toEqual([" EVE ", "eve"])
+    expect((await view(left[0]!.id)).lines.join("\n")).toContain("(bob)")
+  })
+
+  it("stops offering the value alone at the bound, and says why on the owner's page", async () => {
+    for (const to of ["ann", "bea"]) {
+      await send(to)
+      await answer((await pending())[0]!.id, "always_value")
+    }
+    await reconnect()
+    await send("cat")
+    const [request] = await pending()
+    const shown = await view(request!.id)
+
+    expect(shown.decisions.map((d) => d.value)).toEqual([
+      "allow_once",
+      "allow_for",
+      "always",
+      "block",
+      "decline",
+    ])
+    expect(shown.lines.join("\n")).toContain("the most it keeps")
+    expect(shown.ownerOnly.join("\n")).toContain("the most it keeps")
+    const refused = await answer(request!.id, "always_value")
+    expect(JSON.stringify(refused)).toContain("not one of the answers")
+    expect(Object.keys(await groups())).toEqual(["Person ann", "Person bea"])
+
+    // A value that has its group already is still answered for alone, and
+    // the owner's own groups do not count against the bound.
+    await saveOwnerGrouping(
+      ctx,
+      serverId,
+      "send_postcard",
+      {
+        ...GROUPING,
+        perValue: true,
+        groups: [
+          ...(await readGrouping(ctx, serverId, "send_postcard"))!.groups.map(
+            (g) => ({
+              id: g.id,
+              name: g.name,
+              keep: g.values.map((v) => v.id),
+              add: [],
+            }),
+          ),
+          { name: "Friends", keep: [], add: ["dan"] },
+        ],
+      },
+      { ctx, publicUrl: PUBLIC_URL, executor },
+    )
+    const saved = (await readGrouping(ctx, serverId, "send_postcard"))!
+    expect(saved.groups.map((g) => [g.name, g.valueGroup === true])).toEqual([
+      ["Person ann", true],
+      ["Person bea", true],
+      ["Friends", false],
+    ])
+    await writeGroupLevel(ctx, tokenId, saved.groups[0]!.id, "ask")
+    await reconnect()
+    await send("ANN")
+    const again = (await pending()).find((r) => r.id !== request!.id)!
+    // Ann's group asks now: a group's ask.
+    expect((await view(again.id)).decisions.map((d) => d.value)).toContain(
+      "always",
+    )
+  })
+
+  it("is said to an assistant only as a level that depends on the arguments", async () => {
+    const described = await client.callTool(
+      entryCall("search", { ref: "postcards/send_postcard" }),
+    )
+    const text = JSON.stringify(described.content)
+    expect(text).toContain("access_depends_on_arguments")
+    expect(text).not.toMatch(/per.?value/i)
+  })
+})
+
 describe("a proposal of groups", () => {
   const proposed = {
     ...GROUPING,
@@ -653,6 +951,90 @@ describe("a proposal of groups", () => {
     expect(await db().toolGrouping.count()).toBe(0)
   })
 
+  it("takes per_value from propose_tool_groups, shows it, and saves it as shown", async () => {
+    await reconnect()
+    const result = await client.callTool(
+      entryCall("propose_tool_groups", {
+        server: "postcards",
+        tool: "send_postcard",
+        ...proposed,
+        per_value: true,
+      }),
+    )
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+    const row = await db().permissionRequest.findFirstOrThrow()
+    const shown = (await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+
+    expect(shown.toolGroups!.proposed.perValue).toBe(true)
+    expect(shown.lines.join("\n")).toContain(
+      "It asks about each value separately",
+    )
+    await decidePermission(
+      ctx,
+      row.id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+    const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
+    expect(grouping.perValue).toBe(true)
+    expect(await db().apiTokenToolGroupAccess.count()).toBe(0)
+  })
+
+  it("leaves per_value off when a proposal does not name it", async () => {
+    await applyToolGroupsChange(ctx, await propose(), {
+      ctx,
+      publicUrl: PUBLIC_URL,
+      executor,
+    })
+    expect((await readGrouping(ctx, serverId, "send_postcard"))!.perValue).toBe(
+      false,
+    )
+  })
+
+  it("keeps the groups the owner's answers made, unshown, when it is saved", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      perValue: true,
+      groups: [],
+    })
+    await writeToolAccess(ctx, tokenId, serverId, "send_postcard", "ask")
+    await reconnect()
+    await send("eve")
+    const {
+      requests: [pending],
+    } = await listPendingRequests(ctx, PUBLIC_URL)
+    await decidePermission(
+      ctx,
+      pending!.id,
+      "always_value",
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+    const { "Person eve": eve } = await groups()
+
+    // A proposal made before or after the answer moves nothing.
+    const ask = await propose()
+    const shown = await showToolGroupsChange(ctx, ask)
+    expect(shown.valueGroups).toBe(1)
+    expect(JSON.stringify(shown.current)).not.toContain("Person eve")
+    const outcome = await applyToolGroupsChange(ctx, ask, {
+      ctx,
+      publicUrl: PUBLIC_URL,
+      executor,
+    })
+    expect(outcome).toContain("1 group")
+
+    const after = (await readGrouping(ctx, serverId, "send_postcard"))!
+    expect(after.groups.map((g) => [g.name, g.valueGroup === true])).toEqual([
+      ["Family", false],
+      ["Person eve", true],
+    ])
+    expect((await loadGroupLevels(ctx, tokenId)).own.get(eve!)).toBe("allowed")
+  })
+
   it("refuses a program that lists a Write tool or an unknown argument field in the call's tool", async () => {
     const { proposeToolGroups } = await import("./admin")
     await expect(
@@ -704,6 +1086,63 @@ describe("groups travel with what holds them", () => {
     const levels = await loadGroupLevels(unlocked, tokenId)
     expect(levels.own.get(group)).toBe("blocked")
     expect(levels.shared.get(group)).toBe("allowed")
+  })
+
+  it("come back from an export one per value, as they were", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      perValue: true,
+      groups: [],
+    })
+    await reconnect()
+    await send("eve")
+    const {
+      requests: [pending],
+    } = await listPendingRequests(ctx, PUBLIC_URL)
+    await decidePermission(
+      ctx,
+      pending!.id,
+      "always_value",
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+    const before = (await readGrouping(ctx, serverId, "send_postcard"))!
+    const file = await exportVault(ctx, "export password here")
+
+    expect(file.toString("utf8")).not.toContain("Person eve")
+    await db().toolGrouping.deleteMany()
+    const { payload } = await readExport(file, "export password here")
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    const unlocked = (await unlockOwnerVault(password))!
+    const after = (await readGrouping(unlocked, serverId, "send_postcard"))!
+
+    expect(after.perValue).toBe(true)
+    expect(after.groups).toEqual(before.groups)
+    expect(after.groups[0]!.valueGroup).toBe(true)
+    expect(
+      (await loadGroupLevels(unlocked, tokenId)).own.get(after.groups[0]!.id),
+    ).toBe("allowed")
+  })
+
+  it("are copied one per value to another instance of a definition", async () => {
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      ...GROUPING,
+      perValue: true,
+      groups: [{ name: "Family", values: [{ id: "mom" }] }],
+    })
+    const clone = await cloneServer(ctx, serverId, {
+      name: "Postcards two",
+      url: "https://postcards2.example.com/mcp",
+      authType: "none",
+    })
+
+    expect((await readGrouping(ctx, clone.id, "send_postcard"))!.perValue).toBe(
+      true,
+    )
   })
 
   it("are copied to another instance of a definition, with their levels", async () => {
