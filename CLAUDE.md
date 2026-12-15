@@ -399,6 +399,19 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
   else the tool's level when no matched group has a level (a grouping none of
   whose groups has a level is inert, and a missing argument matches nothing).
+  A grouping may be per value (`perValue`, sealed with it; `per_value` on
+  `propose_tool_groups`): never inert for want of levels, and a readable value
+  no group with a level decides gets the tool's level with the decision
+  carrying `perValue` and the id (`tool-groups/ask.ts groupAskOf`, the
+  request's `GroupAsk.perValue`). Its ask offers `always_value` and
+  `block_value` ("Always allow for <label>", "Block <label>") first, then the
+  tool's own answers as they are; either writes the token's own level on the
+  group holding just that id, made for it if none does (`writeValueGroup` in
+  `rows.ts`: named by its label, `valueGroup`), never the tool's, and Always
+  allow settles what it now covers. Such groups are ordinary on the
+  owner's pages, counted apart from `MAX_GROUPS_PER_TOOL` up to
+  `MAX_VALUE_GROUPS_PER_GROUPING` (at the bound the ask offers neither and
+  says why), outside a proposal's `basis`, and kept when a proposal is saved.
   A value PCP cannot read (a `$result` handle, a `$secret`, a `[kept:]`
   placeholder), a canonical program that fails or throws, and a run refused as
   busy, timed out or refused by the gate are never a way past a group: where
@@ -425,10 +438,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   a level) and is told only that a tool's level depends on the arguments, never
   a group, value, label or program. A wrapper's call of a grouped tool meets the
   group's level in both modes, matched or not, once any group has a level for
-  the token (else the tool is as before groups): an Ask stops the run and asks
-  about that inner call, a Block refuses it. Only the owner allowing that
-  wrapper call on PCP's page (an approved run) covers an inner Ask, never a
-  Block; the wrapper's approval does not. Add a test for each new field an assistant can set
+  the token or the grouping is per value (else the tool is as before
+  groups): an Ask stops the run and asks about that inner call, a Block
+  refuses it. Only the owner allowing that wrapper call on PCP's page (an
+  approved run) covers an inner Ask, never a Block; the wrapper's approval
+  does not. Add a test for each new field an assistant can set
   (`tool-groups/tool-groups.test.ts`).
 - Tool levels and tiers an assistant proposes (`propose_tool_access`,
   `lib/core/access-requests.ts`: `access`, `tier` or both per change; PCP's

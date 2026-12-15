@@ -6124,7 +6124,14 @@ Blocked group refuses the call before the duplicate guard or any request.
 The programs run in a fresh QuickJS (`code/run.ts`, `bare`), and their Read
 calls run on the owner's approval of the grouping, not at the token's level.
 A request that asks because of a group offers "Always allow" and "Block" for
-that group (never "Allow for"). An assistant only proposes a grouping
+that group (never "Allow for"). A grouping may be **per value**: it is never
+inert for want of levels, and a call whose value no group with a level
+decides gets the tool's own level; when that asks, the request offers
+"Always allow for <name>" and "Block <name>" before the tool's own answers,
+and either writes the token's level on the group that holds just that value,
+made for it if none does (`writeValueGroup`). Groups made so are ordinary
+groups, bounded apart (`MAX_VALUE_GROUPS_PER_GROUPING`) and kept when a
+proposal is saved. An assistant only proposes a grouping
 (`propose_tool_groups`, a `tool_groups_change` request shown whole and written
 only as shown), never a level; assistants are told only that the level
 depends on the arguments.
