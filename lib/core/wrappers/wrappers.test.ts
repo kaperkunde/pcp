@@ -2244,6 +2244,58 @@ describe("whose levels a wrapper's calls follow", () => {
     expect(api.requests).toHaveLength(1)
   })
 
+  it("asks about a value of a per-value grouping on a call it makes, answered for that value alone", async () => {
+    await saveGrouping(ctx, endpointId, "echo", {
+      argument: "/q",
+      canonical: "return args.trim().toLowerCase()",
+      label: 'return "Person " + args',
+      calls: [],
+      perValue: true,
+      groups: [],
+    })
+    const wrapper = await approvedWrapper()
+    await writeToolAccess(ctx, scope.tokenId, wrapper.id, "lookup", "allowed")
+    await writeToolAccess(ctx, scope.tokenId, endpointId, "echo", "ask")
+    api.requests.length = 0
+    const lookup = (word: string) =>
+      call("execute_destructive", {
+        server: "lookup",
+        tool: "lookup",
+        arguments: { word },
+      })
+
+    // No group has a level, and still the inner call asks: about its value.
+    const asked = await lookup("Eve")
+    expect(asked.text).toContain("Not done yet")
+    expect(asked.text).not.toContain("Person")
+    expect(api.requests).toHaveLength(0)
+    const row = await newestRequest()
+    const view = (await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(view.decisions.slice(0, 2)).toEqual([
+      { value: "always_value", label: "Always allow for Person eve" },
+      { value: "block_value", label: "Block Person eve" },
+    ])
+
+    await decidePermission(ctx, row.id, "always_value", {
+      publicUrl: PUBLIC_URL,
+      tokenId: scope.tokenId,
+    })
+    const grouping = (await readGrouping(ctx, endpointId, "echo"))!
+    expect(
+      grouping.groups.map((g) => [g.name, g.values.map((v) => v.id)]),
+    ).toEqual([["Person eve", ["eve"]]])
+
+    // That value goes through from now on; another still asks.
+    api.requests.length = 0
+    const again = await lookup(" EVE")
+    expect(again.isError, again.text).toBe(false)
+    expect(api.requests).toHaveLength(1)
+    expect((await lookup("bob")).text).toContain("Not done yet")
+    expect(api.requests).toHaveLength(1)
+  })
+
   it("still asks about a grouped call inside a request another answer settled", async () => {
     await saveGrouping(ctx, endpointId, "echo", {
       argument: "/q",

@@ -84,7 +84,8 @@ import {
 } from "../tools/family"
 import { argumentsRefusal, validate } from "../tools/validate"
 import { findServerBySlug, type OpenServer } from "../server-meta"
-import { decideLevel, labelFor } from "../tool-groups/decide"
+import { groupAskOf } from "../tool-groups/ask"
+import { decideLevel } from "../tool-groups/decide"
 import { scriptRunner } from "../tool-groups/run"
 import { groupingFor } from "../tool-groups/token"
 
@@ -701,8 +702,12 @@ async function innerCall(
           ? { grouping: entry.grouping, base: entry.access }
           : null
       })()
-  // A grouping no group has a level for is inert, as in the gateway.
-  const inert = grouped !== null && grouped.grouping.levels.size === 0
+  // A grouping no group has a level for is inert, as in the gateway,
+  // unless it is per value (decide.ts).
+  const inert =
+    grouped !== null &&
+    grouped.grouping.levels.size === 0 &&
+    grouped.grouping.perValue !== true
   let groupAsk: GroupAsk | undefined
 
   if (grouped && !inert) {
@@ -730,26 +735,14 @@ async function innerCall(
     }
 
     if (decided.access === "ask" && (!env.approved || env.settled)) {
-      groupAsk = decided.unreadable
-        ? {
-            groups: [],
-            canonical: null,
-            label: null,
-            unreadable: true,
-            argument: grouped.grouping.argument,
-          }
-        : {
-            groups: decided.groups.map(({ id, name: groupName }) => ({
-              id,
-              name: groupName,
-            })),
-            canonical: decided.canonical ?? "",
-            label:
-              decided.canonical === null
-                ? null
-                : await labelFor(grouped.grouping, decided.canonical, run),
-            argument: grouped.grouping.argument,
-          }
+      // As the gateway's request would carry it (tool-groups/ask.ts); the
+      // tool's own ask stops the run here too.
+      groupAsk = (await groupAskOf(grouped.grouping, decided, run)) ?? {
+        groups: [],
+        canonical: decided.canonical ?? "",
+        label: null,
+        argument: grouped.grouping.argument,
+      }
     }
   }
 
@@ -808,7 +801,8 @@ async function innerCall(
         tool: { name },
         args: sent,
         ...(restoring ? { restoreKept: true } : {}),
-        ...(groupAsk && (groupAsk.groups.length > 0 || groupAsk.unreadable)
+        ...(groupAsk &&
+        (groupAsk.groups.length > 0 || groupAsk.unreadable || groupAsk.perValue)
           ? { group: groupAsk }
           : {}),
         ...shape,

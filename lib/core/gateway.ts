@@ -440,7 +440,8 @@ import {
 } from "./storage/tools"
 import { findPlaceholders } from "./wrappers/placeholders"
 import { withWrappers } from "./wrappers/run"
-import { decideLevel, labelFor, type LevelDecision } from "./tool-groups/decide"
+import { groupAskOf } from "./tool-groups/ask"
+import { decideLevel, type LevelDecision } from "./tool-groups/decide"
 import { scriptRunner } from "./tool-groups/run"
 import { proposeToolGroups } from "./tool-groups/admin"
 import {
@@ -1231,7 +1232,10 @@ const OWN_TOOLS = new WeakMap<McpServer, Tool[]>()
  * level then depends on the arguments. All an assistant is told of it.
  */
 function dependsOnArguments(tool: GatewayTool): boolean {
-  return tool.grouping !== undefined && tool.grouping.levels.size > 0
+  return (
+    tool.grouping !== undefined &&
+    (tool.grouping.levels.size > 0 || tool.grouping.perValue === true)
+  )
 }
 
 /** PCP's own tools a gateway built by buildGatewayServer has. */
@@ -1364,37 +1368,11 @@ export function buildGatewayServer(
       base: tool.access,
       run,
     })
+    const group = tool.grouping
+      ? await groupAskOf(tool.grouping, decided, run)
+      : null
 
-    if (!tool.grouping || decided.access !== "ask") {
-      return { decided }
-    }
-
-    if (decided.unreadable) {
-      return {
-        decided,
-        group: {
-          groups: [],
-          canonical: null,
-          label: null,
-          unreadable: true,
-          argument: tool.grouping.argument,
-        },
-      }
-    }
-
-    if (decided.groups.length === 0 || decided.canonical === null) {
-      return { decided }
-    }
-
-    return {
-      decided,
-      group: {
-        groups: decided.groups.map(({ id, name }) => ({ id, name })),
-        canonical: decided.canonical,
-        label: await labelFor(tool.grouping, decided.canonical, run),
-        argument: tool.grouping.argument,
-      },
-    }
+    return group ? { decided, group } : { decided }
   }
 
   /** findTool, re-reading the server once when it lacks the tool. */
@@ -7442,7 +7420,7 @@ export function buildGatewayServer(
   register({
     name: "propose_tool_groups",
     title: "Propose groups for a tool",
-    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on one of its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"), a canonical program that turns the argument's value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on one of its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"), a canonical program that turns the argument's value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. With per_value, the owner is asked about each value no group decides and can answer for it alone. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({
       server: z
         .string()
@@ -7475,6 +7453,12 @@ export function buildGatewayServer(
         .describe(
           "The tools of this same server the two programs may call; each must be a Read tool when it is called. Leave empty when they call none.",
         ),
+      per_value: z
+        .boolean()
+        .optional()
+        .describe(
+          "True to have the owner asked about each value separately: a call whose value no group decides asks them, and they can answer for that value alone (each person a message goes to). Sets no level. Leave out or false for groups only.",
+        ),
       groups: z
         .array(
           z.object({
@@ -7504,6 +7488,7 @@ export function buildGatewayServer(
       canonical: string
       label: string
       calls: string[]
+      per_value?: boolean
       groups: Array<{ name: string; values: string[] }>
     }) {
       if (
@@ -7538,6 +7523,7 @@ export function buildGatewayServer(
             canonical: args.canonical,
             label: args.label,
             calls: args.calls,
+            perValue: args.per_value === true,
             groups: args.groups,
           }),
         })

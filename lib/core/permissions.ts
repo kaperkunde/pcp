@@ -46,7 +46,13 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
-import { writeGroupLevel } from "./tool-groups/rows"
+import { MAX_VALUE_GROUPS_PER_GROUPING } from "./tool-groups/limits"
+import {
+  readGrouping,
+  valueAnswer,
+  writeGroupLevel,
+  writeValueGroup,
+} from "./tool-groups/rows"
 import {
   applyToolGroupsChange,
   showToolGroupsChange,
@@ -381,6 +387,12 @@ export type GroupAsk = {
   label: string | null
   /** The grouped argument's JSON Pointer. */
   argument: string
+  /**
+   * A per-value grouping's value that no group decided (`groups` empty): the
+   * owner may answer for it alone ("always_value", "block_value"), which
+   * makes or finds its group in that grouping (rows.ts writeValueGroup).
+   */
+  perValue?: { groupingId: string }
 }
 
 /** What the gateway knows about the request it is serving. */
@@ -1151,7 +1163,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1385,11 +1397,63 @@ function groupNames(group: GroupAsk): string {
   return group.groups.map((entry) => entry.name).join(", ")
 }
 
-/** The answers to a call that asks because of its groups: no "Allow for". */
-function groupDecisions(group: GroupAsk): Array<{
+/**
+ * Whether a per-value ask (GroupAsk `perValue`) may be answered for its
+ * value alone, as the tool's groups stand now; null for any other request.
+ */
+async function valueAnswerOf(
+  ctx: VaultContext,
+  row: Pick<Row, "serverId" | "toolName">,
+  group: GroupAsk | null,
+): Promise<{ offer: boolean; full: boolean } | null> {
+  if (!group?.perValue || group.canonical === null || !row.serverId) {
+    return null
+  }
+
+  return valueAnswer(
+    await readGrouping(ctx, row.serverId, row.toolName),
+    group.perValue.groupingId,
+    group.canonical,
+  )
+}
+
+/** The name a per-value answer's buttons give the value. */
+function valueName(group: GroupAsk): string {
+  const name = group.label ?? group.canonical ?? "this value"
+
+  return name.length > 60 ? `${name.slice(0, 59)}…` : name
+}
+
+/**
+ * The answers to a call that asks because of its groups: no "Allow for".
+ * One that asks about a value of a per-value grouping keeps the tool's
+ * answers, after the two for the value alone where `value` offers them.
+ */
+function groupDecisions(
+  group: GroupAsk,
+  value: { offer: boolean } | null,
+): Array<{
   value: PermissionDecision
   label: string
 }> {
+  if (group.perValue) {
+    return [
+      ...(value?.offer
+        ? [
+            {
+              value: "always_value" as const,
+              label: `Always allow for ${valueName(group)}`,
+            },
+            {
+              value: "block_value" as const,
+              label: `Block ${valueName(group)}`,
+            },
+          ]
+        : []),
+      ...decisionsFor("call"),
+    ]
+  }
+
   const names = groupNames(group)
 
   return decisionsFor("call").flatMap((decision) =>
@@ -2089,6 +2153,11 @@ async function summarizeRow(
   const kept = row.restoreKept
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
+  const groupAsk = readGroupAsk(ctx, row)
+  const shownGroups = groupLines(
+    groupAsk,
+    await valueAnswerOf(ctx, row, groupAsk),
+  )
 
   return {
     title: row.restoreKept
@@ -2103,13 +2172,13 @@ async function summarizeRow(
         ? await wrapperCallLines(ctx, row.server, tool?.operation ?? null)
         : []),
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
-      ...groupLines(readGroupAsk(ctx, row)),
+      ...shownGroups,
       asker,
       ...previewArgs(args),
     ],
     // What the groups are is the owner's to read; an assistant is told only
     // that the level depends on the arguments (#232).
-    ownerOnly: groupLines(readGroupAsk(ctx, row)),
+    ownerOnly: shownGroups,
     files,
     kept,
     warning: destructive
@@ -2136,12 +2205,30 @@ function assistantSummary(view: PermissionView): string {
 }
 
 /** What a call that asks because of its groups says of them (#232). */
-function groupLines(group: GroupAsk | null): string[] {
+function groupLines(
+  group: GroupAsk | null,
+  value: { offer: boolean; full: boolean } | null = null,
+): string[] {
   if (!group) {
     return []
   }
 
   const argument = group.argument.split("/").at(-1) || "value"
+
+  if (group.perValue && group.canonical !== null) {
+    const who = group.label
+      ? `${group.label} (${group.canonical})`
+      : group.canonical
+
+    return [
+      `The ${argument} is ${who}, which no group of this tool decides yet, so the tool's own level asks you.`,
+      value?.offer
+        ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${argument} alone, for this token, from now on; the other answers are for the tool.`
+        : value?.full
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per ${argument}, the most it keeps, so this answer cannot make another: remove some on the server's page, or answer for the tool.`
+          : `This tool's groups changed since the assistant asked, so only answers for the tool are offered.`,
+    ]
+  }
 
   if (group.unreadable || group.canonical === null) {
     return [
@@ -2299,7 +2386,10 @@ async function toView(
     decisions: row.restoreKept
       ? restoreKeptDecisions()
       : kind === "call" && readGroupAsk(ctx, row)
-        ? groupDecisions(readGroupAsk(ctx, row)!)
+        ? groupDecisions(
+            readGroupAsk(ctx, row)!,
+            await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
+          )
         : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
           ? decisionsFor(kind).map((decision) =>
               decision.value === "allow_once"
@@ -3277,12 +3367,18 @@ export async function decidePermission(
       : decision
 
   // A call that asks because of its groups answers for those groups: no
-  // "Allow for", and "Always allow" and "Block" are theirs (#232).
+  // "Allow for", and "Always allow" and "Block" are theirs (#232). One that
+  // asks about a value of a per-value grouping keeps the tool's answers,
+  // and may be answered for the value alone.
   const groupAsk = kind === "call" ? readGroupAsk(ctx, row) : null
+  const groupAnswers = groupAsk !== null && !groupAsk.perValue
+  const forValue = choice === "always_value" || choice === "block_value"
 
   if (
-    !decisionsFor(kind).some((offered) => offered.value === choice) ||
-    (groupAsk !== null && choice === "allow_for") ||
+    !(forValue
+      ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
+      : decisionsFor(kind).some((offered) => offered.value === choice)) ||
+    (groupAnswers && choice === "allow_for") ||
     (groupAsk?.unreadable === true &&
       choice !== "allow_once" &&
       choice !== "decline") ||
@@ -3361,6 +3457,40 @@ export async function decidePermission(
     await writeExitAccess(ctx.vaultId, row.tokenId, exitId, "allowed")
   }
 
+  // An answer for one value of a per-value grouping (#232): its group's
+  // level for the token, made for it if need be; never the tool's.
+  if (forValue && groupAsk?.perValue && groupAsk.canonical !== null) {
+    try {
+      await writeValueGroup(
+        ctx,
+        row.tokenId,
+        {
+          serverId: row.serverId ?? "",
+          tool: row.toolName,
+          groupingId: groupAsk.perValue.groupingId,
+          canonical: groupAsk.canonical,
+          label: groupAsk.label,
+        },
+        choice === "block_value" ? "blocked" : "allowed",
+      )
+    } catch (error) {
+      if (isPcpError(error)) {
+        return text(error.message, true)
+      }
+
+      throw error
+    }
+
+    if (choice === "block_value") {
+      return finishUnrun(
+        ctx,
+        row,
+        publicUrl,
+        `The owner blocked ${toolLabel(row)} with these arguments for this token, so nothing ran.`,
+      )
+    }
+  }
+
   // A script's answer is about scripts at its site: never the tool.
   if (kind === "script_use" && choice === "block") {
     const { site } = readArgs(ctx, row) as ScriptUseAsk
@@ -3377,7 +3507,7 @@ export async function decidePermission(
   if (choice === "block" || choice === "decline") {
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
-    } else if (choice === "block" && groupAsk) {
+    } else if (choice === "block" && groupAnswers && groupAsk) {
       await writeGroupAsk(ctx, row.tokenId, groupAsk, "blocked")
     } else if (choice === "block" && row.serverId) {
       await writeToolAccess(
@@ -3618,7 +3748,7 @@ export async function decidePermission(
     // below.
   } else if (choice === "always" && host) {
     await writeSiteAccess(ctx, row.tokenId, host, "allowed")
-  } else if (choice === "always" && groupAsk) {
+  } else if (choice === "always" && groupAnswers && groupAsk) {
     await writeGroupAsk(ctx, row.tokenId, groupAsk, "allowed")
   } else if (choice === "always" && row.serverId) {
     await writeToolAccess(
@@ -3933,7 +4063,10 @@ export async function decidePermission(
 
   // An answer that leaves a standing rule settles the token's other waiting
   // requests it covers, as if each had been allowed once (#211).
-  if (settles && (choice === "always" || choice === "allow_for")) {
+  if (
+    settles &&
+    (choice === "always" || choice === "allow_for" || choice === "always_value")
+  ) {
     const also = await settleCovered(ctx, row, publicUrl, executor)
 
     if (settled) {

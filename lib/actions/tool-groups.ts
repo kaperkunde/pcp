@@ -7,6 +7,7 @@ import { saveOwnerGrouping } from "@/lib/core/tool-groups/admin"
 import {
   MAX_GROUPS_PER_TOOL,
   MAX_GROUP_VALUE_CHARS,
+  MAX_VALUE_GROUPS_PER_GROUPING,
   MAX_VALUES_PER_GROUP,
 } from "@/lib/core/tool-groups/limits"
 import { removeGrouping } from "@/lib/core/tool-groups/rows"
@@ -70,26 +71,31 @@ function payloadFrom(formData: FormData) {
     canonical: text(body.canonical, "The canonical program"),
     label: text(body.label, "The label program"),
     calls: strings(body.calls ?? [], "The calls", 50),
-    groups: list(body.groups, "The groups", MAX_GROUPS_PER_TOOL).map(
-      (entry) => {
-        const group = (entry ?? {}) as Record<string, unknown>
+    perValue: body.perValue === true,
+    // With the groups the owner's answers made one per value, which the
+    // save counts apart (rows.ts saveGrouping).
+    groups: list(
+      body.groups,
+      "The groups",
+      MAX_GROUPS_PER_TOOL + MAX_VALUE_GROUPS_PER_GROUPING,
+    ).map((entry) => {
+      const group = (entry ?? {}) as Record<string, unknown>
 
-        return {
-          ...(typeof group.id === "string" && group.id ? { id: group.id } : {}),
-          name: text(group.name, "A group's name"),
-          keep: strings(
-            group.keep ?? [],
-            "A group's values",
-            MAX_VALUES_PER_GROUP,
-          ),
-          add: strings(
-            group.add ?? [],
-            "A group's new values",
-            MAX_VALUES_PER_GROUP,
-          ),
-        }
-      },
-    ),
+      return {
+        ...(typeof group.id === "string" && group.id ? { id: group.id } : {}),
+        name: text(group.name, "A group's name"),
+        keep: strings(
+          group.keep ?? [],
+          "A group's values",
+          MAX_VALUES_PER_GROUP,
+        ),
+        add: strings(
+          group.add ?? [],
+          "A group's new values",
+          MAX_VALUES_PER_GROUP,
+        ),
+      }
+    }),
   }
 }
 
