@@ -36,6 +36,13 @@ export function ToolGroupsReview({ shown }: { shown: ToolGroupsShown }) {
         groups={shown.current}
         empty="The tool has no groups yet."
       />
+      {shown.valueGroups > 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {shown.valueGroups === 1
+            ? "The group your answer made for one value stays as it is."
+            : `The ${shown.valueGroups} groups your answers made, one per value, stay as they are.`}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -61,6 +68,11 @@ function Groups({
         <>
           <p className="text-sm">
             Decided by the argument <code>{groups.argument}</code>.
+          </p>
+          <p className="text-sm">
+            {groups.perValue
+              ? "Asks about each value separately: you can answer for one value alone, which makes a group of it."
+              : "Asks about each value separately: no."}
           </p>
           <Program label="Canonical program" code={groups.canonical} />
           <Program label="Label program" code={groups.label} />

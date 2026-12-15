@@ -18,10 +18,14 @@ export type ShownGrouping = {
   canonical: string
   label: string
   calls: string[]
+  /** One group per value: each value no group decides is asked about. */
+  perValue: boolean
   groups: Array<{
     id: string
     name: string
     values: Array<{ id: string; label: string | null }>
+    /** Made by your answer about one value. */
+    valueGroup?: boolean
   }>
 }
 
@@ -30,6 +34,7 @@ type Draft = {
   name: string
   keep: Array<{ id: string; label: string | null }>
   add: string
+  valueGroup?: boolean
 }
 
 const STARTER_CANONICAL = "return args.trim().toLowerCase()"
@@ -63,12 +68,14 @@ export function ToolGroupsEditor({
   )
   const [label, setLabel] = useState(grouping?.label ?? STARTER_LABEL)
   const [calls, setCalls] = useState<string[]>(grouping?.calls ?? [])
+  const [perValue, setPerValue] = useState(grouping?.perValue ?? false)
   const [groups, setGroups] = useState<Draft[]>(
     (grouping?.groups ?? []).map((group) => ({
       id: group.id,
       name: group.name,
       keep: group.values,
       add: "",
+      ...(group.valueGroup ? { valueGroup: true } : {}),
     })),
   )
   const [saved, save] = useActionState<ServerActionResult, FormData>(
@@ -86,6 +93,7 @@ export function ToolGroupsEditor({
     canonical,
     label,
     calls,
+    perValue,
     groups: groups.map((group) => ({
       ...(group.id ? { id: group.id } : {}),
       name: group.name,
@@ -126,6 +134,13 @@ export function ToolGroupsEditor({
             value is in no group with a level keeps the tool&apos;s level.
             Assistants are told only that the level depends on the arguments.
           </p>
+          {grouping?.perValue ? (
+            <p className="text-xs leading-relaxed" data-testid="per-value-mode">
+              Asks about each value separately: when a call&apos;s value is in
+              no group with a level, you can answer for that value alone, and
+              your answer makes a group of it here.
+            </p>
+          ) : null}
           <form action={save} className="flex flex-col gap-3">
             <input type="hidden" name="serverId" value={serverId} />
             <input type="hidden" name="tool" value={tool} />
@@ -164,6 +179,14 @@ export function ToolGroupsEditor({
                 aria-label={`Label program of ${tool}`}
               />
             </label>
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={perValue}
+                onChange={(event) => setPerValue(event.target.checked)}
+              />
+              Ask about each value separately (for example, each person a
+              message goes to)
+            </label>
             {readTools.length > 0 ? (
               <fieldset className="flex flex-col gap-1 text-xs">
                 <legend>Read tools of this server the programs may call</legend>
@@ -198,6 +221,11 @@ export function ToolGroupsEditor({
                     }
                     aria-label={`Name of group ${index + 1}`}
                   />
+                  {group.valueGroup ? (
+                    <span className="text-xs text-muted-foreground">
+                      Made by your answer about one value
+                    </span>
+                  ) : null}
                   <ul className="flex flex-wrap gap-1.5">
                     {group.keep.map((value) => (
                       <li
