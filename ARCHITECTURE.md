@@ -6109,6 +6109,26 @@ instructions, `search` and `list_tools`, and
 token id. A wrapper's tool comes out at the strictest of its own level and
 those of the tools it calls (Wrappers, above).
 
+A tool whose level depends on one of its arguments (#232) has a **grouping**
+(`lib/core/tool-groups/`, `tool_grouping` and `tool_group`, sealed under the
+vault key): a JSON Pointer to the argument, a `canonical` program that turns
+its value into an id, a `label` program that turns an id into a name, the
+Read tools of the same server those programs may call, and groups that hold
+exact ids. A group has a level per token or for all tokens
+(`api_token_tool_group_access`, `vault_tool_group_access`), the token's own
+winning; with none, the group is inert. `decideLevel` takes the strictest
+level of the groups a call's value is in, and the tool's own level when the
+value is unreadable (a handle, a secret placeholder, missing), a program
+fails, or no matched group has a level; a Blocked tool stays blocked, and a
+Blocked group refuses the call before the duplicate guard or any request.
+The programs run in a fresh QuickJS (`code/run.ts`, `bare`), and their Read
+calls run on the owner's approval of the grouping, not at the token's level.
+A request that asks because of a group offers "Always allow" and "Block" for
+that group (never "Allow for"). An assistant only proposes a grouping
+(`propose_tool_groups`, a `tool_groups_change` request shown whole and written
+only as shown), never a level; assistants are told only that the level
+depends on the arguments.
+
 A tool can also have a level for **all tokens** (`vault_tool_access`, the
 "All tokens" box on a token's page), and a token's own level wins over it:
 the specific line beats the general one. So a token's own `ask` is stored

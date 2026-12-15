@@ -23,6 +23,8 @@ import {
 } from "./tool-rows"
 import { accessKey, effectiveAccess, loadToolAccess } from "./tool-access"
 import { loadToolTiers } from "./tool-tiers"
+import { withLevels, type GatewayGrouping } from "./tool-groups/decide"
+import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { readWrapperOperation } from "./wrappers/definition"
 
 /**
@@ -64,6 +66,12 @@ export type GatewayTool = Pick<
    * left out of search and list_tools, still called by its name.
    */
   hiddenBy?: string
+  /**
+   * The tool's groups (#232, lib/core/tool-groups/) with this token's level
+   * for each: a call's level comes of its argument, so `access` is only the
+   * tool's own, which search, visibility and hiding go by.
+   */
+  grouping?: GatewayGrouping
 }
 
 export type GatewayServer = OpenServer & {
@@ -126,6 +134,12 @@ export async function loadGatewayServers(
     }))
     .sort(byServerName)
   const tiers = await loadToolTiers(scope.ctx, opened)
+  const groupings = await loadGroupings(
+    scope.ctx,
+    opened.map((server) => server.id),
+  )
+  const groupLevels =
+    groupings.size > 0 ? await loadGroupLevels(scope.ctx, scope.tokenId) : null
   const loaded: GatewayServer[] = opened.map((server) => ({
     ...server,
     note: readServerNote(scope.ctx, server),
@@ -133,8 +147,13 @@ export async function loadGatewayServers(
       const level = effectiveAccess(stored, server.id, tool.name)
       const until = allowances.get(accessKey(server.id, tool.name))
 
+      const grouping = groupings.get(groupingKey(server.id, tool.name))
+
       return {
         ...tool,
+        ...(grouping && groupLevels
+          ? { grouping: withLevels(grouping, groupLevels) }
+          : {}),
         tier: tiers.get(accessKey(server.id, tool.name))?.tier ?? "destructive",
         tierOverride:
           tiers.get(accessKey(server.id, tool.name))?.override ?? null,

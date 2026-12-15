@@ -25,6 +25,10 @@ import {
   setToolAccessShared,
 } from "@/lib/core/tool-access"
 import {
+  setGroupLevelShared,
+  writeGroupLevel,
+} from "@/lib/core/tool-groups/rows"
+import {
   type ActionState,
   field,
   fields,
@@ -378,6 +382,52 @@ export async function setClientProfileAction(
   })
 
   revalidateToken(tokenId)
+
+  return result
+}
+
+/**
+ * One of the token's own levels for a group of a tool's values (#232);
+ * "default" takes it away, so the group follows the level for all tokens,
+ * or the tool's own.
+ */
+export async function setGroupAccessAction(
+  tokenId: string,
+  groupId: string,
+  access: string,
+): Promise<ActionState> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    await requireLiveToken(ctx, tokenId)
+    await writeGroupLevel(
+      ctx,
+      tokenId,
+      groupId,
+      access === "default" ? null : parseToolAccess(access),
+    )
+    return {}
+  })
+
+  revalidateToken(tokenId)
+
+  return result
+}
+
+export async function setGroupAccessSharedAction(
+  tokenId: string,
+  groupId: string,
+  shared: boolean,
+): Promise<ActionState> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    await requireLiveToken(ctx, tokenId)
+    await setGroupLevelShared(ctx, tokenId, groupId, shared === true)
+    return {}
+  })
+
+  revalidateEveryToken()
 
   return result
 }

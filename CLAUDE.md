@@ -389,6 +389,47 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   Confirm on the push's review (`confirmProposedShare`, which is
   `confirmShare` unchanged). A new way in gets a test against
   `fake-github.ts`.
+- Groups by argument (`lib/core/tool-groups/`, #232): a tool's level can depend
+  on one argument's value. A grouping (`tool_grouping`: a JSON Pointer, a
+  `canonical` and a `label` program, the Read tools of the same server they may
+  call, sealed under `tool_grouping:<id>`) holds groups (`tool_group`) of exact
+  canonical ids; a group's level is a token's own or all tokens', the token's
+  winning, and a group with none is inert. `decideLevel` is the one place the
+  level of a call is worked out (`gateway.ts` callResolved and forwardCall, a
+  wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
+  else the tool's level when no matched group has a level (a grouping none of
+  whose groups has a level is inert, and a missing argument matches nothing).
+  A value PCP cannot read (a `$result` handle, a `$secret`, a `[kept:]`
+  placeholder), a canonical program that fails or throws, and a run refused as
+  busy, timed out or refused by the gate are never a way past a group: where
+  any group has a level stricter than the tool's own for the token, the call
+  gets the strictest such level (Blocked refuses, Ask asks, and the request
+  says the argument could not be read for grouping, offering Allow once and
+  Decline only), else the tool's own. The grouped argument is text or a
+  number (the owner's save and `propose_tool_groups` refuse any other), and
+  the canonical id is exactly what the program returned. The group lines of a
+  request are `ownerOnly`: no text an assistant reads carries a group's name,
+  label or id. A Block or Always allow on a group's ask writes only the groups
+  that gave the level. A wrapper's inner call is decided the same way, also in
+  a request another answer settled (`settled`); a Blocked tool never lifts, a Blocked group is
+  refused before the duplicate guard and before anything asks. The programs run
+  through `runProgram` (`label: "group"`, `bare`), call only the listed Read
+  tools of their own server through `callServerTool` (pacing and the gate), and
+  run on the owner's approval of the grouping, never as the token. Values are
+  made canonical on the owner's save (a value the program cannot make an id of
+  is refused by name) and pages never run a program while rendering. A request
+  that asks because of a group offers Always allow and Block for the group (its
+  level, never the tool's), never Allow for. An assistant only proposes a
+  grouping (`propose_tool_groups`, a `tool_groups_change` request shown whole
+  beside the current one, written only as shown while its `basis` holds, never
+  a level) and is told only that a tool's level depends on the arguments, never
+  a group, value, label or program. A wrapper's call of a grouped tool meets the
+  group's level in both modes, matched or not, once any group has a level for
+  the token (else the tool is as before groups): an Ask stops the run and asks
+  about that inner call, a Block refuses it. Only the owner allowing that
+  wrapper call on PCP's page (an approved run) covers an inner Ask, never a
+  Block; the wrapper's approval does not. Add a test for each new field an assistant can set
+  (`tool-groups/tool-groups.test.ts`).
 - Tool levels and tiers an assistant proposes (`propose_tool_access`,
   `lib/core/access-requests.ts`: `access`, `tier` or both per change; PCP's
   own tools by tier only, on the server "pcp") are written only by the

@@ -14,6 +14,7 @@ import { loadGatewayServers, type GatewayServer } from "../gateway-servers"
 import {
   askCodeCall,
   runCodeCall,
+  type GroupAsk,
   type CodeCallOutcome,
   type PermissionExecutor,
 } from "../permissions"
@@ -83,6 +84,9 @@ import {
 } from "../tools/family"
 import { argumentsRefusal, validate } from "../tools/validate"
 import { findServerBySlug, type OpenServer } from "../server-meta"
+import { decideLevel, labelFor } from "../tool-groups/decide"
+import { scriptRunner } from "../tool-groups/run"
+import { groupingFor } from "../tool-groups/token"
 
 /**
  * A call to a wrapper's tool: its program, run as run_code's are (one
@@ -115,6 +119,12 @@ export type WrapperEnv = {
    * program calls them (up to MAX_CALLS_PER_RUN in all), never asked again.
    */
   approved: boolean
+  /**
+   * The call was let through by the owner's answer to another request (a
+   * settled one), not by their reading this call: a call inside it that a
+   * group makes ask still asks (#232).
+   */
+  settled?: boolean
   /** The token's servers and levels, when the caller has them already. */
   servers?: GatewayServer[]
   signal?: AbortSignal
@@ -542,9 +552,10 @@ async function innerCall(
       }
     }
   } else {
-    const level = (target as GatewayServer).tools.find(
-      (entry) => entry.name === name,
-    )?.access
+    const entry = (target as GatewayServer).tools.find(
+      (found) => found.name === name,
+    )
+    const level = entry?.access
 
     if (level === undefined || level === "blocked") {
       return {
@@ -554,7 +565,8 @@ async function innerCall(
       }
     }
 
-    if (level === "ask" && !env.approved) {
+    // A tool with groups is asked about by its call below (#232).
+    if (level === "ask" && !env.approved && !entry?.grouping?.levels.size) {
       return {
         ok: false,
         refused: true,
@@ -673,12 +685,82 @@ async function innerCall(
     }
   }
 
+  // A target tool with groups (#232) gets the level a direct call by this
+  // token would, whichever way the wrapper's calls are leveled: a blocked
+  // one is refused, and one that asks stops the run with the owner's
+  // request for that call, unless the owner allowed the wrapper's call
+  // itself on PCP's page (which covers an ask, never a block).
+  const grouped = onApproval
+    ? await groupingFor(env.ctx, env.tokenId, target.id, name)
+    : (() => {
+        const entry = (target as GatewayServer).tools.find(
+          (found) => found.name === name,
+        )
+
+        return entry?.grouping
+          ? { grouping: entry.grouping, base: entry.access }
+          : null
+      })()
+  // A grouping no group has a level for is inert, as in the gateway.
+  const inert = grouped !== null && grouped.grouping.levels.size === 0
+  let groupAsk: GroupAsk | undefined
+
+  if (grouped && !inert) {
+    const run = scriptRunner({
+      ctx: env.ctx,
+      tokenId: env.tokenId,
+      publicUrl: env.publicUrl,
+      executor: base,
+      ...(env.signal ? { signal: env.signal } : {}),
+      ...(env.codeExecutor ? { codeExecutor: env.codeExecutor } : {}),
+    })
+    const decided = await decideLevel({
+      grouping: grouped.grouping,
+      args: checked.args,
+      base: grouped.base,
+      run,
+    })
+
+    if (decided.access === "blocked") {
+      return {
+        ok: false,
+        refused: true,
+        error: `${slug}/${name} is blocked for this token for this call, so ${tool.name} cannot make it.`,
+      }
+    }
+
+    if (decided.access === "ask" && (!env.approved || env.settled)) {
+      groupAsk = decided.unreadable
+        ? {
+            groups: [],
+            canonical: null,
+            label: null,
+            unreadable: true,
+            argument: grouped.grouping.argument,
+          }
+        : {
+            groups: decided.groups.map(({ id, name: groupName }) => ({
+              id,
+              name: groupName,
+            })),
+            canonical: decided.canonical ?? "",
+            label:
+              decided.canonical === null
+                ? null
+                : await labelFor(grouped.grouping, decided.canonical, run),
+            argument: grouped.grouping.argument,
+          }
+    }
+  }
+
+  const innerAsks = groupAsk !== undefined
   lookedUp?.(await markedReadOnly(env.ctx, target.id, name))
   const sent =
     target.kind === "browser" && name === "tabs"
       ? clampTabPace(checked.args, definition.pace)
       : checked.args
   const restoring = (checked.restore ?? []).length > 0
+  const asking = restoring || innerAsks
 
   // The same Write or Destructive call the token made a little while ago,
   // through this wrapper or any other way, is not made twice
@@ -693,7 +775,7 @@ async function innerCall(
           tier,
         },
         sent,
-        { rerun: rerun === true, asking: restoring, again: RERUN_IN_CODE },
+        { rerun: rerun === true, asking, again: RERUN_IN_CODE },
       )
 
   if ("duplicate" in guarded) {
@@ -718,14 +800,17 @@ async function innerCall(
   // Kept values to put back: the owner is asked about this call, and the
   // run stops there; called again once they allowed it, the same call is
   // answered with what it did (#208).
-  if (restoring) {
+  if (asking) {
     try {
       const outcome = await askCodeCall(env, {
         kind: "call",
         server: target,
         tool: { name },
         args: sent,
-        restoreKept: true,
+        ...(restoring ? { restoreKept: true } : {}),
+        ...(groupAsk && (groupAsk.groups.length > 0 || groupAsk.unreadable)
+          ? { group: groupAsk }
+          : {}),
         ...shape,
       })
       const end = endOfOutcome(outcome, before)

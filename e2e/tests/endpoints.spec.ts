@@ -274,6 +274,7 @@ const GATEWAY_TOOLS = [
   "read_result",
   "register_server",
   "propose_tool_access",
+  "propose_tool_groups",
   // A server's limits, read and proposed (#143).
   "get_server_limits",
   "propose_server_limits",

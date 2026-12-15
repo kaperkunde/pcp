@@ -32,24 +32,26 @@ model Vault {
   servers  McpServer[]
   settings Setting[]
 
-  permissionRequests PermissionRequest[]
-  memories           Memory[]
-  skills             Skill[]
-  sharedToolAccess   VaultToolAccess[]
-  webFetchRules      WebFetchRule[]
-  toolResults        ToolResult[]
-  callRecords        CallRecord[]
-  fileLinks          FileLink[]
-  uploadLinks        UploadLink[]
-  browserProfile     BrowserProfile?
-  browserPersistent  BrowserPersistentProfile?
-  oauthCredentials   OAuthCredential[]
-  repos              Repo[]
-  serverDefinitions  ServerDefinition[]
-  exits              Exit[]
-  toolTiers          ToolTier[]
-  embeddingVectors   EmbeddingVector[]
-  oauthAccounts      OAuthAccount[]
+  permissionRequests   PermissionRequest[]
+  memories             Memory[]
+  skills               Skill[]
+  sharedToolAccess     VaultToolAccess[]
+  toolGroupings        ToolGrouping[]
+  vaultToolGroupAccess VaultToolGroupAccess[]
+  webFetchRules        WebFetchRule[]
+  toolResults          ToolResult[]
+  callRecords          CallRecord[]
+  fileLinks            FileLink[]
+  uploadLinks          UploadLink[]
+  browserProfile       BrowserProfile?
+  browserPersistent    BrowserPersistentProfile?
+  oauthCredentials     OAuthCredential[]
+  repos                Repo[]
+  serverDefinitions    ServerDefinition[]
+  exits                Exit[]
+  toolTiers            ToolTier[]
+  embeddingVectors     EmbeddingVector[]
+  oauthAccounts        OAuthAccount[]
 
   @@map("vault")
 }
@@ -199,6 +201,7 @@ model ApiToken {
   servers            ApiTokenServer[]
   skills             ApiTokenSkill[]
   toolAccess         ApiTokenToolAccess[]
+  toolGroupAccess    ApiTokenToolGroupAccess[]
   permissionRequests PermissionRequest[]
   memories           Memory[]
   privateSkills      Skill[]
@@ -362,6 +365,76 @@ model VaultToolAccess {
   @@map("vault_tool_access")
 }
 
+/// One argument of a server's tool the owner's levels are decided by
+/// (#232, lib/core/tool-groups/): a JSON Pointer into the call's arguments,
+/// two programs (the canonical id of a value, and a name to show for one),
+/// the tools of the same server they may call, and the groups of values.
+/// Each server's own, never in a linked repository.
+model ToolGrouping {
+  id        String      @id
+  vaultId   String      @map("vault_id")
+  vault     Vault       @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  serverId  String      @map("server_id")
+  server    McpServer   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// The tool's name as a keyed hash under the vault's key, bound to the
+  /// server (lib/core/level-names.ts); the name is in `sealed`.
+  toolName  String      @map("tool_name")
+  /// {tool, argument, canonical, label, calls} as JSON, AES-256-GCM under
+  /// the vault's data key with "tool_grouping:<id>" as associated data.
+  sealed    Bytes
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  groups    ToolGroup[]
+
+  @@unique([serverId, toolName])
+  @@index([vaultId])
+  @@map("tool_grouping")
+}
+
+/// A group of a grouping: a name and the canonical values it holds.
+model ToolGroup {
+  id           String                    @id
+  groupingId   String                    @map("grouping_id")
+  grouping     ToolGrouping              @relation(fields: [groupingId], references: [id], onDelete: Cascade)
+  position     Int
+  /// {name, values: [{id, label}]} as JSON, AES-256-GCM under the vault's
+  /// data key with "tool_group:<id>" as associated data.
+  sealed       Bytes
+  tokenAccess  ApiTokenToolGroupAccess[]
+  sharedAccess VaultToolGroupAccess[]
+
+  @@index([groupingId])
+  @@map("tool_group")
+}
+
+/// A group's level for one token (its own). Like a tool's: a token's own
+/// wins over the level for all tokens.
+model ApiTokenToolGroupAccess {
+  tokenId   String    @map("token_id")
+  token     ApiToken  @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  groupId   String    @map("group_id")
+  group     ToolGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  /// allowed | ask | blocked
+  access    String
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@id([tokenId, groupId])
+  @@map("api_token_tool_group_access")
+}
+
+/// A group's level for every token of the vault.
+model VaultToolGroupAccess {
+  groupId   String    @id @map("group_id")
+  group     ToolGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  vaultId   String    @map("vault_id")
+  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// allowed | ask | blocked
+  access    String
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@index([vaultId])
+  @@map("vault_tool_group_access")
+}
+
 /// A way out to the internet from somewhere else than PCP's machine
 /// (lib/core/exits/): web_fetch and a browser tab can go through one by name.
 /// Kind "ssh" leaves from the SSH server itself (direct-tcpip channels);
@@ -510,6 +583,12 @@ model PermissionRequest {
   /// call runs; the arguments stored above hold the placeholders, never
   /// the values.
   restoreKept          Boolean    @default(false) @map("restore_kept")
+  /// call: the groups of the tool's grouping (#232) the call's level came
+  /// from, the canonical id of its value and the name shown for it, as JSON,
+  /// AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:group" as associated data. Null for a call
+  /// whose level is the tool's own.
+  groupCiphertext      Bytes?     @map("group_ciphertext")
   createdAt            DateTime   @default(now()) @map("created_at")
   expiresAt            DateTime   @map("expires_at")
   decidedAt            DateTime?  @map("decided_at")
@@ -936,6 +1015,7 @@ model McpServer {
   oauthStates        OAuthState[]
   toolAccess         ApiTokenToolAccess[]
   sharedToolAccess   VaultToolAccess[]
+  toolGroupings      ToolGrouping[]
   toolAllowances     ApiTokenToolAllowance[]
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?

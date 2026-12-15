@@ -58,12 +58,42 @@ import {
   tierBelowCalls,
   type TierInfo,
 } from "@/lib/core/tool-tiers"
+import { loadGroupings, type Grouping } from "@/lib/core/tool-groups/rows"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Server" }
 
 /** A tool's tier as the page shows it. */
+/** The argument names a tool's input schema lists, to group by (#232). */
+function argumentNamesOf(inputSchema: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(inputSchema)
+    const properties =
+      parsed !== null && typeof parsed === "object"
+        ? (parsed as { properties?: unknown }).properties
+        : null
+
+    return properties !== null && typeof properties === "object"
+      ? Object.keys(properties).slice(0, 100)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function shownGrouping(grouping: Grouping | undefined) {
+  return grouping
+    ? {
+        argument: grouping.argument,
+        canonical: grouping.canonical,
+        label: grouping.label,
+        calls: grouping.calls,
+        groups: grouping.groups,
+      }
+    : null
+}
+
 function shownTier(info: TierInfo) {
   return {
     tier: info.tier,
@@ -112,6 +142,7 @@ export default async function ServerPage({
   const replaced = await replacedTools(ctx, server.id)
   // Each tool's tier, and whether the owner chose it (tool-tiers.ts).
   const tiers = await loadToolTiers(ctx, [server])
+  const groupings = await loadGroupings(ctx, [server.id])
   const about = await itemAbout(ctx, "server", server.id)
   const spec = endpoint
     ? await db().openApiSpec.findUnique({
@@ -460,6 +491,8 @@ export default async function ServerPage({
             descriptionOverride: tool.descriptionOverride,
             operation: plan ? { method: plan.method, path: plan.path } : null,
             replacedBy: replaced.get(tool.name) ?? [],
+            argumentNames: argumentNamesOf(tool.inputSchema),
+            grouping: shownGrouping(groupings.get(`${server.id}/${tool.name}`)),
             tier: shownTier(
               tiers.get(`${server.id}/${tool.name}`) ?? {
                 tier: "destructive",
