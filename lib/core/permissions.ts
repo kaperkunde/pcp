@@ -1,7 +1,12 @@
 import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
 import { hasRanLead, ranOutcomeLead } from "./call-outcome"
 import { afterAnswer } from "./after-answer"
-import { COVERABLE_KINDS, coverage } from "./permission-cover"
+import { agentCovers, COVERABLE_KINDS, coverage } from "./permission-cover"
+import {
+  AGENT_APPROVALS_PER_TOKEN,
+  AGENT_APPROVALS_WINDOW_MS,
+  AGENT_INLINE_WAIT_MS,
+} from "./agent/limits"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -176,7 +181,12 @@ import {
   type ServerInput,
 } from "./servers"
 import { schemeWords, signingText, type SigningConfig } from "./signing/config"
-import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
+import {
+  effectiveAccess,
+  effectiveLevel,
+  loadToolAccess,
+  writeToolAccess,
+} from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
 import { placeholdersIn } from "./masked-placeholders"
@@ -635,6 +645,11 @@ export type PermissionView = {
   expiresAt: Date
   /** When the owner answered; for a running request, when it was allowed. */
   decidedAt: Date | null
+  /**
+   * Who answered: the owner, or their AI agent (#237) for a call at Agent
+   * approves it recommended approving. Null while it waits.
+   */
+  decidedBy: "owner" | "agent" | null
   outcome: string | null
   outcomeIsError: boolean
   decisions: Array<{ value: PermissionDecision; label: string }>
@@ -1469,6 +1484,18 @@ function groupDecisions(
             ? [{ ...decision, label: `Block ${names}` }]
             : [decision],
   )
+}
+
+/** A request's arguments as stored, for the AI agent's review (#237). */
+export async function readArgsOf(
+  ctx: VaultContext,
+  id: string,
+): Promise<unknown> {
+  const row = await db().permissionRequest.findFirst({
+    where: { id, vaultId: ctx.vaultId },
+  })
+
+  return row ? readArgs(ctx, row) : {}
 }
 
 function readArgs(ctx: VaultContext, row: PermissionRequest) {
@@ -2381,6 +2408,7 @@ async function toView(
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
     decidedAt: row.decidedAt,
+    decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     decisions: row.restoreKept
@@ -2742,6 +2770,17 @@ function outcomeOf(view: PermissionView): CallToolResult {
     return text(view.outcome, view.status === "failed")
   }
 
+  // The owner's AI agent allowed it (#237): said so, whatever came of it.
+  if (
+    view.decidedBy === "agent" &&
+    (view.status === "executed" || view.status === "failed")
+  ) {
+    return text(
+      `${AGENT_ALLOWED_LEAD}${view.status === "executed" ? " It ran." : " It did not go through."}\n${view.outcome ?? ""}`,
+      view.status === "failed",
+    )
+  }
+
   // A call that ran and failed, or reports a failure: its outcome says so.
   if (
     (view.status === "executed" || view.status === "failed") &&
@@ -2966,6 +3005,15 @@ export async function withPermission(
     noteHandoverRequest(scope.ctx.vaultId, ask.input.tabId, id)
   }
 
+  // The owner's AI agent reviews every request (#237), once this answer
+  // has gone. A call at Agent approves waits a little for it here: if the
+  // agent allowed it in that time, the assistant hears how it went at once.
+  const decided = await agentReview(scope, id, ask)
+
+  if (decided) {
+    return decided
+  }
+
   const row = await loadRow(scope.ctx, { id, vaultId: scope.ctx.vaultId })
   // The assistant hears which tools it named, to check its own patterns;
   // the page shows the owner the same levels in full.
@@ -3002,6 +3050,66 @@ export async function withPermission(
   )
 
   return text(folded ? `${foldedText(id, ask.kind)}\n\n${pending}` : pending)
+}
+
+/**
+ * Hands the request to the owner's AI agent's review (agent/trigger.ts),
+ * if it reviews requests. For a call at Agent approves (its tool's level
+ * as the owner set it, no group, nothing put back from kept values) the
+ * review starts now and this waits for it up to AGENT_INLINE_WAIT_MS: the
+ * request's outcome once the agent allowed it, else null, and the request
+ * waits for the owner as with Ask. Never throws.
+ */
+async function agentReview(
+  scope: PermissionScope,
+  id: string,
+  ask: PermissionAsk,
+): Promise<CallToolResult | null> {
+  try {
+    const { startReview } = await import("./agent/trigger")
+    const atAgent =
+      ask.kind === "call" &&
+      !ask.restoreKept &&
+      !ask.group &&
+      effectiveLevel(
+        await loadToolAccess(scope.ctx, scope.tokenId),
+        ask.server.id,
+        ask.tool.name,
+      ) === "agent"
+    const started = await startReview(scope.ctx, id, {
+      publicUrl: scope.publicUrl,
+      now: atAgent,
+    })
+
+    if (!started) {
+      return null
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finished = await Promise.race([
+      started.review.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), AGENT_INLINE_WAIT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
+
+    if (!finished) {
+      return null
+    }
+
+    const row = await loadRow(scope.ctx, { id, vaultId: scope.ctx.vaultId })
+
+    return row && row.via === "agent" && row.status !== "running"
+      ? outcomeOf(await toView(scope.ctx, row, scope.publicUrl))
+      : null
+  } catch (error) {
+    console.error("[permissions] handing a request to the AI agent failed", {
+      id,
+      error: error instanceof Error ? error.message : "unknown",
+    })
+    return null
+  }
 }
 
 type CallAsk = Extract<PermissionAsk, { kind: "call" }>
@@ -4231,7 +4339,9 @@ async function runSettled(
   try {
     result =
       kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered, true)
+        ? await executeCall(ctx, row, publicUrl, executor, answered, {
+            settled: true,
+          })
         : kind === "fetch"
           ? await executeFetch(ctx, row, publicUrl, executor)
           : kind === "browse"
@@ -4280,6 +4390,112 @@ async function runSettled(
       error,
     })
   }
+}
+
+/** How an outcome the owner's AI agent allowed starts (#237). */
+export const AGENT_ALLOWED_LEAD =
+  "The owner's AI agent reviewed this call and allowed it, at the Agent approves level the owner set for the tool."
+
+/** Calls each token had the agent approve lately, in memory (#237). */
+const agentApprovals = new Map<string, number[]>()
+
+/** Whether the token may have one more call approved by the agent this hour. */
+function takeAgentApproval(tokenId: string, now = Date.now()): boolean {
+  const recent = (agentApprovals.get(tokenId) ?? []).filter(
+    (at) => at > now - AGENT_APPROVALS_WINDOW_MS,
+  )
+
+  if (recent.length >= AGENT_APPROVALS_PER_TOKEN) {
+    agentApprovals.set(tokenId, recent)
+    return false
+  }
+
+  recent.push(now)
+  agentApprovals.set(tokenId, recent)
+  return true
+}
+
+/** Forgets the approvals counted, for tests. */
+export function forgetAgentApprovals(): void {
+  agentApprovals.clear()
+}
+
+/**
+ * The owner's AI agent answers a call it recommended approving (#237): only
+ * a call still waiting, at the version it reviewed (`revision`), of a live
+ * token, at Agent approves as the levels stand now and asking for that
+ * alone (permission-cover.ts agentCovers), within the token's approvals
+ * this hour. Claimed as the owner's answer claims it (one winner, however
+ * they race), then run as Allow once runs it; a site the browser has not
+ * opened for the token is still asked of the owner. It writes no level and
+ * settles no other request. False when it did not answer, and the request
+ * waits for the owner as with Ask.
+ */
+export async function approveByAgent(
+  ctx: VaultContext,
+  id: string,
+  revision: string,
+  {
+    publicUrl,
+    executor = defaultExecutor,
+  }: { publicUrl: string; executor?: PermissionExecutor },
+): Promise<boolean> {
+  const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+
+  if (
+    !row ||
+    row.kind !== "call" ||
+    !isOpen(row) ||
+    row.argsHash !== revision ||
+    !tokenIsLive(row.token) ||
+    !(await agentCovers(ctx, {
+      kind: row.kind,
+      tokenId: row.tokenId,
+      serverId: row.serverId,
+      toolName: row.toolName,
+      restoreKept: row.restoreKept,
+      args: readArgs(ctx, row),
+      grouped: row.groupCiphertext !== null,
+    })) ||
+    !takeAgentApproval(row.tokenId)
+  ) {
+    return false
+  }
+
+  if ((await claim(row.id, "agent")).count !== 1) {
+    return false
+  }
+
+  const answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] }
+  let result: CallToolResult
+
+  try {
+    // Not the owner's reading of the call: a wrapper's inner call that a
+    // group asks about still asks (`settled`), and so does a site.
+    result = await executeCall(ctx, row, publicUrl, executor, answered, {
+      settled: true,
+      ownerAllowed: false,
+    })
+  } catch (error) {
+    if (!isPcpError(error)) {
+      console.error("[permissions] a call the AI agent allowed failed", {
+        id: row.id,
+        error,
+      })
+    }
+
+    result = text(
+      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      true,
+    )
+  }
+
+  await recordRun(ctx, row, "call", "allow_once", result, answered)
+  return true
 }
 
 /**
@@ -4367,7 +4583,18 @@ async function executeCall(
     handles: Array<{ path: string; id: string }>
     tracked?: PassOnlyTracker
   } = { handles: [] },
-  settled = false,
+  {
+    settled = false,
+    ownerAllowed = true,
+  }: {
+    /** Run because another answer covered it (#211). */
+    settled?: boolean
+    /**
+     * The owner read this call and allowed it; false for the AI agent's
+     * answer (#237), so a site the browser would open is still theirs.
+     */
+    ownerAllowed?: boolean
+  } = {},
 ): Promise<CallToolResult> {
   if (!row.server) {
     return text(
@@ -4426,7 +4653,7 @@ async function executeCall(
     fields: readStoredFields(row.fields),
     decode: readStoredFields(row.decode),
     keep: readStoredFields(row.keep),
-    ownerAllowed: true,
+    ownerAllowed,
     executor: noting(wrapped, answered),
     handles: answered.handles,
     // Shared with programAnswer, which shapes the same answer again.
@@ -5246,10 +5473,14 @@ async function decideMemory(
 }
 
 /** Marks an open request as running: the answer that gets it wins. */
-function claim(id: string) {
+/**
+ * Takes a waiting request for one answer: pending to running, once, however
+ * many answers race for it (the owner's, a settled one's, the AI agent's).
+ */
+function claim(id: string, via: "web" | "agent" = "web") {
   return db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
-    data: { status: "running", via: "web", decidedAt: new Date() },
+    data: { status: "running", via, decidedAt: new Date() },
   })
 }
 

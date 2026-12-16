@@ -149,6 +149,12 @@ import { PACING_DEADLINE_MARGIN_MS, type PaceRange } from "./pacing/limits"
 import { pacingNow } from "./pacing/pace"
 import { VOYAGE_EMBEDDINGS_URL } from "./constants"
 import { embeddingsUrl, type EmbeddingsConfig } from "./embeddings/config"
+import {
+  agentBaseUrl,
+  chatCompletionsUrl,
+  type AiAgentConfig,
+} from "./agent/config"
+import { AgentError, type ChatEndpoint } from "./agent/client"
 import { EMBED_PACE_WAIT_MS } from "./embeddings/limits"
 import {
   requestEmbeddings,
@@ -1670,6 +1676,7 @@ export async function githubCredential(
 async function bearerFromTextSecret(
   ctx: VaultContext,
   secretId: string,
+  what = "The embeddings provider's API key",
 ): Promise<{ headers: Record<string, string>; redact: string[] }> {
   const row = await db().secret.findFirst({
     where: { id: secretId, vaultId: ctx.vaultId },
@@ -1677,10 +1684,7 @@ async function bearerFromTextSecret(
   })
 
   if (row?.kind !== "text") {
-    throw new PcpError(
-      "state",
-      "The embeddings provider's API key is gone. Choose it again on Settings.",
-    )
+    throw new PcpError("state", `${what} is gone. Choose it again on Settings.`)
   }
 
   const value = await readSecretValue(ctx, secretId)
@@ -1689,7 +1693,7 @@ async function bearerFromTextSecret(
   if (!token || /[\u0000-\u001f\u007f\s]/.test(token)) {
     throw new PcpError(
       "state",
-      "The embeddings provider's API key is empty or has a character a header cannot carry.",
+      `${what} is empty or has a character a header cannot carry.`,
     )
   }
 
@@ -1813,6 +1817,44 @@ export async function embeddingProvider(
         return requestEmbeddings(request, texts, input, signal)
       }
     },
+  }
+}
+
+/**
+ * The owner's AI agent (#237, Settings → AI agent): the chat-completions
+ * address, the model, and the header made here from its text secret, which
+ * goes to agent/client.ts requestChat and nowhere else. A preset reaches
+ * its own public address only; an address the owner typed may be on their
+ * own network (a model they run), never PCP's own. A key that is gone or
+ * cannot be sent is an AgentError of its own, never the secret's words.
+ */
+export async function aiAgentProvider(
+  ctx: VaultContext,
+  config: AiAgentConfig,
+): Promise<ChatEndpoint> {
+  const notOwn = (address: string, port: number) => !isOwnAddress(address, port)
+  let auth: { headers: Record<string, string> } = { headers: {} }
+
+  if (config.secretId) {
+    try {
+      auth = await bearerFromTextSecret(
+        ctx,
+        config.secretId,
+        "The AI agent's API key",
+      )
+    } catch {
+      throw new AgentError("key_gone")
+    }
+  }
+
+  return {
+    url: chatCompletionsUrl(agentBaseUrl(config)),
+    model: config.model,
+    headers: auth.headers,
+    sendOptions:
+      config.provider === "custom"
+        ? { publicOnly: true, addressCheck: notOwn }
+        : { publicOnly: true },
   }
 }
 

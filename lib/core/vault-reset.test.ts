@@ -245,6 +245,30 @@ async function populate() {
       status: "succeeded",
     },
   })
+  // A permission request and the AI agent's review of it (#237).
+  await db().permissionRequest.create({
+    data: {
+      id: "req1",
+      vaultId,
+      tokenId,
+      kind: "call",
+      serverId: server.id,
+      toolName: "alpha",
+      argsCiphertext: new Uint8Array([1]),
+      argsHash: "h",
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  })
+  await db().permissionReview.create({
+    data: {
+      requestId: "req1",
+      vaultId,
+      status: "done",
+      revision: "h",
+      sealed: new Uint8Array([1]),
+      startedAt: new Date(),
+    },
+  })
   // A search vector cached for the owner's embeddings provider.
   await db().embeddingVector.create({
     data: {
@@ -282,6 +306,7 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.secret_browser_origin).toBe(1)
     expect(before.api_token_secret_allowance).toBe(1)
     expect(before.call_record).toBe(1)
+    expect(before.permission_review).toBe(1)
     expect(before.server_definition).toBe(1)
     expect(before.service_spec).toBe(1)
     expect(before.storage_root).toBe(1)

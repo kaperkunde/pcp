@@ -1,4 +1,4 @@
-import { FolderGit2, Link2, Wrench } from "lucide-react"
+import { Bot, FolderGit2, Link2, Wrench } from "lucide-react"
 import type { Metadata } from "next"
 
 import { ExportCard, RestoreCard } from "@/components/backup-cards"
@@ -24,6 +24,7 @@ import { TouchIdCard } from "@/components/touch-id-card"
 import { IconTile } from "@/components/ui/icon-tile"
 import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
 import { UpdatesCard } from "@/components/updates-card"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { duplicateCallsOverview } from "@/lib/core/calls/config"
 import { cleanupOverview } from "@/lib/core/cleanup/runtime"
 import { deviceKeyInfo } from "@/lib/core/device-keys"
@@ -70,6 +71,7 @@ export default async function SettingsPage({
     embeddings,
     webSearch,
     repeatedCalls,
+    agent,
   ] = await Promise.all([
     getSetting(ctx, SETTING_PUBLIC_URL),
     requestOrigin(),
@@ -85,6 +87,7 @@ export default async function SettingsPage({
     embeddingsOverview(ctx),
     webSearchOverview(ctx),
     duplicateCallsOverview(ctx),
+    readAgentConfig(ctx),
   ])
 
   return (
@@ -127,6 +130,16 @@ export default async function SettingsPage({
           />
           <EmbeddingsCard overview={embeddings} />
           <WebSearchCard overview={webSearch} />
+          <ListRow
+            href="/settings/agent"
+            icon={<IconTile icon={Bot} size="sm" />}
+            title="AI agent"
+            description={
+              agent
+                ? `${agent.model} · ${reviewsOn(agent) ? "reviews permission requests" : "no features on"}`
+                : "Your own model reviews permission requests, and can approve calls you leave to it"
+            }
+          />
         </List>
       </ListSection>
 

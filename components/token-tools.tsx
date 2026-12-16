@@ -25,7 +25,10 @@ import {
 import {
   TOOL_ACCESS_LABELS,
   TOOL_ACCESS_LEVELS,
+  TOOL_LEVEL_LABELS,
+  TOOL_LEVELS,
   type ToolAccess,
+  type ToolLevel,
 } from "@/lib/core/constants"
 import type { ServerKind } from "@/lib/core/servers"
 import type { TokenServerAccess, TokenToolAccess } from "@/lib/core/tool-access"
@@ -38,7 +41,28 @@ export const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<ToolAccess>> = [
   { value: "blocked", label: "Block", tone: "block" },
 ]
 
-type Filter = "all" | ToolAccess
+/**
+ * The four segments while the owner's AI agent reviews requests (#237):
+ * Agent approves between Ask and Block. A tool left at it while the agent
+ * is off shows it, marked off, and asks.
+ */
+function levelOptions(
+  agentOn: boolean,
+  level: ToolLevel,
+): ReadonlyArray<SegmentedOption<ToolLevel>> {
+  if (!agentOn && level !== "agent") {
+    return LEVEL_OPTIONS
+  }
+
+  return [
+    LEVEL_OPTIONS[0]!,
+    LEVEL_OPTIONS[1]!,
+    { value: "agent", label: agentOn ? "Agent" : "Agent (off: asks you)" },
+    LEVEL_OPTIONS[2]!,
+  ]
+}
+
+type Filter = "all" | ToolLevel
 
 /**
  * What an assistant using this token may run, per server: a row with how
@@ -56,6 +80,7 @@ export function TokenTools({
   kinds,
   locked,
   advanced = false,
+  agentOn = false,
 }: {
   tokenId: string
   access: TokenServerAccess[]
@@ -63,6 +88,8 @@ export function TokenTools({
   kinds: Record<string, ServerKind | undefined>
   locked: boolean
   advanced?: boolean
+  /** The owner's AI agent reviews requests: Agent approves is offered (#237). */
+  agentOn?: boolean
 }) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
@@ -96,7 +123,7 @@ export function TokenTools({
       description={
         advanced
           ? "Tick All tokens to make a level the one every token follows unless it has its own. Blocked tools are hidden from the assistant."
-          : "A tool you have not decided on asks you the first time, and your answer can decide it for good. Blocked tools are hidden from the assistant."
+          : `A tool you have not decided on asks you the first time, and your answer can decide it for good. Blocked tools are hidden from the assistant.${agentOn ? " At Agent, your AI agent reviews each call and runs it once if it recommends approving; otherwise it asks you. Think twice before giving it a tool that deletes or sends things." : ""}`
       }
       action={
         advanced && total > 0 ? (
@@ -122,6 +149,9 @@ export function TokenTools({
                 { value: "all", label: "All" },
                 { value: "allowed", label: "Allowed" },
                 { value: "ask", label: "Ask" },
+                ...(agentOn
+                  ? [{ value: "agent" as const, label: "Agent" }]
+                  : []),
                 { value: "blocked", label: "Blocked" },
               ]}
             />
@@ -147,6 +177,7 @@ export function TokenTools({
               locked={locked}
               advanced={advanced}
               forceOpen={narrowed}
+              agentOn={agentOn}
             />
           ))
         )}
@@ -161,12 +192,13 @@ function toolsSummary(tools: TokenToolAccess[]): string {
     return "No tools known yet"
   }
 
-  const words: Record<ToolAccess, string> = {
+  const words: Record<ToolLevel, string> = {
     allowed: "allowed",
     ask: "ask first",
+    agent: "agent approves",
     blocked: "blocked",
   }
-  const counts = TOOL_ACCESS_LEVELS.map(
+  const counts = TOOL_LEVELS.map(
     (level) =>
       [level, tools.filter((tool) => tool.access === level).length] as const,
   ).filter(([, count]) => count > 0)
@@ -190,6 +222,7 @@ function ServerTools({
   locked,
   advanced,
   forceOpen,
+  agentOn,
 }: {
   tokenId: string
   server: TokenServerAccess
@@ -198,6 +231,7 @@ function ServerTools({
   locked: boolean
   advanced: boolean
   forceOpen: boolean
+  agentOn: boolean
 }) {
   const [pending, startTransition] = useTransition()
   const [refreshing, startRefresh] = useTransition()
@@ -209,10 +243,10 @@ function ServerTools({
   const listId = useId()
   const unfolded = open || forceOpen
 
-  function setAll(level: ToolAccess) {
+  function setAll(level: ToolLevel) {
     if (
       !window.confirm(
-        `Set all ${server.tools.length} tools on ${server.name} to ${TOOL_ACCESS_LABELS[level]} for this token?`,
+        `Set all ${server.tools.length} tools on ${server.name} to ${TOOL_LEVEL_LABELS[level]} for this token?`,
       )
     ) {
       return
@@ -289,15 +323,15 @@ function ServerTools({
             value=""
             disabled={pending}
             onChange={(event) => {
-              const level = event.target.value as ToolAccess | ""
+              const level = event.target.value as ToolLevel | ""
               if (level) setAll(level)
             }}
             className="h-8 w-auto text-[13px]"
           >
             <option value="">{pending ? "Saving…" : "Set all…"}</option>
-            {TOOL_ACCESS_LEVELS.map((level) => (
+            {(agentOn ? TOOL_LEVELS : TOOL_ACCESS_LEVELS).map((level) => (
               <option key={level} value={level}>
-                {TOOL_ACCESS_LABELS[level]}
+                {TOOL_LEVEL_LABELS[level]}
               </option>
             ))}
           </Select>
@@ -322,6 +356,7 @@ function ServerTools({
                   tool={tool}
                   locked={locked}
                   advanced={advanced}
+                  agentOn={agentOn}
                 />
               ))}
             </ul>
@@ -339,6 +374,7 @@ function ToolRow({
   tool,
   locked,
   advanced,
+  agentOn,
 }: {
   tokenId: string
   serverId: string
@@ -346,6 +382,7 @@ function ToolRow({
   tool: TokenToolAccess
   locked: boolean
   advanced: boolean
+  agentOn: boolean
 }) {
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
@@ -355,7 +392,7 @@ function ToolRow({
   const [error, setError] = useState<string | null>(null)
 
   // A change here is this token's own level, which wins over all tokens'.
-  function change(access: ToolAccess) {
+  function change(access: ToolLevel) {
     startTransition(async () => {
       setShown({ access, shared: false })
       const result = await setToolAccessAction(
@@ -392,11 +429,11 @@ function ToolRow({
           <span className="text-xs text-muted-foreground">from All tokens</span>
         ) : null}
       </span>
-      <SegmentedControl<ToolAccess>
+      <SegmentedControl<ToolLevel>
         name={`${advanced ? "advanced" : "tool"}:${slug}/${tool.name}`}
         legend={`Access to ${slug}/${tool.name}`}
         size="sm"
-        options={LEVEL_OPTIONS}
+        options={levelOptions(agentOn, shown.access)}
         value={shown.access}
         onValueChange={change}
         disabled={locked || pending}
@@ -406,7 +443,7 @@ function ToolRow({
           checked={shown.shared}
           disabled={locked || pending}
           label={`All tokens for ${slug}/${tool.name}`}
-          sharedLevel={tool.shared ? TOOL_ACCESS_LABELS[tool.shared] : null}
+          sharedLevel={tool.shared ? TOOL_LEVEL_LABELS[tool.shared] : null}
           onChange={share}
         />
       ) : null}

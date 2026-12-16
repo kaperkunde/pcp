@@ -1,5 +1,6 @@
 "use server"
 
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { revalidatePath } from "next/cache"
 
 import { endAllowance } from "@/lib/core/allowances"
@@ -20,6 +21,7 @@ import {
 import {
   copyTokenAccess,
   parseToolAccess,
+  parseToolLevel,
   setServerToolAccess,
   setToolAccess,
   setToolAccessShared,
@@ -263,7 +265,7 @@ export async function setToolAccessAction(
       tokenId,
       serverId,
       toolName,
-      parseToolAccess(access),
+      parseToolLevel(access, reviewsOn(await readAgentConfig(ctx))),
     )
     return {}
   })
@@ -337,7 +339,12 @@ export async function setServerToolAccessAction(
   const ctx = await requireContext()
 
   const result = await guarded(async () => {
-    await setServerToolAccess(ctx, tokenId, serverId, parseToolAccess(access))
+    await setServerToolAccess(
+      ctx,
+      tokenId,
+      serverId,
+      parseToolLevel(access, reviewsOn(await readAgentConfig(ctx))),
+    )
     return {}
   })
 

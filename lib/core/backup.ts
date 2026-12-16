@@ -770,6 +770,9 @@ export async function wipeVault(
   await tx.toolTier.deleteMany(byVault)
   await tx.apiTokenSkill.deleteMany(byToken)
   await tx.skill.deleteMany(byVault)
+  // Nor are the AI agent's reviews of requests (#237): its advice on
+  // requests the restore replaces.
+  await tx.permissionReview.deleteMany(byVault)
   await tx.permissionRequest.deleteMany(byVault)
   await tx.webFetchRule.deleteMany(byVault)
   await tx.vaultToolAccess.deleteMany(byVault)

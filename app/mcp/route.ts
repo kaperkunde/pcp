@@ -2,6 +2,7 @@ import { createMcpHandler, INVALID_REQUEST } from "@modelcontextprotocol/server"
 import { after } from "next/server"
 
 import { afterAnswerScope } from "@/lib/core/after-answer"
+import { reviewWaiting } from "@/lib/core/agent/trigger"
 import { resolveApiToken } from "@/lib/core/api-tokens"
 import { clientHello, clientSeen, requestClient } from "@/lib/core/client-hello"
 import { detectClient, noteClientSeen } from "@/lib/core/clients/detect"
@@ -254,6 +255,9 @@ async function handle(request: Request): Promise<Response> {
   // Services the owner left running whose container stopped are started
   // again the same way, throttled: never on a timer.
   after(() => reconcileServices(resolved.ctx, { publicUrl: scope.publicUrl }))
+  // Requests the owner's AI agent has not reviewed yet (none could be
+  // handed on when they were made) are reviewed the same way (#237).
+  after(() => reviewWaiting(resolved.ctx, { publicUrl: scope.publicUrl }))
   // Files that arrived by an upload link for a store are saved there the
   // same way: the link holds no key that opens the store.
   after(() =>

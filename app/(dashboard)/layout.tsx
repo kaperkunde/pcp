@@ -2,6 +2,7 @@ import { after } from "next/server"
 import type { ReactNode } from "react"
 
 import { OwnerQueueProvider } from "@/components/answer-queue"
+import { reviewWaiting } from "@/lib/core/agent/trigger"
 import { AppSidebar } from "@/components/app-sidebar"
 import { SiteFooter } from "@/components/site-footer"
 import { findBrowserServer } from "@/lib/core/browser/server"
@@ -66,6 +67,9 @@ export default async function DashboardLayout({
       console.error("[uploads] saving into a store failed", error),
     ),
   )
+  // Requests your AI agent has not reviewed yet are reviewed the same way,
+  // a few at a time, throttled (#237).
+  after(() => reviewWaiting(ctx, { publicUrl }))
 
   return (
     <OwnerQueueProvider

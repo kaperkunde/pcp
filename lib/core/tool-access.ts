@@ -1,9 +1,12 @@
 import { requireLiveToken, requireToken } from "./api-tokens"
 import { canRereadTools } from "./catalogue"
 import {
+  accessOf,
   DEFAULT_TOOL_ACCESS,
   TOOL_ACCESS_LEVELS,
+  TOOL_LEVELS,
   type ToolAccess,
+  type ToolLevel,
 } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -30,17 +33,21 @@ import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
  *
  * A token's own `ask` is only stored while there is a level for all tokens
  * for it to override; otherwise ask is the absence of a row.
+ *
+ * A stored level may also be "agent" (Agent approves, #237): a call at it
+ * gets "ask" (`effectiveAccess`), and only the owner's AI agent's review
+ * looks for it (`effectiveLevel`). An older PCP reads it as no level.
  */
 
 export type TokenToolAccess = {
   name: string
   title: string | null
   /** What applies: the token's own level, else the one for all tokens. */
-  access: ToolAccess
+  access: ToolLevel
   /** The token's own level, when it has one. */
-  own: ToolAccess | null
+  own: ToolLevel | null
   /** The level for all tokens, when there is one. */
-  shared: ToolAccess | null
+  shared: ToolLevel | null
   /** The groups the tool's level depends on, each with its levels (#232). */
   groups?: Array<{
     id: string
@@ -52,8 +59,8 @@ export type TokenToolAccess = {
 
 /** A token's own levels and the ones for all tokens, keyed by accessKey(). */
 export type StoredAccess = {
-  own: Map<string, ToolAccess>
-  shared: Map<string, ToolAccess>
+  own: Map<string, ToolLevel>
+  shared: Map<string, ToolLevel>
 }
 
 export type TokenServerAccess = {
@@ -78,13 +85,31 @@ export function parseToolAccess(value: string): ToolAccess {
   throw invalid("Choose Allowed, Ask you first or Blocked.")
 }
 
-function isLevel(value: string): value is ToolAccess {
-  return (TOOL_ACCESS_LEVELS as readonly string[]).includes(value)
+/**
+ * A level the owner chose on their own pages: one of the three, or Agent
+ * approves while their AI agent reviews requests (`agentOn`).
+ */
+export function parseToolLevel(value: string, agentOn: boolean): ToolLevel {
+  if (value === "agent") {
+    if (!agentOn) {
+      throw invalid(
+        "Agent approves needs your AI agent reviewing requests: set it up on Settings → AI agent.",
+      )
+    }
+
+    return "agent"
+  }
+
+  return parseToolAccess(value)
+}
+
+function isLevel(value: string): value is ToolLevel {
+  return (TOOL_LEVELS as readonly string[]).includes(value)
 }
 
 function levelMap(
   rows: Array<{ serverId: string; name: string; access: string }>,
-): Map<string, ToolAccess> {
+): Map<string, ToolLevel> {
   return new Map(
     rows.flatMap((row) =>
       isLevel(row.access)
@@ -148,14 +173,24 @@ export async function loadToolAccess(
   }
 }
 
+/** The level the owner set: the token's own, else for all tokens, else ask. */
+export function effectiveLevel(
+  stored: StoredAccess,
+  serverId: string,
+  toolName: string,
+): ToolLevel {
+  const key = accessKey(serverId, toolName)
+
+  return stored.own.get(key) ?? stored.shared.get(key) ?? DEFAULT_TOOL_ACCESS
+}
+
+/** What a call of the tool gets: its level, with Agent approves asking. */
 export function effectiveAccess(
   stored: StoredAccess,
   serverId: string,
   toolName: string,
 ): ToolAccess {
-  const key = accessKey(serverId, toolName)
-
-  return stored.own.get(key) ?? stored.shared.get(key) ?? DEFAULT_TOOL_ACCESS
+  return accessOf(effectiveLevel(stored, serverId, toolName))
 }
 
 /**
@@ -167,7 +202,7 @@ export async function writeToolAccess(
   tokenId: string,
   serverId: string,
   toolName: string,
-  access: ToolAccess,
+  access: ToolLevel,
 ): Promise<void> {
   const names = levelNameKeys(ctx, serverId, toolName)
 
@@ -214,7 +249,7 @@ export async function setToolAccess(
   tokenId: string,
   serverId: string,
   toolName: string,
-  access: ToolAccess,
+  access: ToolLevel,
 ): Promise<void> {
   await requireLiveToken(ctx, tokenId)
   const server = await getServer(ctx, serverId)
@@ -231,7 +266,7 @@ export async function setServerToolAccess(
   ctx: VaultContext,
   tokenId: string,
   serverId: string,
-  access: ToolAccess,
+  access: ToolLevel,
 ): Promise<void> {
   await requireLiveToken(ctx, tokenId)
   const server = await getServer(ctx, serverId)
@@ -298,7 +333,7 @@ export async function setToolAccessShared(
     throw notFound("That tool")
   }
 
-  const level = effectiveAccess(
+  const level = effectiveLevel(
     await loadToolAccess(ctx, tokenId),
     serverId,
     toolName,
@@ -534,7 +569,7 @@ export async function listTokenToolAccess(
         return {
           name: tool.name,
           title: tool.title,
-          access: effectiveAccess(stored, server.id, tool.name),
+          access: effectiveLevel(stored, server.id, tool.name),
           own: stored.own.get(key) ?? null,
           shared: stored.shared.get(key) ?? null,
           ...(groupings.get(key)
