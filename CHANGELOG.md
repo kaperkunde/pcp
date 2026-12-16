@@ -6,6 +6,14 @@ the pull requests merged since the release before: each one's "Changelog"
 section, or its title. The builds of develop that led to a release are in its
 section; each also has its own notes on its pre-release.
 
+## [0.7.0](https://github.com/kaperkunde/pcp/releases/tag/v0.7.0) - 2026-12-16
+
+- API endpoints can sign their requests: AWS Signature Version 4, OAuth 1.0a, or a signing recipe for APIs such as Tuya's and HYXi's cloud, which sign each call with an HMAC and a short-lived token. Choose "Signed requests" on an endpoint, or approve an assistant's proposal that shows the recipe in f… ([#229](https://github.com/kaperkunde/pcp/pull/229))
+- Google's People (contacts) server connects again: PCP now agrees a protocol version with each Google server instead of requiring the newest one. ([#231](https://github.com/kaperkunde/pcp/pull/231))
+- A tool's level can depend on one of its arguments: on a server's page, group the values of an argument (for example the recipients of a message) and give each group its own level, Allow, Ask or Block. Calls that match no group keep the tool's level. ([#233](https://github.com/kaperkunde/pcp/pull/233))
+- An assistant can propose such groups with `propose_tool_groups`; nothing changes until you save the proposal on PCP's page. ([#233](https://github.com/kaperkunde/pcp/pull/233))
+- A grouping can ask about each value on its own: the first call for a new value (say, a new recipient) asks you, and "Always allow" or "Block" for that value stands from then on. ([#234](https://github.com/kaperkunde/pcp/pull/234))
+
 ## [0.6.1](https://github.com/kaperkunde/pcp/releases/tag/v0.6.1) - 2026-12-10
 
 - PCP no longer hides ordinary words (like "production" or "development") in answers when an assistant kept a value that happens to be one; only values that look like credentials are masked, and an answer says when it masked something. ([#207](https://github.com/kaperkunde/pcp/pull/207))
