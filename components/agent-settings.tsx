@@ -292,7 +292,12 @@ export function ReviewFeatureForm({
           Only Read tools: they look things up and change nothing. Each call
           goes through PCP, paced and logged, and what it answers is sent to
           your agent&apos;s provider. A tool you move to Write or Destructive
-          later is not run.
+          later is not run, and on a token&apos;s request it uses only the tools
+          that token may use itself. What it reads, the assistant&apos;s request
+          included, can shape the arguments it sends, so pick tools whose
+          arguments do not send your data out (a search of your own mail is
+          fine; a lookup on someone else&apos;s site carries what it searches
+          for).
           {gone > 0
             ? ` ${gone} you picked before ${gone === 1 ? "is" : "are"} no longer a Read tool and ${gone === 1 ? "is" : "are"} left out.`
             : null}

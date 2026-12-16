@@ -62,11 +62,22 @@ export const AGENT_MAX_URL_CHARS = 500
 export const AGENT_MAX_MODEL_CHARS = 200
 
 /**
- * Calls one token may have the agent approve in an hour (in memory): past
- * it, the owner is asked as with Ask until the hour is over.
+ * Calls one token may have the agent approve in an hour, counted from the
+ * requests it answered (via "agent"): past it, the owner is asked as with
+ * Ask until the hour is over.
  */
 export const AGENT_APPROVALS_PER_TOKEN = 30
 export const AGENT_APPROVALS_WINDOW_MS = 60 * MINUTE
+
+/**
+ * Reviews of one token's requests that may start in an hour (counted from
+ * the reviews' rows), and reviews of one vault at once in this process:
+ * past either, a review is not started and the owner decides as with Ask.
+ * An assistant cannot spend the owner's credit by asking without end.
+ */
+export const AGENT_REVIEWS_PER_TOKEN_HOUR = 60
+export const AGENT_REVIEWS_WINDOW_MS = 60 * MINUTE
+export const AGENT_REVIEWS_AT_ONCE = 2
 
 /**
  * Requests a look from the owner's pages or /mcp starts reviews for at

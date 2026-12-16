@@ -4396,30 +4396,6 @@ async function runSettled(
 export const AGENT_ALLOWED_LEAD =
   "The owner's AI agent reviewed this call and allowed it, at the Agent approves level the owner set for the tool."
 
-/** Calls each token had the agent approve lately, in memory (#237). */
-const agentApprovals = new Map<string, number[]>()
-
-/** Whether the token may have one more call approved by the agent this hour. */
-function takeAgentApproval(tokenId: string, now = Date.now()): boolean {
-  const recent = (agentApprovals.get(tokenId) ?? []).filter(
-    (at) => at > now - AGENT_APPROVALS_WINDOW_MS,
-  )
-
-  if (recent.length >= AGENT_APPROVALS_PER_TOKEN) {
-    agentApprovals.set(tokenId, recent)
-    return false
-  }
-
-  recent.push(now)
-  agentApprovals.set(tokenId, recent)
-  return true
-}
-
-/** Forgets the approvals counted, for tests. */
-export function forgetAgentApprovals(): void {
-  agentApprovals.clear()
-}
-
 /**
  * The owner's AI agent answers a call it recommended approving (#237): only
  * a call still waiting, at the version it reviewed (`revision`), of a live
@@ -4456,13 +4432,39 @@ export async function approveByAgent(
       restoreKept: row.restoreKept,
       args: readArgs(ctx, row),
       grouped: row.groupCiphertext !== null,
-    })) ||
-    !takeAgentApproval(row.tokenId)
+    }))
   ) {
     return false
   }
 
+  // The agent still set up and reviewing, as the owner left it now: one
+  // they switched off or removed during the review allows nothing.
+  const agent = await import("./agent/config")
+
+  if (!agent.reviewsOn(await agent.readAgentConfig(ctx))) {
+    return false
+  }
+
   if ((await claim(row.id, "agent")).count !== 1) {
+    return false
+  }
+
+  // The token's approvals this hour, this one included, counted from the
+  // requests themselves; over the cap the claim is given back, so two
+  // racing for the last one both give it back rather than both run.
+  const approvedThisHour = await db().permissionRequest.count({
+    where: {
+      tokenId: row.tokenId,
+      via: "agent",
+      decidedAt: { gt: new Date(Date.now() - AGENT_APPROVALS_WINDOW_MS) },
+    },
+  })
+
+  if (approvedThisHour > AGENT_APPROVALS_PER_TOKEN) {
+    await db().permissionRequest.updateMany({
+      where: { id: row.id, status: "running", via: "agent" },
+      data: { status: "pending", via: null, decidedAt: null },
+    })
     return false
   }
 
@@ -4621,7 +4623,10 @@ async function executeCall(
         tokenId: row.tokenId,
         publicUrl,
         serverIds: await wrappers.tokenServerIds(ctx, row.tokenId),
-        approved: true,
+        // Only the owner's own answer is an approved run: under the AI
+        // agent's (#237) an inner call that asks stops the run, and the
+        // duplicate guard watches its Write and Destructive calls.
+        approved: ownerAllowed,
         ...(settled ? { settled: true } : {}),
       })
     : executor

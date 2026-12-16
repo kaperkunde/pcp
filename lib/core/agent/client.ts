@@ -44,6 +44,7 @@ export type AgentFailure =
   | "timeout"
   | "bad_answer"
   | "key_gone"
+  | "too_large"
   | "limit"
   | "no_review"
 
@@ -80,8 +81,10 @@ export function agentFailureText(
       return "The agent answered with something PCP cannot read."
     case "key_gone":
       return "The agent's API key is gone or cannot be sent. Choose it again on Settings → AI agent."
-    case "limit":
+    case "too_large":
       return "The request was too large to send to the agent."
+    case "limit":
+      return "Your agent had reached its limit of reviews (for this token this hour, or at once), so it did not review this one. Decide as usual; Review again works once it is under the limit."
     case "no_review":
       return "The agent used up its steps without giving a review."
   }
@@ -130,7 +133,7 @@ export async function requestChat(
   })
 
   if (Buffer.byteLength(body) > AGENT_MAX_REQUEST_BYTES) {
-    throw new AgentError("limit")
+    throw new AgentError("too_large")
   }
 
   let response: Response

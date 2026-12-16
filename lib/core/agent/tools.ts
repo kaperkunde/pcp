@@ -4,10 +4,11 @@ import { checkCallArguments } from "../call-arguments"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { PcpError } from "../errors"
+import { loadGatewayServers } from "../gateway-servers"
 import { maskKeptText } from "../kept-masks"
 import { placeholdersIn } from "../masked-placeholders"
 import { defaultExecutor, type PermissionExecutor } from "../permissions"
-import { OWN_SERVER_ID } from "../program-tools"
+import { OWN_SERVER_ID, parseBuiltinTools } from "../program-tools"
 import { appendRequestLog } from "../request-log"
 import { collectHandleIds } from "../result-handles"
 import { openServer, type OpenServer } from "../server-meta"
@@ -36,7 +37,66 @@ import { AGENT_MAX_TOOL_ANSWER_CHARS } from "./limits"
  * asking token's pass-only values before the model reads it. Every call
  * is a line in the request log (tool "ai_agent"), never its arguments. A
  * call never asks the owner: a refusal is an answer the model reads.
+ *
+ * The agent works for the owner on one token's request, so it reaches no
+ * further than that token: of the owner's picks, only the tools the asking
+ * token reaches and is not blocked from (nor from any group of them), and
+ * web_search only for a token that has it, checked when the tools are
+ * offered and again at each call (`tokenReach`). The asking assistant's
+ * text could steer the agent's arguments; it never steers it to a tool the
+ * token itself could not use.
  */
+
+/**
+ * What the asking token reaches of the agent's tools: "<server id>/<tool>"
+ * for each tool on a server it reaches that it is not blocked from, by its
+ * own level or for all tokens, nor from any group of it; and whether it
+ * has web_search.
+ */
+export async function tokenReach(
+  ctx: VaultContext,
+  tokenId: string,
+): Promise<{ tools: Set<string>; webSearch: boolean }> {
+  const token = await db().apiToken.findFirst({
+    where: { id: tokenId, vaultId: ctx.vaultId },
+    select: {
+      allowAllServers: true,
+      webFetch: true,
+      builtinTools: true,
+      servers: { select: { serverId: true } },
+    },
+  })
+
+  if (!token) {
+    return { tools: new Set(), webSearch: false }
+  }
+
+  const builtinTools = parseBuiltinTools(token.builtinTools)
+  const servers = await loadGatewayServers({
+    ctx,
+    tokenId,
+    webFetch: token.webFetch,
+    builtinTools,
+    serverIds: token.allowAllServers
+      ? null
+      : token.servers.map((link) => link.serverId),
+  })
+  const tools = new Set<string>()
+
+  for (const server of servers) {
+    for (const tool of server.tools) {
+      const groupBlocked = [...(tool.grouping?.levels.values() ?? [])].some(
+        (level) => level === "blocked",
+      )
+
+      if (tool.access !== "blocked" && !groupBlocked) {
+        tools.add(`${server.id}/${tool.name}`)
+      }
+    }
+  }
+
+  return { tools, webSearch: builtinTools.includes("web_search") }
+}
 
 /** The server kinds the agent may call a Read tool of. */
 const AGENT_SERVER_KINDS: ReadonlySet<string> = new Set([
@@ -168,13 +228,14 @@ export async function agentToolbox(
       })
     ).map((row) => [row.id, openServer(ctx, row) as OpenServer]),
   )
+  const reach = await tokenReach(ctx, tokenId)
   const offered = new Map<string, Offered>()
   const chatTools: ChatTool[] = []
   const taken = new Set<string>(["submit_review"])
 
   for (const pick of picks) {
     if (pick.serverId === OWN_SERVER_ID) {
-      if (pick.tool !== "web_search") continue
+      if (pick.tool !== "web_search" || !reach.webSearch) continue
 
       const name = functionName("pcp__web_search", taken)
       offered.set(name, { kind: "web_search" })
@@ -210,7 +271,11 @@ export async function agentToolbox(
 
     const tool = await findTool(ctx, server.id, pick.tool)
 
-    if (!tool || (await toolTier(ctx, server.id, tool.name)) !== "read") {
+    if (
+      !tool ||
+      !reach.tools.has(`${server.id}/${tool.name}`) ||
+      (await toolTier(ctx, server.id, tool.name)) !== "read"
+    ) {
       continue
     }
 
@@ -286,6 +351,20 @@ export async function agentToolbox(
     const started = Date.now()
 
     if (entry.kind === "web_search") {
+      if (!(await tokenReach(ctx, tokenId)).webSearch) {
+        void log(
+          { server: "pcp", upstreamTool: "web_search" },
+          false,
+          started,
+          "refused",
+        )
+        return {
+          ok: false,
+          label: "pcp/web_search",
+          text: "The token whose request this is cannot search the web, so the search is not run.",
+        }
+      }
+
       const query = (args as { query?: unknown }).query
 
       if (typeof query !== "string" || !query.trim()) {
@@ -354,6 +433,13 @@ export async function agentToolbox(
     // Read when it is called, never a tool the owner has moved up since.
     if ((await toolTier(ctx, server.id, tool)) !== "read") {
       return refuse(`${label} is not a Read tool now, so it is not run.`)
+    }
+
+    // Nor one the asking token is blocked from now, or cannot reach.
+    if (!(await tokenReach(ctx, tokenId)).tools.has(`${server.id}/${tool}`)) {
+      return refuse(
+        `The token whose request this is cannot use ${label}, so it is not run.`,
+      )
     }
 
     if (
