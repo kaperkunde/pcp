@@ -32,6 +32,8 @@ export type SecretUseVia =
   | "oauth_client"
   /** Its OAuth tokens, which PCP keeps for it. */
   | "oauth_tokens"
+  /** Signed requests' key id, token or token secret (#228). */
+  | "signing"
   /** A service's variable. */
   | "service_env"
   /** A wrapper's place for a secret. */
@@ -121,6 +123,9 @@ export async function secretUses(
       authHeaderFor: { select: { server: { select: SERVER } } },
       oauthClientFor: { select: SERVER },
       oauthTokensFor: { select: SERVER },
+      signKeyIdFor: { select: SERVER },
+      signTokenFor: { select: SERVER },
+      signTokenSecretFor: { select: SERVER },
       repos: true,
       accountClientFor: { select: { id: true } },
       accountTokensFor: { select: { id: true } },
@@ -168,6 +173,13 @@ export async function secretUses(
     }
     for (const each of row.oauthTokensFor) {
       add(row.id, server(each, "oauth_tokens"))
+    }
+    for (const each of [
+      ...row.signKeyIdFor,
+      ...row.signTokenFor,
+      ...row.signTokenSecretFor,
+    ]) {
+      add(row.id, server(each, "signing"))
     }
     // The Google sign-in: not a server, so named as itself. Its tokens are
     // kept in a managed secret, which deleting disconnects (not blocking).

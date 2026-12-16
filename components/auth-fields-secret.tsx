@@ -9,6 +9,13 @@ import { NEW_SECRET } from "@/lib/core/constants"
 
 export type SecretOption = { id: string; name: string }
 
+/** The form fields a choice writes: the server's own secret by default. */
+const SECRET_FIELDS = {
+  id: "authSecretId",
+  value: "authSecretValue",
+  name: "authSecretName",
+}
+
 /**
  * Which of the owner's secrets a server sends (`authSecretId`): one they
  * hold, or, with `typeNew`, one typed in here and saved under Secrets with
@@ -26,6 +33,7 @@ export function SecretChoice({
   onValueChange,
   hint,
   typeNew,
+  names = SECRET_FIELDS,
 }: {
   prefix: string
   label: string
@@ -42,6 +50,8 @@ export function SecretChoice({
     valueHint: string
     nameHint: string
   }
+  /** Other field names, for a second secret on the same form. */
+  names?: { id: string; value: string; name: string }
 }) {
   const [ownId, setOwnId] = useState(
     initialId || (typeNew && secrets.length === 0 ? NEW_SECRET : ""),
@@ -79,7 +89,7 @@ export function SecretChoice({
       >
         <Select
           id={`${prefix}-secret`}
-          name="authSecretId"
+          name={names.id}
           value={secretId}
           onChange={(event) => choose(event.target.value)}
           required
@@ -104,7 +114,7 @@ export function SecretChoice({
           >
             <Input
               id={`${prefix}-secret-value`}
-              name="authSecretValue"
+              name={names.value}
               type="password"
               value={newValue}
               onChange={(event) => setNewValue(event.target.value)}
@@ -119,7 +129,7 @@ export function SecretChoice({
           >
             <Input
               id={`${prefix}-secret-name`}
-              name="authSecretName"
+              name={names.name}
               value={newName}
               onChange={(event) => setNewName(event.target.value)}
               maxLength={100}

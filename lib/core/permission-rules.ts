@@ -436,6 +436,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Save the limits",
     decline: "Not now",
   },
+  // A tool's groups an assistant proposed (#232), saved as shown. No level
+  // is set by it.
+  tool_groups_change: {
+    allow_once: "Save the groups",
+    decline: "Not now",
+  },
   // A newer PCP an assistant asked to install (update_pcp): this install
   // only, never a standing yes, whatever the levels.
   pcp_update: {
@@ -473,11 +479,18 @@ export function decisionsFor(
   ).map((value) => ({ value, label: DECISION_LABELS[kind][value] }))
 }
 
+/**
+ * The owner's answer, one of those offered: the kind's, or the ones the
+ * request's page offered (`shown`, a view's `decisions`), which may differ.
+ */
 export function parseDecision(
   kind: PermissionKind,
   value: unknown,
+  shown?: ReadonlyArray<{ value: PermissionDecision }>,
 ): PermissionDecision {
-  const offered = decisionsFor(kind).map((decision) => decision.value)
+  const offered = (shown ?? decisionsFor(kind)).map(
+    (decision) => decision.value,
+  )
 
   if (typeof value === "string" && offered.includes(value as never)) {
     return value as PermissionDecision

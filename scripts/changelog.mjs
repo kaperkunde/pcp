@@ -128,7 +128,8 @@ export function cleanLine(text) {
 
 /**
  * The lines of a description's "## Changelog" section (any heading level),
- * up to the next heading: a list's items, or each paragraph. Null when the
+ * up to the next heading or rule (`---`, which the footer under a pull
+ * request's text starts with): a list's items, or each paragraph. Null when the
  * section says only "none"; empty when there is no section or nothing in it.
  *
  * @param {string | null | undefined} body
@@ -154,6 +155,7 @@ export function changelogLines(body) {
 
   for (const line of lines.slice(start + 1)) {
     if (/^ {0,3}#{1,6}(\s|$)/.test(line)) break
+    if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) break
     if (/^\s*```/.test(line)) continue
     // An item, or an empty one (the template's "-").
     const item = /^\s*(?:[-*+]|\d+[.)])(?:\s+(.*))?$/.exec(line)

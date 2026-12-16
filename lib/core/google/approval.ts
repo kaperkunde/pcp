@@ -2,7 +2,8 @@
  * How PCP answers Google's MCP servers when they ask for a confirmation
  * (https://developers.google.com/workspace/guides/mcp-elicitation). Pure.
  *
- * Google's servers (protocol revision 2026-07-28) answer some calls with an
+ * Google's servers (protocol revision 2026-07-28; People's still the 2025
+ * handshake, upstream.ts upstreamClient) answer some calls with an
  * `input_required` result holding one form elicitation, `approval_choice`,
  * whose choices are ALLOW_ONCE, DENY_ONCE and standing rules of Google's
  * own (ALLOW_TOOL_ALWAYS, ALLOW_RESOURCE_ALWAYS, ...). PCP is the client
@@ -13,12 +14,6 @@
  * server asks (a URL, other fields, a form without ALLOW_ONCE) is declined,
  * and the call's answer says so (`declinedMessage`).
  */
-
-/**
- * The protocol revision Google's `/mcp/v1` servers speak: stateless, no
- * `initialize`, the client's capabilities sent with every request.
- */
-export const GOOGLE_MCP_PROTOCOL_VERSION = "2026-07-28"
 
 /** The form field Google asks its question in. */
 export const GOOGLE_APPROVAL_FIELD = "approval_choice"

@@ -257,6 +257,19 @@ async function readVault(vaultId: string): Promise<ExportPayloadJson> {
             await tx.repoExclusion.findMany({ where: { repo: { vaultId } } })
           ).map(rowJson),
           toolTiers: (await tx.toolTier.findMany(byVault)).map(rowJson),
+          toolGroupings: (await tx.toolGrouping.findMany(byVault)).map(rowJson),
+          toolGroups: (
+            await tx.toolGroup.findMany({
+              where: { grouping: { vaultId } },
+              orderBy: [{ groupingId: "asc" }, { position: "asc" }],
+            })
+          ).map(rowJson),
+          apiTokenToolGroupAccess: (
+            await tx.apiTokenToolGroupAccess.findMany(byToken)
+          ).map(rowJson),
+          vaultToolGroupAccess: (
+            await tx.vaultToolGroupAccess.findMany(byVault)
+          ).map(rowJson),
           settings: settings.map(rowJson),
           browserProfiles: (await tx.browserProfile.findMany(byVault)).map(
             rowJson,
@@ -650,6 +663,18 @@ async function writeExport(
         await inChunks(tables.vaultToolAccess, (data) =>
           tx.vaultToolAccess.createMany({ data }),
         )
+        await inChunks(tables.toolGroupings, (data) =>
+          tx.toolGrouping.createMany({ data }),
+        )
+        await inChunks(tables.toolGroups, (data) =>
+          tx.toolGroup.createMany({ data }),
+        )
+        await inChunks(tables.apiTokenToolGroupAccess, (data) =>
+          tx.apiTokenToolGroupAccess.createMany({ data }),
+        )
+        await inChunks(tables.vaultToolGroupAccess, (data) =>
+          tx.vaultToolGroupAccess.createMany({ data }),
+        )
         await inChunks(tables.webFetchRules, (data) =>
           tx.webFetchRule.createMany({ data }),
         )
@@ -749,6 +774,10 @@ export async function wipeVault(
   await tx.webFetchRule.deleteMany(byVault)
   await tx.vaultToolAccess.deleteMany(byVault)
   await tx.apiTokenToolAccess.deleteMany(byToken)
+  await tx.vaultToolGroupAccess.deleteMany(byVault)
+  await tx.apiTokenToolGroupAccess.deleteMany(byToken)
+  await tx.toolGroup.deleteMany({ where: { grouping: { vaultId } } })
+  await tx.toolGrouping.deleteMany(byVault)
   await tx.apiTokenServer.deleteMany(byToken)
   // An assistant's OAuth sign-ins are not exported (their grants are like a
   // session's): it signs in again after a restore.

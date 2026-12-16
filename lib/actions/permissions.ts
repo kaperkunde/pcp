@@ -130,7 +130,7 @@ export async function decidePermissionAction(
       const outcome = await decidePermission(
         ctx,
         id,
-        parseDecision(view.kind, decision),
+        parseDecision(view.kind, decision, view.decisions),
         {
           publicUrl,
           settled,

@@ -439,6 +439,57 @@ with a link to connect it. The token is redacted from what the API answers, like
 secret, and the `Authorization` header is never one of an operation's
 arguments.
 
+**Signed requests** (#228, `lib/core/signing/`). Some APIs want each request
+signed rather than a secret sent: an HMAC over parts of the request with a
+time, a nonce and often a short-lived token PCP fetches first (Tuya's cloud
+and the many that copied it, HYXi's among them), AWS Signature Version 4, or
+OAuth 1.0a. An endpoint of `auth_type` `signed` holds three things apart:
+
+- **How it signs** (`signing/config.ts`): one of the built-in schemes, AWS
+  Signature V4 (`sigv4.ts`, checked against AWS's own test suite) and OAuth
+  1.0a with HMAC-SHA1 (`oauth1.ts`, RFC 5849's vectors; no three-legged
+  sign-in, the token is one the owner already holds), or a **recipe**: a
+  closed JSON shape over a fixed vocabulary of parts (method, path, query,
+  body, a body hash, a header, the time, a nonce, the token, the key id, a
+  literal), an HMAC and its encoding, the headers each value goes in, an
+  optional token call (method, path under the base URL, a fixed body, where
+  the token and its lifetime are in the answer) and the answer codes that
+  mean "renew the token" or "your clock is off". No code, no template, no
+  header PCP sets itself (`openapi/headers.ts`), every size bounded in
+  `signing/limits.ts`. It is part of the definition, beside the schema
+  (`openapi_spec.sealed_signing`, sealed under the vault key with
+  `openapi_spec:<server id>:sealedSigning`, `signing/rows.ts`), copied to
+  every instance by `applySpec`, and holds no secret.
+- **With what**: the owner's secrets, per instance: the key id
+  (`sign_key_id_secret_id`), the signing secret (`auth_secret_id`, never
+  sent), and for the built-ins a token and its secret
+  (`sign_token_secret_id`, `sign_token_secret_secret_id`). Each is found
+  through `resolveSecretRef` with the use `signing` and the endpoint as its
+  consumer, and listed by `secretUses` (via `signing`, the secret itself via
+  `auth`).
+- **The signing itself**: `upstream.ts endpointSigner` decrypts the secrets
+  and builds a `RequestSigner` (`signing/signer.ts`); `endpoints.ts
+callEndpointTool` hands it the finished request (method, URL, headers,
+  body as sent) and adds the headers it returns last, so no argument can set
+  one. A recipe's token call goes through the same `executeCall`, under the
+  endpoint's address rule, without redirects; the token is kept in memory
+  only (`signing/token.ts`, per endpoint and what it was got with, renewed `refresh_early_s`
+  before it ends, at most `MAX_CACHED_TOKENS`), never stored. An answer code
+  that says the token is no longer good forgets it and tries once more; one
+  that says the clock is off is an error that says so. The key id, the
+  secret and the token are scrubbed from every answer and error.
+
+An assistant may propose one (`register_server` with `auth_type` `signed`
+and `signing`: the scheme or recipe, `key_id` and, for the built-ins,
+`token` and `token_secret`, each a secret by name); the permission page
+shows the scheme in words and the recipe in full, and only the `secret` is
+typed in there, so a key id or token the vault does not hold yet is asked
+for first with `request_secret`. With `definition` the recipe is the
+definition's and cannot be given. It never changes a credential afterwards:
+`update_endpoint` takes no signing field. A linked repository carries the
+recipe in format 7 (`auth: {kind: signed, signing}`), never the secrets, and
+a change to it is never `textOnly`.
+
 Private addresses are allowed, as they are for MCP servers the owner adds:
 only the owner sets a schema URL or base URL, and a self-hosted PCP often
 talks to services on its own network. What an assistant proposes, an
@@ -6058,6 +6109,33 @@ instructions, `search` and `list_tools`, and
 token id. A wrapper's tool comes out at the strictest of its own level and
 those of the tools it calls (Wrappers, above).
 
+A tool whose level depends on one of its arguments (#232) has a **grouping**
+(`lib/core/tool-groups/`, `tool_grouping` and `tool_group`, sealed under the
+vault key): a JSON Pointer to the argument, a `canonical` program that turns
+its value into an id, a `label` program that turns an id into a name, the
+Read tools of the same server those programs may call, and groups that hold
+exact ids. A group has a level per token or for all tokens
+(`api_token_tool_group_access`, `vault_tool_group_access`), the token's own
+winning; with none, the group is inert. `decideLevel` takes the strictest
+level of the groups a call's value is in, and the tool's own level when the
+value is unreadable (a handle, a secret placeholder, missing), a program
+fails, or no matched group has a level; a Blocked tool stays blocked, and a
+Blocked group refuses the call before the duplicate guard or any request.
+The programs run in a fresh QuickJS (`code/run.ts`, `bare`), and their Read
+calls run on the owner's approval of the grouping, not at the token's level.
+A request that asks because of a group offers "Always allow" and "Block" for
+that group (never "Allow for"). A grouping may be **per value**: it is never
+inert for want of levels, and a call whose value no group with a level
+decides gets the tool's own level; when that asks, the request offers
+"Always allow for <name>" and "Block <name>" before the tool's own answers,
+and either writes the token's level on the group that holds just that value,
+made for it if none does (`writeValueGroup`). Groups made so are ordinary
+groups, bounded apart (`MAX_VALUE_GROUPS_PER_GROUPING`) and kept when a
+proposal is saved. An assistant only proposes a grouping
+(`propose_tool_groups`, a `tool_groups_change` request shown whole and written
+only as shown), never a level; assistants are told only that the level
+depends on the arguments.
+
 A tool can also have a level for **all tokens** (`vault_tool_access`, the
 "All tokens" box on a token's page), and a token's own level wins over it:
 the specific line beats the general one. So a token's own `ask` is stored
@@ -6209,7 +6287,9 @@ end of a reply works in every client.
 That is about prompts to the owner's apps. PCP as a _client_ of Google's
 Workspace MCP servers does answer elicitation, and only there
 (`upstream.ts upstreamClient`, `google/approval.ts`): those servers speak
-revision 2026-07-28 and withhold data or refuse a call (JSON-RPC -32021)
+revision 2026-07-28 (negotiated, not pinned: People's still answers
+`server/discover` with "Method not supported" and gets the 2025 handshake,
+with the same capability) and withhold data or refuse a call (JSON-RPC -32021)
 unless the client declares form elicitation, then answer some calls with
 `input_required` and an `approval_choice` form. A call reaches them only
 after the owner's levels allowed it, or the owner said yes on PCP's page,

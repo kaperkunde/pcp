@@ -15,8 +15,12 @@ import {
   confirmWithPassword,
   connectAssistant,
   createToken,
+  chooseLevel,
   openToken,
+  setToolLevel,
   showServerSettings,
+  showServerTools,
+  showTools,
   startConnecting,
 } from "../lib/ui"
 
@@ -135,6 +139,7 @@ test("issues an API token and describes the servers behind it", async ({
       "read_result",
       "register_server",
       "propose_tool_access",
+      "propose_tool_groups",
       // A server's limits, read and proposed (#143).
       "get_server_limits",
       "propose_server_limits",
@@ -420,6 +425,114 @@ test("a token scoped to other servers cannot see this one", async ({
   })
   expect(call.body.result?.isError).toBe(true)
   expect(toolText(call)).toContain(`No server called ${SLUG}`)
+})
+
+test("a group of values decides the level of a call for a token", async ({
+  page,
+  baseURL,
+}) => {
+  // The tool asks first; the owner groups its recipients.
+  await openToken(page, TOKEN_NAME)
+  await setToolLevel(page, SLUG, "send_postcard", "ask")
+
+  await page.goto(serverPath)
+  await showServerTools(page)
+  const row = page.locator("#tool-send_postcard")
+  await row.getByRole("button", { name: "Groups by argument" }).click()
+  await row.getByRole("button", { name: "Add a group" }).click()
+  await row.getByLabel("Name of group 1").fill("Family")
+  await row.getByLabel("Values to add to group 1").fill("  MOM ")
+  await row.getByRole("button", { name: "Save groups" }).click()
+  await expect(row.getByText("Groups saved.")).toBeVisible()
+
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  await chooseLevel(
+    page,
+    `Level of ${SLUG}/send_postcard for the group Family`,
+    "allowed",
+  )
+
+  const postcard = (to: string) =>
+    callTool(baseURL!, token, "execute_destructive", {
+      server: SLUG,
+      tool: "send_postcard",
+      arguments: { to, message: "Hi" },
+    })
+  const before = upstream.calls.length
+
+  // A member of the allowed group goes through unasked, as it was typed.
+  const sent = await postcard("mom")
+  expect(sent.body.result?.isError ?? false, toolText(sent)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 1)
+
+  // Anyone else follows the tool's own level.
+  const other = await postcard("a stranger")
+  expect(toolText(other)).toContain("Not done yet")
+  expect(upstream.calls.length).toBe(before + 1)
+
+  // Assistants are told only that the level depends on the arguments.
+  const described = await callTool(baseURL!, token, "describe", {
+    server: SLUG,
+    tool: "send_postcard",
+  })
+  expect(toolText(described)).toContain("access_depends_on_arguments")
+  expect(toolText(described)).not.toContain("Family")
+})
+
+test("one group per value lets the owner answer for each recipient", async ({
+  page,
+  baseURL,
+}) => {
+  // The groups from the test before, now asking about each value.
+  await page.goto(serverPath)
+  await showServerTools(page)
+  const row = page.locator("#tool-send_postcard")
+  await row.getByRole("button", { name: /^Groups/ }).click()
+  await row
+    .getByLabel(
+      "Ask about each value separately (for example, each person a message goes to)",
+    )
+    .check()
+  await row.getByRole("button", { name: "Save groups" }).click()
+  await expect(row.getByText("Groups saved.")).toBeVisible()
+
+  const postcard = (to: string) =>
+    callTool(baseURL!, token, "execute_destructive", {
+      server: SLUG,
+      tool: "send_postcard",
+      arguments: { to, message: "Hi" },
+    })
+  const before = upstream.calls.length
+
+  // Someone in no group asks, and the owner answers for that person alone.
+  const asked = await postcard("Bob")
+  expect(toolText(asked)).toContain("Not done yet")
+  expect(toolText(asked)).not.toMatch(/\bbob\b/)
+  const id = toolText(asked).match(/\/permissions\/([\w-]+)/)?.[1]
+  expect(id).toBeTruthy()
+  await page.goto(`/permissions/${id}`)
+  await expect(page.getByTestId("value-decisions")).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Always allow", exact: true }),
+  ).toBeVisible()
+  await page.getByRole("button", { name: "Always allow for bob" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(upstream.calls.length).toBe(before + 1)
+
+  // From now on that person goes through unasked; anyone else still asks.
+  const again = await postcard("BOB")
+  expect(again.body.result?.isError ?? false, toolText(again)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 2)
+  expect(toolText(await postcard("carol"))).toContain("Not done yet")
+  expect(upstream.calls.length).toBe(before + 2)
+
+  // The answer made a group of its own on the server's page.
+  await page.goto(serverPath)
+  await showServerTools(page)
+  await row.getByRole("button", { name: /^Groups/ }).click()
+  await expect(row.getByTestId("per-value-mode")).toBeVisible()
+  await expect(row.getByLabel("Name of group 2")).toHaveValue("bob")
 })
 
 test("revoking the token locks the gateway", async ({ page, baseURL }) => {

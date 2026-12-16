@@ -91,7 +91,10 @@ export const TOOL_TIER_HINTS: Record<ToolTier, string> = {
  * How the owner can answer an assistant's request. Each kind offers some of
  * them (lib/core/permission-rules.ts); "discard" is only for a memory an
  * assistant wants to share, and "allow_for" (for one of ALLOW_FOR_MINUTES)
- * only where "always" is offered.
+ * only where "always" is offered. "always_value" and "block_value" are a
+ * per-value grouping's (#232, tool-groups/): offered by no kind, only on a
+ * call that asks about a value no group decided, and they answer for that
+ * value alone.
  */
 export const PERMISSION_DECISIONS = [
   "allow_once",
@@ -100,6 +103,8 @@ export const PERMISSION_DECISIONS = [
   "block",
   "decline",
   "discard",
+  "always_value",
+  "block_value",
 ] as const
 
 export type PermissionDecision = (typeof PERMISSION_DECISIONS)[number]
@@ -207,6 +212,7 @@ export type PermissionKind =
   | "script_use"
   | "tab_pace"
   | "limits_change"
+  | "tool_groups_change"
   | "pcp_update"
   | "wrapper_change"
   | "skill_change"

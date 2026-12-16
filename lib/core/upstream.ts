@@ -203,7 +203,6 @@ import { PCP_VERSION } from "./version"
 import {
   answerGoogleElicitation,
   declinedMessage,
-  GOOGLE_MCP_PROTOCOL_VERSION,
   unansweredRequest,
 } from "./google/approval"
 import { googleEndpoints, googleFetch } from "./google/endpoints"
@@ -229,6 +228,8 @@ import {
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
+import { storedSigning } from "./signing/rows"
+import { makeSigner, type RequestSigner } from "./signing/signer"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -1562,6 +1563,48 @@ async function credential(
 }
 
 /**
+ * What signs an API endpoint's requests (#228): its signing configuration
+ * (the definition's) and the owner's secrets it names, decrypted here and
+ * handed to the signer, never to the call: endpoints.ts gets the finished
+ * headers for each request and the values to scrub from the answer.
+ */
+async function endpointSigner(
+  ctx: VaultContext,
+  server: OpenServer,
+): Promise<RequestSigner> {
+  const config = await storedSigning(ctx, server.id)
+
+  if (!config) {
+    throw new PcpError(
+      "state",
+      `${server.name} signs its requests but has no signing configuration. Choose how it signs on its page in PCP.`,
+    )
+  }
+
+  // A secret deleted from under the endpoint leaves it without one.
+  if (!server.signKeyIdSecretId || !server.authSecretId) {
+    throw new PcpError(
+      "state",
+      `${server.name} has no ${server.signKeyIdSecretId ? "secret to sign with" : "key id"} configured. Choose it on its page in PCP.`,
+    )
+  }
+
+  const optional = (id: string | null) =>
+    id ? readSecretValue(ctx, id) : Promise.resolve("")
+
+  return makeSigner(
+    config,
+    {
+      keyId: await readSecretValue(ctx, server.signKeyIdSecretId),
+      secret: await readSecretValue(ctx, server.authSecretId),
+      token: await optional(server.signTokenSecretId),
+      tokenSecret: await optional(server.signTokenSecretSecretId),
+    },
+    { id: server.id, name: server.name, url: server.url },
+  )
+}
+
+/**
  * What PCP signs in to GitHub with for a linked repository
  * (lib/core/repos/github.ts): the Authorization header made from the secret
  * the owner chose for it, and the values to keep out of what is repeated.
@@ -2159,13 +2202,16 @@ export async function openUpstream(
 /**
  * The MCP client for a server. Every server but Google's gets the plain
  * one, as always: the 2025 handshake and no client capabilities. Google's
- * servers (`authType` "google") speak the 2026-07-28 revision and ask for a
- * confirmation on some calls with a form elicitation, without which they
- * withhold data or refuse the call (google/approval.ts). For them alone PCP
- * pins that revision (`server/discover`, then the per-request `_meta`
- * envelope with the client's capabilities), declares form elicitation and
- * answers it: the SDK fulfils an `input_required` answer through the
- * handler and calls again with Google's `requestState` and the answer.
+ * servers (`authType` "google") mostly speak the 2026-07-28 revision and ask
+ * for a confirmation on some calls with a form elicitation, without which
+ * they withhold data or refuse the call (google/approval.ts). For them alone
+ * PCP negotiates (`server/discover`, then the per-request `_meta` envelope
+ * with the client's capabilities), declares form elicitation and answers it:
+ * the SDK fulfils an `input_required` answer through the handler and calls
+ * again with Google's `requestState` and the answer. Negotiation, not a pin:
+ * People's server still answers `server/discover` with "Method not
+ * supported" and speaks only the 2025 handshake, which `auto` falls back to
+ * on that definite answer (a pin refused it, kaperkunde/pcp#230).
  */
 function upstreamClient(server: OpenServer, declined: string[]): Client {
   if (server.authType !== "google") {
@@ -2174,7 +2220,7 @@ function upstreamClient(server: OpenServer, declined: string[]): Client {
 
   const client = new Client(PCP_CLIENT_INFO, {
     capabilities: { elicitation: { form: {} } },
-    versionNegotiation: { mode: { pin: GOOGLE_MCP_PROTOCOL_VERSION } },
+    versionNegotiation: { mode: "auto" },
   })
 
   client.setRequestHandler("elicitation/create", (request) => {
@@ -2882,10 +2928,15 @@ async function callEndpoint(
   try {
     const { headers, redact } = await credential(ctx, server, { publicUrl })
     const reach = await serviceTunnel(ctx, server, publicUrl)
+    const signer =
+      server.authType === "signed"
+        ? await endpointSigner(ctx, server)
+        : undefined
 
     return await callEndpointTool(ctx, server, toolName, args, {
       authHeaders: headers,
       redact: [...redact, ...placed],
+      ...(signer ? { signer } : {}),
       open,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(keepBytes ? { keepBytes } : {}),

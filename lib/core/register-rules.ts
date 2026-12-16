@@ -40,7 +40,7 @@ export type RegisterShape = {
   openapi_url?: string
   spec_patches?: unknown
   read_only?: boolean
-  auth_type?: AuthType
+  auth_type?: AuthType | "signed"
   secret?: string
   username?: string
   smtp_url?: string
@@ -61,6 +61,17 @@ export type RegisterShape = {
   env_secrets?: unknown[]
   /** A recipe for the value PCP is to make for the new secret in secret. */
   generate?: unknown
+  /** auth_type signed: the scheme or recipe and the secrets it takes. */
+  signing?: {
+    scheme?: string
+    region?: string
+    service?: string
+    realm?: string
+    recipe?: unknown
+    key_id?: string
+    token?: string
+    token_secret?: string
+  }
 }
 
 /** The arguments only a service takes. */
@@ -232,6 +243,18 @@ export function checkRegisterShape(
     }
   }
 
+  if (args.signing !== undefined && authType !== "signed") {
+    return "signing is for auth_type signed."
+  }
+
+  if (authType === "signed") {
+    const refused = checkSignedShape(kind, args)
+
+    if (refused) {
+      return refused
+    }
+  }
+
   if (args.username !== undefined && authType !== "basic") {
     return "username is for auth_type basic."
   }
@@ -272,6 +295,62 @@ export function checkRegisterShape(
 
   if (args.generate !== undefined && !args.secret?.trim()) {
     return "generate makes the value of the new secret named in secret: name one there, with auth_type header or basic."
+  }
+
+  return null
+}
+
+/**
+ * Signed requests (#228): an API's alone, with the secret they are signed
+ * with in secret and the key id in signing; the scheme (or recipe) comes
+ * with them, or from the definition on another of its servers. The
+ * configuration itself is checked against its closed vocabulary later
+ * (signing/config.ts checkSigning).
+ */
+function checkSignedShape(
+  kind: RegisterKind,
+  args: RegisterShape,
+): string | null {
+  if (kind !== "api") {
+    return "auth_type signed is for an API (kind api): an MCP server, a mail or a calendar account does not sign its requests."
+  }
+
+  const signing = args.signing
+
+  if (!signing) {
+    return "auth_type signed needs signing: the scheme (or recipe) and key_id, the name of the secret holding the key id."
+  }
+
+  if (!signing.key_id?.trim()) {
+    return "signing.key_id names the secret holding the key id (an access key, client id or consumer key)."
+  }
+
+  if (!args.secret?.trim()) {
+    return "auth_type signed needs the name of the secret the requests are signed with, in secret (stored, or new for the owner to type in)."
+  }
+
+  const shape = ["scheme", "region", "service", "realm", "recipe"] as const
+
+  if (args.definition !== undefined) {
+    const given = shape.filter((key) => signing[key] !== undefined)
+
+    if (given.length > 0) {
+      return `With definition, how requests are signed is the definition's: leave ${given.join(", ")} out of signing, and pass only key_id, token and token_secret.`
+    }
+  } else if (!signing.scheme) {
+    return "signing.scheme is recipe, aws-sigv4 or oauth1-hmac-sha1."
+  }
+
+  if (
+    args.header_name !== undefined ||
+    args.value_template !== undefined ||
+    (args.extra_headers?.length ?? 0) > 0
+  ) {
+    return "With auth_type signed the scheme or recipe says which headers PCP sends: leave header_name, value_template and extra_headers out."
+  }
+
+  if (args.generate !== undefined) {
+    return "generate is not for a signing secret: the API issues it, and the owner types it in on PCP's page."
   }
 
   return null

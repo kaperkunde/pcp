@@ -64,7 +64,9 @@ function sourceOf(
     id: root.replace(/[^A-Za-z0-9_-]/g, "-"),
     kind: document.kind === "endpoint" ? "openapi" : "mcp",
     name: document.displayName,
-    authType: auth.kind,
+    // Signed requests' secrets are chosen on the endpoint's page once it
+    // is added; the form starts it without a credential.
+    authType: auth.kind === "signed" ? "none" : auth.kind,
     authUsername: auth.kind === "basic" ? (auth.username ?? "") : "",
     authHeaderName: auth.kind === "header" ? auth.header : DEFAULT_HEADER_NAME,
     authValueTemplate:

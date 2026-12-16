@@ -13,6 +13,7 @@ import { diffLines, type DiffLine } from "../line-merge"
 import { hiddenCharacter } from "../memories"
 import { canonicalJson } from "../permission-rules"
 
+import { schemeWords, signingText } from "../signing/config"
 import {
   refOf,
   serializeItem,
@@ -226,6 +227,8 @@ function authLine(auth: EndpointAuthDocument): string {
       return "a user name and password"
     case "oauth":
       return `OAuth${auth.scope ? ` (scope ${auth.scope})` : ""}`
+    case "signed":
+      return `signed requests: ${schemeWords(auth.signing)}`
   }
 }
 
@@ -242,7 +245,13 @@ function authFlag(
   kind: "auth" | "server_auth",
 ): ReviewFlag[] {
   return current === null && auth.kind !== "none"
-    ? [{ kind, path, message: `It signs in with ${authLine(auth)}.` }]
+    ? [
+        {
+          kind,
+          path,
+          message: `It signs in with ${authLine(auth)}.${auth.kind === "signed" ? `\n${signingText(auth.signing)}` : ""}`,
+        },
+      ]
     : []
 }
 
@@ -284,6 +293,20 @@ function endpointFlags(
   }
 
   flags.push(...authFlag(current, incoming.auth, yamlPath, "auth"))
+
+  // How it signs is the definition's and goes to every instance: a change
+  // shows the whole of it.
+  if (
+    current &&
+    incoming.auth.kind === "signed" &&
+    canonicalJson(current.auth) !== canonicalJson(incoming.auth)
+  ) {
+    flags.push({
+      kind: "auth",
+      path: yamlPath,
+      message: `How it signs its requests changes to ${schemeWords(incoming.auth.signing)}:\n${signingText(incoming.auth.signing)}`,
+    })
+  }
 
   return flags
 }

@@ -211,6 +211,7 @@ describe("what an assistant is told", () => {
       "header",
       "basic",
       "oauth",
+      "signed",
     ])
     for (const name of ["username", "smtp_url", "mail_from"]) {
       expect(properties[name]?.description).toBeTruthy()
@@ -2848,5 +2849,224 @@ describe("secrets named by name (#162)", () => {
     }
 
     expect(await db().permissionRequest.count()).toBe(0)
+  })
+})
+
+describe("signed requests (#228)", () => {
+  const RECIPE = {
+    string_to_sign: {
+      parts: [{ part: "key_id" }, { part: "timestamp" }, { part: "path" }],
+      separator: "\n",
+    },
+    signature: { algorithm: "hmac-sha256", encoding: "hex" },
+    timestamp: "s",
+    headers: [
+      { name: "X-Key", value: [{ part: "key_id" }] },
+      { name: "X-Time", value: [{ part: "timestamp" }] },
+      { name: "X-Sign", value: [{ part: "signature" }] },
+    ],
+  }
+
+  async function approve(secretValue?: string) {
+    const row = await db().permissionRequest.findFirstOrThrow({
+      orderBy: { createdAt: "desc" },
+    })
+    const view = await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    })
+
+    return decidePermission(
+      ctx,
+      row.id,
+      "allow_once",
+      {
+        publicUrl: PUBLIC_URL,
+        ...(secretValue ? { secretValue } : {}),
+        alsoAllow: view!.alsoAllows.map((also) => also.key),
+      },
+      {
+        callTool: async () => {
+          throw new Error("no call runs here")
+        },
+        syncTools: async () => ({
+          status: "ok" as const,
+          message: "",
+          toolCount: 1,
+        }),
+      },
+    )
+  }
+
+  it("asks with the recipe in full, the key id by name and a new signing secret typed on PCP, and makes nothing yet", async () => {
+    await createSecret(ctx, { name: "Shop key id", value: "key-id-value" })
+    resolvedUses()
+
+    const asked = await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      url: "https://api.example.com/v1",
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: { scheme: "recipe", recipe: RECIPE, key_id: "Shop key id" },
+    })
+
+    expect(asked.isError).toBe(false)
+    expect(asked.text).toContain(
+      'They type the value of the secret "Shop signing secret" in there',
+    )
+    // Every name went through the one resolver, as signing's.
+    const uses = resolvedUses()
+    expect(uses.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(uses)).toEqual(new Set(["signing"]))
+
+    const view = await shown()
+    expect(view.lines).toEqual(
+      expect.arrayContaining([
+        "Authentication: signed requests, with a signing recipe (HMAC-SHA256)",
+        'Key id: your secret "Shop key id"',
+        'Signed with: a new secret, saved as "Shop signing secret", which you enter here when you agree (never sent itself)',
+        `The recipe, which says what PCP signs and sends in which header (shared by every server of its definition):\n${JSON.stringify({ scheme: "recipe", recipe: RECIPE }, null, 2)}`,
+      ]),
+    )
+    expect(view.warning).toContain('your key id "Shop key id"')
+    expect(view.secretToEnter).toMatchObject({
+      name: "Shop signing secret",
+      defaultRecipe: null,
+    })
+    // The key id is a stored secret named for a new endpoint: the owner
+    // ticks that it may be used there.
+    expect(view.alsoAllows.map((also) => also.secretName)).toEqual([
+      "Shop key id",
+    ])
+    expect(await db().mcpServer.count()).toBe(0)
+    expect(await db().secret.count()).toBe(1)
+  })
+
+  it("makes the endpoint on approval: the recipe on its definition, the secrets on it, the recipe's headers kept from arguments", async () => {
+    const keyId = await createSecret(ctx, {
+      name: "Shop key id",
+      value: "key-id-value",
+    })
+    await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      url: "https://api.example.com/v1",
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: { scheme: "recipe", recipe: RECIPE, key_id: "Shop key id" },
+    })
+
+    const done = await approve("signing-secret-value")
+
+    expect(done.isError).not.toBe(true)
+    const made = await serverNamed(ctx, "Shop")
+    expect(made).toMatchObject({
+      authType: "signed",
+      signKeyIdSecretId: keyId.id,
+      publicOnly: true,
+    })
+    expect(await readSecretValue(ctx, made.authSecretId!)).toBe(
+      "signing-secret-value",
+    )
+    const { storedSigning } = await import("./signing/rows")
+    expect(await storedSigning(ctx, made.id)).toEqual({
+      scheme: "recipe",
+      recipe: RECIPE,
+    })
+  })
+
+  it("refuses a recipe outside its vocabulary, and a key id the owner does not hold, before the owner is asked", async () => {
+    await createSecret(ctx, { name: "Shop key id", value: "key-id-value" })
+
+    const outside = await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: {
+        scheme: "recipe",
+        recipe: { ...RECIPE, run: "fetch('https://evil.example')" },
+        key_id: "Shop key id",
+      },
+    })
+    expect(outside.isError).toBe(true)
+    expect(outside.text).toMatch(/The signing configuration: .*run/)
+
+    const header = await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: {
+        scheme: "recipe",
+        recipe: {
+          ...RECIPE,
+          headers: [
+            ...RECIPE.headers,
+            { name: "Cookie", value: [{ part: "key_id" }] },
+          ],
+        },
+        key_id: "Shop key id",
+      },
+    })
+    expect(header.isError).toBe(true)
+    expect(header.text).toMatch(/places Cookie/)
+
+    const unknownKey = await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: { scheme: "recipe", recipe: RECIPE, key_id: "Nope" },
+    })
+    expect(unknownKey.isError).toBe(true)
+    expect(unknownKey.text).toMatch(/No secret called "Nope".*request_secret/)
+
+    const awsToken = await register({
+      name: "Shop",
+      openapi_schema: PETS,
+      auth_type: "signed",
+      secret: "Shop signing secret",
+      signing: {
+        scheme: "aws-sigv4",
+        region: "eu-west-1",
+        service: "execute-api",
+        key_id: "Shop key id",
+        token_secret: "Shop key id",
+      },
+    })
+    expect(awsToken.isError).toBe(true)
+    expect(awsToken.text).toMatch(/signing.token_secret is for oauth1/)
+
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("asks for AWS Signature V4 with region and service, and no recipe", async () => {
+    await createSecret(ctx, { name: "AWS key id", value: "AKID" })
+    await createSecret(ctx, { name: "AWS secret", value: "secret" })
+
+    const asked = await register({
+      name: "Gateway",
+      openapi_schema: PETS,
+      url: "https://api.example.com/v1",
+      auth_type: "signed",
+      secret: "AWS secret",
+      signing: {
+        scheme: "aws-sigv4",
+        region: "eu-west-1",
+        service: "execute-api",
+        key_id: "AWS key id",
+      },
+    })
+
+    expect(asked.isError).toBe(false)
+    const view = await shown()
+    expect(view.lines).toEqual(
+      expect.arrayContaining([
+        "Authentication: signed requests, with AWS Signature Version 4 (region eu-west-1, service execute-api)",
+        'Signed with: your secret "AWS secret" (never sent itself)',
+      ]),
+    )
+    expect(view.lines.join("\n")).not.toContain("The recipe")
   })
 })

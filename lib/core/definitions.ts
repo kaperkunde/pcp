@@ -1,3 +1,4 @@
+import { copyGroupings } from "./tool-groups/rows"
 import type { VaultContext } from "./context"
 import { keyedHash } from "./crypto"
 import { db } from "./db"
@@ -266,6 +267,7 @@ export async function cloneServer(
   }
 
   await copyLevels(ctx, source.id, id)
+  await copyGroupings(ctx, source.id, id)
 
   if (note) {
     await setPersonalNote(ctx, "server", id, note)

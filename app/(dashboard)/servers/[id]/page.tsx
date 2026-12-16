@@ -29,6 +29,7 @@ import { db } from "@/lib/core/db"
 import { isPcpError } from "@/lib/core/errors"
 import { oauthRedirectUrl } from "@/lib/core/oauth-client"
 import { storedSpec } from "@/lib/core/endpoints"
+import { storedSigning } from "@/lib/core/signing/rows"
 import { readCallPlan } from "@/lib/core/openapi/plan"
 import { serverLimitsView } from "@/lib/core/gate/proposals"
 import { pacingOverview, serverPacing } from "@/lib/core/pacing/config"
@@ -57,12 +58,43 @@ import {
   tierBelowCalls,
   type TierInfo,
 } from "@/lib/core/tool-tiers"
+import { loadGroupings, type Grouping } from "@/lib/core/tool-groups/rows"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Server" }
 
 /** A tool's tier as the page shows it. */
+/** The argument names a tool's input schema lists, to group by (#232). */
+function argumentNamesOf(inputSchema: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(inputSchema)
+    const properties =
+      parsed !== null && typeof parsed === "object"
+        ? (parsed as { properties?: unknown }).properties
+        : null
+
+    return properties !== null && typeof properties === "object"
+      ? Object.keys(properties).slice(0, 100)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function shownGrouping(grouping: Grouping | undefined) {
+  return grouping
+    ? {
+        argument: grouping.argument,
+        canonical: grouping.canonical,
+        label: grouping.label,
+        calls: grouping.calls,
+        perValue: grouping.perValue === true,
+        groups: grouping.groups,
+      }
+    : null
+}
+
 function shownTier(info: TierInfo) {
   return {
     tier: info.tier,
@@ -111,6 +143,7 @@ export default async function ServerPage({
   const replaced = await replacedTools(ctx, server.id)
   // Each tool's tier, and whether the owner chose it (tool-tiers.ts).
   const tiers = await loadToolTiers(ctx, [server])
+  const groupings = await loadGroupings(ctx, [server.id])
   const about = await itemAbout(ctx, "server", server.id)
   const spec = endpoint
     ? await db().openApiSpec.findUnique({
@@ -121,6 +154,8 @@ export default async function ServerPage({
   const patches = endpoint
     ? ((await storedSpec(ctx, server.id))?.patches ?? [])
     : []
+  // How it signs its requests (#228): the definition's, shown to edit.
+  const signing = endpoint ? await storedSigning(ctx, server.id) : null
 
   const authExtraHeaders = await extraAuthHeaders(ctx, server.id)
 
@@ -336,7 +371,8 @@ export default async function ServerPage({
           authType:
             server.authType === "header" ||
             server.authType === "basic" ||
-            server.authType === "oauth"
+            server.authType === "oauth" ||
+            server.authType === "signed"
               ? server.authType
               : "none",
           authUsername: server.authUsername ?? "",
@@ -348,6 +384,19 @@ export default async function ServerPage({
           oauthClientSecretId: server.oauthClientSecretId ?? "",
           oauthScope: server.oauthScope ?? "",
           oauthAuthorizeParams: server.oauthAuthorizeParams ?? "",
+          signingScheme: signing?.scheme ?? "recipe",
+          signingRegion: signing?.scheme === "aws-sigv4" ? signing.region : "",
+          signingService:
+            signing?.scheme === "aws-sigv4" ? signing.service : "",
+          signingRealm:
+            signing?.scheme === "oauth1-hmac-sha1" ? (signing.realm ?? "") : "",
+          signingRecipe:
+            signing?.scheme === "recipe"
+              ? JSON.stringify(signing.recipe, null, 2)
+              : "",
+          signKeyIdSecretId: server.signKeyIdSecretId ?? "",
+          signTokenSecretId: server.signTokenSecretId ?? "",
+          signTokenSecretSecretId: server.signTokenSecretSecretId ?? "",
         }}
         secrets={secrets}
         redirectUrl={redirectUrl}
@@ -443,6 +492,8 @@ export default async function ServerPage({
             descriptionOverride: tool.descriptionOverride,
             operation: plan ? { method: plan.method, path: plan.path } : null,
             replacedBy: replaced.get(tool.name) ?? [],
+            argumentNames: argumentNamesOf(tool.inputSchema),
+            grouping: shownGrouping(groupings.get(`${server.id}/${tool.name}`)),
             tier: shownTier(
               tiers.get(`${server.id}/${tool.name}`) ?? {
                 tier: "destructive",

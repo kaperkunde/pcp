@@ -268,7 +268,9 @@ describe("createEndpoint", () => {
     ).rejects.toThrow(/does not exist/)
     await expect(
       createEndpoint(ctx, input({ authType: "digest" as never })),
-    ).rejects.toThrow(/a user name and password, an OAuth token, or no/)
+    ).rejects.toThrow(
+      /a user name and password, an OAuth token, signed requests, or no/,
+    )
     // This schema's only scheme is an API key: there is no sign-in to use.
     await expect(
       createEndpoint(

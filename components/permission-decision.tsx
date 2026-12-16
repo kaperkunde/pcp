@@ -49,7 +49,13 @@ import {
 } from "@/components/limits-fields"
 
 /** The answers that carry out the request, rather than turn it down. */
-const AGREES: Decision[] = ["allow_once", "allow_for", "always"]
+const AGREES: Decision[] = ["allow_once", "allow_for", "always", "always_value"]
+
+/**
+ * A per-value grouping's answers for the value alone (#232): a row of their
+ * own above the answers for the tool.
+ */
+const FOR_VALUE: Decision[] = ["always_value", "block_value"]
 
 /** Answers that settle more than this one request, or throw it away: quiet. */
 const QUIET: Decision[] = ["block", "discard"]
@@ -367,12 +373,16 @@ export function PermissionDecision({
   // The grey buttons, refusal first: Not now, Allow for (when it has one
   // length), Always allow.
   const order: Decision[] = ["decline", "allow_for", "always"]
+  const forValue = decisions.filter((decision) =>
+    FOR_VALUE.includes(decision.value),
+  )
   const others = decisions
     .filter(
       (decision) =>
         decision !== primary &&
         decision !== allowFor &&
-        !QUIET.includes(decision.value),
+        !QUIET.includes(decision.value) &&
+        !FOR_VALUE.includes(decision.value),
     )
     .sort((a, b) => order.indexOf(a.value) - order.indexOf(b.value))
   const quiet = decisions.filter((decision) => QUIET.includes(decision.value))
@@ -791,6 +801,30 @@ export function PermissionDecision({
       <FormError error={error} />
       <PermissionActions
         note="Nothing runs until you answer. Then tell the assistant you have."
+        lead={
+          forValue.length > 0 ? (
+            <div
+              className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center"
+              data-testid="value-decisions"
+            >
+              {forValue.map((decision) => (
+                <Button
+                  key={decision.value}
+                  type="button"
+                  size="lg"
+                  variant={
+                    decision.value === "always_value" ? "secondary" : "plain"
+                  }
+                  className={DECISION_BUTTON}
+                  disabled={pending}
+                  onClick={() => decide(decision.value)}
+                >
+                  {labelOf(decision)}
+                </Button>
+              ))}
+            </div>
+          ) : undefined
+        }
         others={others.map((decision) => (
           <Button
             key={decision.value}

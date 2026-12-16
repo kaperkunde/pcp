@@ -19,14 +19,19 @@ export const QUIET_DECISION = "h-11 sm:h-8"
  * `others` go left to right in the order given; the stack on a phone
  * reverses them, so the main yes sits on top and the refusal at the bottom.
  * One row of at most three buttons keeps the main yes on the row it ends.
+ *
+ * `lead`, when given, is a row above them all: the answers about one part
+ * of the request rather than all of it (a value of a per-value grouping).
  */
 export function PermissionActions({
+  lead,
   primary,
   beside,
   others,
   quiet,
   note,
 }: {
+  lead?: ReactNode
   primary?: ReactNode
   beside?: ReactNode
   others: ReactNode[]
@@ -35,6 +40,7 @@ export function PermissionActions({
 }) {
   return (
     <div className="flex flex-col gap-3">
+      {lead}
       <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
         {others}
         {primary}

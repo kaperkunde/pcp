@@ -13,6 +13,11 @@ import { invalid, notFound } from "./errors"
 import { newId } from "./ids"
 import { getServer } from "./servers"
 import { openRuleKey, sealedRuleKey } from "./fetch-rule-keys"
+import {
+  copyTokenGroupLevels,
+  loadGroupings,
+  loadGroupLevels,
+} from "./tool-groups/rows"
 import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
 
 /**
@@ -36,6 +41,13 @@ export type TokenToolAccess = {
   own: ToolAccess | null
   /** The level for all tokens, when there is one. */
   shared: ToolAccess | null
+  /** The groups the tool's level depends on, each with its levels (#232). */
+  groups?: Array<{
+    id: string
+    name: string
+    own: ToolAccess | null
+    shared: ToolAccess | null
+  }>
 }
 
 /** A token's own levels and the ones for all tokens, keyed by accessKey(). */
@@ -371,7 +383,12 @@ export async function copyTokenAccess(
   await requireLiveToken(ctx, targetId)
   const source = await db().apiToken.findFirst({
     where: { id: sourceId, vaultId: ctx.vaultId },
-    include: { servers: true, skills: true, toolAccess: true },
+    include: {
+      servers: true,
+      skills: true,
+      toolAccess: true,
+      toolGroupAccess: true,
+    },
   })
 
   if (!source) {
@@ -441,6 +458,8 @@ export async function copyTokenAccess(
           }),
         ]
       : []),
+    // The token's own levels for the groups of a tool's calls (#232).
+    ...copyTokenGroupLevels(targetId, source.toolGroupAccess),
     // What the token was allowed for a while goes with the rest of what it
     // had; the source's were answers to its own requests and stay its own.
     db().apiTokenToolAllowance.deleteMany({ where: { tokenId: targetId } }),
@@ -491,6 +510,11 @@ export async function listTokenToolAccess(
     },
   })
   const stored = await loadToolAccess(ctx, tokenId)
+  const groupings = await loadGroupings(
+    ctx,
+    servers.map((server) => server.id),
+  )
+  const groupLevels = await loadGroupLevels(ctx, tokenId)
 
   return servers
     .map((row) => ({
@@ -513,6 +537,16 @@ export async function listTokenToolAccess(
           access: effectiveAccess(stored, server.id, tool.name),
           own: stored.own.get(key) ?? null,
           shared: stored.shared.get(key) ?? null,
+          ...(groupings.get(key)
+            ? {
+                groups: groupings.get(key)!.groups.map((group) => ({
+                  id: group.id,
+                  name: group.name,
+                  own: groupLevels.own.get(group.id) ?? null,
+                  shared: groupLevels.shared.get(group.id) ?? null,
+                })),
+              }
+            : {}),
         }
       }),
     }))

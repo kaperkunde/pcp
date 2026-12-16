@@ -32,24 +32,26 @@ model Vault {
   servers  McpServer[]
   settings Setting[]
 
-  permissionRequests PermissionRequest[]
-  memories           Memory[]
-  skills             Skill[]
-  sharedToolAccess   VaultToolAccess[]
-  webFetchRules      WebFetchRule[]
-  toolResults        ToolResult[]
-  callRecords        CallRecord[]
-  fileLinks          FileLink[]
-  uploadLinks        UploadLink[]
-  browserProfile     BrowserProfile?
-  browserPersistent  BrowserPersistentProfile?
-  oauthCredentials   OAuthCredential[]
-  repos              Repo[]
-  serverDefinitions  ServerDefinition[]
-  exits              Exit[]
-  toolTiers          ToolTier[]
-  embeddingVectors   EmbeddingVector[]
-  oauthAccounts      OAuthAccount[]
+  permissionRequests   PermissionRequest[]
+  memories             Memory[]
+  skills               Skill[]
+  sharedToolAccess     VaultToolAccess[]
+  toolGroupings        ToolGrouping[]
+  vaultToolGroupAccess VaultToolGroupAccess[]
+  webFetchRules        WebFetchRule[]
+  toolResults          ToolResult[]
+  callRecords          CallRecord[]
+  fileLinks            FileLink[]
+  uploadLinks          UploadLink[]
+  browserProfile       BrowserProfile?
+  browserPersistent    BrowserPersistentProfile?
+  oauthCredentials     OAuthCredential[]
+  repos                Repo[]
+  serverDefinitions    ServerDefinition[]
+  exits                Exit[]
+  toolTiers            ToolTier[]
+  embeddingVectors     EmbeddingVector[]
+  oauthAccounts        OAuthAccount[]
 
   @@map("vault")
 }
@@ -199,6 +201,7 @@ model ApiToken {
   servers            ApiTokenServer[]
   skills             ApiTokenSkill[]
   toolAccess         ApiTokenToolAccess[]
+  toolGroupAccess    ApiTokenToolGroupAccess[]
   permissionRequests PermissionRequest[]
   memories           Memory[]
   privateSkills      Skill[]
@@ -362,6 +365,78 @@ model VaultToolAccess {
   @@map("vault_tool_access")
 }
 
+/// One argument of a server's tool the owner's levels are decided by
+/// (#232, lib/core/tool-groups/): a JSON Pointer into the call's arguments,
+/// two programs (the canonical id of a value, and a name to show for one),
+/// the tools of the same server they may call, and the groups of values.
+/// Each server's own, never in a linked repository.
+model ToolGrouping {
+  id        String      @id
+  vaultId   String      @map("vault_id")
+  vault     Vault       @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  serverId  String      @map("server_id")
+  server    McpServer   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// The tool's name as a keyed hash under the vault's key, bound to the
+  /// server (lib/core/level-names.ts); the name is in `sealed`.
+  toolName  String      @map("tool_name")
+  /// {tool, argument, canonical, label, calls, perValue?} as JSON,
+  /// AES-256-GCM under the vault's data key with "tool_grouping:<id>" as
+  /// associated data.
+  sealed    Bytes
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  groups    ToolGroup[]
+
+  @@unique([serverId, toolName])
+  @@index([vaultId])
+  @@map("tool_grouping")
+}
+
+/// A group of a grouping: a name and the canonical values it holds.
+model ToolGroup {
+  id           String                    @id
+  groupingId   String                    @map("grouping_id")
+  grouping     ToolGrouping              @relation(fields: [groupingId], references: [id], onDelete: Cascade)
+  position     Int
+  /// {name, values: [{id, label}], valueGroup?} as JSON, AES-256-GCM under
+  /// the vault's data key with "tool_group:<id>" as associated data.
+  /// valueGroup: made by the owner's answer about one value.
+  sealed       Bytes
+  tokenAccess  ApiTokenToolGroupAccess[]
+  sharedAccess VaultToolGroupAccess[]
+
+  @@index([groupingId])
+  @@map("tool_group")
+}
+
+/// A group's level for one token (its own). Like a tool's: a token's own
+/// wins over the level for all tokens.
+model ApiTokenToolGroupAccess {
+  tokenId   String    @map("token_id")
+  token     ApiToken  @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  groupId   String    @map("group_id")
+  group     ToolGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  /// allowed | ask | blocked
+  access    String
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@id([tokenId, groupId])
+  @@map("api_token_tool_group_access")
+}
+
+/// A group's level for every token of the vault.
+model VaultToolGroupAccess {
+  groupId   String    @id @map("group_id")
+  group     ToolGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  vaultId   String    @map("vault_id")
+  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// allowed | ask | blocked
+  access    String
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@index([vaultId])
+  @@map("vault_tool_group_access")
+}
+
 /// A way out to the internet from somewhere else than PCP's machine
 /// (lib/core/exits/): web_fetch and a browser tab can go through one by name.
 /// Kind "ssh" leaves from the SSH server itself (direct-tcpip channels);
@@ -510,6 +585,12 @@ model PermissionRequest {
   /// call runs; the arguments stored above hold the placeholders, never
   /// the values.
   restoreKept          Boolean    @default(false) @map("restore_kept")
+  /// call: the groups of the tool's grouping (#232) the call's level came
+  /// from, the canonical id of its value and the name shown for it, as JSON,
+  /// AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:group" as associated data. Null for a call
+  /// whose level is the tool's own.
+  groupCiphertext      Bytes?     @map("group_ciphertext")
   createdAt            DateTime   @default(now()) @map("created_at")
   expiresAt            DateTime   @map("expires_at")
   decidedAt            DateTime?  @map("decided_at")
@@ -652,16 +733,19 @@ model Secret {
   /// key works it out from its uses (none: anywhere).
   scopeAnywhere    Boolean?  @default(false) @map("scope_anywhere")
 
-  authFor          McpServer[]               @relation("ServerAuthSecret")
-  authHeaderFor    ServerAuthHeader[]
-  oauthClientFor   McpServer[]               @relation("ServerOAuthClientSecret")
-  oauthTokensFor   McpServer[]               @relation("ServerOAuthTokens")
-  repos            Repo[]
-  browserOrigins   SecretBrowserOrigin[]
-  allowances       ApiTokenSecretAllowance[]
-  scope            SecretScope[]
-  accountClientFor OAuthAccount[]            @relation("AccountClientSecret")
-  accountTokensFor OAuthAccount[]            @relation("AccountTokens")
+  authFor            McpServer[]               @relation("ServerAuthSecret")
+  authHeaderFor      ServerAuthHeader[]
+  oauthClientFor     McpServer[]               @relation("ServerOAuthClientSecret")
+  oauthTokensFor     McpServer[]               @relation("ServerOAuthTokens")
+  signKeyIdFor       McpServer[]               @relation("ServerSignKeyIdSecret")
+  signTokenFor       McpServer[]               @relation("ServerSignTokenSecret")
+  signTokenSecretFor McpServer[]               @relation("ServerSignTokenSecretSecret")
+  repos              Repo[]
+  browserOrigins     SecretBrowserOrigin[]
+  allowances         ApiTokenSecretAllowance[]
+  scope              SecretScope[]
+  accountClientFor   OAuthAccount[]            @relation("AccountClientSecret")
+  accountTokensFor   OAuthAccount[]            @relation("AccountTokens")
 
   @@unique([vaultId, nameKey])
   @@map("secret")
@@ -743,18 +827,30 @@ model McpServer {
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 
-  /// none | header | oauth | basic | key (ssh: PCP's own key, in a managed
-  /// secret)
-  authType               String  @default("none") @map("auth_type")
+  /// none | header | oauth | basic | signed (openapi, #228) | key (ssh:
+  /// PCP's own key, in a managed secret)
+  authType                String  @default("none") @map("auth_type")
   /// header auth: the header to send and how the secret goes into it. From
   /// before they were sealed (#96): null once they are in `meta`.
-  plainAuthHeaderName    String? @map("auth_header_name")
-  plainAuthValueTemplate String? @map("auth_value_template")
-  authSecretId           String? @map("auth_secret_id")
-  authSecret             Secret? @relation("ServerAuthSecret", fields: [authSecretId], references: [id], onDelete: SetNull)
+  plainAuthHeaderName     String? @map("auth_header_name")
+  plainAuthValueTemplate  String? @map("auth_value_template")
+  authSecretId            String? @map("auth_secret_id")
+  authSecret              Secret? @relation("ServerAuthSecret", fields: [authSecretId], references: [id], onDelete: SetNull)
   /// basic auth: the user name sent with the secret (a JMAP server's Basic
   /// authentication, an IMAP and SMTP login). key: the SSH login.
-  plainAuthUsername      String? @map("auth_username")
+  plainAuthUsername       String? @map("auth_username")
+  /// signed (an API endpoint whose requests are signed, #228,
+  /// lib/core/signing/): authSecret is the secret the signature is made
+  /// with, and these the owner's other secrets the scheme takes: the key id
+  /// (an access key, a client id, a consumer key), and for AWS the session
+  /// token, for OAuth 1.0a the token and its secret. How it signs is the
+  /// definition's, sealed beside its schema (openapi_spec.sealed_signing).
+  signKeyIdSecretId       String? @map("sign_key_id_secret_id")
+  signKeyIdSecret         Secret? @relation("ServerSignKeyIdSecret", fields: [signKeyIdSecretId], references: [id], onDelete: SetNull)
+  signTokenSecretId       String? @map("sign_token_secret_id")
+  signTokenSecret         Secret? @relation("ServerSignTokenSecret", fields: [signTokenSecretId], references: [id], onDelete: SetNull)
+  signTokenSecretSecretId String? @map("sign_token_secret_secret_id")
+  signTokenSecretSecret   Secret? @relation("ServerSignTokenSecretSecret", fields: [signTokenSecretSecretId], references: [id], onDelete: SetNull)
 
   /// oauth (an MCP server, or a jmap account that signs in with OAuth): an
   /// optional pre-registered client. Without one PCP registers itself
@@ -921,6 +1017,7 @@ model McpServer {
   oauthStates        OAuthState[]
   toolAccess         ApiTokenToolAccess[]
   sharedToolAccess   VaultToolAccess[]
+  toolGroupings      ToolGrouping[]
   toolAllowances     ApiTokenToolAllowance[]
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?
@@ -1124,6 +1221,11 @@ model OpenApiSpec {
   sealedText    Bytes?    @map("sealed_text")
   /// The edits, sealed as "openapi_spec:<server id>:sealedPatches".
   sealedPatches Bytes?    @map("sealed_patches")
+  /// How the endpoint's requests are signed (#228, lib/core/signing/
+  /// config.ts), shared with its schema by every instance of its definition:
+  /// JSON sealed as "openapi_spec:<server id>:sealedSigning". Null for an
+  /// endpoint whose requests are not signed. Never a secret.
+  sealedSigning Bytes?    @map("sealed_signing")
   /// A keyed hash of text under the vault's key, hex; a row from before
   /// holds its plain SHA-256 until it is sealed.
   hash          String

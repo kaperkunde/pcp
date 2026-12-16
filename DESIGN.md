@@ -118,15 +118,18 @@ Use a `Card` for what is not rows: a form, a block of text, a code sample.
 | Shown on the page                                           | Folded (Disclosure) or one page down                                                     |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | A server's description, sign-in state, on/off, public-only  | Its address, headers, sign-in app (OAuth client)                                         |
-| Its tools                                                   | Each tool's description in the owner's words                                             |
+| Its tools                                                   | Each tool's description in the owner's words; its groups by argument (Groups, #232)      |
 | An endpoint's read-only and public-only switches            | Schema source, base URL, sign-in kind, JSON Patch edits                                  |
 | What it reaches and the skills it sees; memories, web, code | Expiry, its instructions, every tool's level, web methods and sites, what it may propose |
 | Connecting an assistant: which app, name, reach             | More options: expiry, memories, web pages and search, code, files, endpoints, wrappers   |
 | Settings: address, updates, sign-in, backup                 | Network (public address, outside access, pcp.gg, DNS, HTTPS), upkeep                     |
 | A request: what will happen, in plain words                 | "Show exactly what will be sent": the raw arguments                                      |
 
+A tool's groups are edited under that tool on its server's page; a group's
+level sits with every tool's level on a token's page, as a row under its tool.
+
 Anything an assistant proposes (a server, an endpoint change, a wrapper, a
-shared memory, a skill) is never folded on the page that asks the owner:
+shared memory, a skill, a tool's groups) is never folded on the page that asks the owner:
 they read it whole before they agree. A skill's request shows what changes
 line by line, then the whole skill and every file.
 

@@ -548,3 +548,94 @@ describe("generate (#162)", () => {
     ).toMatch(/generate goes with the variable/)
   })
 })
+
+describe("signed requests (#228)", () => {
+  const check = (kind: RegisterKind, args: RegisterShape) =>
+    checkRegisterShape(kind, args)
+  const signed = {
+    openapi_schema: "{}",
+    auth_type: "signed" as const,
+    secret: "HYXi secret key",
+    signing: { scheme: "recipe", recipe: {}, key_id: "HYXi access key" },
+  }
+
+  it("takes an API with a scheme, the key id and the secret", () => {
+    expect(check("api", signed)).toBeNull()
+    expect(
+      check("api", {
+        ...signed,
+        signing: {
+          scheme: "aws-sigv4",
+          region: "eu-west-1",
+          service: "s3",
+          key_id: "AWS key",
+          token: "AWS session",
+        },
+      }),
+    ).toBeNull()
+  })
+
+  it("is an API's alone", () => {
+    const { openapi_schema: _document, ...noDocument } = signed
+
+    expect(
+      check("mcp", { url: "https://mcp.example.com/mcp", ...noDocument }),
+    ).toMatch(/signed is for an API/)
+    expect(
+      check("caldav", { url: "https://caldav.example.com", ...noDocument }),
+    ).toMatch(/signed is for an API/)
+  })
+
+  it("wants signing with its key id, the secret, and a scheme", () => {
+    expect(check("api", { ...signed, signing: undefined })).toMatch(
+      /needs signing/,
+    )
+    expect(
+      check("api", { ...signed, signing: { scheme: "recipe", key_id: " " } }),
+    ).toMatch(/key_id names the secret/)
+    expect(check("api", { ...signed, secret: undefined })).toMatch(
+      /signed with, in secret/,
+    )
+    expect(
+      check("api", { ...signed, signing: { key_id: "HYXi access key" } }),
+    ).toMatch(/signing.scheme is/)
+  })
+
+  it("takes signing only with auth_type signed", () => {
+    expect(
+      check("api", {
+        openapi_schema: "{}",
+        auth_type: "header",
+        secret: "k",
+        signing: { scheme: "recipe", key_id: "x" },
+      }),
+    ).toBe("signing is for auth_type signed.")
+  })
+
+  it("leaves the headers to the scheme, and a signing secret to the API to issue", () => {
+    expect(check("api", { ...signed, header_name: "X-Key" })).toMatch(
+      /leave header_name, value_template and extra_headers out/,
+    )
+    expect(check("api", { ...signed, generate: {} })).toMatch(
+      /generate is not for a signing secret/,
+    )
+  })
+
+  it("takes the definition's scheme on another of its servers, and only the secrets from here", () => {
+    const another = {
+      definition: "hyxi",
+      url: "https://open.hyxicloud.com",
+      auth_type: "signed" as const,
+      secret: "HYXi secret key 2",
+      signing: { key_id: "HYXi access key 2" },
+    }
+
+    expect(check("api", another)).toBeNull()
+    expect(
+      check("api", {
+        ...another,
+        signing: { ...another.signing, scheme: "recipe", recipe: {} },
+      }),
+    ).toMatch(/leave scheme, recipe out of signing/)
+  })
+})

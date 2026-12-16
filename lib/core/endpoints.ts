@@ -62,6 +62,7 @@ import {
   normalizeBasicAuth,
   normalizeHeaderAuth,
   normalizeOAuthClient,
+  normalizeSignedAuth,
   secretColumns,
   withNewSecret,
   normalizeNameAndDescription,
@@ -72,6 +73,17 @@ import {
   type ExtraAuthHeaderInput,
 } from "./servers"
 import { PCP_VERSION } from "./version"
+import {
+  checkSigning,
+  signingHeaderNames,
+  type SigningConfig,
+} from "./signing/config"
+import { sealedSigning, storedSigning } from "./signing/rows"
+import {
+  clockMessage,
+  TokenRefused,
+  type RequestSigner,
+} from "./signing/signer"
 import {
   findServer,
   openServer,
@@ -130,7 +142,7 @@ export type EndpointInput = {
   reach?: Pick<SendOptions, "dial">
   /** Off until the owner enables it. Default on. */
   enabled?: boolean
-  authType: "none" | "header" | "basic" | "oauth"
+  authType: "none" | "header" | "basic" | "oauth" | "signed"
   authHeaderName?: string | null
   authValueTemplate?: string | null
   /** A secret's id, or NEW_SECRET for one typed into the form. */
@@ -154,6 +166,18 @@ export type EndpointInput = {
   oauthScope?: string | null
   oauthAuthorizeParams?: string | null
   /**
+   * signed (#228): how requests are signed (signing/config.ts), part of the
+   * definition like the schema; the key id's secret (NEW_SECRET for one
+   * typed in, with its name and value), and the token and token secret a
+   * scheme takes besides. The secret they are signed with is authSecretId.
+   */
+  signing?: unknown
+  signKeyIdSecretId?: string | null
+  signKeyIdSecretName?: string | null
+  signKeyIdSecretValue?: string | null
+  signTokenSecretId?: string | null
+  signTokenSecretSecretId?: string | null
+  /**
    * Makes the endpoint an instance of this definition (lib/core/
    * definitions.ts): its schema, edits, where the schema is read from and
    * its description are the definition's, and the ones in this input are
@@ -167,7 +191,12 @@ const BEARER_HEADER = "Authorization"
 
 /** Whether an endpoint sends the owner something: a secret, a login or a token. */
 function sendsCredential(authType: string): boolean {
-  return authType === "header" || authType === "basic" || authType === "oauth"
+  return (
+    authType === "header" ||
+    authType === "basic" ||
+    authType === "oauth" ||
+    authType === "signed"
+  )
 }
 
 async function normalizeEndpoint(
@@ -178,9 +207,11 @@ async function normalizeEndpoint(
 ) {
   const { name, description } = normalizeNameAndDescription(input)
 
-  if (!["none", "header", "basic", "oauth"].includes(input.authType)) {
+  if (
+    !["none", "header", "basic", "oauth", "signed"].includes(input.authType)
+  ) {
     throw invalid(
-      "An API endpoint sends a secret in a header, a user name and password, an OAuth token, or no credential at all.",
+      "An API endpoint sends a secret in a header, a user name and password, an OAuth token, signed requests, or no credential at all.",
     )
   }
 
@@ -190,45 +221,68 @@ async function normalizeEndpoint(
     oauthScope: null,
     oauthAuthorizeParams: null,
   }
+  const noSigning = {
+    signing: null,
+    signKeyIdSecretId: null,
+    signTokenSecretId: null,
+    signTokenSecretSecretId: null,
+    newKeyIdSecret: null,
+  }
   const { newSecret, ...auth } =
-    input.authType === "header"
+    input.authType === "signed"
       ? {
-          authType: "header",
+          authType: "signed",
           authUsername: null,
-          ...(await normalizeHeaderAuth(ctx, input, { name }, kept)),
+          // Blocks Authorization from being an operation's argument; the
+          // recipe's own headers are blocked through sentHeaders.
+          authHeaderName: null,
+          authValueTemplate: null,
+          authExtraHeaders: [] as ExtraAuthHeader[],
+          ...(await normalizeSignedAuth(ctx, input, { name }, kept)),
           ...noClient,
         }
-      : input.authType === "basic"
+      : input.authType === "header"
         ? {
-            authType: "basic",
-            // The login is the Authorization header: no operation may set it.
-            authHeaderName: BEARER_HEADER,
-            authValueTemplate: null,
-            authExtraHeaders: [] as ExtraAuthHeader[],
-            ...(await normalizeBasicAuth(ctx, input, { name })),
+            authType: "header",
+            authUsername: null,
+            ...(await normalizeHeaderAuth(ctx, input, { name }, kept)),
             ...noClient,
+            ...noSigning,
           }
-        : input.authType === "oauth"
+        : input.authType === "basic"
           ? {
-              authType: "oauth",
-              authSecretId: null,
-              authUsername: null,
-              // Blocks the header from being an operation's argument.
+              authType: "basic",
+              // The login is the Authorization header: no operation may set it.
               authHeaderName: BEARER_HEADER,
               authValueTemplate: null,
               authExtraHeaders: [] as ExtraAuthHeader[],
-              ...(await normalizeOAuthClient(ctx, input, { name })),
-            }
-          : {
-              authType: "none",
-              authSecretId: null,
-              authUsername: null,
-              authHeaderName: null,
-              authValueTemplate: null,
-              authExtraHeaders: [] as ExtraAuthHeader[],
-              newSecret: null,
+              ...(await normalizeBasicAuth(ctx, input, { name })),
               ...noClient,
+              ...noSigning,
             }
+          : input.authType === "oauth"
+            ? {
+                authType: "oauth",
+                authSecretId: null,
+                authUsername: null,
+                // Blocks the header from being an operation's argument.
+                authHeaderName: BEARER_HEADER,
+                authValueTemplate: null,
+                authExtraHeaders: [] as ExtraAuthHeader[],
+                ...(await normalizeOAuthClient(ctx, input, { name })),
+                ...noSigning,
+              }
+            : {
+                authType: "none",
+                authSecretId: null,
+                authUsername: null,
+                authHeaderName: null,
+                authValueTemplate: null,
+                authExtraHeaders: [] as ExtraAuthHeader[],
+                newSecret: null,
+                ...noClient,
+                ...noSigning,
+              }
 
   const specSource = input.specSource === "upload" ? "upload" : "url"
 
@@ -247,9 +301,15 @@ async function normalizeEndpoint(
 
 /** The headers a normalized credential goes in, first to last. */
 function sentHeaders(auth: {
+  authType: string
   authHeaderName: string | null
   authExtraHeaders: ExtraAuthHeader[]
+  signing: SigningConfig | null
 }): string[] {
+  if (auth.authType === "signed") {
+    return signingHeaderNames(auth.signing)
+  }
+
   return auth.authHeaderName
     ? [
         auth.authHeaderName,
@@ -455,6 +515,11 @@ async function applySpec(
   patches: PatchOperation[],
   generated: Generated,
   fetchedFrom: string | null,
+  /**
+   * How its requests are signed, part of the definition (#228); left out,
+   * the one it has stays.
+   */
+  signing?: SigningConfig | null,
 ): Promise<SyncResult> {
   const toolCount = await storeGenerated(ctx, server.id, generated)
 
@@ -462,6 +527,8 @@ async function applySpec(
   const stored = await storedSpec(ctx, server.id)
   const fetchedAt = new Date()
   const edits = JSON.stringify(patches)
+  const signingColumns =
+    signing !== undefined ? sealedSigning(ctx, server.id, signing) : {}
 
   if (stored?.hash === hash) {
     await db().openApiSpec.update({
@@ -469,6 +536,7 @@ async function applySpec(
       data: {
         fetchedAt,
         ...sealedSpecPatches(ctx, server.id, edits),
+        ...signingColumns,
         builtWith: PCP_VERSION,
       },
     })
@@ -476,6 +544,7 @@ async function applySpec(
     const columns = {
       ...sealedSpecText(ctx, server.id, text),
       ...sealedSpecPatches(ctx, server.id, edits),
+      ...signingColumns,
       fetchedAt,
     }
     await db().openApiSpec.upsert({
@@ -504,7 +573,13 @@ async function applySpec(
 
   // The schema, its edits and the description are the definition's: every
   // other instance takes them and rebuilds its tools.
-  await shareSpec(ctx, server, { text, hash, patches: edits, fetchedAt })
+  await shareSpec(ctx, server, {
+    text,
+    hash,
+    patches: edits,
+    fetchedAt,
+    signing: await storedSigning(ctx, server.id),
+  })
   await shareDescription(ctx, server.id)
 
   return { status: "ok", message, toolCount }
@@ -520,7 +595,13 @@ async function applySpec(
 async function shareSpec(
   ctx: VaultContext,
   server: OpenServer,
-  spec: { text: string; hash: string; patches: string; fetchedAt: Date },
+  spec: {
+    text: string
+    hash: string
+    patches: string
+    fetchedAt: Date
+    signing: SigningConfig | null
+  },
 ): Promise<void> {
   const siblings = (await siblingInstances(ctx, server.id)).filter(
     (sibling) => sibling.kind === "openapi",
@@ -543,13 +624,19 @@ async function shareSpec(
 
     const stored = await storedSpecRow(ctx, sibling.id)
 
-    if (stored?.hash === spec.hash && stored.patches === spec.patches) {
+    if (
+      stored?.hash === spec.hash &&
+      stored.patches === spec.patches &&
+      JSON.stringify(await storedSigning(ctx, sibling.id)) ===
+        JSON.stringify(spec.signing)
+    ) {
       continue
     }
 
     const columns = {
       ...sealedSpecText(ctx, sibling.id, spec.text),
       ...sealedSpecPatches(ctx, sibling.id, spec.patches),
+      ...sealedSigning(ctx, sibling.id, spec.signing),
       fetchedAt: spec.fetchedAt,
       builtWith: null,
     }
@@ -933,7 +1020,25 @@ async function definitionContent(
     fetched: fromUrl ? { text: spec.text, url: source.specUrl! } : null,
     patches: spec.patches,
     specUrlFromAssistant: source.specUrlFromAssistant,
+    // How requests are signed is the definition's too; which secrets sign
+    // them is the instance's own.
+    signing: await storedSigning(ctx, source.id),
   }
+}
+
+/**
+ * How a definition's endpoints sign their requests (#228): the copy one of
+ * its instances holds; null when they do not.
+ */
+export async function definitionSigning(
+  ctx: VaultContext,
+  definitionId: string,
+): Promise<SigningConfig | null> {
+  const source = await contentInstance(ctx, definitionId)
+
+  return source && source.kind === "openapi"
+    ? storedSigning(ctx, source.id)
+    : null
 }
 
 export async function createEndpoint(
@@ -987,64 +1092,91 @@ export async function createEndpoint(
 
   const id = newId()
 
-  return withNewSecret(ctx, data.newSecret, async (secretId) => {
-    const server = openServer(
-      ctx,
-      await db().mcpServer.create({
-        data: {
-          ...serverCreateData(ctx, {
-            id,
-            vaultId: ctx.vaultId,
-            kind: "openapi",
-            enabled: input.enabled !== false,
-            slug: await uniqueSlug(ctx, slugify(data.name)),
-            name: data.name,
-            description: data.description,
-            url: baseUrl,
-            specSource: data.specSource,
-            specUrl: data.specUrl,
-            readOnly: data.readOnly,
-            publicOnly: data.publicOnly,
-            specUrlFromAssistant:
-              data.specSource === "url" && input.specUrlFromAssistant === true,
-            definitionId: definition?.id ?? null,
-            authType: data.authType,
-            authUsername: data.authUsername,
-            authHeaderName: data.authHeaderName,
-            authValueTemplate: data.authValueTemplate,
-            ...secretColumns(data, secretId),
-            oauthClientId: data.oauthClientId,
-            oauthAuthorizeParams: data.oauthAuthorizeParams,
-            ...oauth,
-          }),
-          authHeaders: extraAuthHeadersWrite(ctx, data.authExtraHeaders, {
-            replace: false,
-          }),
-        },
-      }),
-    )
-
-    try {
-      const sync = await applySpec(
+  return withNewSecret(ctx, data.newKeyIdSecret, (keyIdSecretId) =>
+    withNewSecret(ctx, data.newSecret, async (secretId) => {
+      const server = openServer(
         ctx,
-        server,
-        text,
-        patches,
-        generated,
-        fetchedFrom,
+        await db().mcpServer.create({
+          data: {
+            ...serverCreateData(ctx, {
+              id,
+              vaultId: ctx.vaultId,
+              kind: "openapi",
+              enabled: input.enabled !== false,
+              slug: await uniqueSlug(ctx, slugify(data.name)),
+              name: data.name,
+              description: data.description,
+              url: baseUrl,
+              specSource: data.specSource,
+              specUrl: data.specUrl,
+              readOnly: data.readOnly,
+              publicOnly: data.publicOnly,
+              specUrlFromAssistant:
+                data.specSource === "url" &&
+                input.specUrlFromAssistant === true,
+              definitionId: definition?.id ?? null,
+              authType: data.authType,
+              authUsername: data.authUsername,
+              authHeaderName: data.authHeaderName,
+              authValueTemplate: data.authValueTemplate,
+              ...secretColumns(data, secretId),
+              ...signingSecretColumns(data, keyIdSecretId),
+              oauthClientId: data.oauthClientId,
+              oauthAuthorizeParams: data.oauthAuthorizeParams,
+              ...oauth,
+            }),
+            authHeaders: extraAuthHeadersWrite(ctx, data.authExtraHeaders, {
+              replace: false,
+            }),
+          },
+        }),
       )
-      await ensureDefinition(ctx, id)
 
-      return { id, sync }
-    } catch (error) {
-      // The row exists only for the tools that did not get stored: do not
-      // leave an endpoint with none, and a status that says nothing.
-      await db()
-        .mcpServer.delete({ where: { id } })
-        .catch(() => {})
-      throw error
-    }
-  })
+      try {
+        const sync = await applySpec(
+          ctx,
+          server,
+          text,
+          patches,
+          generated,
+          fetchedFrom,
+          // A new endpoint keeps the recipe it was given (or its definition
+          // has) even while it sends another credential, so an instance that
+          // signs can take it.
+          data.signing ?? (input.signing ? checkSigning(input.signing) : null),
+        )
+        await ensureDefinition(ctx, id)
+
+        return { id, sync }
+      } catch (error) {
+        // The row exists only for the tools that did not get stored: do not
+        // leave an endpoint with none, and a status that says nothing.
+        await db()
+          .mcpServer.delete({ where: { id } })
+          .catch(() => {})
+        throw error
+      }
+    }),
+  )
+}
+
+/** The columns of signed requests' other secrets: null unless it signs. */
+function signingSecretColumns(
+  data: {
+    authType: string
+    signKeyIdSecretId: string | null
+    signTokenSecretId: string | null
+    signTokenSecretSecretId: string | null
+  },
+  keyIdSecretId: string | null,
+) {
+  const signs = data.authType === "signed"
+
+  return {
+    signKeyIdSecretId: signs ? (keyIdSecretId ?? data.signKeyIdSecretId) : null,
+    signTokenSecretId: signs ? data.signTokenSecretId : null,
+    signTokenSecretSecretId: signs ? data.signTokenSecretSecretId : null,
+  }
 }
 
 function originOf(address: string | null): string | null {
@@ -1157,29 +1289,37 @@ export async function updateEndpoint(
       oauth.oauthTokenUrl !== existing.oauthTokenUrl ||
       baseUrl !== existing.url)
 
-  const server = await withNewSecret(ctx, data.newSecret, (secretId) =>
-    updateServerRow(ctx, id, {
-      name: data.name,
-      description: data.description,
-      url: baseUrl,
-      specSource: data.specSource,
-      specUrl: data.specUrl,
-      readOnly: data.readOnly,
-      publicOnly,
-      specUrlFromAssistant,
-      authType: data.authType,
-      authUsername: data.authUsername,
-      authHeaderName: data.authHeaderName,
-      authValueTemplate: data.authValueTemplate,
-      ...secretColumns(data, secretId),
-      authHeaders: extraAuthHeadersWrite(ctx, data.authExtraHeaders, {
-        replace: true,
-      }),
-      oauthClientId: data.oauthClientId,
-      oauthAuthorizeParams: data.oauthAuthorizeParams,
-      ...oauth,
-      ...(dropTokens ? { oauthTokensId: null, oauthConnectedAt: null } : {}),
-    }),
+  const server = await withNewSecret(
+    ctx,
+    data.newKeyIdSecret,
+    (keyIdSecretId) =>
+      withNewSecret(ctx, data.newSecret, (secretId) =>
+        updateServerRow(ctx, id, {
+          name: data.name,
+          description: data.description,
+          url: baseUrl,
+          specSource: data.specSource,
+          specUrl: data.specUrl,
+          readOnly: data.readOnly,
+          publicOnly,
+          specUrlFromAssistant,
+          authType: data.authType,
+          authUsername: data.authUsername,
+          authHeaderName: data.authHeaderName,
+          authValueTemplate: data.authValueTemplate,
+          ...secretColumns(data, secretId),
+          ...signingSecretColumns(data, keyIdSecretId),
+          authHeaders: extraAuthHeadersWrite(ctx, data.authExtraHeaders, {
+            replace: true,
+          }),
+          oauthClientId: data.oauthClientId,
+          oauthAuthorizeParams: data.oauthAuthorizeParams,
+          ...oauth,
+          ...(dropTokens
+            ? { oauthTokensId: null, oauthConnectedAt: null }
+            : {}),
+        }),
+      ),
   )
 
   if (dropTokens && existing.oauthTokensId) {
@@ -1187,7 +1327,17 @@ export async function updateEndpoint(
   }
 
   return {
-    sync: await applySpec(ctx, server, text, patches, generated, fetchedFrom),
+    sync: await applySpec(
+      ctx,
+      server,
+      text,
+      patches,
+      generated,
+      fetchedFrom,
+      // The owner's form sets the recipe only while the endpoint signs;
+      // switching to another credential keeps the definition's.
+      data.authType === "signed" ? data.signing : undefined,
+    ),
   }
 }
 
@@ -1205,6 +1355,13 @@ export type EndpointChanges = {
   fetched?: { text: string; url: string }
   /** The endpoint's edits, all of them: they replace the ones it has. */
   patches?: PatchOperation[]
+  /**
+   * How its requests are signed (#228), part of the definition: only a
+   * linked repository's item the owner was shown on its review sets it
+   * (repos/apply.ts). An assistant's change never does (endpoint-admin.ts
+   * passes none): which secrets sign, and how, is the owner's.
+   */
+  signing?: SigningConfig
   /**
    * Turns the endpoint off in the first write the change makes, so a change
    * that stops halfway is never live, and one refused before anything is
@@ -1364,7 +1521,10 @@ export async function changeEndpoint(
   const patches = changes.patches ?? stored?.patches ?? []
   const generated = generateEndpointTools(text, {
     readOnly,
-    authHeaderNames: await authHeaderNames(ctx, existing),
+    authHeaderNames:
+      changes.signing !== undefined && existing.authType === "signed"
+        ? signingHeaderNames(changes.signing)
+        : await authHeaderNames(ctx, existing),
     patches,
   })
   const server = await writeChange(
@@ -1386,6 +1546,7 @@ export async function changeEndpoint(
       patches,
       generated,
       changes.fetched?.url ?? null,
+      changes.signing,
     ),
   }
 }
@@ -1628,8 +1789,15 @@ export async function callEndpointTool(
     keepBytes,
     reach,
     timeoutMs,
+    signer,
   }: {
     authHeaders: Record<string, string>
+    /**
+     * Signs each request as it will be sent (#228, signing/signer.ts), built
+     * by upstream.ts from the owner's secrets: its headers join the
+     * credential's, and what it signed with is kept out of the answer.
+     */
+    signer?: RequestSigner
     /**
      * The server's time limit for a call (lib/core/gate/); the API's own
      * default (openapi/limits.ts CALL_TIMEOUT_MS) when left out.
@@ -1706,25 +1874,65 @@ export async function callEndpointTool(
     secrets: string[],
   ): Promise<Awaited<ReturnType<typeof executeCall>>> => {
     try {
+      const request = buildRequest(
+        plan,
+        server.url,
+        prepared.args,
+        headers,
+        prepared.uploads,
+      )
+      const options = (redact: string[]) => ({
+        redact,
+        publicOnly: server.publicOnly,
+        maxFileBytes,
+        fileTypes: plan.fileAnswers ?? [],
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(keepFile ? { keepFile } : {}),
+        ...reach,
+      })
+
+      if (!signer) {
+        return await executeCall(request, options(secrets))
+      }
+
+      // The token call goes the way the call does: the same address rules
+      // and reach, its answer read only by the signer.
+      const signed = await signer.sign(request, (tokenCall) =>
+        executeCall(tokenCall, {
+          ...options([...secrets, ...signer.redact()]),
+          fileTypes: [],
+          keepFile: undefined,
+        }),
+      )
+
       return await executeCall(
-        buildRequest(
-          plan,
-          server.url,
-          prepared.args,
-          headers,
-          prepared.uploads,
-        ),
         {
-          redact: secrets,
-          publicOnly: server.publicOnly,
-          maxFileBytes,
-          fileTypes: plan.fileAnswers ?? [],
-          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-          ...(keepFile ? { keepFile } : {}),
-          ...reach,
+          ...request,
+          headers: {
+            ...request.headers,
+            ...Object.fromEntries(
+              Object.entries(signed).map(([name, value]) => [
+                name.toLowerCase(),
+                value,
+              ]),
+            ),
+          },
         },
+        options([...secrets, ...signer.redact()]),
       )
     } catch (error) {
+      // A token request the API refused: its key pair or its clock, said
+      // as such, not as an outage.
+      if (error instanceof TokenRefused) {
+        await setServerStatus(
+          ctx,
+          server.id,
+          error.refused ? "refused" : "error",
+          error.message,
+        )
+        throw error
+      }
+
       // The endpoint refusing an address is its rule working, not an outage:
       // say so, and leave its status alone.
       if (isPcpError(error) && error.code === "forbidden") {
@@ -1742,6 +1950,27 @@ export async function callEndpointTool(
   }
 
   let outcome = await attempt(authHeaders, redact)
+
+  // A signed request's token the API no longer takes: a new one, and one
+  // more try (a refused request did nothing). A time the API refused is
+  // the machine's clock, said as such.
+  if (signer) {
+    const judged = signer.judge(outcome)
+
+    if (judged.renew) {
+      signer.forget()
+      outcome = await attempt(authHeaders, redact)
+    }
+
+    const after = signer.judge(outcome)
+
+    if (after.clock) {
+      const message = clockMessage(server.name, after.code)
+      await setServerStatus(ctx, server.id, "error", message)
+
+      return { content: [{ type: "text", text: message }], isError: true }
+    }
+  }
 
   // Outside the attempt: a renewal that cannot happen means "connect it
   // again", not "could not be reached".

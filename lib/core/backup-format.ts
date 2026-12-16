@@ -28,9 +28,13 @@ import type {
   Exit,
   Setting,
   Skill,
+  ToolGroup,
+  ToolGrouping,
   ToolTier,
   Vault,
   VaultToolAccess,
+  VaultToolGroupAccess,
+  ApiTokenToolGroupAccess,
   WebFetchRule,
   WrapperSpec,
 } from "@/lib/generated/prisma/client"
@@ -249,6 +253,38 @@ const VaultToolAccessRow = z.strictObject({
   updatedAt: date,
 })
 
+// A tool's groups (#232), added in 0.9: absent from older files.
+const ToolGroupingRow = z.strictObject({
+  id,
+  vaultId: id,
+  serverId: id,
+  // The tool's name as a keyed hash; the name is in the sealed JSON.
+  toolName: str,
+  sealed: bytes,
+  updatedAt: date,
+})
+
+const ToolGroupRow = z.strictObject({
+  id,
+  groupingId: id,
+  position: z.number().int(),
+  sealed: bytes,
+})
+
+const ApiTokenToolGroupAccessRow = z.strictObject({
+  tokenId: id,
+  groupId: id,
+  access: str,
+  updatedAt: date,
+})
+
+const VaultToolGroupAccessRow = z.strictObject({
+  groupId: id,
+  vaultId: id,
+  access: str,
+  updatedAt: date,
+})
+
 const WebFetchRuleRow = z.strictObject({
   id,
   vaultId: id,
@@ -296,6 +332,9 @@ const PermissionRequestRow = z.strictObject({
   // Added with putting kept values back on the owner's yes (#208): absent
   // from older files, whose calls put nothing back.
   restoreKept: z.boolean().default(false),
+  // Added with a tool's groups (#232): absent from older files, whose calls
+  // then came of the tool's own level.
+  groupCiphertext: bytesOrNull.default(null),
   createdAt: date,
   expiresAt: date,
   decidedAt: dateOrNull,
@@ -481,6 +520,11 @@ const McpServerRow = renamedFrom(
     // The Google sign-in a server sends the token of (lib/core/google/),
     // added with it: absent from older exports, which had none.
     accountId: id.nullable().default(null),
+    // Signed requests' other secrets (#228, lib/core/signing/), added with
+    // them: absent from older exports, which had none.
+    signKeyIdSecretId: id.nullable().default(null),
+    signTokenSecretId: id.nullable().default(null),
+    signTokenSecretSecretId: id.nullable().default(null),
     // The sealed values: absent from older files, whose servers hold them in
     // the plain columns until the vault's rows are sealed.
     meta: bytesOrNull.default(null),
@@ -590,6 +634,9 @@ const OpenApiSpecRow = renamedFrom(
     plainPatches: str,
     sealedText: bytesOrNull.default(null),
     sealedPatches: bytesOrNull.default(null),
+    // How the endpoint's requests are signed (#228): absent from older
+    // exports, whose endpoints signed none.
+    sealedSigning: bytesOrNull.default(null),
     hash: str,
     fetchedAt: date,
     builtWith: str.nullable(),
@@ -838,6 +885,10 @@ export const PayloadSchema = z.strictObject({
     repoItems: z.array(RepoItemRow).default([]),
     repoExclusions: z.array(RepoExclusionRow).default([]),
     toolTiers: z.array(ToolTierRow).default([]),
+    toolGroupings: z.array(ToolGroupingRow).default([]),
+    toolGroups: z.array(ToolGroupRow).default([]),
+    apiTokenToolGroupAccess: z.array(ApiTokenToolGroupAccessRow).default([]),
+    vaultToolGroupAccess: z.array(VaultToolGroupAccessRow).default([]),
     settings: z.array(SettingRow),
     browserProfiles: z.array(BrowserProfileRow).default([]),
   }),
@@ -980,6 +1031,8 @@ export function checkReferences(payload: ExportPayload): void {
   idsOf(tables.repoItems, "linked item")
   idsOf(tables.repoExclusions, "excluded item")
   idsOf(tables.toolTiers, "tool's tier")
+  const groupings = idsOf(tables.toolGroupings, "tool's grouping")
+  const groups = idsOf(tables.toolGroups, "tool's group")
 
   for (const grant of tables.keyGrants) {
     if (!GRANT_KINDS.has(grant.kind)) {
@@ -1015,6 +1068,8 @@ export function checkReferences(payload: ExportPayload): void {
   ownedBy(tables.browserProfiles, "browser profile")
   ownedBy(tables.repos, "repository")
   ownedBy(tables.toolTiers, "tool's tier")
+  ownedBy(tables.toolGroupings, "tool's grouping")
+  ownedBy(tables.vaultToolGroupAccess, "group level")
 
   if (tables.browserProfiles.length > 1) {
     throw problem("it holds more than one browser profile")
@@ -1055,6 +1110,23 @@ export function checkReferences(payload: ExportPayload): void {
     pointsAt(level.serverId, servers, "a server")
   }
 
+  for (const grouping of tables.toolGroupings) {
+    pointsAt(grouping.serverId, servers, "a server")
+  }
+
+  for (const group of tables.toolGroups) {
+    pointsAt(group.groupingId, groupings, "a grouping")
+  }
+
+  for (const level of tables.apiTokenToolGroupAccess) {
+    pointsAt(level.tokenId, tokens, "a token")
+    pointsAt(level.groupId, groups, "a group")
+  }
+
+  for (const level of tables.vaultToolGroupAccess) {
+    pointsAt(level.groupId, groups, "a group")
+  }
+
   for (const rule of tables.webFetchRules) {
     pointsAt(rule.tokenId, tokens, "a token")
   }
@@ -1086,6 +1158,13 @@ export function checkReferences(payload: ExportPayload): void {
     pointsAt(server.authSecretId, secrets, "a server's secret")
     pointsAt(server.oauthClientSecretId, secrets, "a server's client secret")
     pointsAt(server.oauthTokensId, secrets, "a server's OAuth tokens")
+    pointsAt(server.signKeyIdSecretId, secrets, "a server's key id")
+    pointsAt(server.signTokenSecretId, secrets, "a server's signing token")
+    pointsAt(
+      server.signTokenSecretSecretId,
+      secrets,
+      "a server's signing token secret",
+    )
     pointsAt(server.definitionId, definitions, "a server's definition")
   }
 
@@ -1332,6 +1411,16 @@ export const FORMAT_COVERS_SCHEMA: {
   repoItem: Covers<RepoItem, z.output<typeof RepoItemRow>>
   repoExclusion: Covers<RepoExclusion, z.output<typeof RepoExclusionRow>>
   toolTier: Covers<ToolTier, z.output<typeof ToolTierRow>>
+  toolGrouping: Covers<ToolGrouping, z.output<typeof ToolGroupingRow>>
+  toolGroup: Covers<ToolGroup, z.output<typeof ToolGroupRow>>
+  apiTokenToolGroupAccess: Covers<
+    ApiTokenToolGroupAccess,
+    z.output<typeof ApiTokenToolGroupAccessRow>
+  >
+  vaultToolGroupAccess: Covers<
+    VaultToolGroupAccess,
+    z.output<typeof VaultToolGroupAccessRow>
+  >
   setting: Covers<Setting, z.output<typeof SettingRow>>
   browserProfile: Covers<BrowserProfile, z.output<typeof BrowserProfileRow>>
   hostSetting: Covers<HostSetting, z.output<typeof HostSettingRow>>
@@ -1365,6 +1454,10 @@ export const FORMAT_COVERS_SCHEMA: {
   repoItem: true,
   repoExclusion: true,
   toolTier: true,
+  toolGrouping: true,
+  toolGroup: true,
+  apiTokenToolGroupAccess: true,
+  vaultToolGroupAccess: true,
   setting: true,
   browserProfile: true,
   hostSetting: true,

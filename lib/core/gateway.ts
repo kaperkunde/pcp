@@ -57,7 +57,7 @@ import {
   type AnswerShape,
 } from "./answers"
 import { resultKeepers } from "./tool-results"
-import { isPcpError, passOnlyMessage } from "./errors"
+import { invalid, isPcpError, passOnlyMessage } from "./errors"
 import { maskKeptResult, maskKeptText } from "./kept-masks"
 import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import { instructionsBlock } from "./instructions-block"
@@ -167,6 +167,8 @@ import {
   type CodeCallOutcome,
   type PermissionExecutor,
   type RegisterArgs,
+  type GroupAsk,
+  type RegisterSigning,
 } from "./permissions"
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
 import { ANSWERED_WINDOW_MS, MAX_ANSWERED_NOTED } from "./permission-rules"
@@ -438,6 +440,19 @@ import {
 } from "./storage/tools"
 import { findPlaceholders } from "./wrappers/placeholders"
 import { withWrappers } from "./wrappers/run"
+import { groupAskOf } from "./tool-groups/ask"
+import { decideLevel, type LevelDecision } from "./tool-groups/decide"
+import { scriptRunner } from "./tool-groups/run"
+import { proposeToolGroups } from "./tool-groups/admin"
+import {
+  MAX_GROUP_ARGUMENT_CHARS,
+  MAX_GROUP_CALLS,
+  MAX_GROUP_NAME_CHARS,
+  MAX_GROUP_VALUE_CHARS,
+  MAX_GROUPS_PER_TOOL,
+  MAX_SCRIPT_CHARS,
+  MAX_VALUES_PER_GROUP,
+} from "./tool-groups/limits"
 import {
   answeredCursor,
   lookedForAnswers,
@@ -499,7 +514,15 @@ import {
   placeholderCheck,
   type KeptResultsOf,
 } from "./call-arguments"
-import { endpointMigration } from "./endpoints"
+import { definitionSigning, endpointMigration } from "./endpoints"
+import {
+  checkSigning,
+  SIGNING_RECIPE_WORDS,
+  signingHeaderNames,
+  tokenRoles,
+  type SigningConfig,
+  type SigningScheme,
+} from "./signing/config"
 
 /**
  * The MCP server PCP exposes at /mcp: one per request, built for the token
@@ -1204,6 +1227,17 @@ export { markedReadOnly }
 /** PCP's own tools each built gateway registered, for ownToolsOf. */
 const OWN_TOOLS = new WeakMap<McpServer, Tool[]>()
 
+/**
+ * Whether the owner set levels for groups of this tool's calls (#232): its
+ * level then depends on the arguments. All an assistant is told of it.
+ */
+function dependsOnArguments(tool: GatewayTool): boolean {
+  return (
+    tool.grouping !== undefined &&
+    (tool.grouping.levels.size > 0 || tool.grouping.perValue === true)
+  )
+}
+
 /** PCP's own tools a gateway built by buildGatewayServer has. */
 export function ownToolsOf(server: McpServer): Tool[] {
   return OWN_TOOLS.get(server) ?? []
@@ -1301,6 +1335,45 @@ export function buildGatewayServer(
       ...(signal ? { signal } : {}),
       ...(codeExecutor ? { codeExecutor } : {}),
     })
+
+  /**
+   * A call's level (tool-groups/decide.ts): the tool's own, or where the
+   * tool has groups, the strictest of those its argument's value falls in.
+   * A value or program that cannot be read gets the strictest group level
+   * above the tool's own, if any has one (decide.ts).
+   */
+  const groupScripts = (signal?: AbortSignal) =>
+    scriptRunner({
+      ctx: scope.ctx,
+      tokenId: scope.tokenId,
+      publicUrl: scope.publicUrl,
+      ...(signal ? { signal } : {}),
+      ...(executor ? { executor } : {}),
+      ...(codeExecutor ? { codeExecutor } : {}),
+    })
+
+  async function levelOf(
+    tool: GatewayTool,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{
+    decided: LevelDecision
+    /** What a request for the call carries when its level is a group's ask. */
+    group?: GroupAsk
+  }> {
+    const run = groupScripts(signal)
+    const decided = await decideLevel({
+      grouping: tool.grouping,
+      args,
+      base: tool.access,
+      run,
+    })
+    const group = tool.grouping
+      ? await groupAskOf(tool.grouping, decided, run)
+      : null
+
+    return group ? { decided, group } : { decided }
+  }
 
   /** findTool, re-reading the server once when it lacks the tool. */
   async function lookup(
@@ -2202,6 +2275,7 @@ export function buildGatewayServer(
             title: tool.title,
             description: tool.descriptionOverride ?? tool.description,
             access: tool.access === "allowed" ? "allowed" : "ask",
+            ...(dependsOnArguments(tool) ? { byArguments: true as const } : {}),
             tier: tool.tier,
           })),
           {
@@ -2293,7 +2367,7 @@ export function buildGatewayServer(
 
         return "error" in found || !row
           ? `- ${ref}: not a tool this token can call`
-          : `- ${ref} (${found.tool.access === "allowed" ? "runs at once" : "asks the owner first"}; ${TOOL_TIER_LABELS[found.tool.tier]}, run with ${callEntryFor(found.tool.tier)}): call_handle ${handleFor(found.server, row)}`
+          : `- ${ref} (${found.tool.access === "allowed" ? "runs at once" : "asks the owner first"}${dependsOnArguments(found.tool) ? ", or otherwise by the arguments" : ""}; ${TOOL_TIER_LABELS[found.tool.tier]}, run with ${callEntryFor(found.tool.tier)}): call_handle ${handleFor(found.server, row)}`
       }),
     )
 
@@ -2542,6 +2616,11 @@ export function buildGatewayServer(
       title: tool.title ?? undefined,
       description: tool.descriptionOverride ?? tool.description,
       access: tool.access,
+      // Where the owner set levels for groups of its calls, the level above
+      // is the tool's own and a call may get another (#232): never which.
+      ...(dependsOnArguments(tool)
+        ? { access_depends_on_arguments: true }
+        : {}),
       // How much it can do, and the entry tool that runs it (tool-tiers.ts).
       tier: tool.tier,
       run_with: handle ? callEntryFor(tool.tier) : runEntryFor(tool.tier),
@@ -3058,10 +3137,22 @@ export function buildGatewayServer(
       )
     }
 
+    // The tool's level, or its group's where its argument falls in one
+    // (#232); a blocked group is refused before the duplicate guard and
+    // before anything asks.
+    const { decided, group } = await levelOf(tool, unfit.args, signal)
+
+    if (decided.access === "blocked") {
+      return failure(
+        `The owner has blocked this call of ${target.slug}/${tool.name} for this token.`,
+        "forbidden",
+      )
+    }
+
     // Kept values to put back ask the owner, whatever the level (#208):
     // allowed once, never for a while or always.
     const restore = unfit.restore ?? []
-    const asks = tool.access === "ask" || restore.length > 0
+    const asks = decided.access === "ask" || restore.length > 0
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts).
     const guarded = guarding
@@ -3108,6 +3199,7 @@ export function buildGatewayServer(
           decode,
           keep,
           ...(restore.length > 0 ? { restoreKept: true } : {}),
+          ...(group ? { group } : {}),
         })
       } catch (error) {
         // No request was made: nothing to hold the same call back by.
@@ -3246,9 +3338,24 @@ export function buildGatewayServer(
     }
 
     const sent = unfit.args
+    // The tool's level, or its group's (#232), as execute_<tier>'s.
+    const { decided, group } = await levelOf(
+      found.tool,
+      sent,
+      run?.signal ?? signal,
+    )
+
+    if (decided.access === "blocked") {
+      return {
+        ok: false,
+        error: `The owner has blocked this call of ${found.server.slug}/${found.tool.name} for this token.`,
+        refused: true,
+      }
+    }
+
     // Kept values to put back ask the owner, whatever the level (#208).
     const restoring = (unfit.restore ?? []).length > 0
-    const asks = found.tool.access === "ask" || restoring
+    const asks = decided.access === "ask" || restoring
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts): an
     // error the program may catch.
@@ -3311,6 +3418,7 @@ export function buildGatewayServer(
             args: sent,
             ...shape,
             ...(restoring ? { restoreKept: true } : {}),
+            ...(group ? { group } : {}),
           })
         : // A run's own signal, not the request's: a run that goes on past
           // its call keeps its calls (and a wrapper's) going.
@@ -6346,10 +6454,10 @@ export function buildGatewayServer(
         .optional()
         .describe("One sentence on what it is for; assistants see it."),
       auth_type: z
-        .enum(["none", "header", "basic", "oauth"])
+        .enum(["none", "header", "basic", "oauth", "signed"])
         .optional()
         .describe(
-          "none (the default; an open API or MCP server, not a mail or calendar account); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
+          "none (the default; an open API or MCP server, not a mail or calendar account); signed (an API whose requests are each signed with an HMAC of the owner's key pair, in signing: AWS Signature V4, OAuth 1.0a with HMAC-SHA1, or a recipe for the token-and-nonce schemes of Tuya, HYXi and many device and exchange APIs); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
         ),
       secret: z
         .string()
@@ -6419,6 +6527,62 @@ export function buildGatewayServer(
         .optional()
         .describe(
           "For header, when the credential has several parts, each in its own header (an API key and a secret key, as an OpenAPI security requirement naming several apiKey schemes asks): the headers sent besides the first, each with a secret the owner already stored, by NAME. Every part of a credential goes here, never in a tool argument.",
+        ),
+      signing: z
+        .strictObject({
+          scheme: z
+            .enum(["recipe", "aws-sigv4", "oauth1-hmac-sha1"])
+            .optional()
+            .describe(
+              "How requests are signed: aws-sigv4 (AWS Signature Version 4, with region and service), oauth1-hmac-sha1 (OAuth 1.0a with HMAC-SHA1: a consumer key and secret, and a token and its secret where the API issued them; no three-legged sign-in), or recipe (described in recipe). Left out with definition: the definition's.",
+            ),
+          region: z
+            .string()
+            .max(32)
+            .optional()
+            .describe("For aws-sigv4: the AWS region, like eu-west-1."),
+          service: z
+            .string()
+            .max(32)
+            .optional()
+            .describe(
+              "For aws-sigv4: the service's signing name, like execute-api, s3 or es.",
+            ),
+          realm: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For oauth1-hmac-sha1: the realm the API wants in the header, if any.",
+            ),
+          recipe: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe(SIGNING_RECIPE_WORDS),
+          key_id: z
+            .string()
+            .max(200)
+            .describe(
+              "The NAME of the secret holding the key id (an access key, client id, consumer key or access key id), one the owner already stored: ask for a new one with request_secret first. Never its value.",
+            ),
+          token: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For aws-sigv4, the NAME of a stored secret holding a session token; for oauth1-hmac-sha1, the token's. Left out: none.",
+            ),
+          token_secret: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "For oauth1-hmac-sha1: the NAME of a stored secret holding the token's secret.",
+            ),
+        })
+        .optional()
+        .describe(
+          "For auth_type signed (kind api only): how requests are signed and the secrets besides secret, which names the secret the signature is made with (new or stored). The owner sees all of it in full before anything is made; you never see a value, and only the owner changes it afterwards.",
         ),
       oauth_scope: z
         .string()
@@ -6514,7 +6678,7 @@ export function buildGatewayServer(
       spec_patches?: unknown
       read_only?: boolean
       description?: string
-      auth_type?: AuthType
+      auth_type?: AuthType | "signed"
       secret?: string
       username?: string
       smtp_url?: string
@@ -6528,6 +6692,16 @@ export function buildGatewayServer(
       }>
       oauth_scope?: string
       client_id?: string
+      signing?: {
+        scheme?: SigningScheme
+        region?: string
+        service?: string
+        realm?: string
+        recipe?: Record<string, unknown>
+        key_id: string
+        token?: string
+        token_secret?: string
+      }
       definition?: string
       note?: string
       service?: Record<string, unknown>
@@ -6638,7 +6812,7 @@ export function buildGatewayServer(
         return asked({ kind: "service_change", input })
       }
 
-      const authType: AuthType = args.auth_type ?? "none"
+      const authType: RegisterArgs["authType"] = args.auth_type ?? "none"
       const isApi = kind === "api"
 
       let authSecretId: string | null = null
@@ -6662,7 +6836,11 @@ export function buildGatewayServer(
         scope: "ask",
       }
 
-      if (authType === "header" || authType === "basic") {
+      if (
+        authType === "header" ||
+        authType === "basic" ||
+        authType === "signed"
+      ) {
         const named = args.secret!.trim()
         const secret = await resolveSecretRef(scope.ctx, named, credential)
 
@@ -6753,6 +6931,103 @@ export function buildGatewayServer(
         }
       }
 
+      // Signed requests: the scheme or recipe (the definition's, on
+      // another of its servers), checked through, and the secrets it takes
+      // besides the one in secret, each one the owner holds.
+      let signing: RegisterSigning | undefined
+
+      if (authType === "signed") {
+        const given = args.signing!
+        let config: SigningConfig
+
+        if (bound) {
+          const shared = await definitionSigning(scope.ctx, bound.id)
+
+          if (!shared) {
+            return failure(
+              `${bound.name} does not sign its requests, so another of it cannot: register it with its own document and auth_type signed, or with the credential it sends.`,
+            )
+          }
+
+          config = shared
+        } else {
+          try {
+            config = checkSigning(
+              Object.fromEntries(
+                Object.entries({
+                  scheme: given.scheme,
+                  region: given.region,
+                  service: given.service,
+                  realm: given.realm,
+                  recipe: given.recipe,
+                }).filter(([, value]) => value !== undefined),
+              ),
+            )
+          } catch (error) {
+            if (isPcpError(error)) {
+              return failure(error.message)
+            }
+
+            throw error
+          }
+        }
+
+        const roles = tokenRoles(config)
+        const held = async (name: string, what: string) => {
+          const found = await resolveSecretRef(scope.ctx, name, credential)
+
+          if (!found) {
+            throw invalid(
+              `No secret called "${name.trim()}" for ${what}. It is one the owner stores first: ask for it with request_secret, then register again naming it. Only the secret named in secret can be typed in on PCP's page with this request.`,
+            )
+          }
+
+          return found
+        }
+
+        for (const [role, value] of [
+          ["token", given.token],
+          ["token_secret", given.token_secret],
+        ] as const) {
+          if (value !== undefined && !roles.includes(role)) {
+            return failure(
+              `signing.${role} is for ${role === "token" ? "aws-sigv4 (a session token) or oauth1-hmac-sha1" : "oauth1-hmac-sha1"}; this scheme takes none.`,
+            )
+          }
+        }
+
+        try {
+          const keyId = await held(given.key_id, "the key id")
+          const token = given.token
+            ? await held(given.token, "the token")
+            : null
+          const tokenSecret = given.token_secret
+            ? await held(given.token_secret, "the token secret")
+            : null
+
+          signing = {
+            config,
+            keyIdSecretId: keyId.id,
+            keyIdSecretName: keyId.name,
+            ...(token
+              ? { tokenSecretId: token.id, tokenSecretName: token.name }
+              : {}),
+            ...(tokenSecret
+              ? {
+                  tokenSecretSecretId: tokenSecret.id,
+                  tokenSecretSecretName: tokenSecret.name,
+                }
+              : {}),
+          }
+        } catch (error) {
+          if (isPcpError(error)) {
+            return failure(error.message)
+          }
+
+          throw error
+        }
+      }
+
       let oauthClientId: string | null = null
       let oauthClientSecretId: string | null = null
       let newSecretOptional = false
@@ -6823,6 +7098,7 @@ export function buildGatewayServer(
         authExtraHeaders,
         oauthClientId,
         oauthClientSecretId,
+        ...(signing ? { signing } : {}),
         ...(newSecretName ? { newSecretName } : {}),
         ...(newSecretOptional ? { newSecretOptional } : {}),
         ...(newSecretGenerate ? { newSecretGenerate } : {}),
@@ -6861,12 +7137,14 @@ export function buildGatewayServer(
         const authHeaderNames =
           authType === "basic"
             ? ["Authorization"]
-            : authHeaderName
-              ? [
-                  authHeaderName,
-                  ...authExtraHeaders.map((extra) => extra.headerName),
-                ]
-              : []
+            : signing
+              ? signingHeaderNames(signing.config)
+              : authHeaderName
+                ? [
+                    authHeaderName,
+                    ...authExtraHeaders.map((extra) => extra.headerName),
+                  ]
+                : []
 
         if (bound) {
           // The definition's schema and edits, at this endpoint's address.
@@ -7136,6 +7414,126 @@ export function buildGatewayServer(
         kind: "access",
         input: { levels, ...(tiers.length > 0 ? { tiers } : {}) },
       })
+    },
+  })
+
+  register({
+    name: "propose_tool_groups",
+    title: "Propose groups for a tool",
+    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on one of its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"), a canonical program that turns the argument's value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. With per_value, the owner is asked about each value no group decides and can answer for it alone. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe("The server's short name, as in server/tool."),
+      tool: z.string().min(1).max(200).describe("The tool the groups are for."),
+      argument: z
+        .string()
+        .min(2)
+        .max(MAX_GROUP_ARGUMENT_CHARS)
+        .describe(
+          'The argument the groups are decided by, as a JSON Pointer into the tool\'s arguments: "/recipient", "/owner".',
+        ),
+      canonical: z
+        .string()
+        .min(1)
+        .max(MAX_SCRIPT_CHARS)
+        .describe(
+          "JavaScript, the body of a function: the argument's value is the text `args`, and the program returns its canonical id as a string (every spelling of one thing the same id). It may call pcp.call(server, tool, args) for the tools in calls, and nothing else.",
+        ),
+      label: z
+        .string()
+        .min(1)
+        .max(MAX_SCRIPT_CHARS)
+        .describe(
+          "JavaScript, the body of a function: a canonical id is the text `args`, and the program returns the name to show the owner for it (a person's name), as a string. Same calls as the canonical program.",
+        ),
+      calls: z
+        .array(z.string().min(1).max(200))
+        .max(MAX_GROUP_CALLS)
+        .describe(
+          "The tools of this same server the two programs may call; each must be a Read tool when it is called. Leave empty when they call none.",
+        ),
+      per_value: z
+        .boolean()
+        .optional()
+        .describe(
+          "True to have the owner asked about each value separately: a call whose value no group decides asks them, and they can answer for that value alone (each person a message goes to). Sets no level. Leave out or false for groups only.",
+        ),
+      groups: z
+        .array(
+          z.object({
+            name: z
+              .string()
+              .min(1)
+              .max(MAX_GROUP_NAME_CHARS)
+              .describe('The group\'s name: "Tegan", "Kaperkunde repos".'),
+            values: z
+              .array(z.string().min(1).max(MAX_GROUP_VALUE_CHARS))
+              .max(MAX_VALUES_PER_GROUP)
+              .describe(
+                "The canonical ids it holds, as the canonical program makes them: matched exactly.",
+              ),
+          }),
+        )
+        .max(MAX_GROUPS_PER_TOOL)
+        .describe("The tool's groups; each gets its level from the owner."),
+    }),
+    output: z.discriminatedUnion("kind", [NEEDS_OWNER]),
+    annotations: PROPOSES,
+    log: serverNamed("server"),
+    async run(args: {
+      server: string
+      tool: string
+      argument: string
+      canonical: string
+      label: string
+      calls: string[]
+      per_value?: boolean
+      groups: Array<{ name: string; values: string[] }>
+    }) {
+      if (
+        !checkRateLimit(`groups-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const target = bySlug.get(args.server.trim())
+
+      if (!target) {
+        return failure(
+          `No server called ${args.server.trim()}. Servers: ${slugs.join(", ") || "(none)"}.`,
+          "not_found",
+        )
+      }
+
+      const found = findTool(bySlug, target.slug, args.tool)
+
+      if ("error" in found) {
+        return failure(found.error, "not_found")
+      }
+
+      try {
+        return await asked({
+          kind: "tool_groups_change",
+          input: await proposeToolGroups(scope.ctx, target, found.tool.name, {
+            argument: args.argument,
+            canonical: args.canonical,
+            label: args.label,
+            calls: args.calls,
+            perValue: args.per_value === true,
+            groups: args.groups,
+          }),
+        })
+      } catch (error) {
+        if (isPcpError(error)) {
+          return failure(error.message, "invalid_arguments")
+        }
+
+        throw error
+      }
     },
   })
 
@@ -8612,6 +9010,9 @@ export function buildGatewayServer(
             title: tool.title,
             description: tool.descriptionOverride ?? tool.description,
             access: tool.access === "allowed" ? "allowed" : "ask",
+            ...(dependsOnArguments(tool)
+              ? { access_depends_on_arguments: true }
+              : {}),
             tier: tool.tier,
             run_with: runEntryFor(tool.tier),
           }))

@@ -41,10 +41,24 @@ import {
   DEFAULT_TOKEN_RECIPE,
   type PasswordRecipe,
   type PermissionDecision,
+  type ToolAccess,
   type PermissionKind,
 } from "./constants"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
+import { MAX_VALUE_GROUPS_PER_GROUPING } from "./tool-groups/limits"
+import {
+  readGrouping,
+  valueAnswer,
+  writeGroupLevel,
+  writeValueGroup,
+} from "./tool-groups/rows"
+import {
+  applyToolGroupsChange,
+  showToolGroupsChange,
+  type ToolGroupsChangeAsk,
+  type ToolGroupsShown,
+} from "./tool-groups/admin"
 import { db } from "./db"
 import { openTool, toolNameWhere } from "./tool-rows"
 import { definitionBasis } from "./definitions"
@@ -161,6 +175,7 @@ import {
   type ExtraAuthHeader,
   type ServerInput,
 } from "./servers"
+import { schemeWords, signingText, type SigningConfig } from "./signing/config"
 import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
@@ -356,6 +371,30 @@ import {
  * lib/core/allowances.ts) without changing a level.
  */
 
+/** The groups a call's level came from, as the request keeps them (#232). */
+export type GroupAsk = {
+  /** The groups whose level asks, by id and name; none when unreadable. */
+  groups: Array<{ id: string; name: string }>
+  /** The canonical id of the argument's value; null when unreadable. */
+  canonical: string | null
+  /**
+   * The value could not be read for grouping (a handle, a placeholder, a
+   * program that failed), so the strictest group level applies: answered
+   * for this call only, never for a group.
+   */
+  unreadable?: boolean
+  /** The name shown for it; null when none could be made. */
+  label: string | null
+  /** The grouped argument's JSON Pointer. */
+  argument: string
+  /**
+   * A per-value grouping's value that no group decided (`groups` empty): the
+   * owner may answer for it alone ("always_value", "block_value"), which
+   * makes or finds its group in that grouping (rows.ts writeValueGroup).
+   */
+  perValue?: { groupingId: string }
+}
+
 /** What the gateway knows about the request it is serving. */
 export type PermissionScope = {
   ctx: VaultContext
@@ -369,7 +408,28 @@ export type PermissionScope = {
  * `newSecretName` it sends a secret PCP does not hold yet: the owner types
  * its value in on PCP's page when they agree, and it is saved by that name.
  */
-export type RegisterArgs = Omit<ServerInput, "authExtraHeaders"> & {
+/**
+ * Signed requests an assistant proposed (#228): how they are signed, shown
+ * to the owner in full, and the owner's secrets they take besides the one
+ * in `secret` (which may be new), each by its id and name, held already.
+ */
+export type RegisterSigning = {
+  config: SigningConfig
+  keyIdSecretId: string
+  keyIdSecretName: string
+  tokenSecretId?: string | null
+  tokenSecretName?: string | null
+  tokenSecretSecretId?: string | null
+  tokenSecretSecretName?: string | null
+}
+
+export type RegisterArgs = Omit<
+  ServerInput,
+  "authExtraHeaders" | "authType"
+> & {
+  authType: ServerInput["authType"] | "signed"
+  /** signed: the scheme or recipe and its other secrets. */
+  signing?: RegisterSigning
   secretName?: string | null
   /** basic: the user name the secret (the password) goes with. */
   authUsername?: string | null
@@ -440,6 +500,13 @@ export type PermissionAsk =
        * allow it once, and PCP puts the values back before it runs.
        */
       restoreKept?: boolean
+      /**
+       * The call asks because of the groups its argument's value falls in
+       * (#232, tool-groups/decide.ts): they, the canonical id and the name
+       * shown for it. "Always allow" and "Block" then write those groups'
+       * levels for the token, never the tool's.
+       */
+      group?: GroupAsk
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -462,6 +529,7 @@ export type PermissionAsk =
   | { kind: "script_use"; input: ScriptUseAsk }
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
+  | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
 
 /** The requests about a secret the browser types (browser-secrets.ts). */
@@ -539,6 +607,8 @@ export type PermissionView = {
   skill: SkillShown | null
   /** A wrapper request's tools and secrets, for the page to show in full. */
   wrapper: WrapperShown | null
+  /** A tool's groups an assistant proposed (#232), in full beside what is there now. */
+  toolGroups: ToolGroupsShown | null
   /** A repository change's final files, diffs, flags and review, in full. */
   repo: RepoShown | null
   /** The browser tab a request is about, for the page to show it live. */
@@ -1093,7 +1163,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1201,6 +1271,11 @@ function describeAsk(ask: PermissionAsk): {
         target: `limits:${ask.input.serverId}\n${JSON.stringify(ask.input.proposed)}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "tool_groups_change":
+      return {
+        target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "pcp_update":
       return {
         target: `pcp_update:${ask.input.to}`,
@@ -1259,6 +1334,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "tabs"
     case "limits_change":
       return "propose_server_limits"
+    case "tool_groups_change":
+      return "propose_tool_groups"
     case "pcp_update":
       return "update_pcp"
     // A skill is changed through the memory tool, as a memory is.
@@ -1266,6 +1343,132 @@ function toolNameOf(ask: PermissionAsk): string {
     default:
       return "memory"
   }
+}
+
+function sealGroupAsk(
+  ctx: VaultContext,
+  id: string,
+  group: GroupAsk,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(group), `${aad(id)}:group`),
+  )
+}
+
+/** The groups a call's request asks because of (#232), or null. */
+export function readGroupAsk(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "groupCiphertext">,
+): GroupAsk | null {
+  return row.groupCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.groupCiphertext),
+          `${aad(row.id)}:group`,
+        ),
+      ) as GroupAsk)
+    : null
+}
+
+/**
+ * The token's own level for each group a request asked because of, as the
+ * owner answered: a group removed since is skipped.
+ */
+async function writeGroupAsk(
+  ctx: VaultContext,
+  tokenId: string,
+  group: GroupAsk,
+  access: ToolAccess,
+): Promise<void> {
+  for (const entry of group.groups) {
+    try {
+      await writeGroupLevel(ctx, tokenId, entry.id, access)
+    } catch (error) {
+      if (!isPcpError(error)) {
+        throw error
+      }
+    }
+  }
+}
+
+/** The names of a request's groups, as its buttons and lines say them. */
+function groupNames(group: GroupAsk): string {
+  return group.groups.map((entry) => entry.name).join(", ")
+}
+
+/**
+ * Whether a per-value ask (GroupAsk `perValue`) may be answered for its
+ * value alone, as the tool's groups stand now; null for any other request.
+ */
+async function valueAnswerOf(
+  ctx: VaultContext,
+  row: Pick<Row, "serverId" | "toolName">,
+  group: GroupAsk | null,
+): Promise<{ offer: boolean; full: boolean } | null> {
+  if (!group?.perValue || group.canonical === null || !row.serverId) {
+    return null
+  }
+
+  return valueAnswer(
+    await readGrouping(ctx, row.serverId, row.toolName),
+    group.perValue.groupingId,
+    group.canonical,
+  )
+}
+
+/** The name a per-value answer's buttons give the value. */
+function valueName(group: GroupAsk): string {
+  const name = group.label ?? group.canonical ?? "this value"
+
+  return name.length > 60 ? `${name.slice(0, 59)}…` : name
+}
+
+/**
+ * The answers to a call that asks because of its groups: no "Allow for".
+ * One that asks about a value of a per-value grouping keeps the tool's
+ * answers, after the two for the value alone where `value` offers them.
+ */
+function groupDecisions(
+  group: GroupAsk,
+  value: { offer: boolean } | null,
+): Array<{
+  value: PermissionDecision
+  label: string
+}> {
+  if (group.perValue) {
+    return [
+      ...(value?.offer
+        ? [
+            {
+              value: "always_value" as const,
+              label: `Always allow for ${valueName(group)}`,
+            },
+            {
+              value: "block_value" as const,
+              label: `Block ${valueName(group)}`,
+            },
+          ]
+        : []),
+      ...decisionsFor("call"),
+    ]
+  }
+
+  const names = groupNames(group)
+
+  return decisionsFor("call").flatMap((decision) =>
+    group.unreadable
+      ? decision.value === "allow_once" || decision.value === "decline"
+        ? [decision]
+        : []
+      : decision.value === "allow_for"
+        ? []
+        : decision.value === "always"
+          ? [{ ...decision, label: `Always allow for ${names}` }]
+          : decision.value === "block"
+            ? [{ ...decision, label: `Block ${names}` }]
+            : [decision],
+  )
 }
 
 function readArgs(ctx: VaultContext, row: PermissionRequest) {
@@ -1395,6 +1598,58 @@ function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
  * For a register request still open: a line for each secret the owner
  * already holds that it would send, naming what already uses it.
  */
+/** Signed requests' other secrets a request names, by id: their names. */
+export function signingSecrets(input: RegisterArgs): Array<[string, string]> {
+  const signing = input.signing
+
+  if (!signing) {
+    return []
+  }
+
+  return [
+    [signing.keyIdSecretId, signing.keyIdSecretName],
+    [signing.tokenSecretId, signing.tokenSecretName],
+    [signing.tokenSecretSecretId, signing.tokenSecretSecretName],
+  ]
+    .filter((pair): pair is [string, string] => Boolean(pair[0]))
+    .map(([id, name]) => [id, name ?? "?"])
+}
+
+/**
+ * What signed requests are, for the owner: the scheme, each secret by name
+ * and what it is for, and a recipe in full.
+ */
+function signingLines(input: RegisterArgs): string[] {
+  const signing = input.signing
+
+  if (!signing) {
+    return []
+  }
+
+  const secret = input.newSecretName
+    ? `a new secret, saved as "${input.newSecretName}", which you enter here when you agree`
+    : `your secret "${input.secretName ?? "?"}"`
+  const tokenWords =
+    signing.config.scheme === "aws-sigv4" ? "session token" : "token"
+
+  return [
+    `Authentication: signed requests, with ${schemeWords(signing.config)}`,
+    `Key id: your secret "${signing.keyIdSecretName}"`,
+    `Signed with: ${secret} (never sent itself)`,
+    ...(signing.tokenSecretName
+      ? [`The ${tokenWords}: your secret "${signing.tokenSecretName}"`]
+      : []),
+    ...(signing.tokenSecretSecretName
+      ? [`The token secret: your secret "${signing.tokenSecretSecretName}"`]
+      : []),
+    ...(signing.config.scheme === "recipe"
+      ? [
+          `The recipe, which says what PCP signs and sends in which header (shared by every server of its definition):\n${signingText(signing.config)}`,
+        ]
+      : []),
+  ]
+}
+
 async function reusedSecretLines(
   ctx: VaultContext,
   row: Row,
@@ -1416,6 +1671,10 @@ async function reusedSecretLines(
 
   for (const extra of input.authExtraHeaders ?? []) {
     named.set(extra.secretId, extra.secretName)
+  }
+
+  for (const [id, name] of signingSecrets(input)) {
+    named.set(id, name)
   }
 
   if (named.size === 0) {
@@ -1450,6 +1709,7 @@ async function summarizeRow(
   skill?: SkillShown
   wrapper?: WrapperShown
   repo?: RepoShown
+  toolGroups?: ToolGroupsShown
   ownerOnly?: string[]
 }> {
   const args = readArgs(ctx, row)
@@ -1562,6 +1822,17 @@ async function summarizeRow(
     const asked = describeLimitsAsk(args as LimitsChangeAsk)
 
     return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "tool_groups_change") {
+    const shown = await showToolGroupsChange(ctx, args as ToolGroupsChangeAsk)
+
+    return {
+      title: shown.title,
+      lines: [...shown.lines, asker],
+      warning: null,
+      toolGroups: shown,
+    }
   }
 
   if (row.kind === "pcp_update") {
@@ -1679,7 +1950,9 @@ async function summarizeRow(
                 ? `Authentication: sends your secret "${input.secretName ?? "?"}" in the ${input.authHeaderName || "Authorization"} header${andExtras}`
                 : input.authType === "oauth"
                   ? oauthLines[0]!
-                  : "Authentication: none"
+                  : input.authType === "signed"
+                    ? signingLines(input)[0]!
+                    : "Authentication: none"
     // A secret the owner already holds is sent as it is: they are told what
     // already uses it. So is the assistant, when its token may manage
     // endpoints (list_secrets tells it as much); otherwise it is the
@@ -1714,7 +1987,9 @@ async function summarizeRow(
           : input.authType === "oauth" &&
               (input.endpoint || input.mail || input.calendar)
             ? `PCP will send your OAuth token for this account to ${where} with every call. Only add it if you trust the address${input.endpoint ? " and the sign-in addresses" : ""}.`
-            : null
+            : input.authType === "signed" && input.signing
+              ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
+              : null
 
     if (input.mail) {
       const { protocol, smtpUrl, readOnly, mailFrom, checked, privateAddress } =
@@ -1817,6 +2092,7 @@ async function summarizeRow(
             ? "Read-only: only GET operations become tools"
             : "Can change things: its tools may create, change and delete at this address",
           auth,
+          ...signingLines(input).slice(1),
           ...reused,
           ...oauthLines.slice(1),
           ...(input.description ? [`Description: ${input.description}`] : []),
@@ -1877,6 +2153,11 @@ async function summarizeRow(
   const kept = row.restoreKept
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
+  const groupAsk = readGroupAsk(ctx, row)
+  const shownGroups = groupLines(
+    groupAsk,
+    await valueAnswerOf(ctx, row, groupAsk),
+  )
 
   return {
     title: row.restoreKept
@@ -1891,9 +2172,13 @@ async function summarizeRow(
         ? await wrapperCallLines(ctx, row.server, tool?.operation ?? null)
         : []),
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
+      ...shownGroups,
       asker,
       ...previewArgs(args),
     ],
+    // What the groups are is the owner's to read; an assistant is told only
+    // that the level depends on the arguments (#232).
+    ownerOnly: shownGroups,
     files,
     kept,
     warning: destructive
@@ -1909,6 +2194,55 @@ async function summarizeRow(
       { always: files.length > 0 },
     ),
   }
+}
+
+/** A request's summary as an assistant may read it: never the owner-only lines. */
+function assistantSummary(view: PermissionView): string {
+  return summaryText({
+    ...view,
+    lines: view.lines.filter((line) => !view.ownerOnly.includes(line)),
+  })
+}
+
+/** What a call that asks because of its groups says of them (#232). */
+function groupLines(
+  group: GroupAsk | null,
+  value: { offer: boolean; full: boolean } | null = null,
+): string[] {
+  if (!group) {
+    return []
+  }
+
+  const argument = group.argument.split("/").at(-1) || "value"
+
+  if (group.perValue && group.canonical !== null) {
+    const who = group.label
+      ? `${group.label} (${group.canonical})`
+      : group.canonical
+
+    return [
+      `The ${argument} is ${who}, which no group of this tool decides yet, so the tool's own level asks you.`,
+      value?.offer
+        ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${argument} alone, for this token, from now on; the other answers are for the tool.`
+        : value?.full
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per ${argument}, the most it keeps, so this answer cannot make another: remove some on the server's page, or answer for the tool.`
+          : `This tool's groups changed since the assistant asked, so only answers for the tool are offered.`,
+    ]
+  }
+
+  if (group.unreadable || group.canonical === null) {
+    return [
+      `The ${argument} could not be read for grouping (it is a kept or secret value, or the program that names its group failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+    ]
+  }
+
+  const who = group.label
+    ? `${group.label} (${group.canonical})`
+    : group.canonical
+
+  return [
+    `The ${argument} is ${who}, in the ${group.groups.length === 1 ? "group" : "groups"} ${groupNames(group)}, which ${group.groups.length === 1 ? "asks" : "ask"} you first. Always allow and Block apply to ${group.groups.length === 1 ? "that group" : "those groups"}, not to the tool.`,
+  ]
 }
 
 /**
@@ -1992,6 +2326,7 @@ async function toView(
     memory = null,
     skill = null,
     wrapper = null,
+    toolGroups = null,
     repo = null,
     full = null,
     files = [],
@@ -2032,6 +2367,7 @@ async function toView(
     memory,
     skill,
     wrapper,
+    toolGroups,
     repo,
     browserTabId: browserTabOf(ctx, row),
     shareHref:
@@ -2049,51 +2385,56 @@ async function toView(
     outcomeIsError: row.resultIsError,
     decisions: row.restoreKept
       ? restoreKeptDecisions()
-      : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
-        ? decisionsFor(kind).map((decision) =>
-            decision.value === "allow_once"
-              ? { ...decision, label: "Update it" }
-              : decision,
+      : kind === "call" && readGroupAsk(ctx, row)
+        ? groupDecisions(
+            readGroupAsk(ctx, row)!,
+            await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
           )
-        : kind === "secret_use" &&
-            (readArgs(ctx, row) as SecretUseAsk).outOfScope
-          ? // Outside its scope (#162): this use, or the site for good.
-            decisionsFor(kind)
-              .filter((decision) => decision.value !== "allow_for")
-              .map((decision) =>
-                decision.value === "allow_once"
-                  ? { ...decision, label: "Once" }
-                  : decision.value === "always"
-                    ? { ...decision, label: "Always at this site" }
-                    : decision,
-              )
-          : kind === "secret_change"
-            ? decisionsFor(kind).map((decision) =>
-                decision.value === "allow_once"
-                  ? {
-                      ...decision,
-                      label:
-                        SECRET_CHANGE_YES[
-                          (readArgs(ctx, row) as SecretChangeAsk).action
-                        ],
-                    }
-                  : decision,
-              )
-            : kind === "secret_request" &&
-                (readArgs(ctx, row) as SecretRequestAsk).origins.length === 0
-              ? // No sites, so no uses to choose: it is saved, or not.
-                decisionsFor(kind)
-                  .filter(
-                    (decision) =>
-                      decision.value === "allow_once" ||
-                      decision.value === "decline",
-                  )
-                  .map((decision) =>
-                    decision.value === "allow_once"
-                      ? { ...decision, label: "Save it" }
+        : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+          ? decisionsFor(kind).map((decision) =>
+              decision.value === "allow_once"
+                ? { ...decision, label: "Update it" }
+                : decision,
+            )
+          : kind === "secret_use" &&
+              (readArgs(ctx, row) as SecretUseAsk).outOfScope
+            ? // Outside its scope (#162): this use, or the site for good.
+              decisionsFor(kind)
+                .filter((decision) => decision.value !== "allow_for")
+                .map((decision) =>
+                  decision.value === "allow_once"
+                    ? { ...decision, label: "Once" }
+                    : decision.value === "always"
+                      ? { ...decision, label: "Always at this site" }
                       : decision,
-                  )
-              : decisionsFor(kind),
+                )
+            : kind === "secret_change"
+              ? decisionsFor(kind).map((decision) =>
+                  decision.value === "allow_once"
+                    ? {
+                        ...decision,
+                        label:
+                          SECRET_CHANGE_YES[
+                            (readArgs(ctx, row) as SecretChangeAsk).action
+                          ],
+                      }
+                    : decision,
+                )
+              : kind === "secret_request" &&
+                  (readArgs(ctx, row) as SecretRequestAsk).origins.length === 0
+                ? // No sites, so no uses to choose: it is saved, or not.
+                  decisionsFor(kind)
+                    .filter(
+                      (decision) =>
+                        decision.value === "allow_once" ||
+                        decision.value === "decline",
+                    )
+                    .map((decision) =>
+                      decision.value === "allow_once"
+                        ? { ...decision, label: "Save it" }
+                        : decision,
+                    )
+                : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -2350,9 +2691,10 @@ function newSecretOf(
         login: args.authType === "basic" ? (args.authUsername ?? null) : null,
         use: registerSecretUse(args),
         generate: args.newSecretGenerate ?? null,
-        // An OAuth client's secret is the provider's to issue.
+        // An OAuth client's secret, or a signing secret, is the provider's
+        // to issue.
         defaultRecipe:
-          args.authType === "oauth"
+          args.authType === "oauth" || args.authType === "signed"
             ? null
             : args.authType === "basic"
               ? DEFAULT_PASSWORD_RECIPE
@@ -2574,7 +2916,8 @@ export async function withPermission(
             ask.kind === "secret_change" ||
             ask.kind === "script_use" ||
             ask.kind === "tab_pace" ||
-            ask.kind === "limits_change"
+            ask.kind === "limits_change" ||
+            ask.kind === "tool_groups_change"
           ? ask.input.serverId
           : ask.kind === "exit_use"
             ? (ask.input.browse?.serverId ?? null)
@@ -2605,6 +2948,9 @@ export async function withPermission(
           ask.kind === "call" && ask.decode ? JSON.stringify(ask.decode) : null,
         keep: ask.kind === "call" && ask.keep ? JSON.stringify(ask.keep) : null,
         restoreKept: ask.kind === "call" && ask.restoreKept === true,
+        ...(ask.kind === "call" && ask.group
+          ? { groupCiphertext: sealGroupAsk(scope.ctx, id, ask.group) }
+          : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
@@ -3020,8 +3366,22 @@ export async function decidePermission(
           : decision
       : decision
 
+  // A call that asks because of its groups answers for those groups: no
+  // "Allow for", and "Always allow" and "Block" are theirs (#232). One that
+  // asks about a value of a per-value grouping keeps the tool's answers,
+  // and may be answered for the value alone.
+  const groupAsk = kind === "call" ? readGroupAsk(ctx, row) : null
+  const groupAnswers = groupAsk !== null && !groupAsk.perValue
+  const forValue = choice === "always_value" || choice === "block_value"
+
   if (
-    !decisionsFor(kind).some((offered) => offered.value === choice) ||
+    !(forValue
+      ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
+      : decisionsFor(kind).some((offered) => offered.value === choice)) ||
+    (groupAnswers && choice === "allow_for") ||
+    (groupAsk?.unreadable === true &&
+      choice !== "allow_once" &&
+      choice !== "decline") ||
     // Kept values are put back for this one call, never for a while or
     // always (#208).
     (row.restoreKept &&
@@ -3097,6 +3457,40 @@ export async function decidePermission(
     await writeExitAccess(ctx.vaultId, row.tokenId, exitId, "allowed")
   }
 
+  // An answer for one value of a per-value grouping (#232): its group's
+  // level for the token, made for it if need be; never the tool's.
+  if (forValue && groupAsk?.perValue && groupAsk.canonical !== null) {
+    try {
+      await writeValueGroup(
+        ctx,
+        row.tokenId,
+        {
+          serverId: row.serverId ?? "",
+          tool: row.toolName,
+          groupingId: groupAsk.perValue.groupingId,
+          canonical: groupAsk.canonical,
+          label: groupAsk.label,
+        },
+        choice === "block_value" ? "blocked" : "allowed",
+      )
+    } catch (error) {
+      if (isPcpError(error)) {
+        return text(error.message, true)
+      }
+
+      throw error
+    }
+
+    if (choice === "block_value") {
+      return finishUnrun(
+        ctx,
+        row,
+        publicUrl,
+        `The owner blocked ${toolLabel(row)} with these arguments for this token, so nothing ran.`,
+      )
+    }
+  }
+
   // A script's answer is about scripts at its site: never the tool.
   if (kind === "script_use" && choice === "block") {
     const { site } = readArgs(ctx, row) as ScriptUseAsk
@@ -3113,6 +3507,8 @@ export async function decidePermission(
   if (choice === "block" || choice === "decline") {
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
+    } else if (choice === "block" && groupAnswers && groupAsk) {
+      await writeGroupAsk(ctx, row.tokenId, groupAsk, "blocked")
     } else if (choice === "block" && row.serverId) {
       await writeToolAccess(
         ctx,
@@ -3352,6 +3748,8 @@ export async function decidePermission(
     // below.
   } else if (choice === "always" && host) {
     await writeSiteAccess(ctx, row.tokenId, host, "allowed")
+  } else if (choice === "always" && groupAnswers && groupAsk) {
+    await writeGroupAsk(ctx, row.tokenId, groupAsk, "allowed")
   } else if (choice === "always" && row.serverId) {
     await writeToolAccess(
       ctx,
@@ -3486,107 +3884,126 @@ export async function decidePermission(
                                       chosenLimits,
                                     ),
                                   )
-                                : kind === "secret_use"
-                                  ? await executeSecretUse(
-                                      ctx,
-                                      row,
-                                      secretLevel(choice),
-                                      publicUrl,
-                                      executor,
-                                    )
-                                  : kind === "script_use"
-                                    ? await executeScriptUse(
+                                : kind === "tool_groups_change"
+                                  ? text(
+                                      await applyToolGroupsChange(
                                         ctx,
-                                        row,
-                                        choice,
-                                        publicUrl,
-                                        executor,
-                                        sites?.keep,
-                                      )
-                                    : kind === "exit_use"
-                                      ? await executeExitUse(
+                                        readArgs(
                                           ctx,
                                           row,
+                                        ) as ToolGroupsChangeAsk,
+                                        {
+                                          ctx,
                                           publicUrl,
                                           executor,
+                                        },
+                                      ),
+                                    )
+                                  : kind === "secret_use"
+                                    ? await executeSecretUse(
+                                        ctx,
+                                        row,
+                                        secretLevel(choice),
+                                        publicUrl,
+                                        executor,
+                                      )
+                                    : kind === "script_use"
+                                      ? await executeScriptUse(
+                                          ctx,
+                                          row,
+                                          choice,
+                                          publicUrl,
+                                          executor,
+                                          sites?.keep,
                                         )
-                                      : kind === "secret_request"
-                                        ? text(
-                                            await applySecretRequest(
-                                              ctx,
-                                              row.tokenId,
-                                              readArgs(
-                                                ctx,
-                                                row,
-                                              ) as SecretRequestAsk,
-                                              {
-                                                value: typedValue,
-                                                origins,
-                                                level: secretLevel(choice),
-                                                loginName,
-                                                generated:
-                                                  typedValue !== secretValue &&
-                                                  !fromResult,
-                                                fromResult,
-                                              },
-                                            ),
+                                      : kind === "exit_use"
+                                        ? await executeExitUse(
+                                            ctx,
+                                            row,
+                                            publicUrl,
+                                            executor,
                                           )
-                                        : kind === "secret_sites_change"
+                                        : kind === "secret_request"
                                           ? text(
-                                              await applySecretSitesChange(
+                                              await applySecretRequest(
                                                 ctx,
+                                                row.tokenId,
                                                 readArgs(
                                                   ctx,
                                                   row,
-                                                ) as SecretSitesChangeAsk,
-                                                sites ?? {},
+                                                ) as SecretRequestAsk,
+                                                {
+                                                  value: typedValue,
+                                                  origins,
+                                                  level: secretLevel(choice),
+                                                  loginName,
+                                                  generated:
+                                                    typedValue !==
+                                                      secretValue &&
+                                                    !fromResult,
+                                                  fromResult,
+                                                },
                                               ),
                                             )
-                                          : kind === "secret_change"
+                                          : kind === "secret_sites_change"
                                             ? text(
-                                                await applySecretChange(
+                                                await applySecretSitesChange(
                                                   ctx,
                                                   readArgs(
                                                     ctx,
                                                     row,
-                                                  ) as SecretChangeAsk,
-                                                  {
-                                                    keep: sites?.keep,
-                                                    value: typedValue,
-                                                    generate,
-                                                    fromResult,
-                                                  },
-                                                  {
-                                                    remakeServices:
-                                                      executor.remakeServices ??
-                                                      ((remakeCtx, secretId) =>
-                                                        restartServicesUsingSecret(
-                                                          remakeCtx,
-                                                          secretId,
-                                                          { publicUrl },
-                                                        )),
-                                                  },
+                                                  ) as SecretSitesChangeAsk,
+                                                  sites ?? {},
                                                 ),
                                               )
-                                            : kind === "pcp_update"
+                                            : kind === "secret_change"
                                               ? text(
-                                                  await applyPcpUpdate(
+                                                  await applySecretChange(
+                                                    ctx,
                                                     readArgs(
                                                       ctx,
                                                       row,
-                                                    ) as PcpUpdateAsk,
+                                                    ) as SecretChangeAsk,
+                                                    {
+                                                      keep: sites?.keep,
+                                                      value: typedValue,
+                                                      generate,
+                                                      fromResult,
+                                                    },
+                                                    {
+                                                      remakeServices:
+                                                        executor.remakeServices ??
+                                                        ((
+                                                          remakeCtx,
+                                                          secretId,
+                                                        ) =>
+                                                          restartServicesUsingSecret(
+                                                            remakeCtx,
+                                                            secretId,
+                                                            { publicUrl },
+                                                          )),
+                                                    },
                                                   ),
                                                 )
-                                              : await executeRegister(
-                                                  ctx,
-                                                  row,
-                                                  publicUrl,
-                                                  executor,
-                                                  typedValue,
-                                                  allowPrivate === true,
-                                                  chosenAccess,
-                                                  chosenLimits,
-                                                )
+                                              : kind === "pcp_update"
+                                                ? text(
+                                                    await applyPcpUpdate(
+                                                      readArgs(
+                                                        ctx,
+                                                        row,
+                                                      ) as PcpUpdateAsk,
+                                                    ),
+                                                  )
+                                                : await executeRegister(
+                                                    ctx,
+                                                    row,
+                                                    publicUrl,
+                                                    executor,
+                                                    typedValue,
+                                                    allowPrivate === true,
+                                                    chosenAccess,
+                                                    chosenLimits,
+                                                  )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -3646,7 +4063,10 @@ export async function decidePermission(
 
   // An answer that leaves a standing rule settles the token's other waiting
   // requests it covers, as if each had been allowed once (#211).
-  if (settles && (choice === "always" || choice === "allow_for")) {
+  if (
+    settles &&
+    (choice === "always" || choice === "allow_for" || choice === "always_value")
+  ) {
     const also = await settleCovered(ctx, row, publicUrl, executor)
 
     if (settled) {
@@ -3734,7 +4154,7 @@ async function settleCovered(
     orderBy: { createdAt: "asc" },
     take: MAX_SETTLE_CANDIDATES,
   })
-  const covers = coverage(ctx)
+  const covers = coverage(ctx, { publicUrl })
   const claimed: Row[] = []
   let left = 0
 
@@ -3743,7 +4163,11 @@ async function settleCovered(
 
     if (
       !tokenIsLive(row.token, now) ||
-      !(await covers({ ...row, args: readArgs(ctx, row) }))
+      !(await covers({
+        ...row,
+        args: readArgs(ctx, row),
+        canonical: readGroupAsk(ctx, row)?.canonical || null,
+      }))
     ) {
       continue
     }
@@ -3807,7 +4231,7 @@ async function runSettled(
   try {
     result =
       kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered)
+        ? await executeCall(ctx, row, publicUrl, executor, answered, true)
         : kind === "fetch"
           ? await executeFetch(ctx, row, publicUrl, executor)
           : kind === "browse"
@@ -3943,6 +4367,7 @@ async function executeCall(
     handles: Array<{ path: string; id: string }>
     tracked?: PassOnlyTracker
   } = { handles: [] },
+  settled = false,
 ): Promise<CallToolResult> {
   if (!row.server) {
     return text(
@@ -3970,6 +4395,7 @@ async function executeCall(
         publicUrl,
         serverIds: await wrappers.tokenServerIds(ctx, row.tokenId),
         approved: true,
+        ...(settled ? { settled: true } : {}),
       })
     : executor
 
@@ -4549,11 +4975,13 @@ async function secretForRegister(
     description:
       asked.authType === "oauth"
         ? `Client secret for the OAuth client ${asked.oauthClientId ?? "?"}.`
-        : asked.authType === "basic"
-          ? `The password for ${asked.authUsername ?? "?"} at ${asked.name}.`
-          : asked.mail || asked.calendar
-            ? `Sent to ${asked.name} as a bearer token.`
-            : `Sent to ${asked.name} in the ${asked.authHeaderName || "Authorization"} header.`,
+        : asked.authType === "signed"
+          ? `What ${asked.name}'s requests are signed with.`
+          : asked.authType === "basic"
+            ? `The password for ${asked.authUsername ?? "?"} at ${asked.name}.`
+            : asked.mail || asked.calendar
+              ? `Sent to ${asked.name} as a bearer token.`
+              : `Sent to ${asked.name} in the ${asked.authHeaderName || "Authorization"} header.`,
   })
 
   return { id: saved.id, saved }
@@ -4616,6 +5044,7 @@ async function executeRegister(
           authValueTemplate: asked.authValueTemplate,
           authExtraHeaders: asked.authExtraHeaders,
           ...secretFields(asked, secret.id),
+          ...(asked.signing ? { signing: asked.signing } : {}),
           endpoint: asked.endpoint,
           definitionId: asked.definition?.id ?? null,
           publicOnly,
@@ -4647,7 +5076,8 @@ async function executeRegister(
               name: asked.name,
               url: asked.url,
               description: asked.description,
-              authType: asked.authType,
+              // Signed requests are an API endpoint's alone (register-rules.ts).
+              authType: asked.authType === "signed" ? "none" : asked.authType,
               authHeaderName: asked.authHeaderName,
               authValueTemplate: asked.authValueTemplate,
               authExtraHeaders: asked.authExtraHeaders,
@@ -5046,7 +5476,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${summaryText(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -5174,7 +5604,7 @@ export async function checkPermissions(
     } else if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
-        `Request ${id}: still waiting for the owner. ${summaryText(view)}`,
+        `Request ${id}: still waiting for the owner. ${assistantSummary(view)}`,
       )
       if (view.status === "pending") {
         links.push(markdownLink(view.title, view.url))
