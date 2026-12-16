@@ -378,6 +378,20 @@ server, API, mail or calendar account an assistant proposes is only added once y
 agree; an OAuth one is then connected from a link to its page in PCP, where
 PCP registers itself with the provider if the provider lets apps do that.
 
+**An AI agent of your own.** On **Settings → AI agent**, connect a model
+through any OpenAI-compatible API: Anthropic (an API key from the Claude
+Console; a Claude subscription's `claude setup-token` sign-in does not work
+here), OpenAI, OpenRouter, or an address of your own, such as a model you run
+at home. Its key is one of your secrets. It reviews every permission request
+and shows you, on the request's page, what the call does, whether it
+recommends approving, declining or leaving it to you, and why; the
+assistant never sees the review. It may look things up with the Read tools
+you tick for it, and with PCP's web search if you tick that. On a token's
+page, a tool can be set to **Agent** (Agent approves): a call of it runs
+once when your agent recommends approving, and asks you as **Ask** does
+otherwise. Proposals (a new server, levels, a memory to share) always wait
+for you. Give Agent approves to tools whose mistakes you can live with.
+
 An assistant can also help with a large set of tools: `propose_tool_access`
 takes levels for many tools at once, by name or by pattern (`list_*`), and
 hands you a link to a page in PCP with its levels filled in and each change

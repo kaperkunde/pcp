@@ -65,6 +65,28 @@ export const TOOL_ACCESS_LABELS: Record<ToolAccess, string> = {
 }
 
 /**
+ * What the owner may set for a tool: the three levels, and "agent" (Agent
+ * approves, #237), which a call gets as "ask" while the owner's AI agent
+ * reviews it, and which the agent may answer for that one call when it
+ * recommends approving. Only the owner sets it, only while their agent
+ * reviews requests; everything that decides what a call gets reads
+ * `accessOf`, so "agent" asks wherever nothing looks for it.
+ */
+export const TOOL_LEVELS = ["allowed", "ask", "agent", "blocked"] as const
+
+export type ToolLevel = (typeof TOOL_LEVELS)[number]
+
+export const TOOL_LEVEL_LABELS: Record<ToolLevel, string> = {
+  ...TOOL_ACCESS_LABELS,
+  agent: "Agent approves",
+}
+
+/** What a call at a level gets: "agent" asks. */
+export function accessOf(level: ToolLevel): ToolAccess {
+  return level === "agent" ? "ask" : level
+}
+
+/**
  * How much a tool can do (lib/core/tool-tiers.ts): read, change (write) or
  * change or delete for good (destructive). Each tier has its own entry
  * tools (execute_<tier>, run_<tier>), which run tools at or below

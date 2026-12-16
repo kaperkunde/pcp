@@ -15,6 +15,7 @@ import {
   TriangleAlert,
 } from "lucide-react"
 import type { Metadata } from "next"
+import { after } from "next/server"
 import Link from "next/link"
 import { redirect } from "next/navigation"
 
@@ -30,6 +31,7 @@ import { PermissionFiles } from "@/components/permission-files"
 import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
+import { PermissionReview } from "@/components/permission-review"
 import { RepoReview } from "@/components/repo-review"
 import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
@@ -39,6 +41,8 @@ import { SkillReview } from "@/components/skill-review"
 import { SecretChangeReview } from "@/components/secret-change-review"
 import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
+import { readReview, reviewRequest } from "@/lib/core/agent/review"
 import { tabFor } from "@/lib/core/browser/owner"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
 import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
@@ -104,9 +108,12 @@ export default async function PermissionPage({
 }) {
   const ctx = await requireContext()
   const { id } = await params
-  const view = await getPermissionView(ctx, id, {
-    publicUrl: await publicUrlFor(ctx),
-  })
+  const publicUrl = await publicUrlFor(ctx)
+  const [view, review, agent] = await Promise.all([
+    getPermissionView(ctx, id, { publicUrl }),
+    readReview(ctx, id),
+    readAgentConfig(ctx),
+  ])
 
   if (!view) {
     return (
@@ -120,6 +127,14 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+  // Your AI agent reviews every request (#237): one it has not reviewed at
+  // this version yet (none could be handed on, PCP restarted) is reviewed
+  // once this page is sent, with this request's key.
+  const reviewing = pending && reviewsOn(agent)
+
+  if (reviewing && (!review || review.stale)) {
+    after(() => reviewRequest(ctx, id, { publicUrl }))
+  }
   const memory = view.kind === "memory_share" || view.kind === "memory_change"
   const access = view.kind === "access"
   // A memory's outcome says what was done, whichever answer it was. Saved
@@ -251,6 +266,13 @@ export default async function PermissionPage({
           <SecretChangeReview shown={view.secretChange} />
         ) : null}
         {view.repo ? <RepoReview shown={view.repo} /> : null}
+        {reviewing || review ? (
+          <PermissionReview
+            id={view.id}
+            initial={reviewing && review?.stale ? null : review}
+            pending={reviewing}
+          />
+        ) : null}
         {pending && proposal ? (
           <>
             <p className="text-muted-foreground">

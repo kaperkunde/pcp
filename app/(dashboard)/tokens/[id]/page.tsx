@@ -24,6 +24,7 @@ import { ownToolReach } from "@/lib/core/own-tool-reach"
 import { listOpenPermissions } from "@/lib/core/permissions"
 import { listSharedSkills, tokenSkills } from "@/lib/core/skills"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
@@ -59,6 +60,7 @@ export default async function TokenPage({
     seen,
     scripts,
     ownTools,
+    agent,
   ] = await Promise.all([
     listTokenToolAccess(ctx, id),
     listOpenPermissions(ctx, id, publicUrl),
@@ -68,6 +70,7 @@ export default async function TokenPage({
     tokenSkills(ctx, id),
     browser ? listScriptSites(ctx, id) : [],
     ownToolReach(ctx, id),
+    readAgentConfig(ctx),
   ])
   const advanced = `/tokens/${id}/advanced`
 
@@ -210,7 +213,13 @@ export default async function TokenPage({
         locked={locked}
       />
 
-      <TokenTools tokenId={id} access={access} kinds={kinds} locked={locked} />
+      <TokenTools
+        tokenId={id}
+        access={access}
+        kinds={kinds}
+        locked={locked}
+        agentOn={reviewsOn(agent)}
+      />
 
       <List>
         <ListRow

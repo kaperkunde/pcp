@@ -20,6 +20,7 @@ import { CLIENT_PROFILES, clientProfile } from "@/lib/core/clients/profiles"
 import { instructionsPreview } from "@/lib/core/gateway"
 import { getTokenInstructions } from "@/lib/core/instructions"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { getVault } from "@/lib/core/vault"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { requireContext } from "@/lib/server/session"
@@ -45,7 +46,7 @@ export default async function TokenAdvancedPage({
   const ctx = await requireContext()
   const { id } = await params
   const { token, kinds, browser, locked, expired } = await loadToken(ctx, id)
-  const [access, tokens, fetchRules, vault, instructions, preview] =
+  const [access, tokens, fetchRules, vault, instructions, preview, agent] =
     await Promise.all([
       listTokenToolAccess(ctx, id),
       listApiTokens(ctx),
@@ -53,6 +54,7 @@ export default async function TokenAdvancedPage({
       getVault(ctx.vaultId),
       getTokenInstructions(ctx, id),
       instructionsPreview(ctx, id),
+      readAgentConfig(ctx),
     ])
   const otherTokens = tokens
     .filter((other) => other.id !== id)
@@ -229,6 +231,7 @@ export default async function TokenAdvancedPage({
         kinds={kinds}
         locked={locked}
         advanced
+        agentOn={reviewsOn(agent)}
       />
 
       {fetchRules ? (

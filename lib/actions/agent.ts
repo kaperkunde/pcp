@@ -1,0 +1,262 @@
+"use server"
+
+import { revalidatePath } from "next/cache"
+import { after } from "next/server"
+
+import { AgentError, chatModel } from "@/lib/core/agent/client"
+import {
+  AGENT_OWN_TOOLS,
+  AGENT_PROVIDERS,
+  checkAgentConnection,
+  checkAgentTools,
+  defaultReviewFeature,
+  readAgentConfig,
+  reviewsOn,
+  writeAgentConfig,
+  type AgentProvider,
+  type AgentToolPick,
+} from "@/lib/core/agent/config"
+import {
+  AGENT_MAX_STEPS,
+  AGENT_MAX_TIMEOUT_MS,
+  AGENT_MIN_STEPS,
+  AGENT_MIN_TIMEOUT_MS,
+  AGENT_TEST_TIMEOUT_MS,
+} from "@/lib/core/agent/limits"
+import {
+  readReview,
+  reviewRequest,
+  reviewUnderWay,
+  type ReviewShown,
+} from "@/lib/core/agent/review"
+import { db } from "@/lib/core/db"
+import { invalid } from "@/lib/core/errors"
+import { OWN_SERVER_ID } from "@/lib/core/program-tools"
+import { aiAgentProvider } from "@/lib/core/upstream"
+import { type ActionState, field, guarded } from "@/lib/server/action-state"
+import { publicUrlFor } from "@/lib/server/public-url"
+import { requireContext } from "@/lib/server/session"
+
+/**
+ * Settings → AI agent (#237, lib/core/agent/): the connection, its test,
+ * the review feature's switch, tools and limits, and what a request's page
+ * asks of its review. The vault's own setting; the key is one of the
+ * owner's secrets, read only in upstream.ts.
+ */
+
+export type AgentResult = ActionState<{ message?: string }>
+
+function readProvider(formData: FormData): AgentProvider {
+  const provider = field(formData, "provider") as AgentProvider
+
+  if (!AGENT_PROVIDERS.includes(provider)) {
+    throw invalid("Choose a provider.")
+  }
+
+  return provider
+}
+
+/** Sends one short request: the connection works, or why it does not. */
+async function tryAgent(
+  config: Parameters<typeof aiAgentProvider>[1],
+  ctx: Awaited<ReturnType<typeof requireContext>>,
+): Promise<void> {
+  try {
+    const model = chatModel(await aiAgentProvider(ctx, config))
+    await model.complete(
+      [
+        {
+          role: "user",
+          content: "This is PCP checking the connection. Answer with one word.",
+        },
+      ],
+      [],
+      AbortSignal.timeout(AGENT_TEST_TIMEOUT_MS),
+    )
+  } catch (error) {
+    throw invalid(
+      error instanceof AgentError
+        ? error.message
+        : "The agent's API did not answer.",
+    )
+  }
+}
+
+export async function saveAgentConnectionAction(
+  _previous: AgentResult,
+  formData: FormData,
+): Promise<AgentResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const existing = await readAgentConfig(ctx)
+    const connection = await checkAgentConnection(ctx, {
+      provider: readProvider(formData),
+      url: field(formData, "url"),
+      model: field(formData, "model"),
+      secretId: field(formData, "secretId") || null,
+    })
+    const config = {
+      ...connection,
+      features: existing?.features ?? {
+        reviewRequests: defaultReviewFeature(),
+      },
+    }
+
+    await tryAgent(config, ctx)
+    await writeAgentConfig(ctx, config)
+    return {
+      message: existing
+        ? "Saved. The agent answered."
+        : "Saved. The agent answered, and it now reviews every permission request.",
+    }
+  })
+
+  revalidatePath("/settings")
+  revalidatePath("/settings/agent")
+  return result
+}
+
+export async function testAgentAction(): Promise<AgentResult> {
+  const ctx = await requireContext()
+
+  return guarded(async () => {
+    const config = await readAgentConfig(ctx)
+
+    if (!config) {
+      throw invalid("Set up the agent first.")
+    }
+
+    await tryAgent(config, ctx)
+    return { message: "The agent answered." }
+  })
+}
+
+export async function saveReviewFeatureAction(
+  _previous: AgentResult,
+  formData: FormData,
+): Promise<AgentResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const config = await readAgentConfig(ctx)
+
+    if (!config) {
+      throw invalid("Set up the agent first.")
+    }
+
+    const steps = Number(field(formData, "maxSteps"))
+    const seconds = Number(field(formData, "timeoutSeconds"))
+
+    if (
+      !Number.isInteger(steps) ||
+      steps < AGENT_MIN_STEPS ||
+      steps > AGENT_MAX_STEPS
+    ) {
+      throw invalid(
+        `Choose between ${AGENT_MIN_STEPS} and ${AGENT_MAX_STEPS} steps.`,
+      )
+    }
+
+    const timeoutMs = Math.round(seconds * 1000)
+
+    if (
+      !Number.isFinite(seconds) ||
+      timeoutMs < AGENT_MIN_TIMEOUT_MS ||
+      timeoutMs > AGENT_MAX_TIMEOUT_MS
+    ) {
+      throw invalid(
+        `Choose between ${AGENT_MIN_TIMEOUT_MS / 1000} and ${AGENT_MAX_TIMEOUT_MS / 1000} seconds.`,
+      )
+    }
+
+    const picks: AgentToolPick[] = formData
+      .getAll("tool")
+      .flatMap((value) => {
+        if (typeof value !== "string") return []
+        const slash = value.indexOf("/")
+        return slash > 0
+          ? [{ serverId: value.slice(0, slash), tool: value.slice(slash + 1) }]
+          : []
+      })
+      .filter(
+        (pick) =>
+          pick.serverId !== OWN_SERVER_ID ||
+          (AGENT_OWN_TOOLS as readonly string[]).includes(pick.tool),
+      )
+
+    await writeAgentConfig(ctx, {
+      ...config,
+      features: {
+        reviewRequests: {
+          on: field(formData, "on") === "on",
+          tools: await checkAgentTools(ctx, picks),
+          maxSteps: steps,
+          timeoutMs,
+        },
+      },
+    })
+    return { message: "Saved." }
+  })
+
+  revalidatePath("/settings")
+  revalidatePath("/settings/agent")
+  return result
+}
+
+export async function clearAgentAction(): Promise<AgentResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    await writeAgentConfig(ctx, null)
+    return {
+      message:
+        "Removed. Requests are no longer reviewed, and tools at Agent approves ask you.",
+    }
+  })
+
+  revalidatePath("/settings")
+  revalidatePath("/settings/agent")
+  return result
+}
+
+/** A request's review as its page shows it, and whether it still waits. */
+export type ReviewState = { review: ReviewShown | null; pending: boolean }
+
+export async function reviewStateAction(id: string): Promise<ReviewState> {
+  const ctx = await requireContext()
+  const [review, row] = await Promise.all([
+    readReview(ctx, id),
+    db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId },
+      select: { status: true, expiresAt: true },
+    }),
+  ])
+
+  return {
+    review,
+    pending:
+      row !== null &&
+      row.status === "pending" &&
+      row.expiresAt.getTime() > Date.now(),
+  }
+}
+
+/** The owner's Try again: the review runs again once this answer is sent. */
+export async function retryReviewAction(id: string): Promise<ReviewState> {
+  const ctx = await requireContext()
+
+  if (reviewsOn(await readAgentConfig(ctx)) && !reviewUnderWay(ctx, id)) {
+    const publicUrl = await publicUrlFor(ctx)
+    after(() => reviewRequest(ctx, id, { publicUrl, force: true }))
+  }
+
+  const state = await reviewStateAction(id)
+
+  return {
+    ...state,
+    review: state.review
+      ? { ...state.review, status: "running", failure: null, review: null }
+      : null,
+  }
+}

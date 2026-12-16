@@ -31,6 +31,7 @@ import type {
 } from "@/lib/core/access-requests"
 import {
   TOOL_ACCESS_LABELS,
+  TOOL_LEVEL_LABELS,
   TOOL_ACCESS_LEVELS,
   TOOL_TIER_LABELS,
   TOOL_TIERS,
@@ -429,7 +430,7 @@ function ServerLevels({
                   <code className="text-sm break-all">{tool.name}</code>
                   {changed ? (
                     <Badge variant="warning">
-                      Now: {TOOL_ACCESS_LABELS[tool.access]}
+                      Now: {TOOL_LEVEL_LABELS[tool.access]}
                     </Badge>
                   ) : null}
                   {asked && asked !== value ? (

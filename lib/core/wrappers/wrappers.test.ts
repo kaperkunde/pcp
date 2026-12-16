@@ -23,7 +23,9 @@ import {
   type GatewayScope,
 } from "../gateway"
 import { json, startTestApi, type TestApi } from "../openapi/test-api"
+import { defaultReviewFeature, writeAgentConfig } from "../agent/config"
 import {
+  approveByAgent,
   decidePermission,
   defaultExecutor,
   getPermissionView,
@@ -1769,6 +1771,55 @@ describe("the same call again through a wrapper (#115)", () => {
     program: 'return await pcp.call("things", "count", {})',
     calls: ["things/count"],
   }
+
+  it("holds back a wrapper's call in a run the owner's AI agent allowed (#237)", async () => {
+    await setToolTier(ctx, endpointId, "count", "write")
+    const wrapper = await approvedWrapper(
+      COUNT_TOOL as unknown as typeof ECHO_TOOL,
+      { secrets: [] },
+    )
+    await writeAgentConfig(ctx, {
+      provider: "custom",
+      url: "https://llm.example/v1",
+      model: "m",
+      secretId: null,
+      features: { reviewRequests: defaultReviewFeature() },
+    })
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "tally",
+      "agent",
+    )
+    const counted = () => api.requests.filter((r) => r.url === "/count")
+
+    await call("execute_write", {
+      server: "things",
+      tool: "count",
+      arguments: {},
+    })
+    expect(counted()).toHaveLength(1)
+
+    const asked = await call("execute_write", {
+      server: "lookup",
+      tool: "tally",
+      arguments: {},
+    })
+    expect(asked.text).toContain("Not done yet")
+    const row = await newestRequest()
+
+    // Only the owner's own answer is an approved run: under the agent's,
+    // the duplicate guard still holds the inner call back.
+    expect(
+      await approveByAgent(ctx, row.id, row.argsHash, {
+        publicUrl: PUBLIC_URL,
+      }),
+    ).toBe(true)
+    expect(counted()).toHaveLength(1)
+    const outcome = await call("check_permission", { id: row.id })
+    expect(outcome.text).toContain("Not run again: things/count")
+  })
 
   it("holds back a wrapper's call the token made a moment ago, and makes it under a rerun", async () => {
     // things/count changes things here, so its calls are guarded.
