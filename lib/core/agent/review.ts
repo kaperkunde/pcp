@@ -61,12 +61,6 @@ import { agentToolbox, type AgentToolbox } from "./tools"
 
 export type Recommendation = "approve" | "decline" | "needs_you"
 
-export const RECOMMENDATION_LABELS: Record<Recommendation, string> = {
-  approve: "Approve",
-  decline: "Decline",
-  needs_you: "Needs you",
-}
-
 type StoredReview =
   | {
       kind: "review"

@@ -1284,6 +1284,35 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   with the gateway's own reads, never by name; never `restoreKept`, a
   hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
   as allow-once runs it, its outcome naming the answer (#211).
+- The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
+  model of the owner's through any OpenAI-compatible chat-completions API
+  (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
+  a Console API key, never a subscription's `claude setup-token`), kept as
+  the vault's sealed `aiAgent` setting. Its key is a text secret read only
+  in `upstream.ts aiAgentProvider`, sent as a bearer header to that address (a preset's public addresses, a custom one never
+  PCP's own); its failures are PCP's own words (`AgentError`), never the
+  provider's text. It reviews every waiting permission request
+  (`agent/review.ts`): the request's text as untrusted data, masked with
+  `maskKeptText`, at most `maxSteps` turns and `timeoutMs`, never a forced
+  `tool_choice` or a temperature; its review sealed in `permission_review`
+  (`permission_review:<request id>`, with the request's `args_hash` as its
+  revision, stale once that moves), shown on the request's page only,
+  never to an assistant. It runs only through `after()`/`afterAnswer` from
+  `/mcp` and the owner's pages (`agent/trigger.ts`), never a timer. Its
+  tools are the Read tools the owner ticked (and `web_search`), each
+  checked Read again at its call (`agent/tools.ts`), no handles or
+  placeholders, logged as `ai_agent` lines. "Agent approves" (`agent` in
+  `TOOL_LEVELS`) is a level for tool calls only, an ask everywhere but
+  `permissions.ts approveByAgent`: a call the agent recommends approving is
+  claimed (`via` "agent") and run as allow-once runs it, unless
+  `permission-cover.ts agentCovers` says no (a `restoreKept` call, one a
+  group asked about or of a grouped tool, one naming a kept result, a
+  server off or not connected, a tool no longer at Agent approves), the
+  token is revoked, the request moved, the review was cut short, or the
+  token's `AGENT_APPROVALS_PER_TOKEN` an hour is spent. It writes no level
+  and settles nothing else; proposals only get a recommendation. Limits go
+  in `agent/limits.ts`, and a new way the agent acts gets a test against
+  `agent/fake-llm.ts` (`agent/review.test.ts`).
 - Server Actions live in `lib/actions/`, read the session with
   `requireContext()`, call `lib/core`, and return an `ActionState`. Forms
   use `useActionState`. Route handlers exist only for the gateway, OAuth

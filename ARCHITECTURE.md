@@ -6380,3 +6380,58 @@ it is public-only whatever the stored arguments say. register_server has no
 argument for it, so nothing an assistant sends sets it. Approved and left
 public-only, the outcome ends with the link to the switch.
 Requests are deleted at boot a week after they expire.
+
+## The owner's AI agent
+
+The owner can connect a model of their own (#237, `lib/core/agent/`,
+Settings → AI agent) through any OpenAI-compatible chat-completions API:
+presets for OpenAI, OpenRouter and Anthropic's OpenAI-compatible endpoint,
+or an address they type. It is the vault's `aiAgent` setting, sealed like
+every setting. The key is one of the owner's text secrets, read only in
+`upstream.ts aiAgentProvider` and sent as a bearer header to that address
+alone: a preset's public addresses, a custom address anywhere but PCP's
+own (a model on the owner's network is the point of one). The Anthropic
+preset takes an API key from the Claude Console; a Claude subscription's
+sign-in token is not something PCP asks for or sends. What the provider
+answers is read as untrusted, bounded JSON (`agent/client.ts`), and a
+failure is said in PCP's words (`AgentError`), never the provider's text,
+which could echo the key.
+
+Its one feature so far reviews permission requests. Every waiting request
+gets a review, handed on after the answer that made it (`afterAnswer`) or
+found by the next look from `/mcp` or the owner's pages
+(`agent/trigger.ts reviewWaiting`, throttled, a few at a time) or by the
+request's own page; never by a timer, since only a request holds the vault
+key. The model gets the request as the owner's page shows it, marked as
+untrusted data and masked as any answer to the token is (`maskKeptText`),
+and may call the Read tools the owner ticked for it, and PCP's web search
+when ticked: each checked Read again when called (a tool moved to Write
+since is refused), refused with a handle or a placeholder in its
+arguments, paced and gated as every call, its answer masked and clipped,
+and a request-log line `ai_agent` for each. It ends by calling
+`submit_review` (summary, recommendation, reasons, risks); no
+`tool_choice` is forced and no temperature sent, since some models refuse
+either. A run is bounded by its steps, its time and the calls a step may
+make; one that went past a bound is `cut`. The review is a
+`permission_review` row, sealed under the vault key with the request's id
+as associated data, keyed by the request's `args_hash` (a changed request
+reads as stale and is reviewed again), claimed so two processes never run
+the same version, and deleted with its request. Only the owner's page
+shows it; nothing an assistant reads carries it.
+
+A tool's level can be **Agent approves** (`agent`, beside allowed, ask and
+blocked). Everywhere but one place it is ask: the request is made, the
+assistant told to wait, and the owner can answer as ever. The one place is
+`permissions.ts approveByAgent`, after a review that recommends approving:
+it claims the request (`via` "agent"), so it and the owner's answer cannot
+both run it, and runs it as allow-once runs it, the outcome led by a line
+saying the owner's agent allowed it. It does so only for a plain call
+(`permission-cover.ts agentCovers`): never one that puts kept values back,
+one a group asked about or of a tool with groups, one whose arguments name
+a kept result, one to a server switched off or not connected, or one whose
+tool is no longer at Agent approves for the token; never for a revoked
+token, a request that changed since the agent read it, a review cut short,
+or past `AGENT_APPROVALS_PER_TOKEN` approvals a token an hour. A wrapper's
+inner calls still ask as they would, and so does a browser site. It writes
+no level and settles no other request. Proposals of every kind get a
+recommendation only.
