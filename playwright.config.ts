@@ -236,6 +236,14 @@ export default defineConfig(
         use: signedIn("permissions"),
       },
       {
+        // The owner's AI agent (#237): its settings, its review of a waiting
+        // request on the request's page, and Agent approves.
+        name: "agent",
+        testMatch: /agent\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("agent"),
+      },
+      {
         // A token that keeps memories: sharing one through the owner's
         // permission, and what is read in every conversation.
         name: "memories",
