@@ -9,6 +9,7 @@ import { SettingsItem } from "@/components/settings-item"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { SecretPicker } from "@/components/secret-picker"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
 import {
   clearWebSearchAction,
@@ -187,21 +188,15 @@ function ProviderForm({
         htmlFor="web-search-secret"
         hint="One of your secrets, sent to the provider and nowhere else. Never shown to an assistant."
       >
-        <Select
+        <SecretPicker
           id="web-search-secret"
           name="secretId"
           key={provider}
+          secrets={overview.secrets}
           defaultValue={secretId}
-        >
-          <option value="">
-            {info.keyOptional ? "None" : "Choose a secret"}
-          </option>
-          {overview.secrets.map((secret) => (
-            <option key={secret.id} value={secret.id}>
-              {secret.name}
-            </option>
-          ))}
-        </Select>
+          emptyLabel={info.keyOptional ? "None" : "Choose a secret"}
+          suggestion={{ label: "key", context: info.title }}
+        />
       </Field>
 
       <div className="flex flex-wrap items-center gap-2">
