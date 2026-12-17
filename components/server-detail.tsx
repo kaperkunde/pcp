@@ -75,6 +75,8 @@ export type ServerDetailProps = {
     oauthConnection: OAuthConnection | null
     /** OAuth: what the sign-in adds to its address, as the owner set it. */
     oauthAuthorizeParams: string
+    /** The secret it sends (a header's, a login's password), by name. */
+    signInSecret?: string | null
     /** A wrapper whose tools drive the browser (a browser flow). */
     flow?: boolean
   }
@@ -161,8 +163,10 @@ export function ServerDetail({
     const details = document.getElementById(advancedId)
     if (!(details instanceof HTMLDetailsElement)) return
     details.open = true
+    // A choice's selected option first, so the cursor lands on it.
     const target = field
-      ? details.querySelector<HTMLElement>(`[name="${field}"]`)
+      ? (details.querySelector<HTMLElement>(`[name="${field}"]:checked`) ??
+        details.querySelector<HTMLElement>(`[name="${field}"]`))
       : null
     ;(target ?? details).scrollIntoView({ behavior: "smooth", block: "center" })
     target?.focus({ preventScroll: true })
@@ -336,6 +340,7 @@ export function ServerDetail({
             server={server}
             pending={pending}
             onDisconnect={() => run(() => disconnectOAuthAction(server.id))}
+            onChange={() => openAdvanced("authType")}
           />
           <ListRow
             title={
@@ -474,11 +479,25 @@ function SignInRow({
   server,
   pending,
   onDisconnect,
+  onChange,
 }: {
   server: ServerDetailProps["server"]
   pending: boolean
   onDisconnect: () => void
+  /** Opens the sign-in fields under Advanced (#249). */
+  onChange: () => void
 }) {
+  const change = (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label="Change sign-in"
+      onClick={onChange}
+    >
+      Change
+    </Button>
+  )
+
   if (
     server.kind === "browser" ||
     server.kind === "wrapper" ||
@@ -531,16 +550,19 @@ function SignInRow({
           )
         }
         trailing={
-          server.connected ? (
-            <Button
-              variant="plain"
-              size="sm"
-              disabled={pending}
-              onClick={onDisconnect}
-            >
-              Disconnect
-            </Button>
-          ) : null
+          <div className="flex items-center gap-1">
+            {server.connected ? (
+              <Button
+                variant="plain"
+                size="sm"
+                disabled={pending}
+                onClick={onDisconnect}
+              >
+                Disconnect
+              </Button>
+            ) : null}
+            {change}
+          </div>
         }
       />
     )
@@ -549,16 +571,25 @@ function SignInRow({
   return (
     <ListRow
       title="Sign-in"
+      description={
+        server.signInSecret &&
+        (server.authType === "header" || server.authType === "basic")
+          ? `Sends your secret "${server.signInSecret}".`
+          : undefined
+      }
       trailing={
-        <RowValue>
-          {server.authType === "header"
-            ? "A secret in a header"
-            : server.authType === "basic"
-              ? "User name and password"
-              : server.authType === "signed"
-                ? "Signed requests"
-                : "None"}
-        </RowValue>
+        <div className="flex items-center gap-1">
+          <RowValue>
+            {server.authType === "header"
+              ? "A secret in a header"
+              : server.authType === "basic"
+                ? "User name and password"
+                : server.authType === "signed"
+                  ? "Signed requests"
+                  : "None"}
+          </RowValue>
+          {change}
+        </div>
       }
     />
   )

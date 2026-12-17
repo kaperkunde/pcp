@@ -159,7 +159,8 @@ export default async function ServerPage({
 
   const authExtraHeaders = await extraAuthHeaders(ctx, server.id)
 
-  const secrets = (await listSecrets(ctx))
+  const allSecrets = await listSecrets(ctx)
+  const secrets = allSecrets
     .filter((secret) => secret.kind === "text")
     .map(({ id, name }) => ({ id, name }))
 
@@ -480,6 +481,9 @@ export default async function ServerPage({
           lastSyncedAt: server.lastSyncedAt,
           oauthConnection,
           oauthAuthorizeParams: server.oauthAuthorizeParams ?? "",
+          signInSecret:
+            allSecrets.find((secret) => secret.id === server.authSecretId)
+              ?.name ?? null,
           flow: wrapper?.flow ?? false,
         }}
         tools={server.tools.map((tool) => {

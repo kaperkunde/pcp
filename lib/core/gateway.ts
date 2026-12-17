@@ -403,6 +403,11 @@ import {
 } from "./gate/config"
 import { gateClassOf } from "./gate/limits"
 import { limitsLine, MAX_LIMITS_NOTE, proposeLimits } from "./gate/proposals"
+import {
+  MAX_SIGN_IN_REASON,
+  prepareSignInChange,
+  type SignInChangeArgs,
+} from "./sign-in-changes"
 import { proposePcpUpdate, versionReport, versionText } from "./updates/tools"
 import type { WindowCounts } from "./gate/places"
 import { readServerLimits } from "./gate/store"
@@ -5513,6 +5518,140 @@ export function buildGatewayServer(
     },
   })
 
+  // A server's sign-in (#249, sign-in-changes.ts): which secret it sends,
+  // and how, proposed by name for the owner to make on PCP's page.
+  register({
+    name: "change_sign_in",
+    title: "Propose a server's sign-in",
+    description: `Change a server's sign-in: which secret an MCP server or API endpoint the owner added sends, in which header and form, a basic login's user name, or its OAuth client. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. Name secrets by their NAME only: one the owner stored is reused (list_secrets lists them), a new name is typed in by the owner on PCP's page; never pass or ask for a value. Pass the whole sign-in you want: what you leave out of the same auth_type keeps what it has now (the secret, header, format, further headers, user name, client). The address, public-only and the server's tools, their levels and tiers, its groups and its note stay as they are. Not for a mail or calendar account, signed requests or the Google sign-in, which only the owner changes on their pages. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe("The server's short name, as in server/tool."),
+      auth_type: z
+        .enum(["none", "header", "basic", "oauth"])
+        .describe(
+          "none (send nothing), header (a secret in a header: an API key or token), basic (a user name and a password, for an API endpoint only) or oauth (the owner signs in on the server's page once they agree; for an API endpoint, its schema needs an oauth2 authorizationCode flow).",
+        ),
+      secret: z
+        .string()
+        .max(200)
+        .optional()
+        .describe(
+          "For header and basic: the NAME of the secret to send, one the owner stored or a new name the owner types in on PCP's page. For oauth with client_id: the name of the client's secret. Left out, it keeps the one it sends now.",
+        ),
+      header_name: z
+        .string()
+        .max(100)
+        .optional()
+        .describe(
+          `For header: the header to send it in (default: the one it uses now, else ${DEFAULT_HEADER_NAME}).`,
+        ),
+      value_template: z
+        .string()
+        .max(500)
+        .optional()
+        .describe(
+          `For header: the header's value with ${SECRET_PLACEHOLDER} where the secret goes (default: the one it uses now, else "${DEFAULT_VALUE_TEMPLATE}").`,
+        ),
+      extra_headers: z
+        .array(
+          z.object({
+            secret: z
+              .string()
+              .max(200)
+              .describe("The NAME of a secret the owner stored in PCP."),
+            header_name: z
+              .string()
+              .max(100)
+              .describe("The header to send it in."),
+            value_template: z
+              .string()
+              .max(500)
+              .optional()
+              .describe(
+                `The header's value with ${SECRET_PLACEHOLDER} where the secret goes (default "${SECRET_PLACEHOLDER}").`,
+              ),
+          }),
+        )
+        .max(MAX_AUTH_HEADERS - 1)
+        .optional()
+        .describe(
+          "For header: every header sent besides the first, each with a secret the owner stored; [] sends none. Left out, it keeps the ones it sends now.",
+        ),
+      username: z
+        .string()
+        .max(320)
+        .optional()
+        .describe(
+          "For basic: the user name the password goes with. Left out, it keeps the one it has now. Not a secret.",
+        ),
+      client_id: z
+        .string()
+        .max(500)
+        .optional()
+        .describe(
+          'For oauth: the client ID of an OAuth client the owner created with the provider, only for one that lets no app register itself; "" for none. Left out, it keeps the one it has now. Not a secret.',
+        ),
+      oauth_scope: z
+        .string()
+        .max(4000)
+        .optional()
+        .describe(
+          'For oauth: the scope to ask for, space-separated; "" for the default. Left out, it keeps the one it has now.',
+        ),
+      reason: z
+        .string()
+        .max(4 * MAX_SIGN_IN_REASON)
+        .describe(
+          `Why, for the owner, in one line of at most ${MAX_SIGN_IN_REASON} characters: what the other secret unlocks, or why the old one no longer does.`,
+        ),
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing would change, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    log: serverNamed("server"),
+    async run(args: SignInChangeArgs) {
+      if (
+        !checkRateLimit(`sign-in-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const server = bySlug.get(args.server.trim())
+
+      if (!server) {
+        return failure(
+          `No server called ${args.server.trim()}. Servers: ${slugs.join(", ") || "(none)"}.`,
+          "not_found",
+        )
+      }
+
+      const prepared = await prepareSignInChange(scope.ctx, server.id, args)
+
+      if (!prepared) {
+        return ok(
+          { kind: "unchanged" },
+          {
+            text: `Nothing to propose: ${server.name} signs in that way already.`,
+          },
+        )
+      }
+
+      if ("refused" in prepared) {
+        return failure(prepared.refused)
+      }
+
+      return asked({ kind: "sign_in_change", input: prepared.ask })
+    },
+  })
+
   // PCP's own version and its update (lib/core/updates/tools.ts): read from
   // what the update check already holds, never a request to GitHub; the
   // install is always the owner's, on PCP's page.
@@ -7554,7 +7693,7 @@ export function buildGatewayServer(
     register({
       name: "update_endpoint",
       title: "Change an API endpoint",
-      description: `Change an API endpoint: its name, description, OpenAPI document, base URL, read-only setting, or the descriptions of its tools. Pass only what changes. Change a schema with edits (a JSON Patch kept beside it and applied whenever tools are made, also after the document is read again) rather than sending it whole: add_patches adds to the edits, patches replaces them all. Read the part you are changing first with get_endpoint's spec_pointer. On an endpoint you registered, a change other assistants would see disables it until the owner enables it again. Once the owner attaches a secret or allows private addresses the endpoint is theirs: turning read-only on happens at once; its name, description, edits, tool descriptions and a new read of its schema URL are put to the owner, who sees every edit and description in full, and nothing changes until they agree; its address and document are theirs alone. You can never change a credential. get_endpoint says what you may change. In calls of their own, on an endpoint or an MCP server you see: note proposes the owner's note on it, and detach a definition of its own for one that shares its schema with other servers; both ask the owner. A change that asks the owner answers with a link. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
+      description: `Change an API endpoint: its name, description, OpenAPI document, base URL, read-only setting, or the descriptions of its tools. Pass only what changes. Change a schema with edits (a JSON Patch kept beside it and applied whenever tools are made, also after the document is read again) rather than sending it whole: add_patches adds to the edits, patches replaces them all. Read the part you are changing first with get_endpoint's spec_pointer. On an endpoint you registered, a change other assistants would see disables it until the owner enables it again. Once the owner attaches a secret or allows private addresses the endpoint is theirs: turning read-only on happens at once; its name, description, edits, tool descriptions and a new read of its schema URL are put to the owner, who sees every edit and description in full, and nothing changes until they agree; its address and document are theirs alone. You never change a credential here: change_sign_in proposes another one for the owner to make. get_endpoint says what you may change. In calls of their own, on an endpoint or an MCP server you see: note proposes the owner's note on it, and detach a definition of its own for one that shares its schema with other servers; both ask the owner. A change that asks the owner answers with a link. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
       input: z.object({
         endpoint: z
           .string()
