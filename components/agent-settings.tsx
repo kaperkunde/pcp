@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { useActionState, useState, useTransition } from "react"
 
+import { AgentToolPicker } from "@/components/agent-tool-picker"
 import { Button } from "@kaperkunde/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@kaperkunde/ui/card"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
@@ -331,51 +332,12 @@ export function ReviewFeatureForm({
             None of your servers has a Read tool yet.
           </p>
         ) : (
-          servers.map((server) => (
-            <details
-              key={server.serverId}
-              className="rounded-lg bg-secondary/40 px-3 py-2"
-              open={server.tools.some((tool) =>
-                picked.has(`${server.serverId}/${tool.name}`),
-              )}
-            >
-              <summary className="cursor-pointer text-sm font-medium">
-                {server.serverName}{" "}
-                <code className="text-xs text-muted-foreground">
-                  {server.slug}
-                </code>
-                {server.enabled ? null : (
-                  <span className="text-xs text-muted-foreground">
-                    {" "}
-                    · switched off
-                  </span>
-                )}
-              </summary>
-              <div className="mt-2 flex flex-col gap-1.5">
-                {server.tools.map((tool) => (
-                  <label
-                    key={tool.name}
-                    className="flex cursor-pointer items-center gap-2 text-sm"
-                  >
-                    <Checkbox
-                      name="tool"
-                      value={`${server.serverId}/${tool.name}`}
-                      defaultChecked={picked.has(
-                        `${server.serverId}/${tool.name}`,
-                      )}
-                      aria-label={`${server.slug}/${tool.name}`}
-                    />
-                    <code className="text-[13px] break-all">{tool.name}</code>
-                    {tool.title ? (
-                      <span className="text-xs text-muted-foreground">
-                        {tool.title}
-                      </span>
-                    ) : null}
-                  </label>
-                ))}
-              </div>
-            </details>
-          ))
+          <AgentToolPicker
+            servers={servers}
+            picked={feature.tools.map(
+              (pick: AgentToolPick) => `${pick.serverId}/${pick.tool}`,
+            )}
+          />
         )}
       </fieldset>
 

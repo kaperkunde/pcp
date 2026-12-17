@@ -42,6 +42,7 @@ import { SecretChangeReview } from "@/components/secret-change-review"
 import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
+import { reviewToolChoices } from "@/lib/core/agent/grant"
 import { readReview, reviewRequest } from "@/lib/core/agent/review"
 import { tabFor } from "@/lib/core/browser/owner"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
@@ -135,6 +136,8 @@ export default async function PermissionPage({
   if (reviewing && (!review || review.stale)) {
     after(() => reviewRequest(ctx, id, { publicUrl }))
   }
+  // What it could be given for this request, for you to give it (#251).
+  const agentTools = reviewing ? await reviewToolChoices(ctx, id) : null
   const memory = view.kind === "memory_share" || view.kind === "memory_change"
   const access = view.kind === "access"
   // A memory's outcome says what was done, whichever answer it was. Saved
@@ -271,6 +274,7 @@ export default async function PermissionPage({
             id={view.id}
             initial={reviewing && review?.stale ? null : review}
             pending={reviewing}
+            tools={agentTools}
           />
         ) : null}
         {pending && proposal ? (

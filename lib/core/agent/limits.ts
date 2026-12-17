@@ -46,6 +46,16 @@ export const AGENT_MAX_TOOL_ANSWER_CHARS = 12_000
 /** Tool calls the model may ask for in one turn; the rest are refused. */
 export const AGENT_MAX_CALLS_PER_STEP = 4
 
+/**
+ * What the agent reads of the tools it could be given (#251): lines of one
+ * list, characters of one tool's description, and the tools it may ask
+ * the owner for in one review, each with a reason of at most this long.
+ */
+export const AGENT_MAX_CATALOGUE_LINES = 40
+export const AGENT_MAX_DESCRIPTION_CHARS = 4_000
+export const AGENT_MAX_TOOL_ASKS = 5
+export const AGENT_MAX_ASK_REASON_CHARS = 300
+
 /** Tools the owner may pick for the agent. */
 export const AGENT_MAX_TOOLS = 100
 

@@ -6,12 +6,14 @@ import { accessKey } from "../tool-access"
 import { byToolName, openTools, TOOL_ABOUT_SELECT } from "../tool-rows"
 import { loadToolTiers } from "../tool-tiers"
 import { readWebSearchConfig } from "../websearch/config"
+import { AGENT_SERVER_KINDS } from "./catalogue"
 import {
   agentSecretChoices,
   readAgentConfig,
   type AgentToolPick,
   type AiAgentConfig,
 } from "./config"
+import { oneLine } from "./text"
 
 /**
  * What Settings → AI agent shows (#237): the agent as set, the secrets to
@@ -24,7 +26,12 @@ export type AgentToolChoice = {
   serverName: string
   slug: string
   enabled: boolean
-  tools: Array<{ name: string; title: string | null }>
+  tools: Array<{
+    name: string
+    title: string | null
+    /** The start of its description, for the search box (#251). */
+    description: string
+  }>
 }
 
 export type AgentOverview = {
@@ -38,14 +45,12 @@ export type AgentOverview = {
   gone: number
 }
 
-const PICKABLE_KINDS = ["mcp", "openapi", "jmap", "imap", "caldav"]
-
 export async function agentOverview(ctx: VaultContext): Promise<AgentOverview> {
   const [config, secrets, rows, webSearch] = await Promise.all([
     readAgentConfig(ctx),
     agentSecretChoices(ctx),
     db().mcpServer.findMany({
-      where: { vaultId: ctx.vaultId, kind: { in: PICKABLE_KINDS } },
+      where: { vaultId: ctx.vaultId, kind: { in: [...AGENT_SERVER_KINDS] } },
       include: { tools: { select: TOOL_ABOUT_SELECT } },
     }),
     readWebSearchConfig(ctx),
@@ -67,7 +72,11 @@ export async function agentOverview(ctx: VaultContext): Promise<AgentOverview> {
         .filter(
           (tool) => tiers.get(accessKey(server.id, tool.name))?.tier === "read",
         )
-        .map((tool) => ({ name: tool.name, title: tool.title ?? null })),
+        .map((tool) => ({
+          name: tool.name,
+          title: tool.title ?? null,
+          description: oneLine(tool.description ?? "").slice(0, 300),
+        })),
     }))
     .filter((server) => server.tools.length > 0)
   const readable = new Set(
