@@ -21,7 +21,8 @@ import {
   byToolName,
   TOOL_NAME_SELECT,
 } from "./tool-rows"
-import { accessKey, effectiveAccess, loadToolAccess } from "./tool-access"
+import { accessOf } from "./constants"
+import { accessKey, effectiveLevel, loadToolAccess } from "./tool-access"
 import { loadToolTiers } from "./tool-tiers"
 import { withLevels, type GatewayGrouping } from "./tool-groups/decide"
 import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
@@ -54,6 +55,12 @@ export type GatewayTool = Pick<
   "id" | "name" | "title" | "description" | "descriptionOverride"
 > & {
   access: ToolAccess
+  /**
+   * The owner set it to Agent approves (#237): `access` is "ask", and the
+   * owner's AI agent may answer a call of it that asks for that reason
+   * alone (permission-cover.ts agentCovers). Left out otherwise.
+   */
+  agent?: true
   /**
    * Its effective tier (lib/core/tool-tiers.ts): which entry tools run it
    * (execute_<tier> and the ones above).
@@ -144,7 +151,8 @@ export async function loadGatewayServers(
     ...server,
     note: readServerNote(scope.ctx, server),
     tools: server.tools.map((tool) => {
-      const level = effectiveAccess(stored, server.id, tool.name)
+      const stated = effectiveLevel(stored, server.id, tool.name)
+      const level = accessOf(stated)
       const until = allowances.get(accessKey(server.id, tool.name))
 
       const grouping = groupings.get(groupingKey(server.id, tool.name))
@@ -161,6 +169,7 @@ export async function loadGatewayServers(
           level === "ask" && allowanceHolds(until, now.getTime())
             ? "allowed"
             : level,
+        ...(stated === "agent" ? { agent: true as const } : {}),
       }
     }),
   }))
@@ -235,6 +244,10 @@ async function applyWrappers(
         callLevels: "token" as const,
       }
       let access = tool.access
+      // Whether a call it makes asks or is blocked on its own: then the
+      // wrapper's call does not ask for its own level alone, and the
+      // owner's AI agent does not answer it (#237).
+      let innerAsks = false
 
       for (const call of op.calls) {
         // A wrapper on the owner's approval is held to its own level alone
@@ -253,6 +266,10 @@ async function applyWrappers(
               : "blocked"
             : (levels.get(accessKey(call.serverId, call.tool)) ?? "blocked")
 
+        if (inner !== "allowed") {
+          innerAsks = true
+        }
+
         if (STRICTNESS[inner] > STRICTNESS[access]) {
           access = inner
         }
@@ -268,7 +285,13 @@ async function applyWrappers(
         }
       }
 
-      return { ...tool, access }
+      const { agent, ...rest } = tool
+
+      return {
+        ...rest,
+        access,
+        ...(agent && access === "ask" && !innerAsks ? { agent } : {}),
+      }
     })
   }
 

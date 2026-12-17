@@ -188,8 +188,12 @@ export function reconcileNetwork(
     }
 
     const domain = tlsDomain(tls, ddns)
-    // With a pcp.gg name, only the connector reaches the listeners.
-    const host = tls?.via === "pcpgg" ? "127.0.0.1" : undefined
+    // With a pcp.gg name, only the connector reaches the listeners: on
+    // loopback, at ports the system picks. Ports 80 and 443 there would gain
+    // nothing, and a Mac refuses them to an app on 127.0.0.1 (it allows them
+    // only on every interface), as it does in the desktop app.
+    const viaPcpgg = tls?.via === "pcpgg"
+    const host = viaPcpgg ? "127.0.0.1" : undefined
 
     if (state.edge && state.edge.host !== host) {
       await state.edge.stop()
@@ -200,8 +204,8 @@ export function reconcileNetwork(
       state.edge ??= new Edge({
         target: appTarget(),
         challenges: state.challenges,
-        httpPort: httpPort(),
-        httpsPort: httpsPort(),
+        httpPort: viaPcpgg ? 0 : httpPort(),
+        httpsPort: viaPcpgg ? 0 : httpsPort(),
         host,
       })
 

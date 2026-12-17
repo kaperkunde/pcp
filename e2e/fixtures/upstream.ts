@@ -225,7 +225,130 @@ export type Upstream = {
   browserUrl: string
   /** Every request to /page, by method; none until private addresses are allowed. */
   pageHits: string[]
+  /**
+   * An OpenAI-compatible chat-completions API for the AI agent (#237), at
+   * `${llmUrl}/chat/completions`: it approves a call whose request names
+   * "Alice", wants the owner for any other, and calls an add_numbers tool
+   * first when it was given one. For a request that names "Carol" without
+   * one, it finds add_numbers in PCP's list and asks the owner for it
+   * (#251). For one that names "Erin" it answers after four seconds and
+   * suggests it need not review the tool (#254). Every request it got,
+   * headers and body.
+   */
+  llmUrl: string
+  llmRequests: Array<{
+    authorization: string | null
+    body: {
+      messages?: Array<{ role: string; content?: unknown }>
+      tools?: Array<{ function: { name: string } }>
+      tool_choice?: unknown
+    }
+  }>
   close: () => Promise<void>
+}
+
+/** The fake model's answer to one chat-completions request. */
+function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
+  const messages = body.messages ?? []
+  const tools = (body.tools ?? []).map((tool) => tool.function.name)
+  const message = (fields: Record<string, unknown>) => ({
+    id: "chatcmpl-e2e",
+    object: "chat.completion",
+    choices: [
+      {
+        index: 0,
+        finish_reason: fields.tool_calls ? "tool_calls" : "stop",
+        message: { role: "assistant", content: null, ...fields },
+      },
+    ],
+  })
+  const call = (name: string, args: Record<string, unknown>) =>
+    message({
+      tool_calls: [
+        {
+          id: `call_${messages.length}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
+    })
+
+  if (!tools.includes("submit_review")) {
+    return message({ content: "Ready." })
+  }
+
+  const lookup = tools.find((name) => name.endsWith("__add_numbers"))
+  const answers = messages.filter((entry) => entry.role === "tool")
+
+  if (
+    !lookup &&
+    tools.includes("pcp_request_tools") &&
+    JSON.stringify(messages).includes("Carol")
+  ) {
+    if (answers.length === 0) {
+      return call("pcp_find_tools", { query: "add_numbers" })
+    }
+
+    const label = /([\w.-]+\/add_numbers)/.exec(
+      String(answers[0]!.content ?? ""),
+    )?.[1]
+
+    if (answers.length === 1 && label) {
+      return call("pcp_request_tools", {
+        tools: [{ tool: label, reason: "To add up the postcards first." }],
+      })
+    }
+
+    return call("submit_review", {
+      summary: "It could not add up the postcards without a tool.",
+      recommendation: "needs_you",
+      reasons: ["It asked you for add_numbers."],
+      risks: [],
+    })
+  }
+
+  if (lookup && !messages.some((entry) => entry.role === "tool")) {
+    return call(lookup, { a: 2, b: 3 })
+  }
+
+  const asked = JSON.stringify(messages)
+
+  // A tool's call it need not review, it suggests (#254).
+  if (asked.includes("Erin")) {
+    return call("submit_review", {
+      summary: "It sends one postcard to Erin.",
+      recommendation: "needs_you",
+      reasons: ["Postcards are yours to judge."],
+      risks: [],
+      stop_reviewing: true,
+    })
+  }
+
+  // A tool's call it would approve from now on, with instructions for
+  // the owner to edit (#252).
+  if (asked.includes("Dave") && !asked.includes("Alice")) {
+    return call("submit_review", {
+      summary: "It sends one postcard to Dave, as the assistant was asked.",
+      recommendation: "approve",
+      reasons: ["Dave is the person the conversation is about."],
+      risks: [],
+      instructions: "Approve postcards to people the conversation names.",
+    })
+  }
+
+  return asked.includes("Alice")
+    ? call("submit_review", {
+        summary: "It sends one postcard to Alice, as the assistant was asked.",
+        recommendation: "approve",
+        reasons: ["Alice is the person the conversation is about."],
+        risks: [],
+      })
+    : call("submit_review", {
+        summary: "It sends a postcard to someone the request does not explain.",
+        recommendation: "needs_you",
+        reasons: ["Nothing says who this person is."],
+        risks: ["A postcard cannot be taken back."],
+      })
 }
 
 /** The OAuth API's document: one operation, and where to sign in. */
@@ -757,6 +880,7 @@ export async function startUpstream({
   }
   const keyedRequests: Upstream["keyedRequests"] = []
   const pageHits: string[] = []
+  const llmRequests: Upstream["llmRequests"] = []
   const pets: Pet[] = [
     { id: 1, name: "Fido", status: "available" },
     { id: 2, name: "Tom", status: "sold" },
@@ -973,6 +1097,21 @@ export async function startUpstream({
           expires_in: 3600,
           ...(refresh ? { refresh_token: refresh } : {}),
         })
+      }
+
+      if (
+        url.pathname === "/llm/v1/chat/completions" &&
+        req.method === "POST"
+      ) {
+        const parsed = JSON.parse(
+          body,
+        ) as Upstream["llmRequests"][number]["body"]
+        llmRequests.push({ authorization, body: parsed })
+        // Slow for "Erin", so the page is seen while the review runs (#254).
+        if (JSON.stringify(parsed.messages ?? []).includes("Erin")) {
+          await new Promise((resolve) => setTimeout(resolve, 4_000))
+        }
+        return json(res, 200, llmAnswer(parsed))
       }
 
       if (url.pathname === "/releases/latest") {
@@ -1424,6 +1563,8 @@ export async function startUpstream({
     pageUrl: `${origin}/page`,
     browserUrl: `${origin}/browser`,
     pageHits,
+    llmUrl: `${origin}/llm/v1`,
+    llmRequests,
     jmapSessionUrl: `${origin}/jmap/session`,
     oauthJmapSessionUrl: `${origin}/oauth/jmap/session`,
     jmap,

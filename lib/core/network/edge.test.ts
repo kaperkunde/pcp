@@ -6,7 +6,7 @@ import tls from "node:tls"
 
 import acme from "acme-client"
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ACME_TLS_PROTOCOL, Edge, listenError } from "./edge"
 import { selfSignedCertificate } from "./test-certificate"
@@ -387,5 +387,16 @@ describe("problems", () => {
     expect(
       listenError(443, Object.assign(new Error("x"), { code: "EACCES" })),
     ).toMatch(/PCP_HTTP_PORT/)
+  })
+
+  it("does not send a desktop app's owner to Docker for a refused port", () => {
+    vi.stubEnv("PCP_DESKTOP", "1")
+    const message = listenError(
+      80,
+      Object.assign(new Error("x"), { code: "EACCES" }),
+    )
+    vi.unstubAllEnvs()
+    expect(message).not.toMatch(/Docker/)
+    expect(message).toMatch(/pcp\.gg name/)
   })
 })

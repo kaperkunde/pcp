@@ -27,6 +27,7 @@ import {
   showServerSettings,
   showTools,
   clickHydrated,
+  typeNewSecret,
 } from "../lib/ui"
 
 // The owner's say over what an assistant runs: tools ask first, the owner
@@ -114,11 +115,12 @@ test("sets up a server, with its secret typed into the form, and a token", async
   await page.getByLabel("Server URL").fill(upstream.mcpUrl)
   await page.getByLabel("Description").fill("Postcards for permission tests.")
   await page.getByLabel("Authentication").selectOption("header")
-  await page
-    .getByLabel("Secret", { exact: true })
-    .selectOption({ label: "A new secret, entered here" })
-  await page.getByLabel("New secret's value").fill(upstream.expectedToken)
-  await page.getByLabel("Save it as (optional)").fill(SECRET_NAME)
+  await typeNewSecret(page, "Secret", {
+    // Suggested from the server's name above, then changed.
+    suggested: `${SERVER_NAME} API key`,
+    name: SECRET_NAME,
+    value: upstream.expectedToken,
+  })
   await page.getByRole("button", { name: "Add server" }).click()
   await expect(page.getByText("Tools (3)")).toBeVisible()
   await showServerSettings(page)
@@ -425,7 +427,7 @@ test("an assistant proposes tool levels and tiers; nothing changes until you sav
   await expect(page.locator("li[data-changed]")).toHaveCount(2)
   await page.getByRole("button", { name: "Save changes" }).click()
   await expect(page.getByTestId("permission-outcome")).toContainText(
-    "You saved these levels and tiers.",
+    "You saved these changes.",
   )
 
   const outcome = toolText(await waited)

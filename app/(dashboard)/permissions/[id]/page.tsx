@@ -15,6 +15,7 @@ import {
   TriangleAlert,
 } from "lucide-react"
 import type { Metadata } from "next"
+import { after } from "next/server"
 import Link from "next/link"
 import { redirect } from "next/navigation"
 
@@ -30,6 +31,9 @@ import { PermissionFiles } from "@/components/permission-files"
 import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
+import { PermissionReview } from "@/components/permission-review"
+import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
+import { reviewRuleFor } from "@/lib/core/agent/request-rule"
 import { RepoReview } from "@/components/repo-review"
 import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
@@ -39,6 +43,9 @@ import { SkillReview } from "@/components/skill-review"
 import { SecretChangeReview } from "@/components/secret-change-review"
 import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
+import { reviewToolChoices } from "@/lib/core/agent/grant"
+import { readReview, reviewRequest } from "@/lib/core/agent/review"
 import { tabFor } from "@/lib/core/browser/owner"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
 import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
@@ -69,7 +76,7 @@ const STATUS: Record<string, string> = {
 const ACCESS_STATUS: Record<string, string> = {
   // The same words the save itself shows (access-review.tsx): the page
   // re-renders as answered right after, and the two must not differ.
-  executed: "You saved these levels and tiers.",
+  executed: "You saved these changes.",
   running: "Saving now.",
   failed: "You saved, but the levels and tiers were not written.",
   declined: "You said no, so no tool's level changed.",
@@ -104,9 +111,12 @@ export default async function PermissionPage({
 }) {
   const ctx = await requireContext()
   const { id } = await params
-  const view = await getPermissionView(ctx, id, {
-    publicUrl: await publicUrlFor(ctx),
-  })
+  const publicUrl = await publicUrlFor(ctx)
+  const [view, review, agent] = await Promise.all([
+    getPermissionView(ctx, id, { publicUrl }),
+    readReview(ctx, id),
+    readAgentConfig(ctx),
+  ])
 
   if (!view) {
     return (
@@ -120,6 +130,22 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+  // Your AI agent reviews every request (#237): one it has not reviewed at
+  // this version yet (none could be handed on, PCP restarted) is reviewed
+  // once this page is sent, with this request's key.
+  // A tool call's instructions to your agent and its level (#252), and
+  // whether it reviews the tool's calls at all (#254).
+  const agentRule =
+    (pending && reviewsOn(agent)) || review
+      ? await reviewRuleFor(ctx, view)
+      : null
+  const reviewing = pending && reviewsOn(agent) && agentRule?.review !== false
+
+  if (reviewing && (!review || review.stale)) {
+    after(() => reviewRequest(ctx, id, { publicUrl }))
+  }
+  // What it could be given for this request, for you to give it (#251).
+  const agentTools = reviewing ? await reviewToolChoices(ctx, id) : null
   const memory = view.kind === "memory_share" || view.kind === "memory_change"
   const access = view.kind === "access"
   // A memory's outcome says what was done, whichever answer it was. Saved
@@ -202,6 +228,19 @@ export default async function PermissionPage({
           </h1>
         </div>
 
+        {/* Your agent's review first, over the request's details (#252). */}
+        {reviewing || review || (pending && agentRule) ? (
+          <PermissionReview
+            id={view.id}
+            initial={reviewing && review?.stale ? null : review}
+            pending={reviewing}
+            waiting={pending}
+            tools={agentTools}
+            rule={agentRule}
+            agentOn={reviewsOn(agent)}
+          />
+        ) : null}
+
         {view.memory ? (
           <MemoryReview memory={view.memory} asking={view.kind} />
         ) : (
@@ -270,6 +309,8 @@ export default async function PermissionPage({
               proposedTiers={proposal.proposedTiers}
               ownTools={proposal.ownTools}
               sharedWith={proposal.sharedWith}
+              rules={proposal.rules}
+              maxInstructions={AGENT_MAX_INSTRUCTIONS_CHARS}
             />
           </>
         ) : pending ? (
@@ -649,6 +690,22 @@ function PendingNote({ view }: { view: PermissionView }) {
             Servers
           </Link>
           .
+        </p>
+      )
+    case "sign_in_change":
+      return (
+        <p className={note}>
+          Changing it makes the sign-in exactly as shown above, and only if it
+          did not change since the assistant asked. To send another secret than
+          the one named, say Not now and change it on{" "}
+          {view.serverId ? (
+            <Link href={`/servers/${view.serverId}`} className="underline">
+              the server&apos;s page
+            </Link>
+          ) : (
+            "the server's page"
+          )}
+          , under Advanced.
         </p>
       )
     case "memory_share":

@@ -19,6 +19,7 @@ import { scratchDatabase } from "./test-db"
 import {
   copyTokenAccess,
   listTokenToolAccess,
+  parseToolLevel,
   setServerToolAccess,
   setToolAccess,
   setToolAccessShared,
@@ -394,5 +395,44 @@ describe("tool access", () => {
     await expect(
       setToolAccess(ctx, id, postcards, "send_postcard", "allowed"),
     ).rejects.toThrow(/revoked/)
+  })
+})
+
+describe("Agent approves (#237)", () => {
+  it("is kept as the token's level and reaches the gateway as an ask the agent may answer", async () => {
+    const ctx = await setupVault({ name: "Ada", password: PASSWORD })
+    const postcards = await serverWithTools(ctx, "Postcards", [
+      "add_numbers",
+      "send_postcard",
+    ])
+    const laptop = await createApiToken(ctx, {
+      name: "Laptop",
+      allowAllServers: true,
+    })
+
+    await setToolAccess(ctx, laptop.id, postcards, "send_postcard", "agent")
+    expect(await levels(ctx, laptop.id)).toEqual({
+      "postcards/add_numbers": "ask",
+      "postcards/send_postcard": "agent",
+    })
+
+    const resolved = await resolveApiToken(laptop.token)
+    const [server] = await loadGatewayServers({
+      ...resolved!,
+      publicUrl: PUBLIC_URL,
+    })
+    expect(
+      server!.tools.find((tool) => tool.name === "send_postcard"),
+    ).toMatchObject({ access: "ask", agent: true })
+    expect(
+      server!.tools.find((tool) => tool.name === "add_numbers")?.agent,
+    ).toBeUndefined()
+  })
+
+  it("is refused from the owner's form while the agent does not review requests", () => {
+    expect(() => parseToolLevel("agent", false)).toThrow(/AI agent/)
+    expect(parseToolLevel("agent", true)).toBe("agent")
+    expect(parseToolLevel("blocked", false)).toBe("blocked")
+    expect(() => parseToolLevel("maybe", true)).toThrow()
   })
 })

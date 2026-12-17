@@ -24,6 +24,9 @@ import { ownToolReach } from "@/lib/core/own-tool-reach"
 import { listOpenPermissions } from "@/lib/core/permissions"
 import { listSharedSkills, tokenSkills } from "@/lib/core/skills"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
+import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
+import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
+import { listToolRules } from "@/lib/core/agent/tool-rules"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
@@ -59,6 +62,7 @@ export default async function TokenPage({
     seen,
     scripts,
     ownTools,
+    agent,
   ] = await Promise.all([
     listTokenToolAccess(ctx, id),
     listOpenPermissions(ctx, id, publicUrl),
@@ -68,6 +72,7 @@ export default async function TokenPage({
     tokenSkills(ctx, id),
     browser ? listScriptSites(ctx, id) : [],
     ownToolReach(ctx, id),
+    readAgentConfig(ctx),
   ])
   const advanced = `/tokens/${id}/advanced`
 
@@ -210,7 +215,26 @@ export default async function TokenPage({
         locked={locked}
       />
 
-      <TokenTools tokenId={id} access={access} kinds={kinds} locked={locked} />
+      <TokenTools
+        tokenId={id}
+        access={access}
+        kinds={kinds}
+        locked={locked}
+        agentOn={reviewsOn(agent)}
+        instructions={
+          reviewsOn(agent)
+            ? {
+                byTool: Object.fromEntries(
+                  (await listToolRules(ctx)).map((rule) => [
+                    `${rule.serverId}/${rule.tool}`,
+                    { text: rule.instructions, review: rule.review },
+                  ]),
+                ),
+                maxChars: AGENT_MAX_INSTRUCTIONS_CHARS,
+              }
+            : null
+        }
+      />
 
       <List>
         <ListRow

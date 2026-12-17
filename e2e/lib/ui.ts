@@ -3,6 +3,35 @@ import { expect, type Locator, type Page } from "@playwright/test"
 import { OWNER_PASSWORD } from "./auth"
 
 /**
+ * Types a new secret into a secret picker (#250): the button beside the
+ * choice, a name suggested from the form (checked when `suggested` is
+ * given, then changed to `name`), and the value. The secret is saved and
+ * selected when this returns. `picker` is the choice's own label.
+ */
+export async function typeNewSecret(
+  page: Page,
+  picker: string,
+  {
+    name,
+    value,
+    suggested,
+  }: { name: string; value: string; suggested?: string | RegExp },
+) {
+  const choice = page.getByLabel(picker, { exact: true })
+  const row = choice.locator("xpath=ancestor::div[1]")
+  await clickHydrated(row.getByRole("button", { name: "Type a new secret" }))
+  const nameField = page.getByLabel("New secret's name")
+  if (suggested !== undefined) {
+    await expect(nameField).toHaveValue(suggested)
+  }
+  await nameField.fill(name)
+  await page.getByLabel("New secret's value").fill(value)
+  await page.getByRole("button", { name: "Save and use it" }).click()
+  await expect(page.getByLabel("New secret's name")).toBeHidden()
+  await expect(choice.locator("option:checked")).toHaveText(name)
+}
+
+/**
  * Adds a text secret through the Secrets page: "Add a secret" opens a sheet
  * with the form, which closes once the secret is saved.
  */
@@ -24,6 +53,15 @@ export async function addSecret(
   await dialog.getByLabel("Value").fill(value)
   await dialog.getByRole("button", { name: "Save secret" }).click()
   await expect(dialog).toBeHidden()
+  // A value that reads like a setting (a common word, a short number, and
+  // some random-looking ones) is saved and the sheet stays, retitled "Secret
+  // saved", to say so (#206): its Done closes it, and behind it the page is
+  // inert, so the list cannot be read before.
+  const saved = page.getByRole("dialog", { name: "Secret saved" })
+  if (await saved.isVisible()) {
+    await saved.getByRole("button", { name: "Done" }).click()
+    await expect(saved).toBeHidden()
+  }
   await expect(
     page.getByRole("listitem").filter({ hasText: name }).first(),
   ).toBeVisible()

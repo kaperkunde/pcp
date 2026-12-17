@@ -1,3 +1,4 @@
+import { toolReviewOn } from "./agent/tool-rules"
 import { allowedReach, decideScript, scriptReaches } from "./browser-scripts"
 import { secretUseStands } from "./browser-secrets"
 import type {
@@ -17,8 +18,10 @@ import {
   type FetchRuleSet,
 } from "./fetch/rules"
 import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
+import { collectHandleIds } from "./result-handles"
 import { decideLevel } from "./tool-groups/decide"
 import { scriptRunner, type ScriptRunner } from "./tool-groups/run"
+import { needsConnecting } from "./upstream"
 import { fetchHostOf, loadFetchRules } from "./web-fetch"
 
 /**
@@ -259,4 +262,46 @@ async function loadServers(
       ? null
       : token.servers.map((link) => link.serverId),
   })
+}
+
+/**
+ * Whether the owner's AI agent may answer this waiting call itself (#237):
+ * a call, at Agent approves for its token as the levels stand now, asking
+ * for that reason alone. Never one that asks because of a group, nor of a
+ * tool with groups at all, nor one put back from kept values, nor one
+ * whose arguments hold a kept result (the owner reads a handle's name, not
+ * what it holds), nor a call of a server that is off or not connected
+ * (the gateway serves enabled servers only), nor a call of a tool the
+ * owner turned the agent's reviews off for (#254), so a review under way
+ * when they did never approves. Read with the gateway's own reads, as
+ * `coverage` reads them.
+ */
+export async function agentCovers(
+  ctx: VaultContext,
+  request: CoverableRequest & { grouped: boolean },
+): Promise<boolean> {
+  if (
+    request.kind !== "call" ||
+    request.restoreKept ||
+    request.grouped ||
+    !request.serverId ||
+    collectHandleIds(request.args ?? {}).length > 0
+  ) {
+    return false
+  }
+
+  const server = (await loadServers(ctx, request.tokenId)).find(
+    (entry) => entry.id === request.serverId,
+  )
+  const tool = server?.tools.find((entry) => entry.name === request.toolName)
+
+  return (
+    server !== undefined &&
+    !needsConnecting(server) &&
+    tool !== undefined &&
+    tool.agent === true &&
+    tool.access === "ask" &&
+    tool.grouping === undefined &&
+    (await toolReviewOn(ctx, server.id, tool.name))
+  )
 }

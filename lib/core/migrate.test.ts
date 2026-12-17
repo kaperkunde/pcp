@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto"
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -243,5 +250,31 @@ describe("applyMigrations", () => {
     }
 
     expect(() => applyMigrations({ file })).toThrow(/was changed after/)
+  })
+  it("accepts the checksum of a migration checked out with CRLF", () => {
+    scratch = mkdtempSync(path.join(tmpdir(), "pcp-migrate-"))
+    const file = path.join(scratch, "pcp.db")
+    applyMigrations({ file })
+
+    const dir = path.join(process.cwd(), "prisma", "migrations")
+    const sqlite = new Database(file)
+    try {
+      for (const name of readdirSync(dir)) {
+        const sql = path.join(dir, name, "migration.sql")
+        if (!existsSync(sql)) continue
+        const crlf = createHash("sha256")
+          .update(readFileSync(sql, "utf8").replace(/\r?\n/g, "\r\n"))
+          .digest("hex")
+        sqlite
+          .prepare(
+            `UPDATE "_prisma_migrations" SET checksum = ? WHERE migration_name = ?`,
+          )
+          .run(crlf, name)
+      }
+    } finally {
+      sqlite.close()
+    }
+
+    expect(() => applyMigrations({ file })).not.toThrow()
   })
 })

@@ -4113,6 +4113,31 @@ own. Managed secrets (an OAuth sign-in, an SSH key, a proxy password, a
 value PCP made for a service) are refused by all four before the owner is
 asked, with what changes each.
 
+**A server's sign-in** (#249, `lib/core/sign-in-changes.ts`): the owner
+changes it in the form under Advanced (the Sign-in row's Change opens it);
+an assistant proposes it with `change_sign_in` (Write), for an MCP server
+or API endpoint its token reaches: `auth_type` none, header, basic (an
+endpoint only) or oauth (an endpoint's schema must hold an oauth2 flow,
+checked before asking), secrets by name through `resolveSecretRef` with
+the server as consumer and scope "ask" (a stored one reused, a new name
+typed in on the page, a further header's only a stored one), and what it
+leaves out of the same kind kept as it is. A mail or calendar account,
+signed requests, the Google sign-in and a server a service registered are
+refused before asking. It is a `sign_in_change` request that always asks,
+showing the sign-in now and after in words, every secret by name, the
+address (which stays), a new secret's field (`newSecretOf`) and the "also
+allows" of a stored secret outside its scope (`secret-scope-asks.ts`,
+consumer the server's id). Its `basis` (`signInBasis`: the kind, address,
+auth type, every secret id, header, template, user name, OAuth client and
+scope, and the signing secrets) is in its target, and the yes
+(`applySignInChange`) refuses once it differs; otherwise it makes the
+sign-in through the owner's own `updateEndpoint` or `updateServer` with
+everything else as it is (the address as the confirmed base URL), so the
+tools, their levels and tiers, groups and the note stay, and an MCP
+server's tools are read again. A new secret is created only then, and
+removed again if the update fails. `changeEndpoint` still never writes a
+credential.
+
 ## Search's embeddings
 
 Keyword search misses a task said in other words than a tool's ("launch a
@@ -6380,3 +6405,117 @@ it is public-only whatever the stored arguments say. register_server has no
 argument for it, so nothing an assistant sends sets it. Approved and left
 public-only, the outcome ends with the link to the switch.
 Requests are deleted at boot a week after they expire.
+
+## The owner's AI agent
+
+The owner can connect a model of their own (#237, `lib/core/agent/`,
+Settings → AI agent) through any OpenAI-compatible chat-completions API:
+presets for OpenAI, OpenRouter and Anthropic's OpenAI-compatible endpoint,
+or an address they type. It is the vault's `aiAgent` setting, sealed like
+every setting. The key is one of the owner's text secrets, read only in
+`upstream.ts aiAgentProvider` and sent as a bearer header to that address
+alone: a preset's public addresses, a custom address anywhere but PCP's
+own (a model on the owner's network is the point of one). The Anthropic
+preset takes an API key from the Claude Console; a Claude subscription's
+sign-in token is not something PCP asks for or sends. What the provider
+answers is read as untrusted, bounded JSON (`agent/client.ts`), and a
+failure is said in PCP's words (`AgentError`), never the provider's text,
+which could echo the key.
+
+Its one feature so far reviews permission requests. Every waiting request
+gets a review, handed on after the answer that made it (`afterAnswer`) or
+found by the next look from `/mcp` or the owner's pages
+(`agent/trigger.ts reviewWaiting`, throttled, a few at a time) or by the
+request's own page; never by a timer, since only a request holds the vault
+key. The model gets the request as the owner's page shows it, marked as
+untrusted data and masked as any answer to the token is (`maskKeptText`),
+and may call the Read tools the owner ticked for it, and PCP's web search
+when ticked. It works on one token's request, so it reaches no further
+than that token: only the picked tools the asking token reaches and is
+not blocked from (nor from a group of them), and web search only for a
+token that has it. Each is checked Read and in the token's reach again
+when called (a tool moved to Write since, or blocked since, is refused),
+refused with a handle or a placeholder in its arguments, paced and gated
+as every call, its answer masked and clipped, and a request-log line
+`ai_agent` for each. It also sees the list of tools it could be given
+for the request (#251, `agent/catalogue.ts`: the Read tools of those kinds
+the asking token reaches, and web search for a token that has it; never a
+Write tool or one past the token, which it could never be given), through
+PCP's own `pcp_find_tools` and `pcp_describe_tool`, which call nothing, and
+asks the owner for one through `pcp_request_tools` with a reason. Asking
+grants nothing: the ask is kept on the review (a review that asked never
+approves), the request's page shows it unticked beside the rest of the list
+(with a search box, as Settings has), and only the owner's save there
+(`agent/grant.ts grantReviewTools`, a tool still in the list for that
+token) adds it to their picks, after which the request is reviewed again.
+The owner's instructions per tool (#252, `agent/tool-rules.ts`, an
+`agent_tool_rule` row per server and tool, the name a keyed hash and
+`{tool, instructions}` sealed with `agent_tool_rule:<id>`) go into the
+system prompt of every review of that tool's calls, outside the request's
+tags and named as the owner's; they are written only from the owner's
+pages (a token's tool row, Settings → AI agent, a request's page) and are
+in the export and `wipeVault`. For a tool call `submit_review` also takes
+`instructions`, kept on the review as `suggested`, cleaned and bounded,
+which the request's page fills its box with when the tool has none: model
+output that untrusted text may have shaped, written only as the owner
+leaves it and saves. The same save may put the asking token at Agent
+approves for the tool (`agent/request-rule.ts saveReviewRule`, through
+`setToolAccess`; never for a tool with a grouping, which the agent never
+approves); then the request is reviewed again, and it may approve it.
+The same rule says whether the agent reviews the tool's calls at all (#254,
+`review: false` in the sealed rule; a rule from before reads as on): with it
+off, `runReview` leaves the request before it takes a slot or a claim, the
+catch-up (`trigger.ts reviewWaiting`) passes such requests by, and
+`permission-cover.ts agentCovers` says no, so a review that was under way
+when the owner turned it off approves nothing. Off is the owner's at one
+press, below the review on the request's page whether a review runs or not
+(`request-rule.ts setRequestToolReview`), and the agent may suggest it
+(`submit_review`'s `stop_reviewing`, a call's only, kept as `suggestOff`
+and shown as that same button); on is the owner's press there or on a
+token's page, and Agent approves from the review turns it on. An
+assistant proposes rules in bulk only through `propose_tool_access`
+(`auto_review` and `instructions` per change, never for PCP's own tools):
+kept on the access request with the rule each tool had (`was`), shown
+whole and editable beside it, and written by the owner's save only while
+each tool's rule is still that (`access-requests.ts checkAccessRules`).
+Proposed instructions are kept even where they match the owner's, so a
+proposal cannot test for the owner's text.
+The request and each tool answer sit inside tags
+named with a random value of that review's, which the system prompt
+names; tag-like text inside is spelled out first, so untrusted text
+cannot close its block. A token's requests get at most
+`AGENT_REVIEWS_PER_TOKEN_HOUR` reviews an hour, and a vault at most
+`AGENT_REVIEWS_AT_ONCE` at once; one past either is kept as failed for
+that reason (not counted, `attempts` 0) and the owner decides as with
+Ask, or presses Review again later. It ends by calling
+`submit_review` (summary, recommendation, reasons, risks); no
+`tool_choice` is forced and no temperature sent, since some models refuse
+either. A run is bounded by its steps, its time and the calls a step may
+make; one that went past a bound is `cut`. The review is a
+`permission_review` row, sealed under the vault key with the request's id
+as associated data, keyed by the request's `args_hash` (a changed request
+reads as stale and is reviewed again), claimed so two processes never run
+the same version, and deleted with its request. Only the owner's page
+shows it; nothing an assistant reads carries it.
+
+A tool's level can be **Agent approves** (`agent`, beside allowed, ask and
+blocked). Everywhere but one place it is ask: the request is made, the
+assistant told to wait, and the owner can answer as ever. The one place is
+`permissions.ts approveByAgent`, after a review that recommends approving,
+while the agent is still set up and reviewing: it claims the request
+(`via` "agent"), so it and the owner's answer cannot both run it, and runs
+it as allow-once runs it, the outcome led by a line saying the owner's
+agent allowed it. It is never an approved run: a wrapper's inner call that
+asks stops it, and the duplicate guard watches the wrapper's Write and
+Destructive calls. It does so only for a plain call
+(`permission-cover.ts agentCovers`): never one that puts kept values back,
+one a group asked about or of a tool with groups, one whose arguments name
+a kept result, one to a server switched off or not connected, or one whose
+tool is no longer at Agent approves for the token; never for a revoked
+token, a request that changed since the agent read it, a review cut short,
+or past `AGENT_APPROVALS_PER_TOKEN` approvals a token an hour, counted from
+the requests answered `via` "agent" once claimed (past it the claim is
+given back). A wrapper's
+inner calls still ask as they would, and so does a browser site. It writes
+no level and settles no other request. Proposals of every kind get a
+recommendation only.

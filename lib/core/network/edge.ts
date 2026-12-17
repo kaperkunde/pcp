@@ -57,6 +57,17 @@ export function listenError(port: number, error: unknown): string {
   }
 
   if (code === "EACCES") {
+    // The desktop app has no Docker to map the ports. On Windows a refusal
+    // is usually a range the system keeps back (Hyper-V and WSL do), not a
+    // privilege.
+    if (process.env.PCP_DESKTOP === "1") {
+      return `PCP is not allowed to use port ${port}. Another program or the system may be keeping it back${
+        process.platform === "win32"
+          ? " (Windows reserves ranges of ports for Hyper-V and WSL: `netsh int ipv4 show excludedportrange protocol=tcp` lists them)"
+          : ""
+      }. Use PCP's pcp.gg name, which needs no open port, or free the port.`
+    }
+
     return `PCP is not allowed to use port ${port}. Run it in Docker (which maps the ports), or set PCP_HTTP_PORT and PCP_HTTPS_PORT to ports above 1024.`
   }
 

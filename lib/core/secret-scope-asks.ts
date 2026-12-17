@@ -11,13 +11,14 @@ import {
   type SecretConsumer,
 } from "./secret-scope"
 import type { ServiceChangeAsk } from "./services/proposals"
+import { signInNamedSecretIds, type SignInChangeAsk } from "./sign-in-changes"
 import type { WrapperChangeAsk } from "./wrappers/admin"
 
 /**
  * What an assistant's proposal, or a linked repository's item, would let
  * use one of the owner's secrets outside the secret's scope (#162,
  * secret-scope.ts): a new server's, endpoint's or account's sign-in
- * (register_server), a new service's variable, a wrapper's place for one
+ * (register_server), an existing one's (change_sign_in), a new service's variable, a wrapper's place for one
  * (on the wrapper and on every other instance of its definition, which a
  * change is copied to: wrappers/admin.ts shareWrapper), or what a
  * repository's item applies. Its page shows one "Also allow <secret> for
@@ -104,6 +105,16 @@ async function namedSecrets(
           ]
         : [],
     )
+  }
+
+  // A server's sign-in (#249): the server it is, by id.
+  if (kind === "sign_in_change") {
+    const asked = args as SignInChangeAsk
+
+    return signInNamedSecretIds(asked).map((id) => ({
+      id,
+      consumers: [{ id: asked.serverId, name: asked.serverName }],
+    }))
   }
 
   if (kind === "wrapper_change") {

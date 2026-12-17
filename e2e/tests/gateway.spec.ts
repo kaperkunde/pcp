@@ -143,6 +143,8 @@ test("issues an API token and describes the servers behind it", async ({
       // A server's limits, read and proposed (#143).
       "get_server_limits",
       "propose_server_limits",
+      // A server's sign-in, proposed (#249).
+      "change_sign_in",
       // PCP's version and update, the owner's secrets, a service's sign-in.
       "change_secret_scope",
       "connect_account",

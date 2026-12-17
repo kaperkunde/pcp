@@ -30,3 +30,20 @@ Consequences worth knowing:
   gets a signature PCP works out from the secret, never the secret; how it
   signs (a recipe or a standard scheme) is data with no code in it, and a
   token PCP fetches for it lives in memory only.
+- An AI agent of your own (Settings → AI agent) sees what a request shows
+  you and what the Read tools you picked for it answer, and sends it to the
+  model's provider; its key is one of your secrets, sent to that address
+  only. On a token's request it uses only the tools you picked that the token
+  may use itself (it sees the other Read tools that token may use, and may
+  ask you for one on the request's page; asking gives it nothing until you
+  tick it and save). Your instructions for a tool are yours: sealed in the
+  vault, saved only from your pages; the instructions it suggests on a
+  request's page are its words, which the request may have shaped, and
+  nothing uses them until you save them. You can turn its reviews of a
+  tool off at one press, even while it reviews; a review under way then
+  approves nothing. Whether it reviews a tool, and its instructions, an
+  assistant can only propose, for you to read and save. It reviews a token's requests a limited number of times
+  an hour. It runs a call itself only for a tool you set to Agent approves,
+  only when it recommends approving, at most a few dozen times an hour a
+  token, and never a call that puts kept values back, names a kept result or
+  that a group decides. Everything else waits for you.

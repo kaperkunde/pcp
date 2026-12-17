@@ -1,7 +1,12 @@
 import { OWN_SERVER_ID, OWN_SERVER_SLUG } from "./program-tools"
 import { hasRanLead, ranOutcomeLead } from "./call-outcome"
 import { afterAnswer } from "./after-answer"
-import { COVERABLE_KINDS, coverage } from "./permission-cover"
+import { agentCovers, COVERABLE_KINDS, coverage } from "./permission-cover"
+import {
+  AGENT_APPROVALS_PER_TOKEN,
+  AGENT_APPROVALS_WINDOW_MS,
+  AGENT_INLINE_WAIT_MS,
+} from "./agent/limits"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -24,7 +29,9 @@ import {
 import {
   accessReview,
   checkAccessLevels,
+  checkAccessRules,
   checkAccessTiers,
+  writeAccessRules,
   writeAccessTiers,
   type OwnToolNames,
   describeAccessAsk,
@@ -73,6 +80,12 @@ import {
   type LimitsShown,
 } from "./gate/proposals"
 import { writeServerLimits } from "./gate/store"
+import {
+  applySignInChange,
+  describeSignInChangeAsk,
+  signInNewSecret,
+  type SignInChangeAsk,
+} from "./sign-in-changes"
 import {
   applyPcpUpdate,
   describePcpUpdateAsk,
@@ -176,7 +189,12 @@ import {
   type ServerInput,
 } from "./servers"
 import { schemeWords, signingText, type SigningConfig } from "./signing/config"
-import { effectiveAccess, loadToolAccess, writeToolAccess } from "./tool-access"
+import {
+  effectiveAccess,
+  effectiveLevel,
+  loadToolAccess,
+  writeToolAccess,
+} from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
 import { placeholdersIn } from "./masked-placeholders"
@@ -529,6 +547,7 @@ export type PermissionAsk =
   | { kind: "script_use"; input: ScriptUseAsk }
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
+  | { kind: "sign_in_change"; input: SignInChangeAsk }
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
 
@@ -635,6 +654,11 @@ export type PermissionView = {
   expiresAt: Date
   /** When the owner answered; for a running request, when it was allowed. */
   decidedAt: Date | null
+  /**
+   * Who answered: the owner, or their AI agent (#237) for a call at Agent
+   * approves it recommended approving. Null while it waits.
+   */
+  decidedBy: "owner" | "agent" | null
   outcome: string | null
   outcomeIsError: boolean
   decisions: Array<{ value: PermissionDecision; label: string }>
@@ -1271,6 +1295,12 @@ function describeAsk(ask: PermissionAsk): {
         target: `limits:${ask.input.serverId}\n${JSON.stringify(ask.input.proposed)}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "sign_in_change":
+      return {
+        // The sign-in as it was: asked again once it changed, a new request.
+        target: `sign_in:${ask.input.serverId}:${ask.input.basis}\n${JSON.stringify(ask.input.after)}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "tool_groups_change":
       return {
         target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
@@ -1334,6 +1364,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "tabs"
     case "limits_change":
       return "propose_server_limits"
+    case "sign_in_change":
+      return "change_sign_in"
     case "tool_groups_change":
       return "propose_tool_groups"
     case "pcp_update":
@@ -1469,6 +1501,18 @@ function groupDecisions(
             ? [{ ...decision, label: `Block ${names}` }]
             : [decision],
   )
+}
+
+/** A request's arguments as stored, for the AI agent's review (#237). */
+export async function readArgsOf(
+  ctx: VaultContext,
+  id: string,
+): Promise<unknown> {
+  const row = await db().permissionRequest.findFirst({
+    where: { id, vaultId: ctx.vaultId },
+  })
+
+  return row ? readArgs(ctx, row) : {}
 }
 
 function readArgs(ctx: VaultContext, row: PermissionRequest) {
@@ -1824,6 +1868,16 @@ async function summarizeRow(
     return { ...asked, lines: [...asked.lines, asker] }
   }
 
+  if (row.kind === "sign_in_change") {
+    const asked = await describeSignInChangeAsk(
+      ctx,
+      args as SignInChangeAsk,
+      row.status === "pending",
+    )
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
   if (row.kind === "tool_groups_change") {
     const shown = await showToolGroupsChange(ctx, args as ToolGroupsChangeAsk)
 
@@ -1889,7 +1943,7 @@ async function summarizeRow(
   }
 
   if (row.kind === "access") {
-    const { levels, tiers = [] } = args as AccessAsk["input"]
+    const { levels, tiers = [], rules = [] } = args as AccessAsk["input"]
     const servers = await db().mcpServer.findMany({
       where: {
         vaultId: ctx.vaultId,
@@ -1900,13 +1954,19 @@ async function summarizeRow(
               ...tiers.flatMap((entry) =>
                 entry.serverId ? [entry.serverId] : [],
               ),
+              ...rules.map((rule) => rule.serverId),
             ]),
           ],
         },
       },
       select: SERVER_NAME_SELECT,
     })
-    const asked = describeAccessAsk(levels, openServers(ctx, servers), tiers)
+    const asked = describeAccessAsk(
+      levels,
+      openServers(ctx, servers),
+      tiers,
+      rules,
+    )
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -2381,6 +2441,7 @@ async function toView(
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
     decidedAt: row.decidedAt,
+    decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     decisions: row.restoreKept
@@ -2676,6 +2737,12 @@ function newSecretOf(
       : null
   }
 
+  if (row.kind === "sign_in_change") {
+    const secret = signInNewSecret(readArgs(ctx, row) as SignInChangeAsk)
+
+    return secret ? { ...secret, optional: false } : null
+  }
+
   if (row.kind !== "register") {
     return null
   }
@@ -2740,6 +2807,17 @@ function outcomeOf(view: PermissionView): CallToolResult {
     view.status !== "running"
   ) {
     return text(view.outcome, view.status === "failed")
+  }
+
+  // The owner's AI agent allowed it (#237): said so, whatever came of it.
+  if (
+    view.decidedBy === "agent" &&
+    (view.status === "executed" || view.status === "failed")
+  ) {
+    return text(
+      `${AGENT_ALLOWED_LEAD}${view.status === "executed" ? " It ran." : " It did not go through."}\n${view.outcome ?? ""}`,
+      view.status === "failed",
+    )
   }
 
   // A call that ran and failed, or reports a failure: its outcome says so.
@@ -2917,6 +2995,7 @@ export async function withPermission(
             ask.kind === "script_use" ||
             ask.kind === "tab_pace" ||
             ask.kind === "limits_change" ||
+            ask.kind === "sign_in_change" ||
             ask.kind === "tool_groups_change"
           ? ask.input.serverId
           : ask.kind === "exit_use"
@@ -2966,6 +3045,15 @@ export async function withPermission(
     noteHandoverRequest(scope.ctx.vaultId, ask.input.tabId, id)
   }
 
+  // The owner's AI agent reviews every request (#237), once this answer
+  // has gone. A call at Agent approves waits a little for it here: if the
+  // agent allowed it in that time, the assistant hears how it went at once.
+  const decided = await agentReview(scope, id, ask)
+
+  if (decided) {
+    return decided
+  }
+
   const row = await loadRow(scope.ctx, { id, vaultId: scope.ctx.vaultId })
   // The assistant hears which tools it named, to check its own patterns;
   // the page shows the owner the same levels in full.
@@ -2985,6 +3073,7 @@ export async function withPermission(
                       ...(ask.input.tiers ?? []).flatMap((entry) =>
                         entry.serverId ? [entry.serverId] : [],
                       ),
+                      ...(ask.input.rules ?? []).map((rule) => rule.serverId),
                     ]),
                   ],
                 },
@@ -2993,6 +3082,7 @@ export async function withPermission(
             }),
           ),
           ask.input.tiers ?? [],
+          ask.input.rules ?? [],
         )
       : undefined
 
@@ -3002,6 +3092,66 @@ export async function withPermission(
   )
 
   return text(folded ? `${foldedText(id, ask.kind)}\n\n${pending}` : pending)
+}
+
+/**
+ * Hands the request to the owner's AI agent's review (agent/trigger.ts),
+ * if it reviews requests. For a call at Agent approves (its tool's level
+ * as the owner set it, no group, nothing put back from kept values) the
+ * review starts now and this waits for it up to AGENT_INLINE_WAIT_MS: the
+ * request's outcome once the agent allowed it, else null, and the request
+ * waits for the owner as with Ask. Never throws.
+ */
+async function agentReview(
+  scope: PermissionScope,
+  id: string,
+  ask: PermissionAsk,
+): Promise<CallToolResult | null> {
+  try {
+    const { startReview } = await import("./agent/trigger")
+    const atAgent =
+      ask.kind === "call" &&
+      !ask.restoreKept &&
+      !ask.group &&
+      effectiveLevel(
+        await loadToolAccess(scope.ctx, scope.tokenId),
+        ask.server.id,
+        ask.tool.name,
+      ) === "agent"
+    const started = await startReview(scope.ctx, id, {
+      publicUrl: scope.publicUrl,
+      now: atAgent,
+    })
+
+    if (!started) {
+      return null
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finished = await Promise.race([
+      started.review.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), AGENT_INLINE_WAIT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
+
+    if (!finished) {
+      return null
+    }
+
+    const row = await loadRow(scope.ctx, { id, vaultId: scope.ctx.vaultId })
+
+    return row && row.via === "agent" && row.status !== "running"
+      ? outcomeOf(await toView(scope.ctx, row, scope.publicUrl))
+      : null
+  } catch (error) {
+    console.error("[permissions] handing a request to the AI agent failed", {
+      id,
+      error: error instanceof Error ? error.message : "unknown",
+    })
+    return null
+  }
 }
 
 type CallAsk = Extract<PermissionAsk, { kind: "call" }>
@@ -3643,7 +3793,8 @@ export async function decidePermission(
   const allowing =
     kind === "register" ||
     kind === "service_change" ||
-    kind === "wrapper_change"
+    kind === "wrapper_change" ||
+    kind === "sign_in_change"
       ? await beforeAllowing(
           ctx,
           await alsoAllowsOf(ctx, kind, readArgs(ctx, row)),
@@ -3884,126 +4035,142 @@ export async function decidePermission(
                                       chosenLimits,
                                     ),
                                   )
-                                : kind === "tool_groups_change"
+                                : kind === "sign_in_change"
                                   ? text(
-                                      await applyToolGroupsChange(
+                                      await applySignInChange(
                                         ctx,
-                                        readArgs(
-                                          ctx,
-                                          row,
-                                        ) as ToolGroupsChangeAsk,
+                                        readArgs(ctx, row) as SignInChangeAsk,
                                         {
-                                          ctx,
-                                          publicUrl,
-                                          executor,
+                                          ...(typedValue
+                                            ? { secretValue: typedValue }
+                                            : {}),
+                                          syncTools: (server) =>
+                                            executor.syncTools(ctx, server, {
+                                              publicUrl,
+                                            }),
                                         },
                                       ),
                                     )
-                                  : kind === "secret_use"
-                                    ? await executeSecretUse(
-                                        ctx,
-                                        row,
-                                        secretLevel(choice),
-                                        publicUrl,
-                                        executor,
-                                      )
-                                    : kind === "script_use"
-                                      ? await executeScriptUse(
+                                  : kind === "tool_groups_change"
+                                    ? text(
+                                        await applyToolGroupsChange(
                                           ctx,
-                                          row,
-                                          choice,
-                                          publicUrl,
-                                          executor,
-                                          sites?.keep,
-                                        )
-                                      : kind === "exit_use"
-                                        ? await executeExitUse(
+                                          readArgs(
                                             ctx,
                                             row,
+                                          ) as ToolGroupsChangeAsk,
+                                          {
+                                            ctx,
                                             publicUrl,
                                             executor,
+                                          },
+                                        ),
+                                      )
+                                    : kind === "secret_use"
+                                      ? await executeSecretUse(
+                                          ctx,
+                                          row,
+                                          secretLevel(choice),
+                                          publicUrl,
+                                          executor,
+                                        )
+                                      : kind === "script_use"
+                                        ? await executeScriptUse(
+                                            ctx,
+                                            row,
+                                            choice,
+                                            publicUrl,
+                                            executor,
+                                            sites?.keep,
                                           )
-                                        : kind === "secret_request"
-                                          ? text(
-                                              await applySecretRequest(
-                                                ctx,
-                                                row.tokenId,
-                                                readArgs(
-                                                  ctx,
-                                                  row,
-                                                ) as SecretRequestAsk,
-                                                {
-                                                  value: typedValue,
-                                                  origins,
-                                                  level: secretLevel(choice),
-                                                  loginName,
-                                                  generated:
-                                                    typedValue !==
-                                                      secretValue &&
-                                                    !fromResult,
-                                                  fromResult,
-                                                },
-                                              ),
+                                        : kind === "exit_use"
+                                          ? await executeExitUse(
+                                              ctx,
+                                              row,
+                                              publicUrl,
+                                              executor,
                                             )
-                                          : kind === "secret_sites_change"
+                                          : kind === "secret_request"
                                             ? text(
-                                                await applySecretSitesChange(
+                                                await applySecretRequest(
                                                   ctx,
+                                                  row.tokenId,
                                                   readArgs(
                                                     ctx,
                                                     row,
-                                                  ) as SecretSitesChangeAsk,
-                                                  sites ?? {},
+                                                  ) as SecretRequestAsk,
+                                                  {
+                                                    value: typedValue,
+                                                    origins,
+                                                    level: secretLevel(choice),
+                                                    loginName,
+                                                    generated:
+                                                      typedValue !==
+                                                        secretValue &&
+                                                      !fromResult,
+                                                    fromResult,
+                                                  },
                                                 ),
                                               )
-                                            : kind === "secret_change"
+                                            : kind === "secret_sites_change"
                                               ? text(
-                                                  await applySecretChange(
+                                                  await applySecretSitesChange(
                                                     ctx,
                                                     readArgs(
                                                       ctx,
                                                       row,
-                                                    ) as SecretChangeAsk,
-                                                    {
-                                                      keep: sites?.keep,
-                                                      value: typedValue,
-                                                      generate,
-                                                      fromResult,
-                                                    },
-                                                    {
-                                                      remakeServices:
-                                                        executor.remakeServices ??
-                                                        ((
-                                                          remakeCtx,
-                                                          secretId,
-                                                        ) =>
-                                                          restartServicesUsingSecret(
-                                                            remakeCtx,
-                                                            secretId,
-                                                            { publicUrl },
-                                                          )),
-                                                    },
+                                                    ) as SecretSitesChangeAsk,
+                                                    sites ?? {},
                                                   ),
                                                 )
-                                              : kind === "pcp_update"
+                                              : kind === "secret_change"
                                                 ? text(
-                                                    await applyPcpUpdate(
+                                                    await applySecretChange(
+                                                      ctx,
                                                       readArgs(
                                                         ctx,
                                                         row,
-                                                      ) as PcpUpdateAsk,
+                                                      ) as SecretChangeAsk,
+                                                      {
+                                                        keep: sites?.keep,
+                                                        value: typedValue,
+                                                        generate,
+                                                        fromResult,
+                                                      },
+                                                      {
+                                                        remakeServices:
+                                                          executor.remakeServices ??
+                                                          ((
+                                                            remakeCtx,
+                                                            secretId,
+                                                          ) =>
+                                                            restartServicesUsingSecret(
+                                                              remakeCtx,
+                                                              secretId,
+                                                              { publicUrl },
+                                                            )),
+                                                      },
                                                     ),
                                                   )
-                                                : await executeRegister(
-                                                    ctx,
-                                                    row,
-                                                    publicUrl,
-                                                    executor,
-                                                    typedValue,
-                                                    allowPrivate === true,
-                                                    chosenAccess,
-                                                    chosenLimits,
-                                                  )
+                                                : kind === "pcp_update"
+                                                  ? text(
+                                                      await applyPcpUpdate(
+                                                        readArgs(
+                                                          ctx,
+                                                          row,
+                                                        ) as PcpUpdateAsk,
+                                                      ),
+                                                    )
+                                                  : await executeRegister(
+                                                      ctx,
+                                                      row,
+                                                      publicUrl,
+                                                      executor,
+                                                      typedValue,
+                                                      allowPrivate === true,
+                                                      chosenAccess,
+                                                      chosenLimits,
+                                                    )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -4231,7 +4398,9 @@ async function runSettled(
   try {
     result =
       kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered, true)
+        ? await executeCall(ctx, row, publicUrl, executor, answered, {
+            settled: true,
+          })
         : kind === "fetch"
           ? await executeFetch(ctx, row, publicUrl, executor)
           : kind === "browse"
@@ -4280,6 +4449,114 @@ async function runSettled(
       error,
     })
   }
+}
+
+/** How an outcome the owner's AI agent allowed starts (#237). */
+export const AGENT_ALLOWED_LEAD =
+  "The owner's AI agent reviewed this call and allowed it, at the Agent approves level the owner set for the tool."
+
+/**
+ * The owner's AI agent answers a call it recommended approving (#237): only
+ * a call still waiting, at the version it reviewed (`revision`), of a live
+ * token, at Agent approves as the levels stand now and asking for that
+ * alone (permission-cover.ts agentCovers), within the token's approvals
+ * this hour. Claimed as the owner's answer claims it (one winner, however
+ * they race), then run as Allow once runs it; a site the browser has not
+ * opened for the token is still asked of the owner. It writes no level and
+ * settles no other request. False when it did not answer, and the request
+ * waits for the owner as with Ask.
+ */
+export async function approveByAgent(
+  ctx: VaultContext,
+  id: string,
+  revision: string,
+  {
+    publicUrl,
+    executor = defaultExecutor,
+  }: { publicUrl: string; executor?: PermissionExecutor },
+): Promise<boolean> {
+  const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+
+  if (
+    !row ||
+    row.kind !== "call" ||
+    !isOpen(row) ||
+    row.argsHash !== revision ||
+    !tokenIsLive(row.token) ||
+    !(await agentCovers(ctx, {
+      kind: row.kind,
+      tokenId: row.tokenId,
+      serverId: row.serverId,
+      toolName: row.toolName,
+      restoreKept: row.restoreKept,
+      args: readArgs(ctx, row),
+      grouped: row.groupCiphertext !== null,
+    }))
+  ) {
+    return false
+  }
+
+  // The agent still set up and reviewing, as the owner left it now: one
+  // they switched off or removed during the review allows nothing.
+  const agent = await import("./agent/config")
+
+  if (!agent.reviewsOn(await agent.readAgentConfig(ctx))) {
+    return false
+  }
+
+  if ((await claim(row.id, "agent")).count !== 1) {
+    return false
+  }
+
+  // The token's approvals this hour, this one included, counted from the
+  // requests themselves; over the cap the claim is given back, so two
+  // racing for the last one both give it back rather than both run.
+  const approvedThisHour = await db().permissionRequest.count({
+    where: {
+      tokenId: row.tokenId,
+      via: "agent",
+      decidedAt: { gt: new Date(Date.now() - AGENT_APPROVALS_WINDOW_MS) },
+    },
+  })
+
+  if (approvedThisHour > AGENT_APPROVALS_PER_TOKEN) {
+    await db().permissionRequest.updateMany({
+      where: { id: row.id, status: "running", via: "agent" },
+      data: { status: "pending", via: null, decidedAt: null },
+    })
+    return false
+  }
+
+  const answered: {
+    answer?: CallToolResult
+    handles: Array<{ path: string; id: string }>
+    tracked?: PassOnlyTracker
+  } = { handles: [] }
+  let result: CallToolResult
+
+  try {
+    // Not the owner's reading of the call: a wrapper's inner call that a
+    // group asks about still asks (`settled`), and so does a site.
+    result = await executeCall(ctx, row, publicUrl, executor, answered, {
+      settled: true,
+      ownerAllowed: false,
+    })
+  } catch (error) {
+    if (!isPcpError(error)) {
+      console.error("[permissions] a call the AI agent allowed failed", {
+        id: row.id,
+        error,
+      })
+    }
+
+    result = text(
+      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      true,
+    )
+  }
+
+  await recordRun(ctx, row, "call", "allow_once", result, answered)
+  return true
 }
 
 /**
@@ -4367,7 +4644,18 @@ async function executeCall(
     handles: Array<{ path: string; id: string }>
     tracked?: PassOnlyTracker
   } = { handles: [] },
-  settled = false,
+  {
+    settled = false,
+    ownerAllowed = true,
+  }: {
+    /** Run because another answer covered it (#211). */
+    settled?: boolean
+    /**
+     * The owner read this call and allowed it; false for the AI agent's
+     * answer (#237), so a site the browser would open is still theirs.
+     */
+    ownerAllowed?: boolean
+  } = {},
 ): Promise<CallToolResult> {
   if (!row.server) {
     return text(
@@ -4394,7 +4682,10 @@ async function executeCall(
         tokenId: row.tokenId,
         publicUrl,
         serverIds: await wrappers.tokenServerIds(ctx, row.tokenId),
-        approved: true,
+        // Only the owner's own answer is an approved run: under the AI
+        // agent's (#237) an inner call that asks stops the run, and the
+        // duplicate guard watches its Write and Destructive calls.
+        approved: ownerAllowed,
         ...(settled ? { settled: true } : {}),
       })
     : executor
@@ -4426,7 +4717,7 @@ async function executeCall(
     fields: readStoredFields(row.fields),
     decode: readStoredFields(row.decode),
     keep: readStoredFields(row.keep),
-    ownerAllowed: true,
+    ownerAllowed,
     executor: noting(wrapped, answered),
     handles: answered.handles,
     // Shared with programAnswer, which shapes the same answer again.
@@ -5246,10 +5537,14 @@ async function decideMemory(
 }
 
 /** Marks an open request as running: the answer that gets it wins. */
-function claim(id: string) {
+/**
+ * Takes a waiting request for one answer: pending to running, once, however
+ * many answers race for it (the owner's, a settled one's, the AI agent's).
+ */
+function claim(id: string, via: "web" | "agent" = "web") {
   return db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
-    data: { status: "running", via: "web", decidedAt: new Date() },
+    data: { status: "running", via, decidedAt: new Date() },
   })
 }
 
@@ -6003,11 +6298,15 @@ export async function getAccessProposal(
     return null
   }
 
-  const { levels, tiers = [] } = readArgs(ctx, row) as AccessAsk["input"]
+  const {
+    levels,
+    tiers = [],
+    rules = [],
+  } = readArgs(ctx, row) as AccessAsk["input"]
 
   return {
     tokenId: row.tokenId,
-    ...(await accessReview(ctx, row.tokenId, levels, tiers, ownTools)),
+    ...(await accessReview(ctx, row.tokenId, levels, tiers, ownTools, rules)),
   }
 }
 
@@ -6139,11 +6438,17 @@ export async function applyAccessRequest(
   {
     publicUrl,
     tiers,
+    rules,
     ownNames,
   }: {
     publicUrl: string
     /** The tiers the owner left on the page (only what changes). */
     tiers?: unknown
+    /**
+     * The rules for their AI agent the owner left on the page, one per
+     * tool the proposal named (#254).
+     */
+    rules?: unknown
     /** PCP's own tools' names, for a tier chosen for one of them. */
     ownNames?: OwnToolNames
   },
@@ -6171,6 +6476,13 @@ export async function applyAccessRequest(
   // Refused before the row is claimed, so the owner can fix it and save.
   const chosen = await checkAccessLevels(ctx, row.tokenId, levels)
   const chosenTiers = await checkAccessTiers(ctx, row.tokenId, tiers, ownNames)
+  const asked = readArgs(ctx, row) as AccessAsk["input"]
+  const chosenRules = await checkAccessRules(
+    ctx,
+    row.tokenId,
+    rules,
+    asked.rules ?? [],
+  )
   const claimed = await claim(row.id)
 
   if (claimed.count !== 1) {
@@ -6185,13 +6497,17 @@ export async function applyAccessRequest(
   try {
     await writeAccessLevels(ctx, row.tokenId, chosen)
     await writeAccessTiers(ctx, chosenTiers)
-    const { levels: proposed, tiers: proposedTiers = [] } = readArgs(
-      ctx,
-      row,
-    ) as AccessAsk["input"]
+    await writeAccessRules(ctx, chosenRules)
     outcome = {
       failed: false,
-      text: describeSavedAccess(proposed, chosen, proposedTiers, chosenTiers),
+      text: describeSavedAccess(
+        asked.levels,
+        chosen,
+        asked.tiers ?? [],
+        chosenTiers,
+        asked.rules ?? [],
+        chosenRules,
+      ),
     }
   } catch (error) {
     if (!isPcpError(error)) {

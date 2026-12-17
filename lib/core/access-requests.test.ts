@@ -7,11 +7,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   describeSavedAccess,
   listAccessLevels,
+  loadRulesNow,
   MAX_LISTED_TOOLS,
   resolveAccessChanges,
   resolveAccessProposal,
   type AccessServer,
 } from "./access-requests"
+import {
+  listToolRules,
+  readToolRule,
+  toolReviewOn,
+  writeToolRule,
+} from "./agent/tool-rules"
 import { createApiToken, resolveApiToken, revokeApiToken } from "./api-tokens"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -202,6 +209,7 @@ describe("resolveAccessProposal with tiers", () => {
         { serverId: "s1", tool: "delete_invoice", tier: "default" },
         { serverId: "s1", tool: "send_invoice", tier: "write" },
       ],
+      rules: [],
     })
   })
 
@@ -216,7 +224,7 @@ describe("resolveAccessProposal with tiers", () => {
       resolveAccessProposal(servers, [
         { server: "billing", tools: ["list_invoices"] },
       ]),
-    ).toThrow(/a level, a tier, or both|an access level, a tier, or both/)
+    ).toThrow(/an access level, a tier, auto_review or instructions/)
     expect(() =>
       resolveAccessProposal(servers, [
         { server: "billing", tools: ["secret_admin"], tier: "write" },
@@ -239,6 +247,139 @@ describe("resolveAccessProposal with tiers", () => {
         own,
       ),
     ).toThrow(/tier only/)
+  })
+})
+
+describe("resolveAccessProposal with the agent's reviews (#254)", () => {
+  const servers: AccessServer[] = [
+    {
+      id: "s1",
+      slug: "billing",
+      tools: [
+        { name: "list_invoices", access: "ask" },
+        { name: "send_invoice", access: "ask" },
+        { name: "secret_admin", access: "blocked" },
+      ],
+    },
+  ]
+  const own = [{ name: "web_fetch", tier: "write" as const, override: null }]
+
+  it("proposes auto_review and instructions per tool, later changes winning field by field", () => {
+    const { levels, tiers, rules } = resolveAccessProposal(
+      servers,
+      [
+        { server: "billing", auto_review: true, instructions: "  Flag it.  " },
+        { server: "billing", tools: ["send_*"], auto_review: false },
+      ],
+      [],
+      new Map([
+        ["s1/list_invoices", { review: true, instructions: "" }],
+        ["s1/send_invoice", { review: true, instructions: "Mine." }],
+      ]),
+    )
+
+    expect(levels).toEqual([])
+    expect(tiers).toEqual([])
+    expect(rules).toEqual([
+      // Already reviewed: only the instructions, cleaned.
+      {
+        serverId: "s1",
+        tool: "list_invoices",
+        instructions: "Flag it.",
+        was: { review: true, instructions: "" },
+      },
+      {
+        serverId: "s1",
+        tool: "send_invoice",
+        review: false,
+        instructions: "Flag it.",
+        was: { review: true, instructions: "Mine." },
+      },
+    ])
+  })
+
+  it("leaves out a review already so, but keeps instructions even when they match the owner's", () => {
+    const now = new Map([
+      ["s1/list_invoices", { review: false, instructions: "Mine." }],
+    ])
+
+    expect(
+      resolveAccessProposal(
+        servers,
+        [{ server: "billing", tools: ["list_invoices"], auto_review: false }],
+        [],
+        now,
+      ).rules,
+    ).toEqual([])
+    // What the owner wrote is not the assistant's to test for.
+    expect(
+      resolveAccessProposal(
+        servers,
+        [
+          {
+            server: "billing",
+            tools: ["list_invoices"],
+            instructions: "Mine.",
+          },
+        ],
+        [],
+        now,
+      ).rules,
+    ).toEqual([
+      {
+        serverId: "s1",
+        tool: "list_invoices",
+        instructions: "Mine.",
+        was: { review: false, instructions: "Mine." },
+      },
+    ])
+  })
+
+  it("refuses them for PCP's own tools, past the limit, and never reaches a blocked tool", () => {
+    expect(() =>
+      resolveAccessProposal(
+        servers,
+        [{ server: "pcp", auto_review: false }],
+        own,
+      ),
+    ).toThrow(/tier only/)
+    expect(() =>
+      resolveAccessProposal(servers, [
+        { server: "billing", instructions: "x".repeat(5_000) },
+      ]),
+    ).toThrow(/under/)
+    expect(() =>
+      resolveAccessProposal(servers, [
+        { server: "billing", tools: ["secret_admin"], auto_review: true },
+      ]),
+    ).toThrow(/no tool matching/)
+    expect(
+      resolveAccessProposal(servers, [
+        { server: "billing", auto_review: false },
+      ]).rules.map((rule) => rule.tool),
+    ).toEqual(["list_invoices", "send_invoice"])
+  })
+
+  it("lists them for the assistant without the owner's text", () => {
+    const listed = listAccessLevels(
+      [],
+      [{ id: "s1", slug: "billing" }],
+      [],
+      [
+        {
+          serverId: "s1",
+          tool: "send_invoice",
+          review: false,
+          instructions: "Flag it.",
+          was: { review: true, instructions: "The owner's own words." },
+        },
+      ],
+    )
+
+    expect(listed).toContain(
+      "- billing/send_invoice: auto-review off, instructions (8 characters)",
+    )
+    expect(listed).not.toContain("owner's own words")
   })
 })
 
@@ -669,5 +810,141 @@ describe("proposing tool levels", () => {
     })
     expect(await readOwnToolTiers(ctx)).toEqual({ memory: "write" })
     await setToolTier(ctx, billing, "list_invoices", null)
+  })
+
+  it("proposes the agent's reviews, writes nothing until the owner saves, then what they left, over the rule as proposed (#254)", async () => {
+    const { ctx, scope, tokenId, billing, blog } = await setup()
+    await writeToolRule(ctx, blog, "read_post", { instructions: "Mine." })
+    const servers = await loadGatewayServers(scope)
+    const { rules } = resolveAccessProposal(
+      servers,
+      [
+        {
+          server: "billing",
+          tools: ["list_*"],
+          auto_review: false,
+        },
+        {
+          server: "billing",
+          tools: ["delete_invoice"],
+          instructions: "Approve deleting drafts only.",
+        },
+        { server: "blog", tools: ["read_post"], auto_review: false },
+      ],
+      [],
+      await loadRulesNow(ctx),
+    )
+    expect(rules).toHaveLength(4)
+
+    const asked = await withPermission(scope, {
+      kind: "access",
+      input: { levels: [], rules },
+    })
+    const id = (await db().permissionRequest.findFirstOrThrow()).id
+    expect(textOf(asked)).toContain("billing/delete_invoice: instructions")
+    const view = await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL })
+    expect(view?.title).toBe("Change how your AI agent reviews tools?")
+    expect(view?.lines.join("\n")).toMatch(
+      /reviews of 4 tools would change, for every token's calls: 3 off, 1 with new instructions/,
+    )
+    // Nothing written yet.
+    expect(await listToolRules(ctx)).toEqual([
+      expect.objectContaining({ tool: "read_post", instructions: "Mine." }),
+    ])
+
+    const proposal = await getAccessProposal(ctx, id)
+    expect(proposal?.rules).toHaveLength(4)
+    expect(
+      proposal?.rules.find((rule) => rule.tool === "read_post")?.now,
+    ).toEqual({ review: true, instructions: "Mine." })
+
+    // A tool the proposal did not name, and a rule shape it cannot be.
+    await expect(
+      applyAccessRequest(ctx, id, [], {
+        publicUrl: PUBLIC_URL,
+        rules: [
+          {
+            serverId: blog,
+            tool: "publish_post",
+            review: false,
+            instructions: "",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/did not name/)
+    await expect(
+      applyAccessRequest(ctx, id, [], {
+        publicUrl: PUBLIC_URL,
+        rules: [{ serverId: billing, tool: "list_invoices", review: "no" }],
+      }),
+    ).rejects.toThrow(/Each rule names/)
+
+    // The owner changed read_post's rule meanwhile: the save is refused
+    // and writes nothing, until they see it as it is.
+    await writeToolRule(ctx, blog, "read_post", { instructions: "Mine, now." })
+    const owner = [
+      // Kept as proposed.
+      {
+        serverId: billing,
+        tool: "list_invoices",
+        review: false,
+        instructions: "",
+      },
+      // Not taken: left reviewed.
+      {
+        serverId: billing,
+        tool: "list_clients",
+        review: true,
+        instructions: "",
+      },
+      // Edited.
+      {
+        serverId: billing,
+        tool: "delete_invoice",
+        review: true,
+        instructions: "Never approve.",
+      },
+      {
+        serverId: blog,
+        tool: "read_post",
+        review: false,
+        instructions: "Mine.",
+      },
+    ]
+    await expect(
+      applyAccessRequest(ctx, id, [], { publicUrl: PUBLIC_URL, rules: owner }),
+    ).rejects.toThrow(/changed since this was proposed/)
+    expect(await toolReviewOn(ctx, billing, "list_invoices")).toBe(true)
+
+    await writeToolRule(ctx, blog, "read_post", { instructions: "Mine." })
+    const saved = await applyAccessRequest(ctx, id, [], {
+      publicUrl: PUBLIC_URL,
+      rules: owner,
+    })
+    expect(saved.isError).toBeUndefined()
+    expect(await readToolRule(ctx, billing, "list_invoices")).toEqual({
+      review: false,
+      instructions: null,
+    })
+    expect(await readToolRule(ctx, billing, "list_clients")).toEqual({
+      review: true,
+      instructions: null,
+    })
+    expect(await readToolRule(ctx, billing, "delete_invoice")).toEqual({
+      review: true,
+      instructions: "Never approve.",
+    })
+    expect(await readToolRule(ctx, blog, "read_post")).toEqual({
+      review: false,
+      instructions: "Mine.",
+    })
+    // Levels are untouched.
+    expect(Object.values(await levelsOf(ctx, tokenId))).toEqual(
+      Array(5).fill("ask"),
+    )
+
+    const outcome = textOf(await checkPermission(scope, id))
+    expect(outcome).toContain("They changed how their AI agent reviews 3 tools")
+    expect(outcome).toContain("They did not take 2 of the 4")
   })
 })

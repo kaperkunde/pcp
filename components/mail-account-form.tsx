@@ -273,6 +273,7 @@ export function MailAccountForm({
             value={secretId}
             onValueChange={setSecretId}
             hint={imap ? SIGN_IN_HINT.basic : undefined}
+            suggestion={{ label: "password", from: "name" }}
           />
         </div>
       ) : null}
@@ -285,6 +286,7 @@ export function MailAccountForm({
           value={secretId}
           onValueChange={setSecretId}
           hint="Sent as Authorization: Bearer <token>."
+          suggestion={{ label: "token", from: "name" }}
         />
       ) : null}
 

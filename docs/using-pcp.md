@@ -278,6 +278,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `edit_secret`           | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                              |
 | `rotate_secret`         | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                           |
 | `change_secret_scope`   | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                |
+| `change_sign_in`        | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                              |
 | `delete_secret`         | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                        |
 
 A service that signs in to an account of yours is set up once it runs, but
@@ -378,11 +379,50 @@ server, API, mail or calendar account an assistant proposes is only added once y
 agree; an OAuth one is then connected from a link to its page in PCP, where
 PCP registers itself with the provider if the provider lets apps do that.
 
+**An AI agent of your own.** On **Settings → AI agent**, connect a model
+through any OpenAI-compatible API: Anthropic (an API key from the Claude
+Console; a Claude subscription's `claude setup-token` sign-in does not work
+here), OpenAI, OpenRouter, or an address of your own, such as a model you run
+at home. Its key is one of your secrets. It reviews every permission request
+and shows you, on the request's page, what the call does, whether it
+recommends approving, declining or leaving it to you, and why; the
+assistant never sees the review. It may look things up with the Read tools
+you tick for it, and with PCP's web search if you tick that; it can see the
+other Read tools it could use and ask you for one, with its reason, on the
+request's page, where you tick what to give it and it reviews again. On a token's
+page, a tool can be set to **Agent** (Agent approves): a call of it runs
+once when your agent recommends approving, and asks you as **Ask** does
+otherwise. Proposals (a new server, levels, a memory to share) always wait
+for you. Give Agent approves to tools whose mistakes you can live with.
+
+The review comes first on the request's page, above the request's details,
+while it runs and once it is done. For a tool call it offers **Let your agent
+approve it from now on**, beside a box with your instructions for that tool:
+what your agent should approve and what it should flag. When it recommends
+approving, it fills the box with instructions of its own for you to read and
+change; nothing is saved, and no level changes, until you press the button
+(or **Save instructions** alone), and the request is then reviewed again with
+them. Every review of that tool's calls follows your instructions, whichever
+token asks. You can also write them on a token's page, under a tool at Ask or
+Agent, and see them all on Settings → AI agent.
+
+Below the review, for a tool call, **Disable auto-review for this tool** is
+always there, also while the review runs: your agent then leaves that tool's
+calls to you, whichever token asks, and a review under way approves nothing.
+Your agent may suggest it when reviewing a tool adds little; the same button
+does it, and nothing changes until you press it. The request's page then
+offers **Turn auto-review back on**, and a token's page has an
+**Auto-review** box beside each tool's level at Ask or Agent.
+
 An assistant can also help with a large set of tools: `propose_tool_access`
 takes levels for many tools at once, by name or by pattern (`list_*`), and
 hands you a link to a page in PCP with its levels filled in and each change
 marked. Nothing changes until you save there, and you can change any level
-first, so an assistant can suggest but never raise its own access.
+first, so an assistant can suggest but never raise its own access. It can
+also propose, for many tools at once, whether your AI agent reviews their
+calls (`auto_review`) and instructions for those reviews: the page shows
+each beside what the tool has now, to change before you save, and saves
+them only over what the tool had when the assistant proposed them.
 
 An assistant can write an OpenAPI schema from an API's documentation and hand
 it to `register_server` as text, or name a schema's URL. You see what it asked
@@ -764,3 +804,16 @@ wrappers and browser flows that name the secret by its old one. A secret is
 deleted only once nothing uses it: change those on their own pages first.
 PCP's own secrets (an OAuth sign-in, an SSH key, a VPN's proxy password, a
 value PCP made for a service) are not an assistant's to change.
+
+**A server's sign-in.** On an MCP server's or API endpoint's page, the
+Sign-in row names the secret it sends, and **Change** opens its sign-in
+under Advanced: pick another stored secret or type a new one, change the
+header or its format, or switch to a user name and password, OAuth or
+none. An assistant proposes the same with `change_sign_in`, naming
+secrets by name only: you see the sign-in now and after, a new secret's
+box to type it in (or have PCP make it), and **Also allow** for a stored
+secret outside its scope. It is changed only as shown, and only if the
+sign-in has not changed since. The address stays, and so do its tools,
+their levels and tiers, its groups and its note. A mail or calendar
+account, signed requests and the Google sign-in are changed on their own
+pages only.
