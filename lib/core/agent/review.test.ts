@@ -36,6 +36,7 @@ import {
 } from "./limits"
 import {
   defaultReviewFeature,
+  readAgentConfig,
   writeAgentConfig,
   type AgentToolPick,
 } from "./config"
@@ -46,6 +47,7 @@ import {
   type FakeAnswer,
   type FakeRequest,
 } from "./fake-llm"
+import { grantReviewTools, reviewToolChoices } from "./grant"
 import { readReview, reviewRequest } from "./review"
 
 // The AI agent's review of a waiting request (#237), against a scratch
@@ -53,6 +55,8 @@ import { readReview, reviewRequest } from "./review"
 // runs a call it recommends, and every case it never runs one.
 
 const PUBLIC_URL = "http://localhost:3000"
+/** PCP's own functions every review has (#251). */
+const CATALOGUE = ["pcp_find_tools", "pcp_describe_tool", "pcp_request_tools"]
 const KEY = "sk-review-test-key-0123456789"
 
 let cleanup: () => Promise<void>
@@ -535,6 +539,7 @@ describe("the agent's tools", () => {
       if (index === 0) {
         expect(request.body.tools?.map((tool) => tool.function.name)).toEqual([
           "github__get_ref",
+          ...CATALOGUE,
           "submit_review",
         ])
         return callsTool("github__get_ref", { ref: "main" })
@@ -558,6 +563,7 @@ describe("the agent's tools", () => {
     script = (request, index) => {
       if (index === 2) {
         expect(request.body.tools?.map((tool) => tool.function.name)).toEqual([
+          ...CATALOGUE,
           "submit_review",
         ])
         return callsTool("github__get_ref", { ref: "main" })
@@ -567,6 +573,181 @@ describe("the agent's tools", () => {
     }
     await review(second, executor)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe("the tools it could be given (#251)", () => {
+  function lastAnswer(request: FakeRequest): string {
+    return String(request.body.messages.at(-1)?.content ?? "")
+  }
+
+  it("lists and describes the Read tools the token reaches, and calls none it was not given", async () => {
+    const scope = await token()
+    await agentOn()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+    const seen: string[] = []
+
+    script = (request, index) => {
+      if (index > 0) seen.push(lastAnswer(request))
+
+      switch (index) {
+        case 0:
+          return callsTool("pcp_find_tools", {})
+        case 1:
+          return callsTool("pcp_find_tools", { query: "nothing like it" })
+        case 2:
+          return callsTool("pcp_describe_tool", { tool: "github/get_ref" })
+        case 3:
+          return callsTool("github__get_ref", { ref: "main" })
+        default:
+          return submits("needs_you")
+      }
+    }
+    const shown = await review(id, executor)
+
+    // Only the Read tool, marked as one to ask for; never the Write one.
+    expect(seen[0]).toContain("github/get_ref [ask the owner for it")
+    expect(seen[0]).not.toContain("create_ref")
+    // Fenced as a tool's answer: a server wrote the descriptions.
+    expect(seen[0]).toMatch(/<tool_answer-[0-9a-f]{16}>/)
+    expect(seen[1]).toContain("No tool matches")
+    expect(seen[2]).toContain('"ref"')
+    expect(seen[2]).toContain("get_ref does one thing.")
+    // Seeing a tool is not having it.
+    expect(seen[3]).toContain("There is no such tool")
+    expect(calls).toHaveLength(0)
+    // The list looks nothing up and is no line of the review's research;
+    // the call it could not make is named as it was tried.
+    expect(shown?.review?.looked).toEqual(["github__get_ref"])
+    expect(shown?.review?.asks).toEqual([])
+  })
+
+  it("asks the owner for a tool; nothing is given until the owner's save, and then it reviews again with it", async () => {
+    const scope = await token()
+    await agentOn()
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "agent")
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+    let asked = ""
+
+    script = (request, index) => {
+      if (index === 0) {
+        return callsTool("pcp_request_tools", {
+          tools: [
+            { tool: "github/get_ref", reason: "To see the ref\u200b first." },
+            { tool: "github/create_ref", reason: "To make one." },
+          ],
+        })
+      }
+
+      asked = lastAnswer(request)
+      return submits("approve")
+    }
+    const first = await review(id, executor)
+
+    expect(asked).toContain("github/get_ref: asked.")
+    expect(asked).toContain("github/create_ref: no such tool")
+    expect(first?.review?.asks).toEqual([
+      {
+        key: `${serverId}/get_ref`,
+        label: "github/get_ref",
+        reason: "To see the ref first.",
+      },
+    ])
+    // Short of a tool by its own account: never an approval, even at
+    // Agent approves; and asking wrote nothing.
+    expect(first?.review?.approved).toBe(false)
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+    expect((await readAgentConfig(ctx))?.features.reviewRequests.tools).toEqual(
+      [],
+    )
+    expect((await reviewToolChoices(ctx, id))?.given).toEqual([])
+
+    // The owner gives it only what the request's page offered.
+    await expect(
+      grantReviewTools(ctx, id, [`${serverId}/create_ref`]),
+    ).rejects.toThrow("not one your agent can be given")
+    expect(await grantReviewTools(ctx, id, [`${serverId}/get_ref`])).toEqual([
+      { serverId, tool: "get_ref" },
+    ])
+    expect((await readAgentConfig(ctx))?.features.reviewRequests.tools).toEqual(
+      [{ serverId, tool: "get_ref" }],
+    )
+    expect((await reviewToolChoices(ctx, id))?.given).toEqual([
+      `${serverId}/get_ref`,
+    ])
+
+    // Run again with it, the review looks and approves.
+    script = (request, index) => {
+      if (index === 2) {
+        expect(request.body.tools?.map((tool) => tool.function.name)).toContain(
+          "github__get_ref",
+        )
+        return callsTool("github__get_ref", { ref: "main" })
+      }
+
+      return submits("approve")
+    }
+    const second = await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      force: true,
+    })
+
+    expect(second?.review?.looked).toEqual(["github/get_ref"])
+    expect(second?.review?.approved).toBe(true)
+    expect(calls.map((call) => call.tool)).toEqual(["get_ref", "create_ref"])
+  })
+
+  it("gives nothing the asking token is blocked from, nor for a request that is over", async () => {
+    const scope = await token()
+    await agentOn()
+    await writeToolAccess(ctx, scope.tokenId, serverId, "get_ref", "blocked")
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    expect((await reviewToolChoices(ctx, id))?.servers).toEqual([])
+    await expect(
+      grantReviewTools(ctx, id, [`${serverId}/get_ref`]),
+    ).rejects.toThrow("not one your agent can be given")
+
+    await writeToolAccess(ctx, scope.tokenId, serverId, "get_ref", "ask")
+    await decidePermission(
+      ctx,
+      id,
+      "decline",
+      { publicUrl: PUBLIC_URL },
+      executor,
+    )
+    await expect(
+      grantReviewTools(ctx, id, [`${serverId}/get_ref`]),
+    ).rejects.toThrow("no longer waits")
+    expect((await readAgentConfig(ctx))?.features.reviewRequests.tools).toEqual(
+      [],
+    )
+  })
+
+  it("asks for at most a few tools a review", async () => {
+    const scope = await token()
+    await agentOn()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = (_request, index) =>
+      index === 0
+        ? callsTool("pcp_request_tools", {
+            tools: Array.from({ length: 9 }, () => ({
+              tool: "github/get_ref",
+              reason: "x".repeat(2_000),
+            })),
+          })
+        : submits("needs_you")
+    const shown = await review(id, executor)
+
+    expect(shown?.review?.asks).toHaveLength(1)
+    expect(shown?.review?.asks[0]!.reason.length).toBeLessThanOrEqual(300)
   })
 })
 
@@ -704,6 +885,7 @@ describe("the asking token's reach", () => {
       if (index === 0) {
         // Neither the blocked tool nor web_search, which the token lacks.
         expect(request.body.tools?.map((tool) => tool.function.name)).toEqual([
+          ...CATALOGUE,
           "submit_review",
         ])
         return callsTool("github__get_ref", { ref: "main" })
@@ -727,6 +909,7 @@ describe("the asking token's reach", () => {
     })
     expect(toolbox.chatTools.map((tool) => tool.function.name)).toEqual([
       "github__get_ref",
+      ...CATALOGUE,
     ])
 
     await writeToolAccess(ctx, scope.tokenId, serverId, "get_ref", "blocked")

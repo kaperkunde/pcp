@@ -1317,7 +1317,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   owner ticked (and `web_search`), only those the asking token reaches and
   is not blocked from, groups included (`agent/tools.ts tokenReach`), each
   checked Read and in reach again at its call, no handles or placeholders,
-  logged as `ai_agent` lines. "Agent approves" (`agent` in `TOOL_LEVELS`)
+  logged as `ai_agent` lines. It sees the list of what it could be given
+  (`agent/catalogue.ts`, the token's reach only) and asks for more only
+  through `pcp_request_tools` (#251), which grants nothing: the request's
+  page offers the ask unticked and only the owner's save there
+  (`agent/grant.ts`) adds a tool, then it reviews again; a review that
+  asked never approves. "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`
   "agent") and run as allow-once runs it but never as an approved run (a

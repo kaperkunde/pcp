@@ -6437,7 +6437,18 @@ token that has it. Each is checked Read and in the token's reach again
 when called (a tool moved to Write since, or blocked since, is refused),
 refused with a handle or a placeholder in its arguments, paced and gated
 as every call, its answer masked and clipped, and a request-log line
-`ai_agent` for each. The request and each tool answer sit inside tags
+`ai_agent` for each. It also sees the list of tools it could be given
+for the request (#251, `agent/catalogue.ts`: the Read tools of those kinds
+the asking token reaches, and web search for a token that has it; never a
+Write tool or one past the token, which it could never be given), through
+PCP's own `pcp_find_tools` and `pcp_describe_tool`, which call nothing, and
+asks the owner for one through `pcp_request_tools` with a reason. Asking
+grants nothing: the ask is kept on the review (a review that asked never
+approves), the request's page shows it unticked beside the rest of the list
+(with a search box, as Settings has), and only the owner's save there
+(`agent/grant.ts grantReviewTools`, a tool still in the list for that
+token) adds it to their picks, after which the request is reviewed again.
+The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text
 cannot close its block. A token's requests get at most

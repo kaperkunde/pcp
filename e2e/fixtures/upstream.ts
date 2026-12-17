@@ -229,7 +229,9 @@ export type Upstream = {
    * An OpenAI-compatible chat-completions API for the AI agent (#237), at
    * `${llmUrl}/chat/completions`: it approves a call whose request names
    * "Alice", wants the owner for any other, and calls an add_numbers tool
-   * first when it was given one. Every request it got, headers and body.
+   * first when it was given one. For a request that names "Carol" without
+   * one, it finds add_numbers in PCP's list and asks the owner for it
+   * (#251). Every request it got, headers and body.
    */
   llmUrl: string
   llmRequests: Array<{
@@ -274,6 +276,34 @@ function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
   }
 
   const lookup = tools.find((name) => name.endsWith("__add_numbers"))
+  const answers = messages.filter((entry) => entry.role === "tool")
+
+  if (
+    !lookup &&
+    tools.includes("pcp_request_tools") &&
+    JSON.stringify(messages).includes("Carol")
+  ) {
+    if (answers.length === 0) {
+      return call("pcp_find_tools", { query: "add_numbers" })
+    }
+
+    const label = /([\w.-]+\/add_numbers)/.exec(
+      String(answers[0]!.content ?? ""),
+    )?.[1]
+
+    if (answers.length === 1 && label) {
+      return call("pcp_request_tools", {
+        tools: [{ tool: label, reason: "To add up the postcards first." }],
+      })
+    }
+
+    return call("submit_review", {
+      summary: "It could not add up the postcards without a tool.",
+      recommendation: "needs_you",
+      reasons: ["It asked you for add_numbers."],
+      risks: [],
+    })
+  }
 
   if (lookup && !messages.some((entry) => entry.role === "tool")) {
     return call(lookup, { a: 2, b: 3 })

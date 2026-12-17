@@ -156,6 +156,55 @@ test("a request at Ask is reviewed for the owner, and still waits for them", asy
   expect(callsOf("send_postcard")).toBe(1)
 })
 
+test("the agent asks for a tool it lacks; the owner gives it on the request's page and it reviews again", async ({
+  page,
+  baseURL,
+}) => {
+  // Settings' list of tools has a search box; take add_numbers away.
+  await page.goto("/settings/agent")
+  const feature = page.getByRole("form", {
+    name: "Review permission requests",
+  })
+  const search = feature.getByRole("searchbox", { name: "Search tools" })
+  await search.fill("no such words here")
+  await expect(feature.getByText("No tool matches")).toBeVisible()
+  await expect(feature.getByLabel(`${SLUG}/add_numbers`)).toBeHidden()
+  await search.fill("add_num")
+  await feature.getByLabel(`${SLUG}/add_numbers`).uncheck()
+  await feature.getByRole("button", { name: "Save" }).click()
+  await expect(feature.getByText("Saved.")).toBeVisible()
+
+  const asked = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Carol", message: "Hello" },
+  })
+  const { path } = permissionFrom(toolText(asked))
+  const lookedBefore = callsOf("add_numbers")
+
+  await page.goto(path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  await expect(review).toContainText("It asks to use a tool", {
+    timeout: 30_000,
+  })
+  await expect(review).toContainText("To add up the postcards first.")
+  // Asking gave it nothing.
+  expect(callsOf("add_numbers")).toBe(lookedBefore)
+
+  const tools = review.getByRole("form", { name: "Your agent's tools" })
+  await tools.getByLabel(`${SLUG}/add_numbers`).check()
+  await tools
+    .getByRole("button", { name: "Give it the ticked tools and review again" })
+    .click()
+  await expect(review).toContainText(`Looked at: ${SLUG}/add_numbers`, {
+    timeout: 30_000,
+  })
+  expect(callsOf("add_numbers")).toBeGreaterThan(lookedBefore)
+
+  await page.getByRole("button", { name: "Not now" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+})
+
 test("a tool at Agent approves runs when the agent recommends it, and asks the owner when not", async ({
   page,
   baseURL,

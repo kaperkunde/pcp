@@ -23,6 +23,7 @@ import {
   AGENT_MIN_TIMEOUT_MS,
   AGENT_TEST_TIMEOUT_MS,
 } from "@/lib/core/agent/limits"
+import { grantReviewTools } from "@/lib/core/agent/grant"
 import {
   readReview,
   reviewRequest,
@@ -259,4 +260,52 @@ export async function retryReviewAction(id: string): Promise<ReviewState> {
       ? { ...state.review, status: "running", failure: null, review: null }
       : null,
   }
+}
+
+/** What the owner's save of tools on a request's page answers (#251). */
+export type GrantResult = ActionState<{ state: ReviewState; added: number }>
+
+/**
+ * The owner gives their agent tools on a request's page (#251): the ones
+ * it asked for, or any other it could be given for this request, ticked
+ * there. They join its tools (as on Settings → AI agent), and the request
+ * is reviewed again with them once this answer is sent.
+ */
+export async function grantReviewToolsAction(
+  id: string,
+  keys: string[],
+): Promise<GrantResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const added = await grantReviewTools(
+      ctx,
+      id,
+      keys.filter((key): key is string => typeof key === "string"),
+    )
+
+    if (!reviewUnderWay(ctx, id)) {
+      const publicUrl = await publicUrlFor(ctx)
+      after(() => reviewRequest(ctx, id, { publicUrl, force: true }))
+    }
+
+    const state = await reviewStateAction(id)
+    return {
+      added: added.length,
+      state: {
+        ...state,
+        review: state.review
+          ? {
+              ...state.review,
+              status: "running" as const,
+              failure: null,
+              review: null,
+            }
+          : null,
+      },
+    }
+  })
+
+  revalidatePath("/settings/agent")
+  return result
 }

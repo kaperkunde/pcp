@@ -34,7 +34,9 @@ Consequences worth knowing:
   you and what the Read tools you picked for it answer, and sends it to the
   model's provider; its key is one of your secrets, sent to that address
   only. On a token's request it uses only the tools you picked that the token
-  may use itself, and it reviews a token's requests a limited number of times
+  may use itself (it sees the other Read tools that token may use, and may
+  ask you for one on the request's page; asking gives it nothing until you
+  tick it and save), and it reviews a token's requests a limited number of times
   an hour. It runs a call itself only for a tool you set to Agent approves,
   only when it recommends approving, at most a few dozen times an hour a
   token, and never a call that puts kept values back, names a kept result or
