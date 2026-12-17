@@ -14,6 +14,7 @@ import {
   retryReviewAction,
   reviewStateAction,
   saveReviewRuleAction,
+  setRequestToolReviewAction,
   type ReviewState,
 } from "@/lib/actions/agent"
 import type { ReviewToolChoices } from "@/lib/core/agent/grant"
@@ -38,19 +39,26 @@ const RECOMMENDATION: Record<
  * at once); then its summary, recommendation, reasons and risks. The page
  * asks for its state every two seconds while it runs and the tab is in
  * view, and reloads once the request stops waiting (the agent allowed it).
- * What the agent wrote is shown as plain text.
+ * What the agent wrote is shown as plain text. For a tool call, below it
+ * at all times, running or not, the switch for its reviews of the tool
+ * (#254): Disable auto-review for this tool, at one press, which the agent
+ * may also suggest; once off, the way to turn it back on.
  */
 export function PermissionReview({
   id,
   initial,
   pending,
+  waiting = pending,
   tools = null,
   rule = null,
   agentOn = false,
 }: {
   id: string
   initial: ReviewShown | null
+  /** A review of this version is under way or due. */
   pending: boolean
+  /** The request still waits for an answer. */
+  waiting?: boolean
   /** What it could be given for this request, while it waits (#251). */
   tools?: ReviewToolChoices | null
   /** The tool's instructions and level, for a tool call (#252). */
@@ -61,11 +69,13 @@ export function PermissionReview({
   const router = useRouter()
   const [state, setState] = useState<ReviewState>({
     review: initial,
-    pending,
+    pending: waiting,
   })
   const [retrying, startRetry] = useTransition()
+  const [reviewOn, setReviewOn] = useState(rule?.review !== false)
   const review = state.review
-  const running = review === null ? pending : review.status === "running"
+  const running =
+    reviewOn && (review === null ? pending : review.status === "running")
 
   useEffect(() => {
     if (!running || !state.pending) return
@@ -91,7 +101,7 @@ export function PermissionReview({
     }
   }, [id, running, state.pending, router])
 
-  if (review === null && !pending) {
+  if (review === null && !pending && !(rule && !reviewOn && state.pending)) {
     return null
   }
 
@@ -162,17 +172,17 @@ export function PermissionReview({
 
       {!running && rule && (review?.review || rule.instructions) ? (
         <ReviewRuleForm
-          key={`${review?.finishedAt ? String(review.finishedAt) : ""}:${rule.level}`}
+          key={`${review?.finishedAt ? String(review.finishedAt) : ""}:${rule.level}:${reviewOn}`}
           id={id}
           rule={rule}
-          agentOn={agentOn}
+          agentOn={agentOn && reviewOn}
           pending={state.pending}
           review={review?.review ?? null}
           onSaved={setState}
         />
       ) : null}
 
-      {!running && state.pending && tools ? (
+      {!running && reviewOn && state.pending && tools ? (
         <ReviewTools
           id={id}
           asks={review?.review?.asks ?? []}
@@ -181,7 +191,11 @@ export function PermissionReview({
         />
       ) : null}
 
-      {!running && state.pending && (review?.failure || review?.stale) ? (
+      {!running &&
+      reviewOn &&
+      agentOn &&
+      state.pending &&
+      (review?.failure || review?.stale) ? (
         <div>
           <Button
             type="button"
@@ -209,7 +223,106 @@ export function PermissionReview({
           </Button>
         </div>
       ) : null}
+
+      {rule ? (
+        <ReviewSwitch
+          id={id}
+          label={rule.label}
+          on={reviewOn}
+          suggested={
+            reviewOn && !running && review?.review?.suggestOff === true
+          }
+          pending={state.pending}
+          onSwitched={(on, next) => {
+            setReviewOn(on)
+            setState(next)
+          }}
+        />
+      ) : null}
     </section>
+  )
+}
+
+/**
+ * Your switch for your agent's reviews of a tool call's tool (#254): off
+ * at one press, whether a review runs or not (one under way then never
+ * approves), for every token's calls of the tool; its suggestion to stop
+ * is this same press. Off, the way to turn it back on, which reviews the
+ * waiting request again.
+ */
+function ReviewSwitch({
+  id,
+  label,
+  on,
+  suggested,
+  pending,
+  onSwitched,
+}: {
+  id: string
+  label: string
+  on: boolean
+  /** Your agent suggests it need not review the tool's calls. */
+  suggested: boolean
+  pending: boolean
+  onSwitched: (on: boolean, state: ReviewState) => void
+}) {
+  const router = useRouter()
+  const [saving, startSave] = useTransition()
+  const [error, setError] = useState<string | null>(null)
+
+  function turn(next: boolean) {
+    startSave(async () => {
+      setError(null)
+      const result = await setRequestToolReviewAction(id, next)
+
+      if (result.status === "ok") {
+        onSwitched(next, result.state)
+        router.refresh()
+      } else if (result.status === "error") {
+        setError(result.error)
+      }
+    })
+  }
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-separator pt-3 text-sm">
+      {on && suggested ? (
+        <p className="text-muted-foreground" role="note">
+          Your agent suggests it need not review calls of {label}: you would
+          decide them yourself, as your levels say.
+        </p>
+      ) : null}
+      {on ? null : (
+        <p className="text-muted-foreground" role="note">
+          Auto-review is off for {label}: your agent leaves its calls to you
+          {pending ? ", this one included" : ""}.
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {on ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={suggested ? "default" : "ghost"}
+            disabled={saving}
+            onClick={() => turn(false)}
+          >
+            Disable auto-review for this tool
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={saving}
+            onClick={() => turn(true)}
+          >
+            Turn auto-review back on
+          </Button>
+        )}
+        <FormError error={error} />
+      </div>
+    </div>
   )
 }
 

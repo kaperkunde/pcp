@@ -6462,6 +6462,24 @@ leaves it and saves. The same save may put the asking token at Agent
 approves for the tool (`agent/request-rule.ts saveReviewRule`, through
 `setToolAccess`; never for a tool with a grouping, which the agent never
 approves); then the request is reviewed again, and it may approve it.
+The same rule says whether the agent reviews the tool's calls at all (#254,
+`review: false` in the sealed rule; a rule from before reads as on): with it
+off, `runReview` leaves the request before it takes a slot or a claim, the
+catch-up (`trigger.ts reviewWaiting`) passes such requests by, and
+`permission-cover.ts agentCovers` says no, so a review that was under way
+when the owner turned it off approves nothing. Off is the owner's at one
+press, below the review on the request's page whether a review runs or not
+(`request-rule.ts setRequestToolReview`), and the agent may suggest it
+(`submit_review`'s `stop_reviewing`, a call's only, kept as `suggestOff`
+and shown as that same button); on is the owner's press there or on a
+token's page, and Agent approves from the review turns it on. An
+assistant proposes rules in bulk only through `propose_tool_access`
+(`auto_review` and `instructions` per change, never for PCP's own tools):
+kept on the access request with the rule each tool had (`was`), shown
+whole and editable beside it, and written by the owner's save only while
+each tool's rule is still that (`access-requests.ts checkAccessRules`).
+Proposed instructions are kept even where they match the owner's, so a
+proposal cannot test for the owner's text.
 The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text

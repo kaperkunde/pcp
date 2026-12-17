@@ -39,7 +39,10 @@ Consequences worth knowing:
   tick it and save). Your instructions for a tool are yours: sealed in the
   vault, saved only from your pages; the instructions it suggests on a
   request's page are its words, which the request may have shaped, and
-  nothing uses them until you save them. It reviews a token's requests a limited number of times
+  nothing uses them until you save them. You can turn its reviews of a
+  tool off at one press, even while it reviews; a review under way then
+  approves nothing. Whether it reviews a tool, and its instructions, an
+  assistant can only propose, for you to read and save. It reviews a token's requests a limited number of times
   an hour. It runs a call itself only for a tool you set to Agent approves,
   only when it recommends approving, at most a few dozen times an hour a
   token, and never a call that puts kept values back, names a kept result or

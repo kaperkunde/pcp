@@ -454,11 +454,13 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   does not. Add a test for each new field an assistant can set
   (`tool-groups/tool-groups.test.ts`).
 - Tool levels and tiers an assistant proposes (`propose_tool_access`,
-  `lib/core/access-requests.ts`: `access`, `tier` or both per change; PCP's
-  own tools by tier only, on the server "pcp") are written only by the
-  owner's save on the request's page (`applyAccessRequest`), with what they
-  chose there: levels for its token, tiers through `setToolTier` (every
-  server of the definition, which the page says) or the vault's setting.
+  `lib/core/access-requests.ts`: `access`, `tier`, the agent's
+  `auto_review` and `instructions`, any of them per change; PCP's own tools
+  by tier only, on the server "pcp") are written only by the owner's save
+  on the request's page (`applyAccessRequest`), with what they chose there:
+  levels for its token, tiers through `setToolTier` (every server of the
+  definition, which the page says) or the vault's setting, the agent's
+  rule through `writeToolRule` over the rule as proposed (`was`).
   No decision and nothing the assistant sends writes them, and blocked
   tools stay out of what it can name. The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`
@@ -1329,6 +1331,15 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`submit_review`'s `instructions`, a call's only) are shown on the
   request's page to edit and are saved, with Agent approves for the token
   if the owner presses that (`agent/request-rule.ts`), only by their save.
+  The same rule turns the agent's reviews of a tool off (#254, `review`
+  false): `runReview`, the catch-up and `agentCovers` all leave such a
+  call alone, so a review under way approves nothing once it is off. Off
+  is one press of the owner's on the request's page, there while a review
+  runs, which a review may suggest (`stop_reviewing`, shown, never
+  applied); on is only the owner's press, or their save of a
+  `propose_tool_access` that names `auto_review` or `instructions` (shown
+  whole and editable, written only over the rule it was proposed against,
+  `was`).
   "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`

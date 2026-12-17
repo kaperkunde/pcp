@@ -29,7 +29,9 @@ import {
 import {
   accessReview,
   checkAccessLevels,
+  checkAccessRules,
   checkAccessTiers,
+  writeAccessRules,
   writeAccessTiers,
   type OwnToolNames,
   describeAccessAsk,
@@ -1941,7 +1943,7 @@ async function summarizeRow(
   }
 
   if (row.kind === "access") {
-    const { levels, tiers = [] } = args as AccessAsk["input"]
+    const { levels, tiers = [], rules = [] } = args as AccessAsk["input"]
     const servers = await db().mcpServer.findMany({
       where: {
         vaultId: ctx.vaultId,
@@ -1952,13 +1954,19 @@ async function summarizeRow(
               ...tiers.flatMap((entry) =>
                 entry.serverId ? [entry.serverId] : [],
               ),
+              ...rules.map((rule) => rule.serverId),
             ]),
           ],
         },
       },
       select: SERVER_NAME_SELECT,
     })
-    const asked = describeAccessAsk(levels, openServers(ctx, servers), tiers)
+    const asked = describeAccessAsk(
+      levels,
+      openServers(ctx, servers),
+      tiers,
+      rules,
+    )
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -3065,6 +3073,7 @@ export async function withPermission(
                       ...(ask.input.tiers ?? []).flatMap((entry) =>
                         entry.serverId ? [entry.serverId] : [],
                       ),
+                      ...(ask.input.rules ?? []).map((rule) => rule.serverId),
                     ]),
                   ],
                 },
@@ -3073,6 +3082,7 @@ export async function withPermission(
             }),
           ),
           ask.input.tiers ?? [],
+          ask.input.rules ?? [],
         )
       : undefined
 
@@ -6288,11 +6298,15 @@ export async function getAccessProposal(
     return null
   }
 
-  const { levels, tiers = [] } = readArgs(ctx, row) as AccessAsk["input"]
+  const {
+    levels,
+    tiers = [],
+    rules = [],
+  } = readArgs(ctx, row) as AccessAsk["input"]
 
   return {
     tokenId: row.tokenId,
-    ...(await accessReview(ctx, row.tokenId, levels, tiers, ownTools)),
+    ...(await accessReview(ctx, row.tokenId, levels, tiers, ownTools, rules)),
   }
 }
 
@@ -6424,11 +6438,17 @@ export async function applyAccessRequest(
   {
     publicUrl,
     tiers,
+    rules,
     ownNames,
   }: {
     publicUrl: string
     /** The tiers the owner left on the page (only what changes). */
     tiers?: unknown
+    /**
+     * The rules for their AI agent the owner left on the page, one per
+     * tool the proposal named (#254).
+     */
+    rules?: unknown
     /** PCP's own tools' names, for a tier chosen for one of them. */
     ownNames?: OwnToolNames
   },
@@ -6456,6 +6476,13 @@ export async function applyAccessRequest(
   // Refused before the row is claimed, so the owner can fix it and save.
   const chosen = await checkAccessLevels(ctx, row.tokenId, levels)
   const chosenTiers = await checkAccessTiers(ctx, row.tokenId, tiers, ownNames)
+  const asked = readArgs(ctx, row) as AccessAsk["input"]
+  const chosenRules = await checkAccessRules(
+    ctx,
+    row.tokenId,
+    rules,
+    asked.rules ?? [],
+  )
   const claimed = await claim(row.id)
 
   if (claimed.count !== 1) {
@@ -6470,13 +6497,17 @@ export async function applyAccessRequest(
   try {
     await writeAccessLevels(ctx, row.tokenId, chosen)
     await writeAccessTiers(ctx, chosenTiers)
-    const { levels: proposed, tiers: proposedTiers = [] } = readArgs(
-      ctx,
-      row,
-    ) as AccessAsk["input"]
+    await writeAccessRules(ctx, chosenRules)
     outcome = {
       failed: false,
-      text: describeSavedAccess(proposed, chosen, proposedTiers, chosenTiers),
+      text: describeSavedAccess(
+        asked.levels,
+        chosen,
+        asked.tiers ?? [],
+        chosenTiers,
+        asked.rules ?? [],
+        chosenRules,
+      ),
     }
   } catch (error) {
     if (!isPcpError(error)) {

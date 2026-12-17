@@ -9,6 +9,7 @@ import {
   AGENT_STALE_MARGIN_MS,
 } from "./limits"
 import { reviewRequest, type ReviewShown } from "./review"
+import { unreviewedRequests } from "./tool-rules"
 
 /**
  * When the owner's AI agent reviews a request (#237): never on a timer.
@@ -91,6 +92,10 @@ export async function reviewWaiting(
       },
       select: {
         id: true,
+        kind: true,
+        serverId: true,
+        toolName: true,
+        toolSealed: true,
         argsHash: true,
         review: {
           select: {
@@ -104,7 +109,11 @@ export async function reviewWaiting(
       orderBy: { createdAt: "desc" },
       take: 50,
     })
+    // A call of a tool the owner turned auto-review off for (#254) is
+    // left alone, and leaves room in the batch for the rest.
+    const skipped = await unreviewedRequests(ctx, waiting)
     const due = waiting
+      .filter(({ id }) => !skipped.has(id))
       .filter(
         ({ argsHash, review }) =>
           !review ||
