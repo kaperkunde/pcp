@@ -6,6 +6,30 @@ the pull requests merged since the release before: each one's "Changelog"
 section, or its title. The builds of develop that led to a release are in its
 section; each also has its own notes on its pre-release.
 
+## [0.7.1](https://github.com/kaperkunde/pcp/releases/tag/v0.7.1) - 2026-12-17
+
+- New: Settings → AI agent connects a model of your own through any OpenAI-compatible API (Anthropic with a Claude Console API key, OpenAI, OpenRouter, or your own address). It reviews every permission request and shows its summary, recommendation, reasons and risks on the request's page, using only… ([#239](https://github.com/kaperkunde/pcp/pull/239))
+- New: the "Agent approves" tool level. A call runs once when your agent recommends approving it, and asks you as Ask does otherwise. It never applies to proposals, calls that put kept values back or name a kept result, tools with groups, or more than 30 approvals per token an hour. ([#239](https://github.com/kaperkunde/pcp/pull/239))
+- The request log shows each review and each lookup the agent makes as "ai_agent". ([#239](https://github.com/kaperkunde/pcp/pull/239))
+- The Mac app connects to pcp.gg. With a pcp.gg name, PCP no longer tries to use ports 80 and 443, which macOS refuses to it. ([#241](https://github.com/kaperkunde/pcp/pull/241))
+- Fixed: the Windows desktop app's vault migrations no longer differ in checksum from other builds. ([#242](https://github.com/kaperkunde/pcp/pull/242))
+- Fixed: the desktop app explains a refused listener port without sending the owner to Docker. ([#242](https://github.com/kaperkunde/pcp/pull/242))
+- Fixed: vaults created by earlier Windows app builds keep starting. ([#243](https://github.com/kaperkunde/pcp/pull/243))
+- Added: pull requests that can break the Windows app now build it in CI. ([#247](https://github.com/kaperkunde/pcp/pull/247))
+- Fixed: a flaky end-to-end test (test-only change). ([#248](https://github.com/kaperkunde/pcp/pull/248))
+- Everywhere you choose a secret there is now a Type a new secret button: it suggests a name from the form, saves the secret and selects it, with no trip to the Secrets page. ([#253](https://github.com/kaperkunde/pcp/pull/253))
+- The AI agent can see the Read tools it could use for a request and ask you for one; its ask shows on the request's page, and once you tick and save, it reviews the request again with that tool. ([#256](https://github.com/kaperkunde/pcp/pull/256))
+- Search boxes above the AI agent's tool lists, on Settings → AI agent and on a request's page. ([#256](https://github.com/kaperkunde/pcp/pull/256))
+- Added: a Change button on a server's sign-in row, which names the secret it sends. ([#255](https://github.com/kaperkunde/pcp/pull/255))
+- Added: `change_sign_in`, an assistant's proposal of a new sign-in for an MCP server or API endpoint, approved on PCP's page, where a new secret is typed in. ([#255](https://github.com/kaperkunde/pcp/pull/255))
+- **Review first.** On a request's page, your AI agent's review now sits at the top, above the request's details, and is marked while it runs. ([#257](https://github.com/kaperkunde/pcp/pull/257))
+- **Auto-approve from the review.** For a tool call, the review now offers **Let your agent approve it from now on**, next to a box for your instructions for that tool. When the agent recommends approving, it fills the box with instructions it wrote for that tool. You edit them first. Pressing the bu… ([#257](https://github.com/kaperkunde/pcp/pull/257))
+- **Instructions per tool.** Every review of a tool's calls follows your instructions for that tool, whichever token asks. You can edit them in three places: a token's page, under a tool at Ask or Agent; Settings → AI agent, which lists all of them; a request's page. ([#257](https://github.com/kaperkunde/pcp/pull/257))
+- Turn your AI agent's review of a tool off with one press on the request's page, including while it runs; the review may suggest it, and you decide. ([#258](https://github.com/kaperkunde/pcp/pull/258))
+- Auto-review per tool on the token's page and Settings → AI agent. ([#258](https://github.com/kaperkunde/pcp/pull/258))
+- Assistants can propose auto-review and instructions per tool in `propose_tool_access`; you see them whole, edit them, and save. ([#258](https://github.com/kaperkunde/pcp/pull/258))
+- Checks: `pnpm lint`, `typecheck`, `format:check` and `build` pass. `pnpm test` passes except `scripts/install.test.ts`, which also fails on develop in this container (host environment). Playwright `--project=agent` passes, 10 of 10. ([#258](https://github.com/kaperkunde/pcp/pull/258))
+
 ## [0.7.0](https://github.com/kaperkunde/pcp/releases/tag/v0.7.0) - 2026-12-16
 
 - API endpoints can sign their requests: AWS Signature Version 4, OAuth 1.0a, or a signing recipe for APIs such as Tuya's and HYXi's cloud, which sign each call with an HMAC and a short-lived token. Choose "Signed requests" on an endpoint, or approve an assistant's proposal that shows the recipe in f… ([#229](https://github.com/kaperkunde/pcp/pull/229))
