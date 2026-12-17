@@ -125,6 +125,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       desktop: ${{ steps.diff.outputs.desktop }}
+      windows: ${{ steps.diff.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -138,6 +139,16 @@ jobs:
             echo "desktop=true" >> "$GITHUB_OUTPUT"
           else
             echo "desktop=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The Windows app is built from the same files plus what
+          # desktop/scripts/stage.mjs copies in beside the standalone
+          # output (the peer stamp, the icon), the lockfile (a native
+          # dependency's prebuilds are what broke it before) and the
+          # workflow that builds it for a release.
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(desktop/|docker/peer-stamp\.cjs$|assets/icon\.png$|pnpm-lock\.yaml$|\.github/workflows/(ci|build-desktop)\.yml$)'; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows=false" >> "$GITHUB_OUTPUT"
           fi
 
   keychain:
@@ -172,3 +183,43 @@ jobs:
         # The runner is Apple silicon, and its Node has no keychain
         # entitlement: the module must load and answer, and store nothing.
         run: node scripts/keychain.mjs --arch arm64 --check
+
+  windows:
+    # Packages the Windows app unpacked (electron-builder --dir: no
+    # installer, nothing signed or uploaded) as build-desktop.yml does for a
+    # release, so a change that breaks it shows on the pull request rather
+    # than on the release. Only for a pull request that can: see
+    # desktop-changes.
+    name: Windows app
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Install pnpm
+        run: npm install -g --no-update-notifier pnpm@10.33.0
+      - name: Install dependencies
+        # Hoisted, as build-desktop.yml does: the standalone output must hold
+        # files, not pnpm's symlinks.
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      - name: Generate Prisma client
+        run: pnpm db:generate
+      - name: Build
+        run: pnpm build
+      - name: Install Electron and electron-builder
+        run: pnpm install --frozen-lockfile
+        working-directory: desktop
+      - name: Package
+        run: pnpm dist --arch x64 --dir
+        working-directory: desktop
+      - name: Look for the app
+        run: ls desktop/dist/win-unpacked/PCP.exe desktop/dist/win-unpacked/resources/server/server.js
