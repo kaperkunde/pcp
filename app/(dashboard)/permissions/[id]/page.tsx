@@ -76,7 +76,7 @@ const STATUS: Record<string, string> = {
 const ACCESS_STATUS: Record<string, string> = {
   // The same words the save itself shows (access-review.tsx): the page
   // re-renders as answered right after, and the two must not differ.
-  executed: "You saved these levels and tiers.",
+  executed: "You saved these changes.",
   running: "Saving now.",
   failed: "You saved, but the levels and tiers were not written.",
   declined: "You said no, so no tool's level changed.",

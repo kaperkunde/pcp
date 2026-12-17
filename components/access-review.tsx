@@ -223,9 +223,7 @@ export function AccessReview({
             // re-renders as answered and says the same.
             message: result.isError
               ? result.message
-              : ruleChanges.length > 0
-                ? "You saved these changes."
-                : "You saved these levels and tiers.",
+              : "You saved these changes.",
           }
         : { error: result.status === "error" ? result.error : "Not sent." }
     })
