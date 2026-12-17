@@ -5,7 +5,8 @@ import type { ReactNode } from "react"
 import { CopyableValue } from "@kaperkunde/ui/copy-button"
 import type { SecretOption } from "@/components/header-auth-fields"
 import { Disclosure } from "@kaperkunde/ui/disclosure"
-import { Input, Select } from "@kaperkunde/ui/input"
+import { Input } from "@kaperkunde/ui/input"
+import { SecretPicker } from "@/components/secret-picker"
 import { Field } from "@kaperkunde/ui/label"
 
 export type OAuthClientValues = {
@@ -56,34 +57,18 @@ export function OAuthClientFields({
         <Field
           label="Client secret (optional)"
           htmlFor={`${prefix}-client-secret`}
-          hint="A secret holding it, or paste it below."
+          hint="A secret holding it, or type it in to save it as a new secret you can pick for another server that uses the same client."
         >
-          <Select
+          <SecretPicker
             id={`${prefix}-client-secret`}
             name="oauthClientSecretId"
+            secrets={secrets}
             defaultValue={initial.oauthClientSecretId}
-          >
-            <option value="">None</option>
-            {secrets.map((secret) => (
-              <option key={secret.id} value={secret.id}>
-                {secret.name}
-              </option>
-            ))}
-          </Select>
+            emptyLabel="None"
+            suggestion={{ label: "client secret", from: "name" }}
+          />
         </Field>
       </div>
-      <Field
-        label="New client secret (optional)"
-        htmlFor={`${prefix}-client-secret-value`}
-        hint="Saved as a new secret, which you can pick for another server that uses the same client."
-      >
-        <Input
-          id={`${prefix}-client-secret-value`}
-          name="oauthClientSecretValue"
-          type="password"
-          autoComplete="off"
-        />
-      </Field>
       <Field
         label="Scope (optional)"
         htmlFor={`${prefix}-scope`}

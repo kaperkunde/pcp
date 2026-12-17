@@ -9,7 +9,8 @@ import {
 } from "@/components/auth-fields-secret"
 import { Button } from "@kaperkunde/ui/button"
 import { Disclosure } from "@kaperkunde/ui/disclosure"
-import { Input, Select } from "@kaperkunde/ui/input"
+import { Input } from "@kaperkunde/ui/input"
+import { SecretPicker } from "@/components/secret-picker"
 import { Field } from "@kaperkunde/ui/label"
 import { MAX_AUTH_HEADERS, SECRET_PLACEHOLDER } from "@/lib/core/constants"
 
@@ -110,22 +111,17 @@ export function HeaderAuthFields({
           >
             <legend className="sr-only">Secret header {n}</legend>
             <Field label={`Secret ${n}`} htmlFor={`${id}-secret`}>
-              <Select
+              <SecretPicker
                 id={`${id}-secret`}
                 name="authExtraSecretId"
+                secrets={secrets}
                 value={extra.secretId}
-                onChange={(event) =>
-                  changeExtra(extra.key, { secretId: event.target.value })
+                onValueChange={(secretId) =>
+                  changeExtra(extra.key, { secretId })
                 }
+                suggestion={{ label: `secret key ${n}`, from: "name" }}
                 required
-              >
-                <option value="">Choose a secret…</option>
-                {secrets.map((secret) => (
-                  <option key={secret.id} value={secret.id}>
-                    {secret.name}
-                  </option>
-                ))}
-              </Select>
+              />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label={`Header ${n}`} htmlFor={`${id}-header`}>
@@ -212,13 +208,7 @@ export function HeaderAuthFields({
         label="Secret"
         secrets={secrets}
         initialId={initial.authSecretId}
-        typeNew={{
-          option: "A new secret, entered here",
-          valueLabel: "New secret's value",
-          valueHint:
-            "The key or token itself. PCP sends it; an assistant never sees it.",
-          nameHint: "Left empty, it is named after this server.",
-        }}
+        suggestion={{ label: "API key", from: "name" }}
       />
       {foldHeader ? (
         <Disclosure

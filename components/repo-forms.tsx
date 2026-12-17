@@ -20,6 +20,7 @@ import {
 } from "@kaperkunde/ui/dialog"
 import { Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { SecretPicker } from "@/components/secret-picker"
 import { Switch } from "@kaperkunde/ui/switch"
 import {
   addItemsAction,
@@ -171,30 +172,16 @@ function RepoChoices({
         ]}
       />
       {signIn === "token" ? (
-        <Field
-          label="Secret"
-          htmlFor="repo-secret"
-          hint={
-            secrets.length === 0
-              ? "Add your token under Secrets first."
-              : undefined
-          }
-        >
-          <Select
+        <Field label="Secret" htmlFor="repo-secret">
+          <SecretPicker
             id="repo-secret"
             name="secretId"
+            secrets={secrets}
             defaultValue={initial.secretId ?? ""}
+            emptyLabel="Choose a secret"
+            suggestion={{ label: "GitHub token" }}
             required
-          >
-            <option value="" disabled>
-              Choose a secret
-            </option>
-            {secrets.map((secret) => (
-              <option key={secret.id} value={secret.id}>
-                {secret.name}
-              </option>
-            ))}
-          </Select>
+          />
         </Field>
       ) : null}
       {signIn === "github" ? (

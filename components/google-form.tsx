@@ -171,12 +171,7 @@ export function GoogleForm({
             value={secretId}
             onValueChange={setSecretId}
             initialId={clientSecretId}
-            typeNew={{
-              option: "A new secret, entered here",
-              valueLabel: "Client secret",
-              valueHint: "Google shows it once, beside the client ID.",
-              nameHint: "Left empty, it is named Google client secret.",
-            }}
+            suggestion={{ label: "client secret" }}
           />
         </div>
       </ListSection>

@@ -9,6 +9,7 @@ import { SettingsItem } from "@/components/settings-item"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Checkbox, Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { SecretPicker } from "@/components/secret-picker"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
 import {
   clearEmbeddingsAction,
@@ -246,20 +247,18 @@ function ProviderForm({
           htmlFor="embeddings-secret"
           hint="One of your secrets, sent as a bearer token. Never shown to an assistant."
         >
-          <Select
+          <SecretPicker
             id="embeddings-secret"
             name="secretId"
+            key={provider}
+            secrets={overview.secrets}
             defaultValue={secretId}
-          >
-            <option value="">
-              {provider === "voyage" ? "Choose a secret" : "None"}
-            </option>
-            {overview.secrets.map((secret) => (
-              <option key={secret.id} value={secret.id}>
-                {secret.name}
-              </option>
-            ))}
-          </Select>
+            emptyLabel={provider === "voyage" ? "Choose a secret" : "None"}
+            suggestion={{
+              label: "API key",
+              context: provider === "voyage" ? "Voyage AI" : "Embeddings",
+            }}
+          />
         </Field>
       ) : null}
 

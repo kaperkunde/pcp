@@ -51,13 +51,7 @@ export function BasicAuthFields({
         label="Password"
         secrets={secrets}
         initialId={initial.authSecretId}
-        typeNew={{
-          option: "A new password, entered here",
-          valueLabel: "New password",
-          valueHint:
-            "PCP sends it with the user name; an assistant never sees it.",
-          nameHint: "Left empty, it is named after this endpoint.",
-        }}
+        suggestion={{ label: "password", from: "name" }}
       />
     </div>
   )

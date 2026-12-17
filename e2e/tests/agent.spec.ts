@@ -5,13 +5,13 @@ import { expect, test } from "@playwright/test"
 import { startUpstream, type Upstream } from "../fixtures/upstream"
 import { callTool, toolText } from "../lib/mcp"
 import {
-  addSecret,
   clickHydrated,
   createToken,
   openToken,
   permissionFrom,
   showServerSettings,
   showTools,
+  typeNewSecret,
 } from "../lib/ui"
 
 // The owner's AI agent (#237): connected on Settings → AI agent to an
@@ -54,11 +54,10 @@ test("sets up a server, a token and the agent with a Read tool to look things up
   await page.getByLabel("Server URL").fill(upstream.mcpUrl)
   await page.getByLabel("Description").fill("Postcards for agent tests.")
   await page.getByLabel("Authentication").selectOption("header")
-  await page
-    .getByLabel("Secret", { exact: true })
-    .selectOption({ label: "A new secret, entered here" })
-  await page.getByLabel("New secret's value").fill(upstream.expectedToken)
-  await page.getByLabel("Save it as (optional)").fill(SERVER_SECRET)
+  await typeNewSecret(page, "Secret", {
+    name: SERVER_SECRET,
+    value: upstream.expectedToken,
+  })
   await page.getByRole("button", { name: "Add server" }).click()
   await expect(page.getByText("Tools (3)")).toBeVisible()
   await showServerSettings(page)
@@ -69,7 +68,6 @@ test("sets up a server, a token and the agent with a Read tool to look things up
   ).toBeVisible()
 
   token = await createToken(page, TOKEN_NAME)
-  await addSecret(page, { name: AGENT_SECRET, value: AGENT_KEY })
 
   // Settings lists the agent; its page connects it, trying one request.
   await page.goto("/settings")
@@ -94,9 +92,12 @@ test("sets up a server, a token and the agent with a Read tool to look things up
   await connection.getByRole("radio", { name: "Custom" }).check()
   await connection.getByLabel("Address").fill(upstream.llmUrl)
   await connection.getByLabel("Model").fill("fake-reviewer")
-  await connection
-    .getByLabel("API key (optional)")
-    .selectOption({ label: AGENT_SECRET })
+  // The key is typed in beside the choice (#250), not added under Secrets.
+  await typeNewSecret(page, "API key (optional)", {
+    suggested: "AI agent API key",
+    name: AGENT_SECRET,
+    value: AGENT_KEY,
+  })
   await connection.getByRole("button", { name: "Set up" }).click()
   await expect(connection).toContainText(
     "it now reviews every permission request",
