@@ -319,7 +319,7 @@ export function validateServerUrl(raw: string): string {
   return url.toString()
 }
 
-function validateHeaderName(name: string): string {
+export function validateHeaderName(name: string): string {
   const trimmed = name.trim()
 
   if (!/^[A-Za-z0-9-]{1,100}$/.test(trimmed)) {
@@ -372,7 +372,7 @@ export type HeaderAuth = {
   newSecret: NewSecret | null
 }
 
-function validateValueTemplate(template: string): string {
+export function validateValueTemplate(template: string): string {
   if (!template.includes(SECRET_PLACEHOLDER)) {
     throw invalid(`The header value must contain ${SECRET_PLACEHOLDER}.`)
   }

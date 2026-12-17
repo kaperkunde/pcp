@@ -93,7 +93,16 @@ so in the summary; the bump itself waits for the request.
   rather than resending it, and a changed document at a URL it proposed is not
   taken without the owner.
   It never changes a credential and never clears `publicOnly`: only the
-  owner does, with the switch on the server's page (`#public-only`), or by
+  owner does. A credential (an MCP server's or endpoint's sign-in, #249)
+  an assistant only proposes with `change_sign_in` (`sign-in-changes.ts`):
+  a `sign_in_change` request that always asks, names every secret by name
+  (a new one typed in by the owner on the page, a stored one through
+  `resolveSecretRef` with the server as consumer and its "also allows"),
+  shows the sign-in now and after and the address, which stays, and is made
+  only through the owner's own `updateEndpoint`/`updateServer` while its
+  `basis` holds, keeping the tools, their levels and tiers, groups and note;
+  never a mail or calendar account, signed requests, the Google sign-in or
+  a service's server. `publicOnly` is cleared with the switch on the server's page (`#public-only`), or by
   ticking "Allow private addresses" on a request for a server or endpoint
   flagged as private (`allowPrivate`, offered only then, never an
   argument). On an
