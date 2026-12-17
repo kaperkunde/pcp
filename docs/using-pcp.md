@@ -394,6 +394,17 @@ once when your agent recommends approving, and asks you as **Ask** does
 otherwise. Proposals (a new server, levels, a memory to share) always wait
 for you. Give Agent approves to tools whose mistakes you can live with.
 
+The review comes first on the request's page, above the request's details,
+while it runs and once it is done. For a tool call it offers **Let your agent
+approve it from now on**, beside a box with your instructions for that tool:
+what your agent should approve and what it should flag. When it recommends
+approving, it fills the box with instructions of its own for you to read and
+change; nothing is saved, and no level changes, until you press the button
+(or **Save instructions** alone), and the request is then reviewed again with
+them. Every review of that tool's calls follows your instructions, whichever
+token asks. You can also write them on a token's page, under a tool at Ask or
+Agent, and see them all on Settings → AI agent.
+
 An assistant can also help with a large set of tools: `propose_tool_access`
 takes levels for many tools at once, by name or by pattern (`list_*`), and
 hands you a link to a page in PCP with its levels filled in and each change

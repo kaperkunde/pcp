@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { TOOL_ABOUT, TOOL_OVERRIDE, TOOL_SCHEMA } from "./tool-rows"
 import type { SealedGroup } from "./sealed-fields"
 import { gunzipSync } from "node:zlib"
+import { readToolInstructions, writeToolInstructions } from "./agent/tool-rules"
 
 import {
   createApiToken,
@@ -1044,6 +1045,39 @@ describe("restoring", { timeout: 60_000 }, () => {
     )
     expect(await db().toolTier.count()).toBe(0)
     expect(await toolTier(ctx, serverId, "alpha")).toBe("destructive")
+  })
+
+  it("carries the owner's instructions to their AI agent, and restores a file from before them as none (#252)", async () => {
+    const { ctx, serverId } = await populate()
+    await writeToolInstructions(ctx, serverId, "alpha", "Fine for tests.")
+    const before = await db().agentToolRule.findMany()
+    expect(before).toHaveLength(1)
+
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const { payload: read } = await readExport(file, EXPORT_PASSWORD)
+    await restoreExport(
+      read,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await db().agentToolRule.findMany()).toEqual(before)
+    expect(await readToolInstructions(ctx, serverId, "alpha")).toBe(
+      "Fine for tests.",
+    )
+
+    const older = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    delete (older.tables as Record<string, unknown>).agentToolRules
+    const { payload: old } = await readExport(
+      await encodeExport(older, EXPORT_PASSWORD),
+      EXPORT_PASSWORD,
+    )
+    await restoreExport(
+      old,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await db().agentToolRule.count()).toBe(0)
+    expect(await readToolInstructions(ctx, serverId, "alpha")).toBeNull()
   })
 
   it("carries a store's key and index but never its files, and restores a file from before stores", async () => {

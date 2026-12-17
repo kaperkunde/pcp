@@ -32,6 +32,7 @@ import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
 import { PermissionReview } from "@/components/permission-review"
+import { reviewRuleFor } from "@/lib/core/agent/request-rule"
 import { RepoReview } from "@/components/repo-review"
 import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
@@ -138,6 +139,8 @@ export default async function PermissionPage({
   }
   // What it could be given for this request, for you to give it (#251).
   const agentTools = reviewing ? await reviewToolChoices(ctx, id) : null
+  // A tool call's instructions to your agent and its level (#252).
+  const agentRule = reviewing || review ? await reviewRuleFor(ctx, view) : null
   const memory = view.kind === "memory_share" || view.kind === "memory_change"
   const access = view.kind === "access"
   // A memory's outcome says what was done, whichever answer it was. Saved
@@ -220,6 +223,18 @@ export default async function PermissionPage({
           </h1>
         </div>
 
+        {/* Your agent's review first, over the request's details (#252). */}
+        {reviewing || review ? (
+          <PermissionReview
+            id={view.id}
+            initial={reviewing && review?.stale ? null : review}
+            pending={reviewing}
+            tools={agentTools}
+            rule={agentRule}
+            agentOn={reviewsOn(agent)}
+          />
+        ) : null}
+
         {view.memory ? (
           <MemoryReview memory={view.memory} asking={view.kind} />
         ) : (
@@ -269,14 +284,6 @@ export default async function PermissionPage({
           <SecretChangeReview shown={view.secretChange} />
         ) : null}
         {view.repo ? <RepoReview shown={view.repo} /> : null}
-        {reviewing || review ? (
-          <PermissionReview
-            id={view.id}
-            initial={reviewing && review?.stale ? null : review}
-            pending={reviewing}
-            tools={agentTools}
-          />
-        ) : null}
         {pending && proposal ? (
           <>
             <p className="text-muted-foreground">

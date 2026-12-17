@@ -6423,6 +6423,20 @@ approves), the request's page shows it unticked beside the rest of the list
 (with a search box, as Settings has), and only the owner's save there
 (`agent/grant.ts grantReviewTools`, a tool still in the list for that
 token) adds it to their picks, after which the request is reviewed again.
+The owner's instructions per tool (#252, `agent/tool-rules.ts`, an
+`agent_tool_rule` row per server and tool, the name a keyed hash and
+`{tool, instructions}` sealed with `agent_tool_rule:<id>`) go into the
+system prompt of every review of that tool's calls, outside the request's
+tags and named as the owner's; they are written only from the owner's
+pages (a token's tool row, Settings → AI agent, a request's page) and are
+in the export and `wipeVault`. For a tool call `submit_review` also takes
+`instructions`, kept on the review as `suggested`, cleaned and bounded,
+which the request's page fills its box with when the tool has none: model
+output that untrusted text may have shaped, written only as the owner
+leaves it and saves. The same save may put the asking token at Agent
+approves for the tool (`agent/request-rule.ts saveReviewRule`, through
+`setToolAccess`; never for a tool with a grouping, which the agent never
+approves); then the request is reviewed again, and it may approve it.
 The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text

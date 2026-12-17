@@ -1313,7 +1313,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through `pcp_request_tools` (#251), which grants nothing: the request's
   page offers the ask unticked and only the owner's save there
   (`agent/grant.ts`) adds a tool, then it reviews again; a review that
-  asked never approves. "Agent approves" (`agent` in `TOOL_LEVELS`)
+  asked never approves. The owner's instructions per tool (#252,
+  `agent/tool-rules.ts`, sealed under `agent_tool_rule:<id>`, written only
+  from the owner's pages) go into every review of the tool's calls as the
+  owner's, outside the fences; instructions a review suggests
+  (`submit_review`'s `instructions`, a call's only) are shown on the
+  request's page to edit and are saved, with Agent approves for the token
+  if the owner presses that (`agent/request-rule.ts`), only by their save.
+  "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`
   "agent") and run as allow-once runs it but never as an approved run (a

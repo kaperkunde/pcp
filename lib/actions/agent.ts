@@ -24,6 +24,8 @@ import {
   AGENT_TEST_TIMEOUT_MS,
 } from "@/lib/core/agent/limits"
 import { grantReviewTools } from "@/lib/core/agent/grant"
+import { saveReviewRule } from "@/lib/core/agent/request-rule"
+import { writeToolInstructions } from "@/lib/core/agent/tool-rules"
 import {
   readReview,
   reviewRequest,
@@ -307,5 +309,87 @@ export async function grantReviewToolsAction(
   })
 
   revalidatePath("/settings/agent")
+  return result
+}
+
+/** What the owner's save of a tool's rule on a request's page answers. */
+export type RuleResult = ActionState<{ state: ReviewState }>
+
+/**
+ * The owner's save of a tool call's rule on its request's page (#252):
+ * the tool's instructions to their agent as they left them in the box (a
+ * review may have filled it in), and with `agentApproves` the asking
+ * token's own level for the tool at Agent approves. While the request
+ * waits, it is reviewed again with them once this answer is sent, so a
+ * call now at Agent approves may be approved by it.
+ */
+export async function saveReviewRuleAction(
+  id: string,
+  instructions: string,
+  agentApproves: boolean,
+): Promise<RuleResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const publicUrl = await publicUrlFor(ctx)
+    const { pending } = await saveReviewRule(ctx, id, {
+      instructions: typeof instructions === "string" ? instructions : "",
+      agentApproves: agentApproves === true,
+      publicUrl,
+    })
+    const again =
+      pending &&
+      reviewsOn(await readAgentConfig(ctx)) &&
+      !reviewUnderWay(ctx, id)
+
+    if (again) {
+      after(() => reviewRequest(ctx, id, { publicUrl, force: true }))
+    }
+
+    const state = await reviewStateAction(id)
+    return {
+      state:
+        again && state.review
+          ? {
+              ...state,
+              review: {
+                ...state.review,
+                status: "running" as const,
+                failure: null,
+                review: null,
+              },
+            }
+          : state,
+    }
+  })
+
+  revalidatePath("/settings/agent")
+  revalidatePath("/tokens", "layout")
+  return result
+}
+
+/**
+ * The owner's instructions to their agent for one tool, from a token's
+ * page or Settings → AI agent (#252); empty clears them.
+ */
+export async function saveToolInstructionsAction(
+  serverId: string,
+  tool: string,
+  instructions: string,
+): Promise<ActionState> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    await writeToolInstructions(
+      ctx,
+      String(serverId),
+      String(tool),
+      typeof instructions === "string" ? instructions : "",
+    )
+    return {}
+  })
+
+  revalidatePath("/settings/agent")
+  revalidatePath("/tokens", "layout")
   return result
 }

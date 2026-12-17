@@ -34,6 +34,7 @@ model Vault {
 
   permissionRequests   PermissionRequest[]
   permissionReviews    PermissionReview[]
+  agentToolRules       AgentToolRule[]
   memories             Memory[]
   skills               Skill[]
   sharedToolAccess     VaultToolAccess[]
@@ -637,6 +638,30 @@ model PermissionReview {
   @@map("permission_review")
 }
 
+/// The owner's instructions to their AI agent for one tool's requests
+/// (#252, lib/core/agent/tool-rules.ts): what to approve and what to flag,
+/// read by every review of a call of the tool, from any token. Only the
+/// owner writes one (Settings → AI agent, a token's page, a request's
+/// page); a review only suggests one, and the owner saves it.
+model AgentToolRule {
+  id        String    @id
+  vaultId   String    @map("vault_id")
+  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  serverId  String    @map("server_id")
+  server    McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// The tool's name as a keyed hash under the vault's key, bound to the
+  /// server (tool-rows.ts toolNameKey).
+  nameKey   String    @map("name_key")
+  /// The tool's name and the instructions, as JSON, AES-256-GCM under the
+  /// vault's data key with "agent_tool_rule:<id>" as associated data.
+  sealed    Bytes
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@unique([serverId, nameKey])
+  @@index([vaultId])
+  @@map("agent_tool_rule")
+}
+
 /// A note an assistant keeps for the owner through the gateway's memory
 /// tool (lib/core/memories.ts), or one the owner wrote. `private` ones are
 /// read only by the token that wrote them; `shared` ones by every token that
@@ -1069,6 +1094,7 @@ model McpServer {
   exits              Exit[]                  @relation("ExitHost")
   exitServices       Exit[]                  @relation("ExitService")
   toolTiers          ToolTier[]
+  agentToolRules     AgentToolRule[]
 
   @@unique([vaultId, slugKey])
   @@index([definitionId])

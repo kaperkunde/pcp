@@ -25,6 +25,8 @@ import { listOpenPermissions } from "@/lib/core/permissions"
 import { listSharedSkills, tokenSkills } from "@/lib/core/skills"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
+import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
+import { listToolInstructions } from "@/lib/core/agent/tool-rules"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
@@ -219,6 +221,19 @@ export default async function TokenPage({
         kinds={kinds}
         locked={locked}
         agentOn={reviewsOn(agent)}
+        instructions={
+          reviewsOn(agent)
+            ? {
+                byTool: Object.fromEntries(
+                  (await listToolInstructions(ctx)).map((rule) => [
+                    `${rule.serverId}/${rule.tool}`,
+                    rule.instructions,
+                  ]),
+                ),
+                maxChars: AGENT_MAX_INSTRUCTIONS_CHARS,
+              }
+            : null
+        }
       />
 
       <List>

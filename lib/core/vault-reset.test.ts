@@ -269,6 +269,16 @@ async function populate() {
       startedAt: new Date(),
     },
   })
+  // The owner's instructions to their AI agent for one tool (#252).
+  await db().agentToolRule.create({
+    data: {
+      id: "rule1",
+      vaultId,
+      serverId: server.id,
+      nameKey: "k",
+      sealed: new Uint8Array([1]),
+    },
+  })
   // A search vector cached for the owner's embeddings provider.
   await db().embeddingVector.create({
     data: {
@@ -307,6 +317,7 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.api_token_secret_allowance).toBe(1)
     expect(before.call_record).toBe(1)
     expect(before.permission_review).toBe(1)
+    expect(before.agent_tool_rule).toBe(1)
     expect(before.server_definition).toBe(1)
     expect(before.service_spec).toBe(1)
     expect(before.storage_root).toBe(1)

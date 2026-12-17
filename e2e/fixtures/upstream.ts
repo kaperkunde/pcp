@@ -310,6 +310,19 @@ function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
   }
 
   const asked = JSON.stringify(messages)
+
+  // A tool's call it would approve from now on, with instructions for
+  // the owner to edit (#252).
+  if (asked.includes("Dave") && !asked.includes("Alice")) {
+    return call("submit_review", {
+      summary: "It sends one postcard to Dave, as the assistant was asked.",
+      recommendation: "approve",
+      reasons: ["Dave is the person the conversation is about."],
+      risks: [],
+      instructions: "Approve postcards to people the conversation names.",
+    })
+  }
+
   return asked.includes("Alice")
     ? call("submit_review", {
         summary: "It sends one postcard to Alice, as the assistant was asked.",
