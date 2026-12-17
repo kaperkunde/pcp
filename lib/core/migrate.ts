@@ -118,7 +118,13 @@ export function applyMigrations({
       const known = applied.get(name)
 
       if (known !== undefined) {
-        if (known !== checksum) {
+        // A Windows build before .gitattributes pinned LF was checked out
+        // with CRLF and stored that text's checksum; the same migration is
+        // still the same migration.
+        const crlf = createHash("sha256")
+          .update(sql.toString("utf8").replace(/\r?\n/g, "\r\n"))
+          .digest("hex")
+        if (known !== checksum && known !== crlf) {
           throw new Error(
             `migration ${name} was changed after it was applied (checksum ${known} in the database, ${checksum} on disk)`,
           )
