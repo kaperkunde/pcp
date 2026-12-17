@@ -386,7 +386,9 @@ at home. Its key is one of your secrets. It reviews every permission request
 and shows you, on the request's page, what the call does, whether it
 recommends approving, declining or leaving it to you, and why; the
 assistant never sees the review. It may look things up with the Read tools
-you tick for it, and with PCP's web search if you tick that. On a token's
+you tick for it, and with PCP's web search if you tick that; it can see the
+other Read tools it could use and ask you for one, with its reason, on the
+request's page, where you tick what to give it and it reviews again. On a token's
 page, a tool can be set to **Agent** (Agent approves): a call of it runs
 once when your agent recommends approving, and asks you as **Ask** does
 otherwise. Proposals (a new server, levels, a memory to share) always wait

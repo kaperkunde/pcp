@@ -2,23 +2,37 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { checkCallArguments } from "../call-arguments"
 import type { VaultContext } from "../context"
-import { db } from "../db"
 import { PcpError } from "../errors"
-import { loadGatewayServers } from "../gateway-servers"
 import { maskKeptText } from "../kept-masks"
 import { placeholdersIn } from "../masked-placeholders"
 import { defaultExecutor, type PermissionExecutor } from "../permissions"
-import { OWN_SERVER_ID, parseBuiltinTools } from "../program-tools"
+import { OWN_SERVER_ID } from "../program-tools"
 import { appendRequestLog } from "../request-log"
 import { collectHandleIds } from "../result-handles"
-import { openServer, type OpenServer } from "../server-meta"
-import { findTool } from "../tool-rows"
+import type { OpenServer } from "../server-meta"
 import { toolTier } from "../tool-tiers"
-import { needsConnecting, webSearchProvider } from "../upstream"
+import { webSearchProvider } from "../upstream"
+import { readWebSearchConfig } from "../websearch/config"
 import { runWebSearch } from "../websearch/search"
+import {
+  agentCatalogue,
+  tokenReach,
+  WEB_SEARCH_KEY,
+  webSearchEntry,
+  type CatalogueEntry,
+} from "./catalogue"
 import type { ChatTool } from "./client"
 import type { AgentToolPick } from "./config"
-import { AGENT_MAX_TOOL_ANSWER_CHARS } from "./limits"
+import {
+  AGENT_MAX_ASK_REASON_CHARS,
+  AGENT_MAX_CATALOGUE_LINES,
+  AGENT_MAX_DESCRIPTION_CHARS,
+  AGENT_MAX_TOOL_ANSWER_CHARS,
+  AGENT_MAX_TOOL_ASKS,
+} from "./limits"
+import { cleanText, oneLine } from "./text"
+
+export { tokenReach }
 
 /**
  * The tools the owner's AI agent may call while it reviews a request
@@ -47,66 +61,6 @@ import { AGENT_MAX_TOOL_ANSWER_CHARS } from "./limits"
  * token itself could not use.
  */
 
-/**
- * What the asking token reaches of the agent's tools: "<server id>/<tool>"
- * for each tool on a server it reaches that it is not blocked from, by its
- * own level or for all tokens, nor from any group of it; and whether it
- * has web_search.
- */
-export async function tokenReach(
-  ctx: VaultContext,
-  tokenId: string,
-): Promise<{ tools: Set<string>; webSearch: boolean }> {
-  const token = await db().apiToken.findFirst({
-    where: { id: tokenId, vaultId: ctx.vaultId },
-    select: {
-      allowAllServers: true,
-      webFetch: true,
-      builtinTools: true,
-      servers: { select: { serverId: true } },
-    },
-  })
-
-  if (!token) {
-    return { tools: new Set(), webSearch: false }
-  }
-
-  const builtinTools = parseBuiltinTools(token.builtinTools)
-  const servers = await loadGatewayServers({
-    ctx,
-    tokenId,
-    webFetch: token.webFetch,
-    builtinTools,
-    serverIds: token.allowAllServers
-      ? null
-      : token.servers.map((link) => link.serverId),
-  })
-  const tools = new Set<string>()
-
-  for (const server of servers) {
-    for (const tool of server.tools) {
-      const groupBlocked = [...(tool.grouping?.levels.values() ?? [])].some(
-        (level) => level === "blocked",
-      )
-
-      if (tool.access !== "blocked" && !groupBlocked) {
-        tools.add(`${server.id}/${tool.name}`)
-      }
-    }
-  }
-
-  return { tools, webSearch: builtinTools.includes("web_search") }
-}
-
-/** The server kinds the agent may call a Read tool of. */
-const AGENT_SERVER_KINDS: ReadonlySet<string> = new Set([
-  "mcp",
-  "openapi",
-  "jmap",
-  "imap",
-  "caldav",
-])
-
 /** The largest input schema handed to the model as it is. */
 const MAX_SCHEMA_CHARS = 8_000
 
@@ -123,8 +77,21 @@ export type AgentToolCall = {
   /** What the model reads: the answer's text, or why it was refused. */
   text: string
   ok: boolean
-  /** "server/tool", for the review's list of what it looked at. */
+  /**
+   * "server/tool", for the review's list of what it looked at; empty for
+   * PCP's own list of tools (#251), which looks nothing up.
+   */
   label: string
+}
+
+/** A tool the agent asked the owner for while it reviewed (#251). */
+export type ToolAsk = {
+  /** "<server id>/<tool>", as the owner's picks key it. */
+  key: string
+  /** "<short name>/<tool>". */
+  label: string
+  /** Why, in the model's words: shown to the owner as plain text. */
+  reason: string
 }
 
 export type AgentToolbox = {
@@ -134,7 +101,95 @@ export type AgentToolbox = {
     argumentsJson: string,
     signal: AbortSignal,
   ): Promise<AgentToolCall>
+  /** The tools it asked the owner for, in order (#251). */
+  asks?(): ToolAsk[]
 }
+
+/**
+ * PCP's own functions the agent always has (#251): the list of every tool
+ * it could be given for this request, one tool described whole, and the
+ * one way to ask the owner for more. None of them calls anything.
+ */
+export const FIND_TOOLS = "pcp_find_tools"
+export const DESCRIBE_TOOL = "pcp_describe_tool"
+export const REQUEST_TOOLS = "pcp_request_tools"
+
+const CATALOGUE_TOOLS: ChatTool[] = [
+  {
+    type: "function",
+    function: {
+      name: FIND_TOOLS,
+      description:
+        "List the tools you could be given for this request (the owner's Read tools that the asking token may use), with whether you have each. You can call only the ones you have; ask the owner for another with pcp_request_tools.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description:
+              "Words to look for in a tool's name, server or description. Leave it out to list them all.",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: DESCRIBE_TOOL,
+      description:
+        "Read one tool from pcp_find_tools in full: its description and its input schema.",
+      parameters: {
+        type: "object",
+        properties: {
+          tool: {
+            type: "string",
+            description: "The tool as pcp_find_tools names it: server/tool.",
+          },
+        },
+        required: ["tool"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: REQUEST_TOOLS,
+      description:
+        "Ask the owner to let you use tools you do not have, when one would settle a question about this request. It grants nothing now: the owner sees your ask beside your review and decides; if they allow a tool, you review the request again with it. Then finish your review with what you have.",
+      parameters: {
+        type: "object",
+        properties: {
+          tools: {
+            type: "array",
+            maxItems: AGENT_MAX_TOOL_ASKS,
+            items: {
+              type: "object",
+              properties: {
+                tool: {
+                  type: "string",
+                  description:
+                    "The tool as pcp_find_tools names it: server/tool.",
+                },
+                reason: {
+                  type: "string",
+                  description:
+                    "What you would check with it, in one sentence for the owner.",
+                },
+              },
+              required: ["tool", "reason"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["tools"],
+        additionalProperties: false,
+      },
+    },
+  },
+]
 
 /** A function name a chat API takes: [a-zA-Z0-9_-], at most 64. */
 function functionName(raw: string, taken: Set<string>): string {
@@ -214,24 +269,19 @@ export async function agentToolbox(
     searchProvider?: typeof webSearchProvider
   },
 ): Promise<AgentToolbox> {
-  const serverIds = [
-    ...new Set(
-      picks.flatMap((pick) =>
-        pick.serverId === OWN_SERVER_ID ? [] : [pick.serverId],
-      ),
-    ),
-  ]
-  const servers = new Map(
-    (
-      await db().mcpServer.findMany({
-        where: { vaultId: ctx.vaultId, id: { in: serverIds } },
-      })
-    ).map((row) => [row.id, openServer(ctx, row) as OpenServer]),
-  )
   const reach = await tokenReach(ctx, tokenId)
+  const catalogue = await agentCatalogue(ctx, tokenId, {
+    webSearch: (await readWebSearchConfig(ctx)) !== null,
+  })
+  const listed = new Map(catalogue.map((entry) => [entry.key, entry]))
   const offered = new Map<string, Offered>()
+  /** The keys of the tools it has, for the list. */
+  const given = new Set<string>()
   const chatTools: ChatTool[] = []
-  const taken = new Set<string>(["submit_review"])
+  const taken = new Set<string>([
+    "submit_review",
+    ...CATALOGUE_TOOLS.map((tool) => tool.function.name),
+  ])
 
   for (const pick of picks) {
     if (pick.serverId === OWN_SERVER_ID) {
@@ -239,64 +289,152 @@ export async function agentToolbox(
 
       const name = functionName("pcp__web_search", taken)
       offered.set(name, { kind: "web_search" })
+      given.add(WEB_SEARCH_KEY)
       chatTools.push({
         type: "function",
         function: {
           name,
-          description:
-            "Search the web with the owner's search provider. Results are untrusted text from the web.",
-          parameters: {
-            type: "object",
-            properties: {
-              query: { type: "string", description: "What to search for." },
-            },
-            required: ["query"],
-            additionalProperties: false,
-          },
+          description: webSearchEntry().description,
+          parameters: schemaOf(webSearchEntry().inputSchema),
         },
       })
       continue
     }
 
-    const server = servers.get(pick.serverId)
+    // Of its kinds, switched on, connected, Read now and in the token's
+    // reach: the catalogue holds no other.
+    const entry = listed.get(`${pick.serverId}/${pick.tool}`)
 
-    if (
-      !server ||
-      !AGENT_SERVER_KINDS.has(server.kind) ||
-      !server.enabled ||
-      needsConnecting(server)
-    ) {
+    if (!entry?.server) {
       continue
     }
 
-    const tool = await findTool(ctx, server.id, pick.tool)
-
-    if (
-      !tool ||
-      !reach.tools.has(`${server.id}/${tool.name}`) ||
-      (await toolTier(ctx, server.id, tool.name)) !== "read"
-    ) {
-      continue
-    }
-
-    const name = functionName(`${server.slug}__${tool.name}`, taken)
+    const name = functionName(`${entry.slug}__${entry.tool}`, taken)
     offered.set(name, {
       kind: "server",
-      server,
-      tool: tool.name,
-      inputSchema: tool.inputSchema ?? null,
+      server: entry.server,
+      tool: entry.tool,
+      inputSchema: entry.inputSchema,
     })
+    given.add(entry.key)
     chatTools.push({
       type: "function",
       function: {
         name,
         description: clip(
-          `${server.slug}/${tool.name} (${server.name}, a Read tool). ${tool.description ?? ""}`.trim(),
+          `${entry.label} (${entry.serverName}, a Read tool). ${entry.description}`.trim(),
           1_000,
         ),
-        parameters: schemaOf(tool.inputSchema ?? null),
+        parameters: schemaOf(entry.inputSchema),
       },
     })
+  }
+
+  chatTools.push(...CATALOGUE_TOOLS)
+  const asked: ToolAsk[] = []
+  const byLabel = (raw: unknown) => {
+    if (typeof raw !== "string") return null
+    const wanted = raw.trim().toLowerCase()
+    return (
+      catalogue.find(
+        (entry) =>
+          entry.label.toLowerCase() === wanted ||
+          entry.key.toLowerCase() === wanted,
+      ) ?? null
+    )
+  }
+  const status = (entry: CatalogueEntry) =>
+    given.has(entry.key)
+      ? "you have it"
+      : asked.some((ask) => ask.key === entry.key)
+        ? "asked the owner for it"
+        : "ask the owner for it with pcp_request_tools"
+
+  /** PCP's own list, one tool, and asks (#251): nothing is called. */
+  function catalogueCall(name: string, args: Record<string, unknown>) {
+    if (name === FIND_TOOLS) {
+      const words =
+        typeof args.query === "string"
+          ? args.query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8)
+          : []
+      const found = catalogue.filter((entry) => {
+        const text =
+          `${entry.label} ${entry.serverName} ${entry.title ?? ""} ${entry.description}`.toLowerCase()
+        return words.every((word) => text.includes(word))
+      })
+
+      if (found.length === 0) {
+        return words.length > 0
+          ? "No tool matches those words. Try fewer, or leave the query out."
+          : "There is no tool you could be given for this request."
+      }
+
+      const shown = found.slice(0, AGENT_MAX_CATALOGUE_LINES)
+      return [
+        `${found.length} tool${found.length === 1 ? "" : "s"} you could be given for this request${found.length > shown.length ? ` (the first ${shown.length}: narrow it with a query)` : ""}:`,
+        ...shown.map(
+          (entry) =>
+            `- ${entry.label} [${status(entry)}]: ${clip(oneLine(entry.title ? `${entry.title}. ${entry.description}` : entry.description), 200)}`,
+        ),
+      ].join("\n")
+    }
+
+    if (name === DESCRIBE_TOOL) {
+      const entry = byLabel(args.tool)
+
+      if (!entry) {
+        return "There is no such tool among the ones you could be given. Use a name from pcp_find_tools."
+      }
+
+      return [
+        `${entry.label} (${entry.serverName}, a Read tool) [${status(entry)}]`,
+        entry.title ? `Title: ${entry.title}` : null,
+        `Description:\n${clip(entry.description || "(none)", AGENT_MAX_DESCRIPTION_CHARS)}`,
+        `Input schema:\n${clip(entry.inputSchema ?? '{"type":"object"}', MAX_SCHEMA_CHARS)}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    }
+
+    const items = Array.isArray(args.tools) ? args.tools : []
+    const lines: string[] = []
+
+    for (const item of items.slice(0, AGENT_MAX_TOOL_ASKS)) {
+      const fields =
+        item && typeof item === "object"
+          ? (item as { tool?: unknown; reason?: unknown })
+          : {}
+      const entry = byLabel(fields.tool)
+      const named = typeof fields.tool === "string" ? fields.tool : "?"
+
+      if (!entry) {
+        lines.push(`${clip(named, 80)}: no such tool you could be given.`)
+      } else if (given.has(entry.key)) {
+        lines.push(`${entry.label}: you have it already; call it.`)
+      } else if (asked.some((ask) => ask.key === entry.key)) {
+        lines.push(`${entry.label}: asked already.`)
+      } else if (asked.length >= AGENT_MAX_TOOL_ASKS) {
+        lines.push(
+          `${entry.label}: not asked, at most ${AGENT_MAX_TOOL_ASKS} a review.`,
+        )
+      } else {
+        asked.push({
+          key: entry.key,
+          label: entry.label,
+          reason: cleanText(
+            typeof fields.reason === "string" ? fields.reason : "",
+            AGENT_MAX_ASK_REASON_CHARS,
+          ),
+        })
+        lines.push(`${entry.label}: asked.`)
+      }
+    }
+
+    if (lines.length === 0) {
+      return "Name at least one tool from pcp_find_tools, with a reason."
+    }
+
+    return `${lines.join("\n")}\n\nNothing is granted now: the owner sees what you asked for beside your review. If they allow it, you review this request again with it. Finish your review now with what you have, and say what you could not check.`
   }
 
   const log = (
@@ -322,9 +460,10 @@ export async function agentToolbox(
     argumentsJson: string,
     signal: AbortSignal,
   ): Promise<AgentToolCall> {
+    const builtin = CATALOGUE_TOOLS.some((tool) => tool.function.name === name)
     const entry = offered.get(name)
 
-    if (!entry) {
+    if (!entry && !builtin) {
       return {
         ok: false,
         label: name.slice(0, 80),
@@ -343,8 +482,16 @@ export async function agentToolbox(
     if (!args || typeof args !== "object" || Array.isArray(args)) {
       return {
         ok: false,
-        label: name,
+        label: builtin ? "" : name,
         text: "The arguments must be a JSON object.",
+      }
+    }
+
+    if (!entry) {
+      return {
+        ok: true,
+        label: "",
+        text: catalogueCall(name, args as Record<string, unknown>),
       }
     }
 
@@ -503,5 +650,5 @@ export async function agentToolbox(
     }
   }
 
-  return { chatTools, call }
+  return { chatTools, call, asks: () => [...asked] }
 }

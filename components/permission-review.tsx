@@ -4,13 +4,18 @@ import { Bot, LoaderCircle } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useEffect, useState, useTransition } from "react"
 
+import { AgentToolPicker } from "@/components/agent-tool-picker"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Button } from "@kaperkunde/ui/button"
+import { FormError } from "@kaperkunde/ui/form-status"
+import { Checkbox } from "@kaperkunde/ui/input"
 import {
+  grantReviewToolsAction,
   retryReviewAction,
   reviewStateAction,
   type ReviewState,
 } from "@/lib/actions/agent"
+import type { ReviewToolChoices } from "@/lib/core/agent/grant"
 import type { ReviewShown } from "@/lib/core/agent/review"
 import { cn } from "@/lib/utils"
 
@@ -37,10 +42,13 @@ export function PermissionReview({
   id,
   initial,
   pending,
+  tools = null,
 }: {
   id: string
   initial: ReviewShown | null
   pending: boolean
+  /** What it could be given for this request, while it waits (#251). */
+  tools?: ReviewToolChoices | null
 }) {
   const router = useRouter()
   const [state, setState] = useState<ReviewState>({
@@ -141,6 +149,15 @@ export function PermissionReview({
         </p>
       ) : null}
 
+      {!running && state.pending && tools ? (
+        <ReviewTools
+          id={id}
+          asks={review?.review?.asks ?? []}
+          tools={tools}
+          onGranted={setState}
+        />
+      ) : null}
+
       {!running && state.pending && (review?.failure || review?.stale) ? (
         <div>
           <Button
@@ -189,5 +206,123 @@ function ReviewList({ title, items }: { title: string; items: string[] }) {
         ))}
       </ul>
     </div>
+  )
+}
+
+/**
+ * The tools your agent asked for while it reviewed (#251), each with its
+ * reason, unticked; and every other tool it could be given for this
+ * request, with a search box. Nothing it asked for is given until you
+ * tick it and save; what you tick joins its tools and it reviews again.
+ */
+function ReviewTools({
+  id,
+  asks,
+  tools,
+  onGranted,
+}: {
+  id: string
+  asks: NonNullable<ReviewShown["review"]>["asks"]
+  tools: ReviewToolChoices
+  onGranted: (state: ReviewState) => void
+}) {
+  const [saving, startSave] = useTransition()
+  const [error, setError] = useState<string | null>(null)
+  const given = new Set(tools.given)
+  const open = asks.filter((ask) => !given.has(ask.key))
+  const asked = new Set(open.map((ask) => ask.key))
+  const servers = tools.servers
+    .map((server) => ({
+      ...server,
+      tools: server.tools.filter(
+        (tool) => !asked.has(`${server.serverId}/${tool.name}`),
+      ),
+    }))
+    .filter((server) => server.tools.length > 0)
+  const count = tools.servers.reduce(
+    (sum, server) => sum + server.tools.length,
+    0,
+  )
+
+  if (count === 0) {
+    return null
+  }
+
+  return (
+    <form
+      aria-label="Your agent's tools"
+      className="flex flex-col gap-3 border-t border-separator pt-3"
+      onSubmit={(event) => {
+        event.preventDefault()
+        const keys = new FormData(event.currentTarget)
+          .getAll("tool")
+          .filter((value): value is string => typeof value === "string")
+
+        startSave(async () => {
+          setError(null)
+          const result = await grantReviewToolsAction(id, keys)
+
+          if (result.status === "ok") {
+            onGranted(result.state)
+          } else if (result.status === "error") {
+            setError(result.error)
+          }
+        })
+      }}
+    >
+      {open.length > 0 ? (
+        <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+          <legend className="text-sm font-semibold">
+            It asks to use {open.length === 1 ? "a tool" : "these tools"}
+          </legend>
+          <p className="text-xs text-muted-foreground">
+            In its own words, which the request it read may have shaped. Tick
+            what you are happy for it to use.
+          </p>
+          {open.map((ask) => (
+            <label
+              key={ask.key}
+              className="flex cursor-pointer items-start gap-2 text-sm"
+            >
+              <Checkbox
+                name="tool"
+                value={ask.key}
+                aria-label={ask.label}
+                className="mt-0.5"
+              />
+              <span className="min-w-0">
+                <code className="text-[13px] break-all">{ask.label}</code>
+                {ask.reason ? (
+                  <span className="block break-words whitespace-pre-line text-muted-foreground">
+                    {ask.reason}
+                  </span>
+                ) : null}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+
+      <details className="flex flex-col gap-2">
+        <summary className="cursor-pointer text-sm font-medium">
+          Its tools for this request ({tools.given.length} of {count})
+        </summary>
+        <div className="mt-2 flex flex-col gap-2">
+          <p className="text-xs text-muted-foreground">
+            Read tools the asking token may use. What you tick joins its tools
+            on Settings → AI agent; what they answer is sent to your
+            agent&apos;s provider.
+          </p>
+          <AgentToolPicker servers={servers} picked={[]} locked={tools.given} />
+        </div>
+      </details>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" size="sm" variant="secondary" disabled={saving}>
+          {saving ? "Saving…" : "Give it the ticked tools and review again"}
+        </Button>
+        <FormError error={error} />
+      </div>
+    </form>
   )
 }
