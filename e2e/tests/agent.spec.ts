@@ -322,6 +322,127 @@ test("a tool at Agent approves runs when the agent recommends it, and asks the o
   expect(callsOf("send_postcard")).toBe(before + 1)
 })
 
+test("auto-review per tool: off at one press while it runs, as it may suggest; on again from the token's page; and in a proposal you save", async ({
+  page,
+  baseURL,
+}) => {
+  const tool = `${SLUG}/send_postcard`
+  // At Ask, so the call does not wait for the review and the page sees it
+  // run; back at Agent at the end.
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  const levelOf = (label: string) =>
+    page
+      .getByRole("group", { name: `Access to ${tool}`, exact: true })
+      .getByRole("radio", { name: label, exact: true })
+  await levelOf("Ask").check()
+  await expect(levelOf("Ask")).toBeChecked()
+
+  const asked = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Erin", message: "Hello" },
+  })
+  const first = permissionFrom(toolText(asked))
+
+  await page.goto(first.path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  const disable = review.getByRole("button", {
+    name: "Disable auto-review for this tool",
+  })
+  // There while the review runs (the fake model takes its time for Erin).
+  await expect(review.getByText("Reviewing this request")).toBeVisible()
+  await expect(disable).toBeVisible()
+
+  // It suggests turning itself off; the same button does it.
+  await expect(review).toContainText("Leaves it to you", { timeout: 30_000 })
+  await expect(review).toContainText(
+    `Your agent suggests it need not review calls of ${tool}`,
+  )
+  await disable.click()
+  await expect(review).toContainText(`Auto-review is off for ${tool}`)
+  await expect(
+    review.getByRole("button", { name: "Turn auto-review back on" }),
+  ).toBeVisible()
+  await page.getByRole("button", { name: "Not now" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+
+  // The next call of it is left to you, with no review.
+  const seen = upstream.llmRequests.length
+  const again = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Erin", message: "Again" },
+  })
+  const second = permissionFrom(toolText(again))
+  await page.goto(second.path)
+  await expect(
+    page.getByRole("region", { name: "Your AI agent's review" }),
+  ).toContainText(`Auto-review is off for ${tool}`)
+  await expect(page.getByText("Reviewing this request")).toHaveCount(0)
+  expect(upstream.llmRequests.length).toBe(seen)
+  await page.getByRole("button", { name: "Not now" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+
+  // Beside the levels on the token's page, and back on from there.
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  const box = page.getByRole("checkbox", { name: `Auto-review for ${tool}` })
+  await expect(box).not.toBeChecked()
+  await box.check()
+  await expect(box).toBeChecked()
+  await page.reload()
+  await showTools(page, SLUG)
+  await expect(box).toBeChecked()
+
+  // An assistant proposes reviews in bulk: nothing changes until you save
+  // them, as you left them.
+  const proposed = await callTool(baseURL!, token, "propose_tool_access", {
+    changes: [
+      {
+        server: SLUG,
+        tools: ["send_postcard"],
+        auto_review: false,
+        instructions: "Flag postcards abroad.",
+      },
+    ],
+  })
+  expect(proposed.body.result?.isError ?? false, toolText(proposed)).toBe(false)
+  expect(toolText(proposed)).toContain(`- ${tool}: auto-review off`)
+  const proposal = permissionFrom(toolText(proposed))
+  await page.goto(proposal.path)
+  await expect(
+    page.getByText("Change how your AI agent reviews tools?"),
+  ).toBeVisible()
+  const rules = page.getByRole("region", { name: "Your AI agent's reviews" })
+  await expect(
+    rules.getByRole("checkbox", { name: `Auto-review for ${tool}` }),
+  ).not.toBeChecked()
+  const text = rules.getByRole("textbox", { name: `Instructions for ${tool}` })
+  await expect(text).toHaveValue("Flag postcards abroad.")
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  await expect(box).toBeChecked()
+
+  await page.goto(proposal.path)
+  await text.fill("Flag postcards abroad, always.")
+  await page.getByRole("button", { name: "Save changes" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "You saved these changes.",
+  )
+
+  await page.goto("/settings/agent")
+  await expect(page.getByText("(auto-review off)").first()).toBeVisible()
+  await expect(
+    page.getByText("Flag postcards abroad, always.").first(),
+  ).toBeVisible()
+
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  await levelOf("Agent").check()
+  await expect(levelOf("Agent")).toBeChecked()
+})
+
 test("removing the agent stops the reviews; Agent approves then asks", async ({
   page,
   baseURL,

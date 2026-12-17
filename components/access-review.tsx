@@ -12,7 +12,7 @@ import {
 import { PermissionOutcome } from "@/components/permission-outcome"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Button } from "@kaperkunde/ui/button"
-import { Select } from "@kaperkunde/ui/input"
+import { Checkbox, Select, Textarea } from "@kaperkunde/ui/input"
 import { List, ListRow } from "@kaperkunde/ui/list"
 import {
   SegmentedControl,
@@ -25,7 +25,9 @@ import {
 } from "@/lib/actions/permissions"
 import type {
   AccessLevel,
+  AccessRule,
   AccessTier,
+  RuleNow,
   ShownTierNow,
   TierChoice,
 } from "@/lib/core/access-requests"
@@ -75,6 +77,8 @@ export function AccessReview({
   proposedTiers = [],
   ownTools = [],
   sharedWith = {},
+  rules = [],
+  maxInstructions = 1_500,
 }: {
   id: string
   servers: TokenServerAccess[]
@@ -87,6 +91,10 @@ export function AccessReview({
   ownTools?: Array<{ name: string; title: string } & ShownTierNow>
   /** Per server: the other servers a tier there reaches too. */
   sharedWith?: Record<string, string[]>
+  /** Rules for your AI agent it proposed, with each tool's now (#254). */
+  rules?: Array<AccessRule & { now: RuleNow }>
+  /** The longest instructions your agent keeps. */
+  maxInstructions?: number
 }) {
   const initial = useMemo(
     () =>
@@ -117,6 +125,29 @@ export function AccessReview({
       tiers[key] ?? ownTools.find((tool) => `pcp/${tool.name}` === key)
     return shown?.override ?? "default"
   }
+  const initialRules = useMemo(
+    () =>
+      Object.fromEntries(
+        rules.map((rule) => [
+          keyOf(rule.serverId, rule.tool),
+          {
+            review: rule.review ?? rule.now.review,
+            instructions: rule.instructions ?? rule.now.instructions,
+          },
+        ]),
+      ) as Record<string, RuleNow>,
+    [rules],
+  )
+  const [chosenRules, setChosenRules] =
+    useState<Record<string, RuleNow>>(initialRules)
+  const ruleChanges = rules.filter((rule) => {
+    const chosen = chosenRules[keyOf(rule.serverId, rule.tool)]
+    return (
+      chosen !== undefined &&
+      (chosen.review !== rule.now.review ||
+        chosen.instructions.trim() !== rule.now.instructions)
+    )
+  })
   const [onlyChanges, setOnlyChanges] = useState(true)
   // The same way through as every other answer: the count drops at once,
   // then the owner is taken on to the next request.
@@ -152,6 +183,11 @@ export function AccessReview({
     Object.entries(chosen).some(([key, access]) => initial[key] !== access) ||
     Object.entries(chosenTiers).some(
       ([key, tier]) => initialTiers[key] !== tier,
+    ) ||
+    Object.entries(chosenRules).some(
+      ([key, rule]) =>
+        initialRules[key]?.review !== rule.review ||
+        initialRules[key]?.instructions !== rule.instructions,
     )
 
   function setTier(key: string, tier: TierChoice) {
@@ -167,7 +203,18 @@ export function AccessReview({
 
   function save() {
     submit(async () => {
-      const result = await saveAccessRequestAction(id, changes, tierChanges)
+      const result = await saveAccessRequestAction(
+        id,
+        changes,
+        tierChanges,
+        // Every proposed tool's rule as you left it; only what differs
+        // from now is written, over the rule as it was when proposed.
+        rules.map((rule) => ({
+          serverId: rule.serverId,
+          tool: rule.tool,
+          ...(chosenRules[keyOf(rule.serverId, rule.tool)] ?? rule.now),
+        })),
+      )
 
       return result.status === "ok"
         ? {
@@ -176,7 +223,7 @@ export function AccessReview({
             // re-renders as answered and says the same.
             message: result.isError
               ? result.message
-              : "You saved these levels and tiers.",
+              : "You saved these changes.",
           }
         : { error: result.status === "error" ? result.error : "Not sent." }
     })
@@ -227,7 +274,9 @@ export function AccessReview({
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p role="status" data-testid="access-summary" className="font-medium">
-          {changes.length === 0 && tierChanges.length === 0
+          {changes.length === 0 &&
+          tierChanges.length === 0 &&
+          ruleChanges.length === 0
             ? "Saving now changes nothing."
             : [
                 ...(changes.length > 0
@@ -240,6 +289,11 @@ export function AccessReview({
                       `${tierChanges.length} tool${tierChanges.length === 1 ? " gets" : "s get"} another tier.`,
                     ]
                   : []),
+                ...(ruleChanges.length > 0
+                  ? [
+                      `Your AI agent's reviews of ${ruleChanges.length} tool${ruleChanges.length === 1 ? "" : "s"} change.`,
+                    ]
+                  : []),
               ].join(" ")}
         </p>
         <label className="flex cursor-pointer items-center gap-2.5 text-muted-foreground">
@@ -250,7 +304,7 @@ export function AccessReview({
           Only the proposed tools
         </label>
       </div>
-      {shown.length === 0 && ownTools.length === 0 ? (
+      {shown.length === 0 && ownTools.length === 0 && rules.length === 0 ? (
         <p className="text-muted-foreground">
           None of the proposed tools are left on this token.
         </p>
@@ -279,6 +333,18 @@ export function AccessReview({
           proposedTiers={initialTiers}
           disabled={pending}
           onTierChange={setTier}
+        />
+      ) : null}
+      {rules.length > 0 ? (
+        <AgentRules
+          rules={rules}
+          servers={servers}
+          chosen={chosenRules}
+          maxInstructions={maxInstructions}
+          disabled={pending}
+          onChange={(key, rule) =>
+            setChosenRules((previous) => ({ ...previous, [key]: rule }))
+          }
         />
       ) : null}
       <FormError error={error} />
@@ -320,6 +386,7 @@ export function AccessReview({
                   onClick={() => {
                     setChosen(initial)
                     setChosenTiers(initialTiers)
+                    setChosenRules(initialRules)
                   }}
                 >
                   Back to the proposal
@@ -592,6 +659,108 @@ function OwnTiers({
                 />
               }
             />
+          )
+        })}
+      </List>
+    </section>
+  )
+}
+
+/**
+ * The rules for your AI agent the assistant proposed (#254): for each
+ * tool, whether your agent reviews its calls and its instructions, filled
+ * in as proposed beside what the tool has now, to change before you save.
+ * The instructions are the assistant's words: your agent reads them only
+ * once you saved them, and they apply to every token's calls of the tool.
+ */
+function AgentRules({
+  rules,
+  servers,
+  chosen,
+  maxInstructions,
+  disabled,
+  onChange,
+}: {
+  rules: Array<AccessRule & { now: RuleNow }>
+  servers: TokenServerAccess[]
+  chosen: Record<string, RuleNow>
+  maxInstructions: number
+  disabled: boolean
+  onChange: (key: string, rule: RuleNow) => void
+}) {
+  const slugs = new Map(servers.map((server) => [server.id, server.slug]))
+
+  return (
+    <section
+      aria-label="Your AI agent's reviews"
+      className="flex flex-col gap-2"
+    >
+      <div className="flex flex-col gap-1 px-1">
+        <h3 className="text-[15px] font-semibold">
+          Your AI agent&apos;s reviews
+        </h3>
+        <p className="text-[13px] text-muted-foreground">
+          Whether your agent reviews these tools&apos; calls, and what it
+          follows when it does, for every token. The instructions are the
+          assistant&apos;s words: read them in full and change them as you like;
+          your agent follows them only once you save.
+        </p>
+      </div>
+      <List as="ul">
+        {rules.map((rule) => {
+          const key = keyOf(rule.serverId, rule.tool)
+          const label = `${slugs.get(rule.serverId) ?? "?"}/${rule.tool}`
+          const value = chosen[key] ?? rule.now
+          const changed =
+            value.review !== rule.now.review ||
+            value.instructions.trim() !== rule.now.instructions
+
+          return (
+            <ListRow
+              as="li"
+              key={key}
+              data-changed={changed ? "true" : undefined}
+              className={cn(
+                "flex-col items-stretch gap-2 py-3",
+                changed && "bg-primary/5",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <code className="text-[13px] break-all">{label}</code>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[13px]">
+                  <Checkbox
+                    checked={value.review}
+                    disabled={disabled}
+                    aria-label={`Auto-review for ${label}`}
+                    onChange={(event) =>
+                      onChange(key, { ...value, review: event.target.checked })
+                    }
+                  />
+                  Auto-review
+                </label>
+                <span className="text-xs text-muted-foreground">
+                  Now: {rule.now.review ? "on" : "off"}
+                </span>
+                {changed ? <Badge variant="secondary">Changes</Badge> : null}
+              </div>
+              <Textarea
+                aria-label={`Instructions for ${label}`}
+                rows={3}
+                maxLength={maxInstructions}
+                value={value.instructions}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange(key, { ...value, instructions: event.target.value })
+                }
+                placeholder="No instructions."
+              />
+              <p className="text-xs break-words whitespace-pre-line text-muted-foreground">
+                Now:{" "}
+                {rule.now.instructions
+                  ? rule.now.instructions
+                  : "no instructions"}
+              </p>
+            </ListRow>
           )
         })}
       </List>

@@ -231,7 +231,9 @@ export type Upstream = {
    * "Alice", wants the owner for any other, and calls an add_numbers tool
    * first when it was given one. For a request that names "Carol" without
    * one, it finds add_numbers in PCP's list and asks the owner for it
-   * (#251). Every request it got, headers and body.
+   * (#251). For one that names "Erin" it answers after four seconds and
+   * suggests it need not review the tool (#254). Every request it got,
+   * headers and body.
    */
   llmUrl: string
   llmRequests: Array<{
@@ -310,6 +312,17 @@ function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
   }
 
   const asked = JSON.stringify(messages)
+
+  // A tool's call it need not review, it suggests (#254).
+  if (asked.includes("Erin")) {
+    return call("submit_review", {
+      summary: "It sends one postcard to Erin.",
+      recommendation: "needs_you",
+      reasons: ["Postcards are yours to judge."],
+      risks: [],
+      stop_reviewing: true,
+    })
+  }
 
   // A tool's call it would approve from now on, with instructions for
   // the owner to edit (#252).
@@ -1094,6 +1107,10 @@ export async function startUpstream({
           body,
         ) as Upstream["llmRequests"][number]["body"]
         llmRequests.push({ authorization, body: parsed })
+        // Slow for "Erin", so the page is seen while the review runs (#254).
+        if (JSON.stringify(parsed.messages ?? []).includes("Erin")) {
+          await new Promise((resolve) => setTimeout(resolve, 4_000))
+        }
         return json(res, 200, llmAnswer(parsed))
       }
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createApiToken, resolveApiToken, revokeApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { agentCovers } from "../permission-cover"
 import {
   loadGatewayServers,
   type GatewayScope,
@@ -50,12 +51,21 @@ import {
   type FakeRequest,
 } from "./fake-llm"
 import { grantReviewTools, reviewToolChoices } from "./grant"
-import { reviewRuleFor, saveReviewRule } from "./request-rule"
+import {
+  reviewRuleFor,
+  saveReviewRule,
+  setRequestToolReview,
+} from "./request-rule"
 import {
   listToolInstructions,
+  listToolRules,
   readToolInstructions,
+  readToolRule,
+  setToolReview,
+  toolReviewOn,
   writeToolInstructions,
 } from "./tool-rules"
+import { forgetReviewLooks, reviewWaiting } from "./trigger"
 import { readReview, reviewRequest } from "./review"
 
 // The AI agent's review of a waiting request (#237), against a scratch
@@ -1297,5 +1307,159 @@ describe("the approvals an hour", () => {
     })
     expect(await approve()).toBe(true)
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe("auto-review per tool (#254)", () => {
+  async function askFor(scope: GatewayScope, tool: string): Promise<string> {
+    const asked = await withPermission(scope, {
+      kind: "call",
+      server: await github(scope),
+      tool: { name: tool },
+      args: { ref: "main" },
+    })
+    return /\/permissions\/([\w-]+)/.exec(textOf(asked))![1]!
+  }
+
+  it("off for a tool: no review runs or is claimed, the catch-up passes its calls by, and the owner's press turns it back on", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    await setToolReview(ctx, serverId, "create_ref", false)
+    const id = await ask(scope)
+
+    expect(await review(id, executor)).toBeNull()
+    expect(await readReview(ctx, id)).toBeNull()
+    expect(fake.requests).toHaveLength(0)
+
+    // The catch-up reviews the other tool's call only.
+    const other = await askFor(scope, "get_ref")
+    forgetReviewLooks()
+    expect(await reviewWaiting(ctx, { publicUrl: PUBLIC_URL })).toBe(1)
+    expect(await readReview(ctx, other)).not.toBeNull()
+    expect(await readReview(ctx, id)).toBeNull()
+
+    // The page shows the switch off; the owner's press turns it on.
+    const view = (await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }))!
+    expect((await reviewRuleFor(ctx, view))?.review).toBe(false)
+    expect(
+      await setRequestToolReview(ctx, id, {
+        review: true,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).toMatchObject({ pending: true, tool: "create_ref" })
+    expect(await toolReviewOn(ctx, serverId, "create_ref")).toBe(true)
+    // Reviewed, no instructions: no row is left.
+    expect(await db().agentToolRule.count()).toBe(0)
+    await review(id, executor)
+    expect(await readReview(ctx, id)).not.toBeNull()
+  })
+
+  it("turned off while a review runs: the agent approves nothing, and keeps the instructions", async () => {
+    await agentOn()
+    const scope = await token()
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "agent")
+    await writeToolInstructions(ctx, serverId, "create_ref", "Approve.")
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    const model = modelOf(async () => {
+      // The owner's press on the request's page, mid-review.
+      await setRequestToolReview(ctx, id, {
+        review: false,
+        publicUrl: PUBLIC_URL,
+      })
+      return submitting("approve")
+    })
+    const shown = await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      model,
+    })
+
+    expect(shown?.review).toMatchObject({
+      recommendation: "approve",
+      approved: false,
+    })
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+    expect(await readToolRule(ctx, serverId, "create_ref")).toEqual({
+      review: false,
+      instructions: "Approve.",
+    })
+    expect(
+      await agentCovers(ctx, {
+        kind: "call",
+        tokenId: scope.tokenId,
+        serverId,
+        toolName: "create_ref",
+        restoreKept: false,
+        args: { ref: "main" },
+        grouped: false,
+      }),
+    ).toBe(false)
+  })
+
+  it("it may suggest turning itself off for a tool: shown only, writing nothing", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = (request) => {
+      const submit = request.body.tools?.find(
+        (tool) => tool.function.name === "submit_review",
+      )
+      expect(JSON.stringify(submit)).toContain("stop_reviewing")
+      return callsTool("submit_review", {
+        summary: "It makes a branch.",
+        recommendation: "needs_you",
+        reasons: [],
+        risks: [],
+        stop_reviewing: true,
+      })
+    }
+    const shown = await review(id, executor)
+
+    expect(shown?.review?.suggestOff).toBe(true)
+    expect((await readReview(ctx, id))?.review?.suggestOff).toBe(true)
+    expect(await toolReviewOn(ctx, serverId, "create_ref")).toBe(true)
+    expect(await db().agentToolRule.count()).toBe(0)
+    expect(String(fake.requests[0]!.body.messages[0]!.content)).toContain(
+      "stop_reviewing",
+    )
+  })
+
+  it("the switch is the owner's for any request of a call, whether the agent is set up or not; anything else is refused", async () => {
+    const scope = await token()
+    const id = await ask(scope)
+
+    await setRequestToolReview(ctx, id, {
+      review: false,
+      publicUrl: PUBLIC_URL,
+    })
+    expect(await toolReviewOn(ctx, serverId, "create_ref")).toBe(false)
+    expect(
+      (await listToolRules(ctx)).map((rule) => [rule.tool, rule.review]),
+    ).toEqual([["create_ref", false]])
+
+    // Agent approves from the page is the owner's word that it reviews.
+    await agentOn()
+    await saveReviewRule(ctx, id, {
+      instructions: "",
+      agentApproves: true,
+      publicUrl: PUBLIC_URL,
+    })
+    expect(await toolReviewOn(ctx, serverId, "create_ref")).toBe(true)
+
+    await expect(
+      setRequestToolReview(ctx, "no-such-request", {
+        review: false,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).rejects.toThrow()
+    await expect(
+      setToolReview(ctx, serverId, "no_such_tool", false),
+    ).rejects.toThrow()
   })
 })

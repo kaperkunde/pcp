@@ -73,28 +73,40 @@ export default async function AgentSettingsPage() {
         <AgentSection title="Instructions per tool">
           <p className="text-sm text-muted-foreground">
             What your agent follows when it reviews a tool&apos;s calls, at Ask
-            or Agent, for every token. Write them on a token&apos;s page, or on
-            a request&apos;s page where your agent may suggest some; clear the
-            text and save to remove them.
+            or Agent, for every token, and the tools you turned its reviews off
+            for. Write them on a token&apos;s page, or on a request&apos;s page
+            where your agent may suggest some; clear the text and save to remove
+            them.
           </p>
           {instructions.length === 0 ? (
             <p className="text-sm text-muted-foreground">None yet.</p>
           ) : (
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {instructions.map((rule) => (
-                <li key={`${rule.serverId}/${rule.tool}`}>
+                <li
+                  key={`${rule.serverId}/${rule.tool}`}
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1"
+                >
                   <AgentToolInstructions
                     serverId={rule.serverId}
                     tool={rule.tool}
                     label={rule.label}
                     initial={rule.instructions}
+                    review={rule.review}
                     maxChars={AGENT_MAX_INSTRUCTIONS_CHARS}
                     title={
                       <>
                         <code className="text-[13px]">{rule.label}</code>
-                        <span className="block whitespace-pre-line text-foreground">
-                          {rule.instructions}
-                        </span>
+                        {rule.review ? null : (
+                          <span className="ml-2 text-xs">
+                            (auto-review off)
+                          </span>
+                        )}
+                        {rule.instructions ? (
+                          <span className="block whitespace-pre-line text-foreground">
+                            {rule.instructions}
+                          </span>
+                        ) : null}
                       </>
                     }
                   />

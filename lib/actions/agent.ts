@@ -24,8 +24,11 @@ import {
   AGENT_TEST_TIMEOUT_MS,
 } from "@/lib/core/agent/limits"
 import { grantReviewTools } from "@/lib/core/agent/grant"
-import { saveReviewRule } from "@/lib/core/agent/request-rule"
-import { writeToolInstructions } from "@/lib/core/agent/tool-rules"
+import {
+  saveReviewRule,
+  setRequestToolReview,
+} from "@/lib/core/agent/request-rule"
+import { writeToolRule } from "@/lib/core/agent/tool-rules"
 import {
   readReview,
   reviewRequest,
@@ -369,24 +372,79 @@ export async function saveReviewRuleAction(
 }
 
 /**
- * The owner's instructions to their agent for one tool, from a token's
- * page or Settings → AI agent (#252); empty clears them.
+ * The owner's rule for their agent and one tool, from a token's page or
+ * Settings → AI agent: its instructions (#252; empty clears them) and
+ * whether it reviews the tool's calls (#254), each only when given.
  */
-export async function saveToolInstructionsAction(
+export async function saveToolRuleAction(
   serverId: string,
   tool: string,
-  instructions: string,
+  change: { instructions?: string; review?: boolean },
 ): Promise<ActionState> {
   const ctx = await requireContext()
 
   const result = await guarded(async () => {
-    await writeToolInstructions(
-      ctx,
-      String(serverId),
-      String(tool),
-      typeof instructions === "string" ? instructions : "",
-    )
+    await writeToolRule(ctx, String(serverId), String(tool), {
+      ...(typeof change?.instructions === "string"
+        ? { instructions: change.instructions }
+        : {}),
+      ...(typeof change?.review === "boolean" ? { review: change.review } : {}),
+    })
     return {}
+  })
+
+  revalidatePath("/settings/agent")
+  revalidatePath("/tokens", "layout")
+  return result
+}
+
+/**
+ * The owner's switch for their agent's reviews of a request's tool, on
+ * its page (#254): off at once, asking nothing, whether a review runs or
+ * not (one under way then never approves: permission-cover.ts
+ * agentCovers); on by the same press, and then, while the request waits,
+ * it is reviewed once this answer is sent.
+ */
+export async function setRequestToolReviewAction(
+  id: string,
+  review: boolean,
+): Promise<RuleResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const publicUrl = await publicUrlFor(ctx)
+    const { pending } = await setRequestToolReview(ctx, id, {
+      review: review === true,
+      publicUrl,
+    })
+    const again =
+      review === true &&
+      pending &&
+      reviewsOn(await readAgentConfig(ctx)) &&
+      !reviewUnderWay(ctx, id)
+
+    if (again) {
+      after(() => reviewRequest(ctx, id, { publicUrl, force: true }))
+    }
+
+    const state = await reviewStateAction(id)
+    return {
+      state: again
+        ? {
+            ...state,
+            review: {
+              ...(state.review ?? {
+                stale: false,
+                startedAt: new Date(),
+                finishedAt: null,
+              }),
+              status: "running" as const,
+              failure: null,
+              review: null,
+            },
+          }
+        : state,
+    }
   })
 
   revalidatePath("/settings/agent")

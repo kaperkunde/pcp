@@ -215,6 +215,12 @@ export async function saveAccessRequestAction(
   id: string,
   levels: Array<{ serverId: string; tool: string; access: string }>,
   tiers: Array<{ serverId: string | null; tool: string; tier: string }> = [],
+  rules: Array<{
+    serverId: string
+    tool: string
+    review: boolean
+    instructions: string
+  }> = [],
 ): Promise<DecidePermissionResult> {
   const ctx = await requireContext()
   const publicUrl = await publicUrlFor(ctx)
@@ -229,6 +235,7 @@ export async function saveAccessRequestAction(
     const outcome = await applyAccessRequest(ctx, id, levels, {
       publicUrl,
       tiers,
+      rules,
       ownNames: async () =>
         (await listOwnToolTiers(ctx)).map((tool) => tool.name),
     })
@@ -245,6 +252,7 @@ export async function saveAccessRequestAction(
   })
 
   revalidateAnswered()
+  revalidatePath("/settings/agent")
 
   return result
 }

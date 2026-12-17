@@ -32,6 +32,7 @@ import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
 import { PermissionReview } from "@/components/permission-review"
+import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
 import { reviewRuleFor } from "@/lib/core/agent/request-rule"
 import { RepoReview } from "@/components/repo-review"
 import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
@@ -75,7 +76,7 @@ const STATUS: Record<string, string> = {
 const ACCESS_STATUS: Record<string, string> = {
   // The same words the save itself shows (access-review.tsx): the page
   // re-renders as answered right after, and the two must not differ.
-  executed: "You saved these levels and tiers.",
+  executed: "You saved these changes.",
   running: "Saving now.",
   failed: "You saved, but the levels and tiers were not written.",
   declined: "You said no, so no tool's level changed.",
@@ -132,15 +133,19 @@ export default async function PermissionPage({
   // Your AI agent reviews every request (#237): one it has not reviewed at
   // this version yet (none could be handed on, PCP restarted) is reviewed
   // once this page is sent, with this request's key.
-  const reviewing = pending && reviewsOn(agent)
+  // A tool call's instructions to your agent and its level (#252), and
+  // whether it reviews the tool's calls at all (#254).
+  const agentRule =
+    (pending && reviewsOn(agent)) || review
+      ? await reviewRuleFor(ctx, view)
+      : null
+  const reviewing = pending && reviewsOn(agent) && agentRule?.review !== false
 
   if (reviewing && (!review || review.stale)) {
     after(() => reviewRequest(ctx, id, { publicUrl }))
   }
   // What it could be given for this request, for you to give it (#251).
   const agentTools = reviewing ? await reviewToolChoices(ctx, id) : null
-  // A tool call's instructions to your agent and its level (#252).
-  const agentRule = reviewing || review ? await reviewRuleFor(ctx, view) : null
   const memory = view.kind === "memory_share" || view.kind === "memory_change"
   const access = view.kind === "access"
   // A memory's outcome says what was done, whichever answer it was. Saved
@@ -224,11 +229,12 @@ export default async function PermissionPage({
         </div>
 
         {/* Your agent's review first, over the request's details (#252). */}
-        {reviewing || review ? (
+        {reviewing || review || (pending && agentRule) ? (
           <PermissionReview
             id={view.id}
             initial={reviewing && review?.stale ? null : review}
             pending={reviewing}
+            waiting={pending}
             tools={agentTools}
             rule={agentRule}
             agentOn={reviewsOn(agent)}
@@ -303,6 +309,8 @@ export default async function PermissionPage({
               proposedTiers={proposal.proposedTiers}
               ownTools={proposal.ownTools}
               sharedWith={proposal.sharedWith}
+              rules={proposal.rules}
+              maxInstructions={AGENT_MAX_INSTRUCTIONS_CHARS}
             />
           </>
         ) : pending ? (

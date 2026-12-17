@@ -406,11 +406,23 @@ them. Every review of that tool's calls follows your instructions, whichever
 token asks. You can also write them on a token's page, under a tool at Ask or
 Agent, and see them all on Settings → AI agent.
 
+Below the review, for a tool call, **Disable auto-review for this tool** is
+always there, also while the review runs: your agent then leaves that tool's
+calls to you, whichever token asks, and a review under way approves nothing.
+Your agent may suggest it when reviewing a tool adds little; the same button
+does it, and nothing changes until you press it. The request's page then
+offers **Turn auto-review back on**, and a token's page has an
+**Auto-review** box beside each tool's level at Ask or Agent.
+
 An assistant can also help with a large set of tools: `propose_tool_access`
 takes levels for many tools at once, by name or by pattern (`list_*`), and
 hands you a link to a page in PCP with its levels filled in and each change
 marked. Nothing changes until you save there, and you can change any level
-first, so an assistant can suggest but never raise its own access.
+first, so an assistant can suggest but never raise its own access. It can
+also propose, for many tools at once, whether your AI agent reviews their
+calls (`auto_review`) and instructions for those reviews: the page shows
+each beside what the tool has now, to change before you save, and saves
+them only over what the tool had when the assistant proposed them.
 
 An assistant can write an OpenAPI schema from an API's documentation and hand
 it to `register_server` as text, or name a schema's URL. You see what it asked

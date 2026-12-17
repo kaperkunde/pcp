@@ -14,7 +14,12 @@ import type {
   Prisma,
 } from "@/lib/generated/prisma/client"
 
-import { resolveAccessProposal, type AccessChange } from "./access-requests"
+import {
+  loadRulesNow,
+  resolveAccessProposal,
+  type AccessChange,
+} from "./access-requests"
+import { AGENT_MAX_INSTRUCTIONS_CHARS } from "./agent/limits"
 import { resolveTokenForOwner } from "./api-tokens"
 import type { VaultContext } from "./context"
 import {
@@ -7473,7 +7478,7 @@ export function buildGatewayServer(
   register({
     name: "propose_tool_access",
     title: "Propose tool access",
-    description: `Propose tool levels and tiers in bulk, for the owner to save: which tools this token may run ("allowed" runs without asking, "ask" asks the owner first, "blocked" hides it from you), and how much each can do (tier "read", "write", "destructive", or "default" for its own, which decides the execute_* entry that runs it). Many at once and across servers. This changes nothing by itself: PCP fills them in on a page, marks what would change, and the owner reviews them, adjusts them if they like, and saves. Each change names a server, the tools (exact names, or patterns with * such as "list_*" or "*_invoice"; leave tools out for every tool on the server) and an access level, a tier, or both. A tier is every token's, and every server of the same definition's; PCP's own tools take a tier on the server "pcp". Later changes override earlier ones, so set a whole server first and the exceptions after. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")} It says what they saved.`,
+    description: `Propose tool levels and tiers in bulk, for the owner to save: which tools this token may run ("allowed" runs without asking, "ask" asks the owner first, "blocked" hides it from you), and how much each can do (tier "read", "write", "destructive", or "default" for its own, which decides the execute_* entry that runs it). Many at once and across servers. This changes nothing by itself: PCP fills them in on a page, marks what would change, and the owner reviews them, adjusts them if they like, and saves. Each change names a server, the tools (exact names, or patterns with * such as "list_*" or "*_invoice"; leave tools out for every tool on the server) and an access level, a tier, or both. A tier is every token's, and every server of the same definition's; PCP's own tools take a tier on the server "pcp". A change may also propose whether the owner's AI agent reviews the tools' calls (auto_review) and instructions for those reviews: what is fine to approve and what to flag, written from what each tool does; these too are every token's, and the owner reads and edits them before saving. Later changes override earlier ones, so set a whole server first and the exceptions after. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")} It says what they saved.`,
     input: z.object({
       changes: z
         .array(
@@ -7501,11 +7506,31 @@ export function buildGatewayServer(
                 .describe(
                   '"read" (only reads), "write" (changes things, deletes nothing for good), "destructive" (can change or delete for good), or "default" for what the tool says of itself. Leave out to change the level only.',
                 ),
+              auto_review: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Whether the owner's AI agent reviews these tools' calls when they ask the owner: true where its review helps the owner decide, false where it adds little. For every token. Not for the server pcp.",
+                ),
+              instructions: z
+                .string()
+                .max(AGENT_MAX_INSTRUCTIONS_CHARS)
+                .optional()
+                .describe(
+                  `Instructions for the owner's AI agent when it reviews these tools' calls: a few short sentences, specific to the tools, on what is fine to approve and what to flag. "" clears them. For every token; the owner reads and edits them first. At most ${AGENT_MAX_INSTRUCTIONS_CHARS} characters. Not for the server pcp.`,
+                ),
             })
-            // A change sets a level, a tier, or both.
+            // A change sets at least one of them.
             .meta({
               allOf: [
-                { anyOf: [{ required: ["access"] }, { required: ["tier"] }] },
+                {
+                  anyOf: [
+                    { required: ["access"] },
+                    { required: ["tier"] },
+                    { required: ["auto_review"] },
+                    { required: ["instructions"] },
+                  ],
+                },
               ],
             }),
         )
@@ -7529,7 +7554,7 @@ export function buildGatewayServer(
         )
       }
 
-      const { levels, tiers } = resolveAccessProposal(
+      const { levels, tiers, rules } = resolveAccessProposal(
         [...bySlug.values()],
         args.changes,
         // PCP's own tools, as the server "pcp", for their tiers.
@@ -7538,20 +7563,32 @@ export function buildGatewayServer(
           tier: tierFromAnnotations(tool.annotations),
           override: ownTiers[tool.name] ?? null,
         })),
+        // The owner's rules for their AI agent, for auto_review (#254).
+        args.changes.some(
+          (change) =>
+            change.auto_review !== undefined ||
+            change.instructions !== undefined,
+        )
+          ? await loadRulesNow(scope.ctx)
+          : new Map(),
       )
 
-      if (levels.length === 0 && tiers.length === 0) {
+      if (levels.length === 0 && tiers.length === 0 && rules.length === 0) {
         return ok(
           { kind: "unchanged" },
           {
-            text: "Nothing to propose: those tools already have those levels and tiers.",
+            text: "Nothing to propose: those tools already have those levels, tiers and reviews.",
           },
         )
       }
 
       return asked({
         kind: "access",
-        input: { levels, ...(tiers.length > 0 ? { tiers } : {}) },
+        input: {
+          levels,
+          ...(tiers.length > 0 ? { tiers } : {}),
+          ...(rules.length > 0 ? { rules } : {}),
+        },
       })
     },
   })

@@ -1,3 +1,9 @@
+import { AGENT_MAX_TOOL_RULES } from "./agent/limits"
+import {
+  cleanInstructions,
+  listToolRules,
+  writeToolRule,
+} from "./agent/tool-rules"
 import { requireLiveToken } from "./api-tokens"
 import {
   TOOL_ACCESS_LABELS,
@@ -42,6 +48,15 @@ import {
  * left there: on the tool's definition, so every server of it takes it.
  * PCP's own tools are named on the server "pcp" (when no server has that
  * short name) and keep theirs in the vault's setting.
+ *
+ * A change may also propose the owner's rule for their AI agent and the
+ * tools (#254, agent/tool-rules.ts): whether it reviews their calls
+ * (`auto_review`) and instructions for those reviews (#252). Every token's
+ * calls of the tool follow one rule, which the page says. The page shows
+ * each proposed rule whole beside the rule now, to edit, and the save
+ * writes what the owner left, only over the rule as it was when the
+ * assistant proposed it (`was`, its basis); the instructions are the
+ * assistant's words until then, and the agent reads them only once saved.
  */
 
 /** One change as an assistant asks for it: a level, a tier, or both. */
@@ -53,6 +68,29 @@ export type AccessChange = {
   access?: ToolAccess
   /** A tier, or "default" for the tool's own. */
   tier?: TierChoice
+  /** Whether the owner's AI agent reviews the tools' calls (#254). */
+  auto_review?: boolean
+  /** Instructions for its reviews of them (#252); "" clears them. */
+  instructions?: string
+}
+
+/** A tool's rule for the owner's AI agent, as it is now (#254). */
+export type RuleNow = { review: boolean; instructions: string }
+
+/** No rule: reviewed, no instructions. */
+export const NO_RULE: RuleNow = { review: true, instructions: "" }
+
+/**
+ * One tool's proposed rule for the owner's AI agent, resolved: only what
+ * would change, with the rule as it was when proposed.
+ */
+export type AccessRule = {
+  serverId: string
+  tool: string
+  review?: boolean
+  instructions?: string
+  /** The rule when proposed: a save writes only over this. */
+  was: RuleNow
 }
 
 /** A tier as proposed or chosen: one of the three, or the tool's own. */
@@ -77,8 +115,8 @@ export type AccessLevel = {
 
 export type AccessAsk = {
   kind: "access"
-  /** tiers: absent from a proposal made before tiers. */
-  input: { levels: AccessLevel[]; tiers?: AccessTier[] }
+  /** tiers, rules: absent from a proposal made before them. */
+  input: { levels: AccessLevel[]; tiers?: AccessTier[]; rules?: AccessRule[] }
 }
 
 /** What the resolver reads of a server: the gateway's view of it. */
@@ -195,7 +233,9 @@ export function resolveAccessProposal(
   servers: AccessServer[],
   changes: AccessChange[],
   ownTools: AccessOwnTool[] = [],
-): { levels: AccessLevel[]; tiers: AccessTier[] } {
+  /** The rules for the owner's AI agent now, by accessKey (#254). */
+  rulesNow: Map<string, RuleNow> = new Map(),
+): { levels: AccessLevel[]; tiers: AccessTier[]; rules: AccessRule[] } {
   if (changes.length === 0) {
     throw invalid("Name at least one change.")
   }
@@ -209,6 +249,10 @@ export function resolveAccessProposal(
   const bySlug = new Map(servers.map((server) => [server.slug, server]))
   const wanted = new Map<string, AccessLevel>()
   const wantedTiers = new Map<string, AccessTier>()
+  const wantedRules = new Map<
+    string,
+    { serverId: string; tool: string; review?: boolean; instructions?: string }
+  >()
   // PCP's own tools, as a server called pcp, unless one has that name.
   const own: AccessServer | null =
     ownTools.length > 0 && !bySlug.has(OWN_TOOLS_SERVER)
@@ -225,9 +269,21 @@ export function resolveAccessProposal(
       : null
 
   for (const change of changes) {
-    if (change.access === undefined && change.tier === undefined) {
+    const review =
+      typeof change.auto_review === "boolean" ? change.auto_review : null
+    const instructions =
+      typeof change.instructions === "string"
+        ? cleanInstructions(change.instructions)
+        : null
+
+    if (
+      change.access === undefined &&
+      change.tier === undefined &&
+      review === null &&
+      instructions === null
+    ) {
       throw invalid(
-        `Give each change an access level, a tier, or both (the change for ${change.server} has neither).`,
+        `Give each change an access level, a tier, auto_review or instructions (the change for ${change.server} has none).`,
       )
     }
 
@@ -243,7 +299,10 @@ export function resolveAccessProposal(
       )
     }
 
-    if (isOwn && access !== null) {
+    if (
+      isOwn &&
+      (access !== null || review !== null || instructions !== null)
+    ) {
       throw invalid(
         "PCP's own tools (server pcp) take a tier only: you call them directly, and the owner decides which a token has.",
       )
@@ -301,7 +360,57 @@ export function resolveAccessProposal(
           tier,
         })
       }
+
+      if (review !== null || instructions !== null) {
+        const key = accessKey(server.id, tool.name)
+        wantedRules.set(key, {
+          ...(wantedRules.get(key) ?? {
+            serverId: server.id,
+            tool: tool.name,
+          }),
+          ...(review !== null ? { review } : {}),
+          ...(instructions !== null ? { instructions } : {}),
+        })
+      }
     }
+  }
+
+  const rules = [...wantedRules.entries()]
+    .flatMap(([key, entry]): AccessRule[] => {
+      const was = rulesNow.get(key) ?? NO_RULE
+      const review =
+        entry.review !== undefined && entry.review !== was.review
+          ? { review: entry.review }
+          : {}
+      // Proposed instructions are kept even when they match the owner's:
+      // what the owner wrote is not the assistant's to test for.
+      const instructions =
+        entry.instructions !== undefined
+          ? { instructions: entry.instructions }
+          : {}
+
+      return "review" in review || "instructions" in instructions
+        ? [
+            {
+              serverId: entry.serverId,
+              tool: entry.tool,
+              ...review,
+              ...instructions,
+              was,
+            },
+          ]
+        : []
+    })
+    .sort((a, b) => {
+      const ka = accessKey(a.serverId, a.tool)
+      const kb = accessKey(b.serverId, b.tool)
+      return ka < kb ? -1 : ka > kb ? 1 : 0
+    })
+
+  if (rules.length > AGENT_MAX_TOOL_RULES) {
+    throw invalid(
+      `At most ${AGENT_MAX_TOOL_RULES} tools' reviews at once; propose fewer.`,
+    )
   }
 
   const tierNow = new Map(
@@ -333,7 +442,22 @@ export function resolveAccessProposal(
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, level]) => level)
 
-  return { levels, tiers }
+  return { levels, tiers, rules }
+}
+
+/** "2 off, 1 on, 3 with new instructions". */
+export function countRules(rules: AccessRule[]): string {
+  const off = rules.filter((rule) => rule.review === false).length
+  const on = rules.filter((rule) => rule.review === true).length
+  const written = rules.filter((rule) => rule.instructions).length
+  const cleared = rules.filter((rule) => rule.instructions === "").length
+
+  return [
+    ...(off > 0 ? [`${off} off`] : []),
+    ...(on > 0 ? [`${on} on`] : []),
+    ...(written > 0 ? [`${written} with new instructions`] : []),
+    ...(cleared > 0 ? [`${cleared} with instructions cleared`] : []),
+  ].join(", ")
 }
 
 /** A tier choice in words: "Read", or "its default". */
@@ -375,6 +499,7 @@ export function listAccessLevels(
   levels: AccessLevel[],
   servers: Array<{ id: string; slug: string }>,
   tiers: AccessTier[] = [],
+  rules: AccessRule[] = [],
 ): string {
   const slugs = new Map(servers.map((server) => [server.id, server.slug]))
   const groups = new Map<string, { label: string; names: string[] }>()
@@ -446,6 +571,33 @@ export function listAccessLevels(
             : []),
         ]
       : []),
+    ...(rules.length > 0
+      ? [
+          "The owner's AI agent's reviews of these tools' calls, for every token:",
+          ...rules
+            .slice(0, MAX_LISTED_TOOLS)
+            .map(
+              (rule) =>
+                `- ${slugs.get(rule.serverId) ?? "A server that was removed"}/${rule.tool}: ${[
+                  ...(rule.review === undefined
+                    ? []
+                    : [`auto-review ${rule.review ? "on" : "off"}`]),
+                  ...(rule.instructions === undefined
+                    ? []
+                    : [
+                        rule.instructions
+                          ? `instructions (${rule.instructions.length} characters)`
+                          : "instructions cleared",
+                      ]),
+                ].join(", ")}`,
+            ),
+          ...(rules.length > MAX_LISTED_TOOLS
+            ? [
+                `- and ${rules.length - MAX_LISTED_TOOLS} more, shown to the owner on the page`,
+              ]
+            : []),
+        ]
+      : []),
   ].join("\n")
 }
 
@@ -454,6 +606,7 @@ export function describeAccessAsk(
   levels: AccessLevel[],
   servers: Array<{ id: string; name: string; slug: string }>,
   tiers: AccessTier[] = [],
+  rules: AccessRule[] = [],
 ): { title: string; lines: string[]; warning: string | null } {
   const byId = new Map(servers.map((server) => [server.id, server]))
   const perServer = new Map<string, AccessLevel[]>()
@@ -476,9 +629,11 @@ export function describeAccessAsk(
 
   return {
     title:
-      levels.length === 0
-        ? "Change what tools are said to do?"
-        : "Change which tools an assistant may run?",
+      levels.length > 0
+        ? "Change which tools an assistant may run?"
+        : tiers.length > 0
+          ? "Change what tools are said to do?"
+          : "Change how your AI agent reviews tools?",
     lines: [
       ...(levels.length > 0
         ? [`${tools(levels.length)} would change: ${countByLevel(levels)}`]
@@ -486,6 +641,11 @@ export function describeAccessAsk(
       ...(tiers.length > 0
         ? [
             `${tools(tiers.length)} would get another tier: ${countByTier(tiers)}. A tier is every token's, and every server of the same definition's.`,
+          ]
+        : []),
+      ...(rules.length > 0
+        ? [
+            `Your AI agent's reviews of ${tools(rules.length)} would change, for every token's calls: ${countRules(rules)}. Read any instructions in full before you save: an assistant wrote them.`,
           ]
         : []),
       ...serverLines.slice(0, MAX_SERVER_LINES),
@@ -548,6 +708,171 @@ export async function checkAccessLevels(
   }
 
   return [...checked.values()]
+}
+
+/** The rules for the owner's AI agent now, by accessKey (#254). */
+export async function loadRulesNow(
+  ctx: VaultContext,
+): Promise<Map<string, RuleNow>> {
+  return new Map(
+    (await listToolRules(ctx)).map((rule) => [
+      accessKey(rule.serverId, rule.tool),
+      { review: rule.review, instructions: rule.instructions },
+    ]),
+  )
+}
+
+/** A rule the owner saves, as `writeToolRule` takes it. */
+export type ChosenRule = {
+  serverId: string
+  tool: string
+  review: boolean
+  instructions: string
+}
+
+/**
+ * The owner's rules for their AI agent as the review page sends them
+ * (#254): one per tool the proposal named, at most, each the whole rule
+ * the owner left (review and instructions). Refused, before anything is
+ * written, for a tool the proposal did not name or the token no longer
+ * reaches, and when a tool's rule changed since the assistant proposed
+ * it (its `was`): the owner reloads and sees it as it is. Answers only the
+ * rules that differ from now.
+ */
+export async function checkAccessRules(
+  ctx: VaultContext,
+  tokenId: string,
+  rules: unknown,
+  proposed: AccessRule[],
+): Promise<ChosenRule[]> {
+  if (rules === undefined || rules === null) {
+    return []
+  }
+
+  if (!Array.isArray(rules)) {
+    throw invalid("Send your agent's rules as a list.")
+  }
+
+  const named = new Map(
+    proposed.map((rule) => [accessKey(rule.serverId, rule.tool), rule]),
+  )
+
+  if (rules.length > named.size) {
+    throw invalid("That is more rules than the proposal named.")
+  }
+
+  const reachable = new Set(
+    (await listTokenToolAccess(ctx, tokenId)).flatMap((server) =>
+      server.tools.map((tool) => accessKey(server.id, tool.name)),
+    ),
+  )
+  const now = await loadRulesNow(ctx)
+  const checked = new Map<string, ChosenRule>()
+
+  for (const entry of rules as unknown[]) {
+    const { serverId, tool, review, instructions } = (entry ?? {}) as Record<
+      string,
+      unknown
+    >
+
+    if (
+      typeof serverId !== "string" ||
+      typeof tool !== "string" ||
+      typeof review !== "boolean" ||
+      typeof instructions !== "string"
+    ) {
+      throw invalid(
+        "Each rule names a server and a tool, whether your agent reviews it, and its instructions.",
+      )
+    }
+
+    const key = accessKey(serverId, tool)
+    const asked = named.get(key)
+
+    if (!asked) {
+      throw invalid(`The proposal did not name ${tool}'s reviews.`)
+    }
+
+    if (!reachable.has(key)) {
+      throw invalid(
+        `This token no longer reaches ${tool}. Reload the page to see its tools as they are now.`,
+      )
+    }
+
+    const current = now.get(key) ?? NO_RULE
+
+    if (
+      current.review !== asked.was.review ||
+      current.instructions !== asked.was.instructions
+    ) {
+      throw invalid(
+        `Your agent's rule for ${tool} changed since this was proposed. Reload the page to see it as it is now.`,
+      )
+    }
+
+    const chosen = {
+      serverId,
+      tool,
+      review,
+      instructions: cleanInstructions(instructions),
+    }
+
+    if (
+      chosen.review !== current.review ||
+      chosen.instructions !== current.instructions
+    ) {
+      checked.set(key, chosen)
+    }
+  }
+
+  return [...checked.values()]
+}
+
+/** Writes the owner's rules for their AI agent (#254). */
+export async function writeAccessRules(
+  ctx: VaultContext,
+  rules: ChosenRule[],
+): Promise<void> {
+  for (const rule of rules) {
+    await writeToolRule(ctx, rule.serverId, rule.tool, {
+      review: rule.review,
+      instructions: rule.instructions,
+    })
+  }
+}
+
+/** What the assistant hears of the rules the owner saved (#254). */
+export function ruleSentences(
+  proposed: AccessRule[],
+  saved: ChosenRule[],
+): string[] {
+  if (proposed.length === 0 && saved.length === 0) {
+    return []
+  }
+
+  const savedByKey = new Map(
+    saved.map((rule) => [accessKey(rule.serverId, rule.tool), rule]),
+  )
+  const notTaken = proposed.filter((rule) => {
+    const kept = savedByKey.get(accessKey(rule.serverId, rule.tool))
+    return (
+      !kept ||
+      (rule.review !== undefined && kept.review !== rule.review) ||
+      (rule.instructions !== undefined &&
+        kept.instructions !== rule.instructions)
+    )
+  }).length
+
+  return [
+    saved.length === 0
+      ? "They changed no tool's reviews by their AI agent."
+      : `They changed how their AI agent reviews ${tools(saved.length)}.`,
+    ...(notTaken > 0
+      ? [
+          `They did not take ${notTaken} of the ${proposed.length} you proposed as you proposed it.`,
+        ]
+      : []),
+  ]
 }
 
 /** The PCP tools a token has, by name, as the page and its save know them. */
@@ -724,6 +1049,8 @@ export function describeSavedAccess(
   saved: AccessLevel[],
   proposedTiers: AccessTier[] = [],
   savedTiers: AccessTier[] = [],
+  proposedRules: AccessRule[] = [],
+  savedRules: ChosenRule[] = [],
 ): string {
   const savedByKey = new Map(
     saved.map((level) => [accessKey(level.serverId, level.tool), level.access]),
@@ -754,6 +1081,7 @@ export function describeSavedAccess(
       ? [`They also changed ${tools(others)} you did not name.`]
       : []),
     ...tierSentences(proposedTiers, savedTiers),
+    ...ruleSentences(proposedRules, savedRules),
   ].join(" ")
 }
 
@@ -791,6 +1119,7 @@ export async function accessReview(
   proposed: AccessLevel[],
   proposedTiers: AccessTier[] = [],
   ownTools: Array<{ name: string; title: string; derived: ToolTier }> = [],
+  proposedRules: AccessRule[] = [],
 ): Promise<{
   servers: TokenServerAccess[]
   proposed: AccessLevel[]
@@ -804,6 +1133,11 @@ export async function accessReview(
   ownTools: Array<{ name: string; title: string } & ShownTierNow>
   /** Per server: the other servers its definition's tiers reach, by name. */
   sharedWith: Record<string, string[]>
+  /**
+   * Proposed rules for the owner's AI agent still about tools the token
+   * reaches, each with the rule now (#254).
+   */
+  rules: Array<AccessRule & { now: RuleNow }>
 }> {
   const servers = await listTokenToolAccess(ctx, tokenId)
   const reachable = new Set(
@@ -843,11 +1177,24 @@ export async function accessReview(
       : reachable.has(accessKey(entry.serverId, entry.tool)),
   )
 
+  const rulesNow =
+    proposedRules.length > 0 ? await loadRulesNow(ctx) : new Map()
+  const keptRules = proposedRules
+    .filter((rule) => reachable.has(accessKey(rule.serverId, rule.tool)))
+    .map((rule) => ({
+      ...rule,
+      now: rulesNow.get(accessKey(rule.serverId, rule.tool)) ?? NO_RULE,
+    }))
+
   return {
     servers,
     proposed: kept,
     gone:
-      proposed.length - kept.length + (proposedTiers.length - keptTiers.length),
+      proposed.length -
+      kept.length +
+      (proposedTiers.length - keptTiers.length) +
+      (proposedRules.length - keptRules.length),
+    rules: keptRules,
     tiers,
     proposedTiers: keptTiers,
     ownTools: own,

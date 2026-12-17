@@ -3,23 +3,31 @@ import { asBytes, decryptString, encryptString } from "../crypto"
 import { db } from "../db"
 import { invalid, notFound } from "../errors"
 import { newId } from "../ids"
+import { openRequestTool } from "../level-names"
 import { byServerName, openServer } from "../server-meta"
 import { findTool, toolNameKey } from "../tool-rows"
 import { AGENT_MAX_INSTRUCTIONS_CHARS, AGENT_MAX_TOOL_RULES } from "./limits"
 import { HIDDEN } from "./text"
 
 /**
- * The owner's instructions to their AI agent for one tool (#252): what is
- * fine to approve and what to flag, read by every review of a call of the
- * tool, from any token, whether the tool is at Agent approves or Ask. They
- * are the owner's own text: written only from the owner's pages (Settings
- * → AI agent, a token's tool row, a request's page, where a review may
- * have filled them in for the owner to edit), never by a review or an
- * assistant. Sealed under the vault key with the row's id as associated
- * data; the tool found by a keyed hash of its name, bound to its server.
+ * The owner's rule for their AI agent and one tool: their instructions
+ * (#252), what is fine to approve and what to flag, read by every review
+ * of a call of the tool, from any token, whether the tool is at Agent
+ * approves or Ask; and whether the agent reviews its calls at all
+ * (auto-review, #254: on unless the owner turned it off). Both are the
+ * owner's: written only from the owner's pages (Settings → AI agent, a
+ * token's tool row, a request's page, where a review may have filled them
+ * in or suggested turning reviews off) or by their save of an assistant's
+ * proposal (propose_tool_access), never by a review or an assistant.
+ * Sealed under the vault key with the row's id as associated data; the
+ * tool found by a keyed hash of its name, bound to its server. A tool with
+ * no instructions and reviews on has no row.
  */
 
-type Sealed = { tool: string; instructions: string }
+type Sealed = { tool: string; instructions: string; review?: boolean }
+
+/** One tool's rule: no row reads as no instructions, reviewed. */
+export type ToolRule = { instructions: string | null; review: boolean }
 
 function aad(id: string): string {
   return `agent_tool_rule:${id}`
@@ -36,7 +44,12 @@ function open(
 
     return typeof parsed.tool === "string" &&
       typeof parsed.instructions === "string"
-      ? { tool: parsed.tool, instructions: parsed.instructions }
+      ? {
+          tool: parsed.tool,
+          instructions: parsed.instructions,
+          // Absent from a rule made before #254: reviewed.
+          review: parsed.review !== false,
+        }
       : null
   } catch {
     return null
@@ -60,12 +73,7 @@ export function cleanInstructions(text: string): string {
   return clean
 }
 
-/** The owner's instructions for one tool, or null for none. */
-export async function readToolInstructions(
-  ctx: VaultContext,
-  serverId: string,
-  tool: string,
-): Promise<string | null> {
+async function ruleRow(ctx: VaultContext, serverId: string, tool: string) {
   const row = await db().agentToolRule.findFirst({
     where: {
       vaultId: ctx.vaultId,
@@ -75,17 +83,51 @@ export async function readToolInstructions(
   })
   const opened = row ? open(ctx, row) : null
 
-  return opened && opened.tool === tool ? opened.instructions : null
+  return row && opened && opened.tool === tool ? { row, opened } : null
+}
+
+/** The owner's rule for one tool. */
+export async function readToolRule(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+): Promise<ToolRule> {
+  const found = await ruleRow(ctx, serverId, tool)
+
+  return {
+    instructions: found?.opened.instructions || null,
+    review: found?.opened.review !== false,
+  }
+}
+
+/** The owner's instructions for one tool, or null for none. */
+export async function readToolInstructions(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+): Promise<string | null> {
+  return (await readToolRule(ctx, serverId, tool)).instructions
+}
+
+/** Whether the agent reviews this tool's calls (#254). */
+export async function toolReviewOn(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+): Promise<boolean> {
+  return (await readToolRule(ctx, serverId, tool)).review
 }
 
 export type ToolInstructions = {
   serverId: string
   tool: string
+  /** "" for none. */
   instructions: string
+  review: boolean
 }
 
-/** Every tool's instructions in the vault, for the owner's pages. */
-export async function listToolInstructions(
+/** Every tool's rule in the vault, for the owner's pages. */
+export async function listToolRules(
   ctx: VaultContext,
 ): Promise<ToolInstructions[]> {
   const rows = await db().agentToolRule.findMany({
@@ -94,8 +136,60 @@ export async function listToolInstructions(
 
   return rows.flatMap((row) => {
     const opened = open(ctx, row)
-    return opened ? [{ serverId: row.serverId, ...opened }] : []
+    return opened
+      ? [
+          {
+            serverId: row.serverId,
+            tool: opened.tool,
+            instructions: opened.instructions,
+            review: opened.review !== false,
+          },
+        ]
+      : []
   })
+}
+
+/** The tools with instructions, for the owner's pages. */
+export async function listToolInstructions(
+  ctx: VaultContext,
+): Promise<ToolInstructions[]> {
+  return (await listToolRules(ctx)).filter((rule) => rule.instructions)
+}
+
+/**
+ * Of these waiting requests, the tool calls whose tool the owner turned
+ * auto-review off for (#254), by id: the agent leaves them alone.
+ */
+export async function unreviewedRequests(
+  ctx: VaultContext,
+  rows: Array<{
+    id: string
+    kind: string
+    serverId: string | null
+    toolName: string
+    toolSealed: Uint8Array | null
+  }>,
+): Promise<Set<string>> {
+  const off = new Set(
+    (await listToolRules(ctx))
+      .filter((rule) => !rule.review)
+      .map((rule) => `${rule.serverId}/${rule.tool}`),
+  )
+
+  if (off.size === 0) {
+    return new Set()
+  }
+
+  return new Set(
+    rows
+      .filter(
+        (row) =>
+          row.kind === "call" &&
+          row.serverId !== null &&
+          off.has(`${row.serverId}/${openRequestTool(ctx, row)}`),
+      )
+      .map((row) => row.id),
+  )
 }
 
 export type ShownInstructions = ToolInstructions & {
@@ -104,11 +198,11 @@ export type ShownInstructions = ToolInstructions & {
   serverName: string
 }
 
-/** Every tool's instructions with its server's names, for Settings. */
+/** Every tool's rule with its server's names, for Settings. */
 export async function listShownInstructions(
   ctx: VaultContext,
 ): Promise<ShownInstructions[]> {
-  const rules = await listToolInstructions(ctx)
+  const rules = await listToolRules(ctx)
 
   if (rules.length === 0) {
     return []
@@ -148,16 +242,20 @@ export async function listShownInstructions(
 }
 
 /**
- * The owner's save of one tool's instructions; empty removes them. The
- * tool must be one of the vault's servers' now.
+ * The owner's save of one tool's rule: what `change` names, the rest kept.
+ * Empty instructions clear them; a tool with none and reviews on keeps no
+ * row. The tool must be one of the vault's servers' now.
  */
-export async function writeToolInstructions(
+export async function writeToolRule(
   ctx: VaultContext,
   serverId: string,
   tool: string,
-  text: string,
+  change: { instructions?: string; review?: boolean },
 ): Promise<void> {
-  const instructions = cleanInstructions(text)
+  const instructions =
+    change.instructions === undefined
+      ? undefined
+      : cleanInstructions(change.instructions)
   const server = await db().mcpServer.findFirst({
     where: { id: serverId, vaultId: ctx.vaultId },
     select: { id: true },
@@ -167,13 +265,24 @@ export async function writeToolInstructions(
     throw notFound("That tool")
   }
 
-  const nameKey = toolNameKey(ctx, serverId, tool)
-  const existing = await db().agentToolRule.findFirst({
-    where: { vaultId: ctx.vaultId, serverId, nameKey },
-    select: { id: true },
-  })
+  const found = await ruleRow(ctx, serverId, tool)
+  const next: Sealed = {
+    tool,
+    instructions: instructions ?? found?.opened.instructions ?? "",
+    review: change.review ?? found?.opened.review !== false,
+  }
+  const existing =
+    found?.row ??
+    (await db().agentToolRule.findFirst({
+      where: {
+        vaultId: ctx.vaultId,
+        serverId,
+        nameKey: toolNameKey(ctx, serverId, tool),
+      },
+      select: { id: true },
+    }))
 
-  if (!instructions) {
+  if (!next.instructions && next.review) {
     if (existing) {
       await db().agentToolRule.delete({ where: { id: existing.id } })
     }
@@ -184,7 +293,7 @@ export async function writeToolInstructions(
   const sealed = asBytes(
     encryptString(
       ctx.dek,
-      JSON.stringify({ tool, instructions } satisfies Sealed),
+      JSON.stringify(next.review ? { ...next, review: undefined } : next),
       aad(id),
     ),
   )
@@ -199,11 +308,40 @@ export async function writeToolInstructions(
     AGENT_MAX_TOOL_RULES
   ) {
     throw invalid(
-      `Your agent keeps instructions for at most ${AGENT_MAX_TOOL_RULES} tools: clear some on Settings → AI agent first.`,
+      `Your agent keeps rules for at most ${AGENT_MAX_TOOL_RULES} tools: clear some on Settings → AI agent first.`,
     )
   }
 
   await db().agentToolRule.create({
-    data: { id, vaultId: ctx.vaultId, serverId, nameKey, sealed },
+    data: {
+      id,
+      vaultId: ctx.vaultId,
+      serverId,
+      nameKey: toolNameKey(ctx, serverId, tool),
+      sealed,
+    },
   })
+}
+
+/** The owner's save of one tool's instructions; empty removes them. */
+export async function writeToolInstructions(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  text: string,
+): Promise<void> {
+  await writeToolRule(ctx, serverId, tool, { instructions: text })
+}
+
+/**
+ * Turns the agent's reviews of one tool's calls on or off (#254). Off is
+ * always the owner's to choose, whether the agent is set up or not.
+ */
+export async function setToolReview(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  review: boolean,
+): Promise<void> {
+  await writeToolRule(ctx, serverId, tool, { review })
 }

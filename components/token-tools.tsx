@@ -75,6 +75,12 @@ type Filter = "all" | ToolLevel
  * filter over every tool, the All tokens box on each, and reading a
  * server's tools again.
  */
+/** Your rules for your agent per tool, "<server id>/<tool>". */
+export type ToolRules = {
+  byTool: Record<string, { text: string; review: boolean }>
+  maxChars: number
+}
+
 export function TokenTools({
   tokenId,
   access,
@@ -93,10 +99,12 @@ export function TokenTools({
   /** The owner's AI agent reviews requests: Agent approves is offered (#237). */
   agentOn?: boolean
   /**
-   * Your instructions to your agent per tool, "<server id>/<tool>" (#252),
-   * with the longest kept; null hides them.
+   * Your rule for your agent per tool, "<server id>/<tool>": its
+   * instructions (#252) and whether it reviews the tool's calls (#254),
+   * with the longest instructions kept; a tool with none has none and is
+   * reviewed; null hides them.
    */
-  instructions?: { byTool: Record<string, string>; maxChars: number } | null
+  instructions?: ToolRules | null
 }) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
@@ -241,7 +249,7 @@ function ServerTools({
   advanced: boolean
   forceOpen: boolean
   agentOn: boolean
-  instructions: { byTool: Record<string, string>; maxChars: number } | null
+  instructions: ToolRules | null
 }) {
   const [pending, startTransition] = useTransition()
   const [refreshing, startRefresh] = useTransition()
@@ -371,8 +379,11 @@ function ServerTools({
                     instructions
                       ? {
                           text:
-                            instructions.byTool[`${server.id}/${tool.name}`] ??
-                            "",
+                            instructions.byTool[`${server.id}/${tool.name}`]
+                              ?.text ?? "",
+                          review:
+                            instructions.byTool[`${server.id}/${tool.name}`]
+                              ?.review ?? true,
                           maxChars: instructions.maxChars,
                         }
                       : null
@@ -404,7 +415,7 @@ function ToolRow({
   locked: boolean
   advanced: boolean
   agentOn: boolean
-  instructions: { text: string; maxChars: number } | null
+  instructions: { text: string; review: boolean; maxChars: number } | null
 }) {
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
@@ -478,6 +489,7 @@ function ToolRow({
           label={`${slug}/${tool.name}`}
           tool={tool.name}
           initial={instructions.text}
+          review={instructions.review}
           maxChars={instructions.maxChars}
           locked={locked}
         />

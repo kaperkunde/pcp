@@ -1,3 +1,4 @@
+import { toolReviewOn } from "./agent/tool-rules"
 import { allowedReach, decideScript, scriptReaches } from "./browser-scripts"
 import { secretUseStands } from "./browser-secrets"
 import type {
@@ -270,8 +271,10 @@ async function loadServers(
  * tool with groups at all, nor one put back from kept values, nor one
  * whose arguments hold a kept result (the owner reads a handle's name, not
  * what it holds), nor a call of a server that is off or not connected
- * (the gateway serves enabled servers only). Read with the gateway's own
- * reads, as `coverage` reads them.
+ * (the gateway serves enabled servers only), nor a call of a tool the
+ * owner turned the agent's reviews off for (#254), so a review under way
+ * when they did never approves. Read with the gateway's own reads, as
+ * `coverage` reads them.
  */
 export async function agentCovers(
   ctx: VaultContext,
@@ -298,6 +301,7 @@ export async function agentCovers(
     tool !== undefined &&
     tool.agent === true &&
     tool.access === "ask" &&
-    tool.grouping === undefined
+    tool.grouping === undefined &&
+    (await toolReviewOn(ctx, server.id, tool.name))
   )
 }

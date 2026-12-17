@@ -427,7 +427,7 @@ test("an assistant proposes tool levels and tiers; nothing changes until you sav
   await expect(page.locator("li[data-changed]")).toHaveCount(2)
   await page.getByRole("button", { name: "Save changes" }).click()
   await expect(page.getByTestId("permission-outcome")).toContainText(
-    "You saved these levels and tiers.",
+    "You saved these changes.",
   )
 
   const outcome = toolText(await waited)
