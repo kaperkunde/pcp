@@ -9,6 +9,7 @@ import {
   setToolLevel,
   showServerSettings,
   showTools,
+  typeNewSecret,
 } from "../lib/ui"
 
 // run_code through the gateway: a token the owner lets run code gets the
@@ -58,11 +59,10 @@ test("a token made to run code gets run_code and is told how", async ({
   await page.getByLabel("Name").fill(SERVER_NAME)
   await page.getByLabel("Server URL").fill(upstream.mcpUrl)
   await page.getByLabel("Authentication").selectOption("header")
-  await page
-    .getByLabel("Secret", { exact: true })
-    .selectOption({ label: "A new secret, entered here" })
-  await page.getByLabel("New secret's value").fill(upstream.expectedToken)
-  await page.getByLabel("Save it as (optional)").fill(`Code key ${RUN}`)
+  await typeNewSecret(page, "Secret", {
+    name: `Code key ${RUN}`,
+    value: upstream.expectedToken,
+  })
   await page.getByRole("button", { name: "Add server" }).click()
   await expect(page.getByText("Tools (5)")).toBeVisible()
   await showServerSettings(page)

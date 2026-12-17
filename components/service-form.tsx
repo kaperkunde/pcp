@@ -12,6 +12,7 @@ import { Button } from "@kaperkunde/ui/button"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { Checkbox, Input, Select, Textarea } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { SecretPicker } from "@/components/secret-picker"
 import type { ServerActionResult } from "@/lib/actions/servers"
 import {
   launchServiceAction,
@@ -40,9 +41,6 @@ type Variable = {
   /** PCP makes its value at launch, unless a secret is chosen for it. */
   generated?: boolean
 }
-
-/** The select's choice that types a new secret in on this form. */
-const NEW_SECRET = "__new__"
 
 export const EXAMPLE_DEFINITION = JSON.stringify(
   {
@@ -266,76 +264,34 @@ function SecretSelect({
   secrets,
   value,
   onChange,
-  allowNew = false,
 }: {
   variable: Variable
   secrets: Option[]
   value: string
   onChange: (value: string) => void
-  /** Offer to type a new secret in, saved in the vault with the launch. */
-  allowNew?: boolean
 }) {
   return (
-    <>
-      <Field
-        label={variable.name}
-        htmlFor={`service-env-${variable.name}`}
-        hint={
-          variable.description ||
-          (variable.required ? "The service needs it." : undefined)
+    <Field
+      label={variable.name}
+      htmlFor={`service-env-${variable.name}`}
+      hint={
+        variable.description ||
+        (variable.required ? "The service needs it." : undefined)
+      }
+    >
+      <SecretPicker
+        id={`service-env-${variable.name}`}
+        name={`env.${variable.name}`}
+        secrets={secrets}
+        value={value}
+        onValueChange={onChange}
+        emptyLabel={
+          variable.required ? "Choose a secret" : "None (or its fixed value)"
         }
-      >
-        <Select
-          id={`service-env-${variable.name}`}
-          name={`env.${variable.name}`}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          required={variable.required}
-        >
-          <option value="">
-            {variable.required
-              ? "Choose a secret"
-              : "None (or its fixed value)"}
-          </option>
-          {secrets.map((secret) => (
-            <option key={secret.id} value={secret.id}>
-              {secret.name}
-            </option>
-          ))}
-          {allowNew ? <option value={NEW_SECRET}>A new secret…</option> : null}
-        </Select>
-      </Field>
-      {allowNew && value === NEW_SECRET ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field
-            label="The new secret's name"
-            htmlFor={`service-new-name-${variable.name}`}
-          >
-            <Input
-              id={`service-new-name-${variable.name}`}
-              name={`newSecret.${variable.name}.name`}
-              required
-              maxLength={100}
-              spellCheck={false}
-              autoComplete="off"
-            />
-          </Field>
-          <Field
-            label="Its value"
-            htmlFor={`service-new-value-${variable.name}`}
-            hint="Saved in your vault, encrypted, with the launch."
-          >
-            <Input
-              id={`service-new-value-${variable.name}`}
-              name={`newSecret.${variable.name}.value`}
-              type="password"
-              required
-              autoComplete="new-password"
-            />
-          </Field>
-        </div>
-      ) : null}
-    </>
+        required={variable.required}
+        suggestion={{ label: variable.name.toLowerCase().replace(/_/g, " ") }}
+      />
+    </Field>
   )
 }
 
@@ -654,7 +610,6 @@ export function ServiceLaunchForm({
               secrets={secrets}
               value={env[variable.name] ?? ""}
               onChange={(value) => setEnv({ ...env, [variable.name]: value })}
-              allowNew
             />
           ))}
         </FormSection>

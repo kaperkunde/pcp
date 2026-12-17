@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test"
 
 import { startUpstream, type Upstream } from "../fixtures/upstream"
 import { callTool, initialize, toolText } from "../lib/mcp"
-import { allowAllTools, createToken } from "../lib/ui"
+import { allowAllTools, createToken, typeNewSecret } from "../lib/ui"
 
 // A calendar account, added in PCP and used by an assistant through /mcp: a
 // CalDAV server shaped like iCloud's, signed in with a user name and an app
@@ -51,10 +51,11 @@ test("a calendar account is added with a user name and an app password typed in"
   await page.getByLabel("Description").fill("Ada's calendars and reminders.")
   await page.getByLabel("CalDAV server").fill(upstream.caldavUrl)
   await page.getByLabel("User name", { exact: true }).fill("ada@icloud.com")
-  await page
-    .getByLabel("Password", { exact: true })
-    .selectOption({ label: "A new password, entered here" })
-  await page.getByLabel("New password").fill(upstream.expectedToken)
+  await typeNewSecret(page, "Password", {
+    suggested: `${NAME} password`,
+    name: `${NAME} password`,
+    value: upstream.expectedToken,
+  })
   await page.getByRole("button", { name: "Add calendar account" }).click()
 
   // PCP signed in and found the calendars on the way in.

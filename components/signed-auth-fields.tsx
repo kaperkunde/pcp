@@ -7,6 +7,7 @@ import {
   type SecretOption,
 } from "@/components/auth-fields-secret"
 import { Input, Select, Textarea } from "@kaperkunde/ui/input"
+import { SecretPicker } from "@/components/secret-picker"
 import { Field } from "@kaperkunde/ui/label"
 
 export type SigningSchemeChoice = "recipe" | "aws-sigv4" | "oauth1-hmac-sha1"
@@ -210,17 +211,8 @@ export function SignedAuthFields({
         secrets={secrets}
         initialId={initial.signKeyIdSecretId}
         hint="Sent with each call, as the scheme says."
-        names={{
-          id: "signKeyIdSecretId",
-          value: "signKeyIdSecretValue",
-          name: "signKeyIdSecretName",
-        }}
-        typeNew={{
-          option: "A new key id, entered here",
-          valueLabel: `New ${KEY_ID_LABEL[scheme].toLowerCase()}`,
-          valueHint: "PCP sends it with each call; an assistant never sees it.",
-          nameHint: "Left empty, it is named after this endpoint.",
-        }}
+        name="signKeyIdSecretId"
+        suggestion={{ label: "key id", from: "name" }}
       />
       <SecretChoice
         prefix={prefix}
@@ -228,12 +220,7 @@ export function SignedAuthFields({
         secrets={secrets}
         initialId={initial.authSecretId}
         hint="PCP signs with it and never sends it."
-        typeNew={{
-          option: "A new secret, entered here",
-          valueLabel: `New ${SECRET_LABEL[scheme].toLowerCase()}`,
-          valueHint: "PCP signs with it and never sends it.",
-          nameHint: "Left empty, it is named after this endpoint.",
-        }}
+        suggestion={{ label: "secret key", from: "name" }}
       />
 
       {scheme === "aws-sigv4" ? (
@@ -242,19 +229,15 @@ export function SignedAuthFields({
           htmlFor={`${prefix}-signing-token`}
           hint="For temporary credentials: sent as X-Amz-Security-Token."
         >
-          <Select
+          <SecretPicker
             id={`${prefix}-signing-token`}
             name="signTokenSecretId"
+            secrets={secrets}
             value={tokenId}
-            onChange={(event) => setTokenId(event.target.value)}
-          >
-            <option value="">None</option>
-            {secrets.map((secret) => (
-              <option key={secret.id} value={secret.id}>
-                {secret.name}
-              </option>
-            ))}
-          </Select>
+            onValueChange={setTokenId}
+            emptyLabel="None"
+            suggestion={{ label: "access token", from: "name" }}
+          />
         </Field>
       ) : null}
 
@@ -265,38 +248,30 @@ export function SignedAuthFields({
             htmlFor={`${prefix}-signing-token`}
             hint="One of your secrets."
           >
-            <Select
+            <SecretPicker
               id={`${prefix}-signing-token`}
               name="signTokenSecretId"
+              secrets={secrets}
               value={tokenId}
-              onChange={(event) => setTokenId(event.target.value)}
-            >
-              <option value="">None</option>
-              {secrets.map((secret) => (
-                <option key={secret.id} value={secret.id}>
-                  {secret.name}
-                </option>
-              ))}
-            </Select>
+              onValueChange={setTokenId}
+              emptyLabel="None"
+              suggestion={{ label: "access token", from: "name" }}
+            />
           </Field>
           <Field
             label="Token secret (optional)"
             htmlFor={`${prefix}-signing-token-secret`}
             hint="Signed with, never sent."
           >
-            <Select
+            <SecretPicker
               id={`${prefix}-signing-token-secret`}
               name="signTokenSecretSecretId"
+              secrets={secrets}
               value={tokenSecretId}
-              onChange={(event) => setTokenSecretId(event.target.value)}
-            >
-              <option value="">None</option>
-              {secrets.map((secret) => (
-                <option key={secret.id} value={secret.id}>
-                  {secret.name}
-                </option>
-              ))}
-            </Select>
+              onValueChange={setTokenSecretId}
+              emptyLabel="None"
+              suggestion={{ label: "token secret", from: "name" }}
+            />
           </Field>
         </div>
       ) : null}

@@ -224,14 +224,7 @@ export function CalendarAccountForm({
             value={secretId}
             onValueChange={setSecretId}
             hint={known ? preset.password : undefined}
-            typeNew={{
-              option: "A new password, entered here",
-              valueLabel: known ? "App password" : "New password",
-              valueHint: known
-                ? preset.password
-                : "PCP sends it with the user name; an assistant never sees it.",
-              nameHint: "Left empty, it is named after this account.",
-            }}
+            suggestion={{ label: "password", from: "name" }}
           />
         </div>
       ) : null}
@@ -244,12 +237,7 @@ export function CalendarAccountForm({
           value={secretId}
           onValueChange={setSecretId}
           hint="Sent as Authorization: Bearer <token>."
-          typeNew={{
-            option: "A new token, entered here",
-            valueLabel: "Token",
-            valueHint: "PCP sends it; an assistant never sees it.",
-            nameHint: "Left empty, it is named after this account.",
-          }}
+          suggestion={{ label: "token", from: "name" }}
         />
       ) : null}
 
