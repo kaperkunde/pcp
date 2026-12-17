@@ -327,6 +327,24 @@ describe("PCP connected to pcp.gg", () => {
     }
   })
 
+  it("listens at ports the system picks, never 80 and 443, which a Mac refuses on loopback", async () => {
+    delete process.env.PCP_HTTP_PORT
+    delete process.env.PCP_HTTPS_PORT
+    setNetworkIssuer(issuer)
+    await connect()
+
+    const ports = await waitFor(async () => {
+      const bound = edgePorts()
+      return bound?.http && bound.https ? bound : null
+    })
+    expect(ports.http).not.toBe(80)
+    expect(ports.https).not.toBe(443)
+    await waitFor(async () => {
+      const next = await networkOverview()
+      return next.pcpgg?.https?.status.state === "active"
+    })
+  })
+
   it("stops everything when turned off", async () => {
     setNetworkIssuer(issuer)
     await connect()
