@@ -4113,6 +4113,31 @@ own. Managed secrets (an OAuth sign-in, an SSH key, a proxy password, a
 value PCP made for a service) are refused by all four before the owner is
 asked, with what changes each.
 
+**A server's sign-in** (#249, `lib/core/sign-in-changes.ts`): the owner
+changes it in the form under Advanced (the Sign-in row's Change opens it);
+an assistant proposes it with `change_sign_in` (Write), for an MCP server
+or API endpoint its token reaches: `auth_type` none, header, basic (an
+endpoint only) or oauth (an endpoint's schema must hold an oauth2 flow,
+checked before asking), secrets by name through `resolveSecretRef` with
+the server as consumer and scope "ask" (a stored one reused, a new name
+typed in on the page, a further header's only a stored one), and what it
+leaves out of the same kind kept as it is. A mail or calendar account,
+signed requests, the Google sign-in and a server a service registered are
+refused before asking. It is a `sign_in_change` request that always asks,
+showing the sign-in now and after in words, every secret by name, the
+address (which stays), a new secret's field (`newSecretOf`) and the "also
+allows" of a stored secret outside its scope (`secret-scope-asks.ts`,
+consumer the server's id). Its `basis` (`signInBasis`: the kind, address,
+auth type, every secret id, header, template, user name, OAuth client and
+scope, and the signing secrets) is in its target, and the yes
+(`applySignInChange`) refuses once it differs; otherwise it makes the
+sign-in through the owner's own `updateEndpoint` or `updateServer` with
+everything else as it is (the address as the confirmed base URL), so the
+tools, their levels and tiers, groups and the note stay, and an MCP
+server's tools are read again. A new secret is created only then, and
+removed again if the update fails. `changeEndpoint` still never writes a
+credential.
+
 ## Search's embeddings
 
 Keyword search misses a task said in other words than a tool's ("launch a

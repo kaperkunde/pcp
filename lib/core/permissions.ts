@@ -79,6 +79,12 @@ import {
 } from "./gate/proposals"
 import { writeServerLimits } from "./gate/store"
 import {
+  applySignInChange,
+  describeSignInChangeAsk,
+  signInNewSecret,
+  type SignInChangeAsk,
+} from "./sign-in-changes"
+import {
   applyPcpUpdate,
   describePcpUpdateAsk,
   type PcpUpdateAsk,
@@ -539,6 +545,7 @@ export type PermissionAsk =
   | { kind: "script_use"; input: ScriptUseAsk }
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
+  | { kind: "sign_in_change"; input: SignInChangeAsk }
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
 
@@ -1286,6 +1293,12 @@ function describeAsk(ask: PermissionAsk): {
         target: `limits:${ask.input.serverId}\n${JSON.stringify(ask.input.proposed)}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "sign_in_change":
+      return {
+        // The sign-in as it was: asked again once it changed, a new request.
+        target: `sign_in:${ask.input.serverId}:${ask.input.basis}\n${JSON.stringify(ask.input.after)}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "tool_groups_change":
       return {
         target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
@@ -1349,6 +1362,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "tabs"
     case "limits_change":
       return "propose_server_limits"
+    case "sign_in_change":
+      return "change_sign_in"
     case "tool_groups_change":
       return "propose_tool_groups"
     case "pcp_update":
@@ -1847,6 +1862,16 @@ async function summarizeRow(
 
   if (row.kind === "limits_change") {
     const asked = describeLimitsAsk(args as LimitsChangeAsk)
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "sign_in_change") {
+    const asked = await describeSignInChangeAsk(
+      ctx,
+      args as SignInChangeAsk,
+      row.status === "pending",
+    )
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -2704,6 +2729,12 @@ function newSecretOf(
       : null
   }
 
+  if (row.kind === "sign_in_change") {
+    const secret = signInNewSecret(readArgs(ctx, row) as SignInChangeAsk)
+
+    return secret ? { ...secret, optional: false } : null
+  }
+
   if (row.kind !== "register") {
     return null
   }
@@ -2956,6 +2987,7 @@ export async function withPermission(
             ask.kind === "script_use" ||
             ask.kind === "tab_pace" ||
             ask.kind === "limits_change" ||
+            ask.kind === "sign_in_change" ||
             ask.kind === "tool_groups_change"
           ? ask.input.serverId
           : ask.kind === "exit_use"
@@ -3751,7 +3783,8 @@ export async function decidePermission(
   const allowing =
     kind === "register" ||
     kind === "service_change" ||
-    kind === "wrapper_change"
+    kind === "wrapper_change" ||
+    kind === "sign_in_change"
       ? await beforeAllowing(
           ctx,
           await alsoAllowsOf(ctx, kind, readArgs(ctx, row)),
@@ -3992,126 +4025,142 @@ export async function decidePermission(
                                       chosenLimits,
                                     ),
                                   )
-                                : kind === "tool_groups_change"
+                                : kind === "sign_in_change"
                                   ? text(
-                                      await applyToolGroupsChange(
+                                      await applySignInChange(
                                         ctx,
-                                        readArgs(
-                                          ctx,
-                                          row,
-                                        ) as ToolGroupsChangeAsk,
+                                        readArgs(ctx, row) as SignInChangeAsk,
                                         {
-                                          ctx,
-                                          publicUrl,
-                                          executor,
+                                          ...(typedValue
+                                            ? { secretValue: typedValue }
+                                            : {}),
+                                          syncTools: (server) =>
+                                            executor.syncTools(ctx, server, {
+                                              publicUrl,
+                                            }),
                                         },
                                       ),
                                     )
-                                  : kind === "secret_use"
-                                    ? await executeSecretUse(
-                                        ctx,
-                                        row,
-                                        secretLevel(choice),
-                                        publicUrl,
-                                        executor,
-                                      )
-                                    : kind === "script_use"
-                                      ? await executeScriptUse(
+                                  : kind === "tool_groups_change"
+                                    ? text(
+                                        await applyToolGroupsChange(
                                           ctx,
-                                          row,
-                                          choice,
-                                          publicUrl,
-                                          executor,
-                                          sites?.keep,
-                                        )
-                                      : kind === "exit_use"
-                                        ? await executeExitUse(
+                                          readArgs(
                                             ctx,
                                             row,
+                                          ) as ToolGroupsChangeAsk,
+                                          {
+                                            ctx,
                                             publicUrl,
                                             executor,
+                                          },
+                                        ),
+                                      )
+                                    : kind === "secret_use"
+                                      ? await executeSecretUse(
+                                          ctx,
+                                          row,
+                                          secretLevel(choice),
+                                          publicUrl,
+                                          executor,
+                                        )
+                                      : kind === "script_use"
+                                        ? await executeScriptUse(
+                                            ctx,
+                                            row,
+                                            choice,
+                                            publicUrl,
+                                            executor,
+                                            sites?.keep,
                                           )
-                                        : kind === "secret_request"
-                                          ? text(
-                                              await applySecretRequest(
-                                                ctx,
-                                                row.tokenId,
-                                                readArgs(
-                                                  ctx,
-                                                  row,
-                                                ) as SecretRequestAsk,
-                                                {
-                                                  value: typedValue,
-                                                  origins,
-                                                  level: secretLevel(choice),
-                                                  loginName,
-                                                  generated:
-                                                    typedValue !==
-                                                      secretValue &&
-                                                    !fromResult,
-                                                  fromResult,
-                                                },
-                                              ),
+                                        : kind === "exit_use"
+                                          ? await executeExitUse(
+                                              ctx,
+                                              row,
+                                              publicUrl,
+                                              executor,
                                             )
-                                          : kind === "secret_sites_change"
+                                          : kind === "secret_request"
                                             ? text(
-                                                await applySecretSitesChange(
+                                                await applySecretRequest(
                                                   ctx,
+                                                  row.tokenId,
                                                   readArgs(
                                                     ctx,
                                                     row,
-                                                  ) as SecretSitesChangeAsk,
-                                                  sites ?? {},
+                                                  ) as SecretRequestAsk,
+                                                  {
+                                                    value: typedValue,
+                                                    origins,
+                                                    level: secretLevel(choice),
+                                                    loginName,
+                                                    generated:
+                                                      typedValue !==
+                                                        secretValue &&
+                                                      !fromResult,
+                                                    fromResult,
+                                                  },
                                                 ),
                                               )
-                                            : kind === "secret_change"
+                                            : kind === "secret_sites_change"
                                               ? text(
-                                                  await applySecretChange(
+                                                  await applySecretSitesChange(
                                                     ctx,
                                                     readArgs(
                                                       ctx,
                                                       row,
-                                                    ) as SecretChangeAsk,
-                                                    {
-                                                      keep: sites?.keep,
-                                                      value: typedValue,
-                                                      generate,
-                                                      fromResult,
-                                                    },
-                                                    {
-                                                      remakeServices:
-                                                        executor.remakeServices ??
-                                                        ((
-                                                          remakeCtx,
-                                                          secretId,
-                                                        ) =>
-                                                          restartServicesUsingSecret(
-                                                            remakeCtx,
-                                                            secretId,
-                                                            { publicUrl },
-                                                          )),
-                                                    },
+                                                    ) as SecretSitesChangeAsk,
+                                                    sites ?? {},
                                                   ),
                                                 )
-                                              : kind === "pcp_update"
+                                              : kind === "secret_change"
                                                 ? text(
-                                                    await applyPcpUpdate(
+                                                    await applySecretChange(
+                                                      ctx,
                                                       readArgs(
                                                         ctx,
                                                         row,
-                                                      ) as PcpUpdateAsk,
+                                                      ) as SecretChangeAsk,
+                                                      {
+                                                        keep: sites?.keep,
+                                                        value: typedValue,
+                                                        generate,
+                                                        fromResult,
+                                                      },
+                                                      {
+                                                        remakeServices:
+                                                          executor.remakeServices ??
+                                                          ((
+                                                            remakeCtx,
+                                                            secretId,
+                                                          ) =>
+                                                            restartServicesUsingSecret(
+                                                              remakeCtx,
+                                                              secretId,
+                                                              { publicUrl },
+                                                            )),
+                                                      },
                                                     ),
                                                   )
-                                                : await executeRegister(
-                                                    ctx,
-                                                    row,
-                                                    publicUrl,
-                                                    executor,
-                                                    typedValue,
-                                                    allowPrivate === true,
-                                                    chosenAccess,
-                                                    chosenLimits,
-                                                  )
+                                                : kind === "pcp_update"
+                                                  ? text(
+                                                      await applyPcpUpdate(
+                                                        readArgs(
+                                                          ctx,
+                                                          row,
+                                                        ) as PcpUpdateAsk,
+                                                      ),
+                                                    )
+                                                  : await executeRegister(
+                                                      ctx,
+                                                      row,
+                                                      publicUrl,
+                                                      executor,
+                                                      typedValue,
+                                                      allowPrivate === true,
+                                                      chosenAccess,
+                                                      chosenLimits,
+                                                    )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {

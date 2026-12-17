@@ -31,6 +31,7 @@ describe("PCP's own tools a program may call", () => {
       "register_server",
       "propose_tool_access",
       "propose_server_limits",
+      "change_sign_in",
       "update_endpoint",
       "get_endpoint",
       "create_wrapper",

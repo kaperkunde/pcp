@@ -278,6 +278,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `edit_secret`           | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                              |
 | `rotate_secret`         | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                           |
 | `change_secret_scope`   | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                |
+| `change_sign_in`        | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                              |
 | `delete_secret`         | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                        |
 
 A service that signs in to an account of yours is set up once it runs, but
@@ -778,3 +779,16 @@ wrappers and browser flows that name the secret by its old one. A secret is
 deleted only once nothing uses it: change those on their own pages first.
 PCP's own secrets (an OAuth sign-in, an SSH key, a VPN's proxy password, a
 value PCP made for a service) are not an assistant's to change.
+
+**A server's sign-in.** On an MCP server's or API endpoint's page, the
+Sign-in row names the secret it sends, and **Change** opens its sign-in
+under Advanced: pick another stored secret or type a new one, change the
+header or its format, or switch to a user name and password, OAuth or
+none. An assistant proposes the same with `change_sign_in`, naming
+secrets by name only: you see the sign-in now and after, a new secret's
+box to type it in (or have PCP make it), and **Also allow** for a stored
+secret outside its scope. It is changed only as shown, and only if the
+sign-in has not changed since. The address stays, and so do its tools,
+their levels and tiers, its groups and its note. A mail or calendar
+account, signed requests and the Google sign-in are changed on their own
+pages only.

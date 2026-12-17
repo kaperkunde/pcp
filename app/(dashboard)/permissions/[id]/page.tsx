@@ -673,6 +673,22 @@ function PendingNote({ view }: { view: PermissionView }) {
           .
         </p>
       )
+    case "sign_in_change":
+      return (
+        <p className={note}>
+          Changing it makes the sign-in exactly as shown above, and only if it
+          did not change since the assistant asked. To send another secret than
+          the one named, say Not now and change it on{" "}
+          {view.serverId ? (
+            <Link href={`/servers/${view.serverId}`} className="underline">
+              the server&apos;s page
+            </Link>
+          ) : (
+            "the server's page"
+          )}
+          , under Advanced.
+        </p>
+      )
     case "memory_share":
       return (
         <p className={note}>
