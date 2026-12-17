@@ -13,10 +13,21 @@ export const AGENT_DEFAULT_STEPS = 6
 export const AGENT_MIN_STEPS = 1
 export const AGENT_MAX_STEPS = 12
 
-/** The longest one review may take, all its turns and tool calls together. */
-export const AGENT_DEFAULT_TIMEOUT_MS = 60 * SECOND
+/**
+ * The longest one review may take, all its turns and tool calls together
+ * (one deadline for the whole review, not per turn). A slow reasoning model
+ * may think for half a minute or more on each of several turns, so the
+ * default allows six of those; the owner sets it up to the maximum.
+ */
+export const AGENT_DEFAULT_TIMEOUT_MS = 300 * SECOND
 export const AGENT_MIN_TIMEOUT_MS = 10 * SECOND
-export const AGENT_MAX_TIMEOUT_MS = 120 * SECOND
+export const AGENT_MAX_TIMEOUT_MS = 900 * SECOND
+
+/**
+ * The default before it was raised: settings saved with the form's first
+ * value hold exactly this, never a choice, and read as the current default.
+ */
+export const AGENT_LEGACY_DEFAULT_TIMEOUT_MS = 60 * SECOND
 
 /**
  * How long a review that is still marked running counts as under way past
