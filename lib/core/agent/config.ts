@@ -9,6 +9,7 @@ import { getSetting, setSetting } from "../settings"
 import {
   AGENT_DEFAULT_STEPS,
   AGENT_DEFAULT_TIMEOUT_MS,
+  AGENT_LEGACY_DEFAULT_TIMEOUT_MS,
   AGENT_MAX_MODEL_CHARS,
   AGENT_MAX_STEPS,
   AGENT_MAX_TIMEOUT_MS,
@@ -125,7 +126,20 @@ export async function readAgentConfig(
 
   try {
     const parsed = ConfigSchema.safeParse(JSON.parse(raw))
-    return parsed.success ? parsed.data : null
+
+    if (!parsed.success) {
+      return null
+    }
+
+    // 60 seconds was the default the form first saved, not a choice (it
+    // made reviews of slow models fail): it reads as today's default.
+    const feature = parsed.data.features.reviewRequests
+
+    if (feature.timeoutMs === AGENT_LEGACY_DEFAULT_TIMEOUT_MS) {
+      feature.timeoutMs = AGENT_DEFAULT_TIMEOUT_MS
+    }
+
+    return parsed.data
   } catch {
     return null
   }

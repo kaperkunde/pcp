@@ -33,6 +33,9 @@ import type { ChatAnswer, ChatModel } from "./client"
 import {
   AGENT_APPROVALS_PER_TOKEN,
   AGENT_APPROVALS_WINDOW_MS,
+  AGENT_DEFAULT_TIMEOUT_MS,
+  AGENT_LEGACY_DEFAULT_TIMEOUT_MS,
+  AGENT_MAX_TIMEOUT_MS,
   AGENT_MAX_INSTRUCTIONS_CHARS,
   AGENT_REVIEWS_AT_ONCE,
   AGENT_REVIEWS_PER_TOKEN_HOUR,
@@ -301,6 +304,37 @@ describe("a review", () => {
     })
     expect(await review(id, executor)).toBeNull()
     expect(fake.requests).toHaveLength(0)
+  })
+})
+
+describe("The review's time limit", () => {
+  it("defaults to five minutes, which a slow model's turns fit in", () => {
+    expect(defaultReviewFeature().timeoutMs).toBe(AGENT_DEFAULT_TIMEOUT_MS)
+    expect(AGENT_DEFAULT_TIMEOUT_MS).toBe(300_000)
+    expect(AGENT_MAX_TIMEOUT_MS).toBeGreaterThan(AGENT_DEFAULT_TIMEOUT_MS)
+  })
+
+  it("keeps what the owner set and reads the old default as the new one", async () => {
+    await agentOn()
+    const set = async (timeoutMs: number) => {
+      const config = (await readAgentConfig(ctx))!
+      config.features.reviewRequests.timeoutMs = timeoutMs
+      await writeAgentConfig(ctx, config)
+      return (await readAgentConfig(ctx))!.features.reviewRequests.timeoutMs
+    }
+
+    expect(await set(AGENT_LEGACY_DEFAULT_TIMEOUT_MS)).toBe(
+      AGENT_DEFAULT_TIMEOUT_MS,
+    )
+    expect(await set(AGENT_MAX_TIMEOUT_MS)).toBe(AGENT_MAX_TIMEOUT_MS)
+    expect(await set(90_000)).toBe(90_000)
+  })
+
+  it("lets a review take longer than the old limit across slow turns", async () => {
+    await agentOn()
+    expect(
+      (await readAgentConfig(ctx))!.features.reviewRequests.timeoutMs,
+    ).toBeGreaterThan(AGENT_LEGACY_DEFAULT_TIMEOUT_MS)
   })
 })
 
