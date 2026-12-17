@@ -1,0 +1,5 @@
+# Text is stored and checked out with LF on every platform. The Windows runner
+# checks out CRLF by default, which changes the bytes of prisma/migrations/*/migration.sql
+# and so their checksums (lib/core/migrate.ts): a vault made by the Windows
+# app would be refused by any other build, and the reverse.
+* text=auto eol=lf
