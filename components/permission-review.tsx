@@ -7,15 +7,17 @@ import { useEffect, useState, useTransition } from "react"
 import { AgentToolPicker } from "@/components/agent-tool-picker"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Button } from "@kaperkunde/ui/button"
-import { FormError } from "@kaperkunde/ui/form-status"
-import { Checkbox } from "@kaperkunde/ui/input"
+import { FormError, FormNote } from "@kaperkunde/ui/form-status"
+import { Checkbox, Textarea } from "@kaperkunde/ui/input"
 import {
   grantReviewToolsAction,
   retryReviewAction,
   reviewStateAction,
+  saveReviewRuleAction,
   type ReviewState,
 } from "@/lib/actions/agent"
 import type { ReviewToolChoices } from "@/lib/core/agent/grant"
+import type { ReviewRule } from "@/lib/core/agent/request-rule"
 import type { ReviewShown } from "@/lib/core/agent/review"
 import { cn } from "@/lib/utils"
 
@@ -43,12 +45,18 @@ export function PermissionReview({
   initial,
   pending,
   tools = null,
+  rule = null,
+  agentOn = false,
 }: {
   id: string
   initial: ReviewShown | null
   pending: boolean
   /** What it could be given for this request, while it waits (#251). */
   tools?: ReviewToolChoices | null
+  /** The tool's instructions and level, for a tool call (#252). */
+  rule?: ReviewRule | null
+  /** Your agent reviews requests: Agent approves can be turned on. */
+  agentOn?: boolean
 }) {
   const router = useRouter()
   const [state, setState] = useState<ReviewState>({
@@ -90,7 +98,10 @@ export function PermissionReview({
   return (
     <section
       aria-label="Your AI agent's review"
-      className="flex flex-col gap-3 rounded-xl bg-secondary/50 p-4 ring-1 ring-separator"
+      className={cn(
+        "flex flex-col gap-3 rounded-xl bg-secondary/50 p-4 ring-1 ring-separator",
+        running && "bg-primary/5 ring-primary/30",
+      )}
     >
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Bot aria-hidden className="size-4 text-muted-foreground" />
@@ -101,7 +112,7 @@ export function PermissionReview({
             role="status"
           >
             <LoaderCircle aria-hidden className="size-4 animate-spin" />
-            Reviewing… you can answer below without waiting.
+            Reviewing this request… you can answer below without waiting.
           </span>
         ) : review?.review ? (
           <>
@@ -147,6 +158,18 @@ export function PermissionReview({
         <p className="text-sm text-muted-foreground" role="note">
           No review: {review.failure}
         </p>
+      ) : null}
+
+      {!running && rule && (review?.review || rule.instructions) ? (
+        <ReviewRuleForm
+          key={`${review?.finishedAt ? String(review.finishedAt) : ""}:${rule.level}`}
+          id={id}
+          rule={rule}
+          agentOn={agentOn}
+          pending={state.pending}
+          review={review?.review ?? null}
+          onSaved={setState}
+        />
       ) : null}
 
       {!running && state.pending && tools ? (
@@ -324,5 +347,150 @@ function ReviewTools({
         <FormError error={error} />
       </div>
     </form>
+  )
+}
+
+/**
+ * A tool call's review as a standing rule (#252): your instructions to
+ * your agent for the tool, filled in with what it suggests when you have
+ * none (its words, which the request it read may have shaped: read them),
+ * and Let your agent approve it from now on, which puts the asking token
+ * at Agent approves for the tool and saves the instructions with it.
+ * Nothing is saved until you press a button.
+ */
+function ReviewRuleForm({
+  id,
+  rule,
+  agentOn,
+  pending,
+  review,
+  onSaved,
+}: {
+  id: string
+  rule: ReviewRule
+  agentOn: boolean
+  pending: boolean
+  review: ReviewShown["review"]
+  onSaved: (state: ReviewState) => void
+}) {
+  const router = useRouter()
+  const suggested = review?.suggested ?? null
+  const [text, setText] = useState(rule.instructions ?? suggested ?? "")
+  const [saving, startSave] = useTransition()
+  const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const offerAgent = agentOn && !rule.grouped && rule.level !== "agent"
+  const approving = review?.recommendation === "approve"
+
+  function save(agentApproves: boolean) {
+    startSave(async () => {
+      setError(null)
+      setNote(null)
+      const result = await saveReviewRuleAction(id, text, agentApproves)
+
+      if (result.status === "ok") {
+        setNote(
+          agentApproves
+            ? `Your agent approves ${rule.label} for ${rule.tokenName} from now on.`
+            : text.trim()
+              ? "Instructions saved."
+              : "Instructions cleared.",
+        )
+        onSaved(result.state)
+        router.refresh()
+      } else if (result.status === "error") {
+        setError(result.error)
+      }
+    })
+  }
+
+  return (
+    <details
+      className="flex flex-col gap-2 border-t border-separator pt-3"
+      open={(approving && offerAgent) || suggested !== null}
+    >
+      <summary className="cursor-pointer text-sm font-semibold">
+        {approving && offerAgent
+          ? `Let your agent approve ${rule.label} from now on`
+          : `Your agent's instructions for ${rule.label}`}
+      </summary>
+      <div className="mt-2 flex flex-col gap-2">
+        <label className="flex flex-col gap-1.5 text-sm">
+          <span className="text-muted-foreground">
+            {rule.instructions
+              ? "Your instructions for this tool, which every review of its calls follows."
+              : suggested
+                ? "Your agent suggests these instructions for reviewing this tool's calls, in its own words, which the request it read may have shaped. Read and change them before you save."
+                : "What your agent should approve and what it should flag when it reviews this tool's calls."}
+          </span>
+          <Textarea
+            name="instructions"
+            aria-label={`Instructions for ${rule.label}`}
+            rows={4}
+            maxLength={rule.maxChars}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+          />
+        </label>
+        {rule.instructions && suggested && suggested !== rule.instructions ? (
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>It suggests, in its own words:</span>
+            <span className="break-words whitespace-pre-line">{suggested}</span>
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setText(suggested)}
+              >
+                Use its suggestion
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {rule.level === "agent" ? (
+          <p className="text-xs text-muted-foreground">
+            Your agent approves {rule.label} for {rule.tokenName} already.
+          </p>
+        ) : rule.grouped ? (
+          <p className="text-xs text-muted-foreground">
+            This tool&apos;s level depends on an argument, so your agent never
+            approves its calls by itself; its reviews still follow these
+            instructions.
+          </p>
+        ) : offerAgent ? (
+          <p className="text-xs text-muted-foreground">
+            For {rule.tokenName}: its calls of {rule.label} go to your agent,
+            which runs the ones it approves by these instructions and leaves the
+            rest to you
+            {pending ? ", this one included" : ""}. You can change it on the
+            token&apos;s page.
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {offerAgent ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              onClick={() => save(true)}
+            >
+              Let your agent approve it from now on
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={saving}
+            onClick={() => save(false)}
+          >
+            {saving ? "Saving…" : "Save instructions"}
+          </Button>
+          <FormError error={error} />
+          <FormNote message={note} />
+        </div>
+      </div>
+    </details>
   )
 }

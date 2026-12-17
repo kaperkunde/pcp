@@ -3,6 +3,7 @@
 import { ChevronRight, RefreshCw, Search } from "lucide-react"
 import { useId, useOptimistic, useState, useTransition } from "react"
 
+import { AgentToolInstructions } from "@/components/agent-tool-instructions"
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { Badge } from "@kaperkunde/ui/badge"
@@ -81,6 +82,7 @@ export function TokenTools({
   locked,
   advanced = false,
   agentOn = false,
+  instructions = null,
 }: {
   tokenId: string
   access: TokenServerAccess[]
@@ -90,6 +92,11 @@ export function TokenTools({
   advanced?: boolean
   /** The owner's AI agent reviews requests: Agent approves is offered (#237). */
   agentOn?: boolean
+  /**
+   * Your instructions to your agent per tool, "<server id>/<tool>" (#252),
+   * with the longest kept; null hides them.
+   */
+  instructions?: { byTool: Record<string, string>; maxChars: number } | null
 }) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
@@ -178,6 +185,7 @@ export function TokenTools({
               advanced={advanced}
               forceOpen={narrowed}
               agentOn={agentOn}
+              instructions={instructions}
             />
           ))
         )}
@@ -223,6 +231,7 @@ function ServerTools({
   advanced,
   forceOpen,
   agentOn,
+  instructions,
 }: {
   tokenId: string
   server: TokenServerAccess
@@ -232,6 +241,7 @@ function ServerTools({
   advanced: boolean
   forceOpen: boolean
   agentOn: boolean
+  instructions: { byTool: Record<string, string>; maxChars: number } | null
 }) {
   const [pending, startTransition] = useTransition()
   const [refreshing, startRefresh] = useTransition()
@@ -357,6 +367,16 @@ function ServerTools({
                   locked={locked}
                   advanced={advanced}
                   agentOn={agentOn}
+                  instructions={
+                    instructions
+                      ? {
+                          text:
+                            instructions.byTool[`${server.id}/${tool.name}`] ??
+                            "",
+                          maxChars: instructions.maxChars,
+                        }
+                      : null
+                  }
                 />
               ))}
             </ul>
@@ -375,6 +395,7 @@ function ToolRow({
   locked,
   advanced,
   agentOn,
+  instructions,
 }: {
   tokenId: string
   serverId: string
@@ -383,6 +404,7 @@ function ToolRow({
   locked: boolean
   advanced: boolean
   agentOn: boolean
+  instructions: { text: string; maxChars: number } | null
 }) {
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
@@ -448,6 +470,18 @@ function ToolRow({
         />
       ) : null}
       <FormError error={error} className="basis-full" />
+      {instructions &&
+      agentOn &&
+      (shown.access === "ask" || shown.access === "agent") ? (
+        <AgentToolInstructions
+          serverId={serverId}
+          label={`${slug}/${tool.name}`}
+          tool={tool.name}
+          initial={instructions.text}
+          maxChars={instructions.maxChars}
+          locked={locked}
+        />
+      ) : null}
       {tool.groups && tool.groups.length > 0 ? (
         <ul className="m-0 flex basis-full list-none flex-col gap-1.5 p-0 pl-4">
           {tool.groups.map((group) => (

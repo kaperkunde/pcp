@@ -59,6 +59,14 @@ export const AGENT_MAX_ASK_REASON_CHARS = 300
 /** Tools the owner may pick for the agent. */
 export const AGENT_MAX_TOOLS = 100
 
+/**
+ * The owner's instructions to the agent for one tool (#252): characters of
+ * one tool's, and tools with instructions in one vault. A review may
+ * suggest some, at most this long, for the owner to edit and save.
+ */
+export const AGENT_MAX_INSTRUCTIONS_CHARS = 1_500
+export const AGENT_MAX_TOOL_RULES = 500
+
 /** What a review may say, as the owner reads it. */
 export const AGENT_MAX_SUMMARY_CHARS = 1_200
 export const AGENT_MAX_REASONS = 8

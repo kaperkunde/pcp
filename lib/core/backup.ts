@@ -257,6 +257,9 @@ async function readVault(vaultId: string): Promise<ExportPayloadJson> {
             await tx.repoExclusion.findMany({ where: { repo: { vaultId } } })
           ).map(rowJson),
           toolTiers: (await tx.toolTier.findMany(byVault)).map(rowJson),
+          agentToolRules: (await tx.agentToolRule.findMany(byVault)).map(
+            rowJson,
+          ),
           toolGroupings: (await tx.toolGrouping.findMany(byVault)).map(rowJson),
           toolGroups: (
             await tx.toolGroup.findMany({
@@ -706,6 +709,9 @@ async function writeExport(
         await inChunks(tables.toolTiers, (data) =>
           tx.toolTier.createMany({ data }),
         )
+        await inChunks(tables.agentToolRules, (data) =>
+          tx.agentToolRule.createMany({ data }),
+        )
         await inChunks(tables.settings, (data) =>
           tx.setting.createMany({ data }),
         )
@@ -768,6 +774,7 @@ export async function wipeVault(
   await tx.repoExclusion.deleteMany({ where: { repo: { vaultId } } })
   await tx.repo.deleteMany(byVault)
   await tx.toolTier.deleteMany(byVault)
+  await tx.agentToolRule.deleteMany(byVault)
   await tx.apiTokenSkill.deleteMany(byToken)
   await tx.skill.deleteMany(byVault)
   // Nor are the AI agent's reviews of requests (#237): its advice on

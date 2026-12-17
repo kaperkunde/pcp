@@ -16,6 +16,7 @@ import {
   approveByAgent,
   checkPermission,
   decidePermission,
+  getPermissionView,
   prunePermissionRequests,
   withPermission,
   type PermissionExecutor,
@@ -31,6 +32,7 @@ import type { ChatAnswer, ChatModel } from "./client"
 import {
   AGENT_APPROVALS_PER_TOKEN,
   AGENT_APPROVALS_WINDOW_MS,
+  AGENT_MAX_INSTRUCTIONS_CHARS,
   AGENT_REVIEWS_AT_ONCE,
   AGENT_REVIEWS_PER_TOKEN_HOUR,
 } from "./limits"
@@ -48,6 +50,12 @@ import {
   type FakeRequest,
 } from "./fake-llm"
 import { grantReviewTools, reviewToolChoices } from "./grant"
+import { reviewRuleFor, saveReviewRule } from "./request-rule"
+import {
+  listToolInstructions,
+  readToolInstructions,
+  writeToolInstructions,
+} from "./tool-rules"
 import { readReview, reviewRequest } from "./review"
 
 // The AI agent's review of a waiting request (#237), against a scratch
@@ -748,6 +756,225 @@ describe("the tools it could be given (#251)", () => {
 
     expect(shown?.review?.asks).toHaveLength(1)
     expect(shown?.review?.asks[0]!.reason.length).toBeLessThanOrEqual(300)
+  })
+})
+
+describe("the owner's instructions per tool (#252)", () => {
+  function submitsWith(
+    recommendation: "approve" | "needs_you",
+    instructions: string,
+  ): FakeAnswer {
+    return callsTool("submit_review", {
+      summary: "It makes a branch.",
+      recommendation,
+      reasons: [],
+      risks: [],
+      instructions,
+    })
+  }
+
+  it("are sealed, kept clean and bounded, and cleared by an empty save", async () => {
+    await writeToolInstructions(
+      ctx,
+      serverId,
+      "create_ref",
+      "  Approve branches named feature/*.\u200b\r\nFlag main.  ",
+    )
+    expect(await readToolInstructions(ctx, serverId, "create_ref")).toBe(
+      "Approve branches named feature/*.\nFlag main.",
+    )
+    const [row] = await db().agentToolRule.findMany()
+    expect(Buffer.from(row!.sealed).toString("utf8")).not.toContain("feature")
+    expect(row!.nameKey).not.toContain("create_ref")
+
+    await expect(
+      writeToolInstructions(
+        ctx,
+        serverId,
+        "create_ref",
+        "x".repeat(AGENT_MAX_INSTRUCTIONS_CHARS + 1),
+      ),
+    ).rejects.toThrow(/under/)
+    await expect(
+      writeToolInstructions(ctx, serverId, "no_such_tool", "Fine."),
+    ).rejects.toThrow()
+    expect(await listToolInstructions(ctx)).toHaveLength(1)
+
+    await writeToolInstructions(ctx, serverId, "create_ref", "  ")
+    expect(await db().agentToolRule.count()).toBe(0)
+  })
+
+  it("reach the review as the owner's, outside the request's block", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    await writeToolInstructions(
+      ctx,
+      serverId,
+      "create_ref",
+      "Approve branches named feature/*.",
+    )
+    const id = await ask(scope)
+
+    await review(id, executor)
+
+    const [sent] = fake.requests
+    const system = String(sent!.body.messages[0]!.content)
+    const user = String(sent!.body.messages[1]!.content)
+    expect(system).toContain("The owner's own instructions")
+    expect(system).toContain("Approve branches named feature/*.")
+    expect(user).not.toContain("Approve branches named feature/*.")
+  })
+
+  it("it suggests are only shown, cleaned and bounded, and write nothing", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () =>
+      submitsWith(
+        "approve",
+        `Approve\u202e refs under feature/.${"x".repeat(AGENT_MAX_INSTRUCTIONS_CHARS)}`,
+      )
+    const shown = await review(id, executor)
+
+    // submit_review takes them for a tool call.
+    const tools = fake.requests[0]!.body.tools as Array<{
+      function: { name: string; parameters: { properties: object } }
+    }>
+    const submit = tools.find((tool) => tool.function.name === "submit_review")
+    expect(Object.keys(submit!.function.parameters.properties)).toContain(
+      "instructions",
+    )
+
+    const suggested = shown?.review?.suggested ?? ""
+    expect(suggested.startsWith("Approve refs under feature/.")).toBe(true)
+    expect(suggested.length).toBeLessThanOrEqual(AGENT_MAX_INSTRUCTIONS_CHARS)
+    expect((await readReview(ctx, id))?.review?.suggested).toBe(suggested)
+
+    // Nothing written: no instructions, no level, nothing run.
+    expect(await db().agentToolRule.count()).toBe(0)
+    expect(
+      await db().apiTokenToolAccess.count({
+        where: { tokenId: scope.tokenId },
+      }),
+    ).toBe(0)
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+  })
+
+  it("the owner's save writes them as left and Agent approves for the token, and the next review approves this call", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () => submitsWith("approve", "Approve anything at all.")
+    await review(id, executor)
+    const view = (await getPermissionView(ctx, id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(await reviewRuleFor(ctx, view)).toMatchObject({
+      serverId,
+      tool: "create_ref",
+      label: "github/create_ref",
+      instructions: null,
+      level: "ask",
+      grouped: false,
+    })
+
+    expect(
+      await saveReviewRule(ctx, id, {
+        instructions: "Approve refs under feature/ only.",
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).toEqual({ pending: true })
+    // As the owner left it, not as suggested.
+    expect(await readToolInstructions(ctx, serverId, "create_ref")).toBe(
+      "Approve refs under feature/ only.",
+    )
+    expect(
+      (
+        await db().apiTokenToolAccess.findFirst({
+          where: { tokenId: scope.tokenId, serverId },
+        })
+      )?.access,
+    ).toBe("agent")
+    expect(calls).toHaveLength(0)
+
+    // Reviewed again (the owner's save asks for it), it follows them.
+    script = () => submits("approve")
+    const again = await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      force: true,
+    })
+    expect(again?.review?.approved).toBe(true)
+    expect(calls.map((call) => call.tool)).toEqual(["create_ref"])
+    expect(String(fake.requests.at(-1)!.body.messages[0]!.content)).toContain(
+      "Approve refs under feature/ only.",
+    )
+  })
+
+  it("the owner's save refuses Agent approves while reviews are off, and anything for a request that is not a call; it writes nothing then", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+    await review(id, executor)
+
+    await expect(
+      saveReviewRule(ctx, id, {
+        instructions: "x".repeat(AGENT_MAX_INSTRUCTIONS_CHARS + 1),
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).rejects.toThrow(/under/)
+
+    await writeAgentConfig(ctx, {
+      provider: "custom",
+      url: fake.url,
+      model: "test-model",
+      secretId,
+      features: {
+        reviewRequests: { ...defaultReviewFeature(), on: false, tools: [] },
+      },
+    })
+    await expect(
+      saveReviewRule(ctx, id, {
+        instructions: "Fine.",
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).rejects.toThrow(/Agent approves/)
+    expect(await db().agentToolRule.count()).toBe(0)
+    expect(
+      await db().apiTokenToolAccess.count({
+        where: { tokenId: scope.tokenId },
+      }),
+    ).toBe(0)
+
+    // Instructions alone are the owner's to keep while reviews are off.
+    expect(
+      await saveReviewRule(ctx, id, {
+        instructions: "Fine.",
+        agentApproves: false,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).toEqual({ pending: true })
+    expect(await readToolInstructions(ctx, serverId, "create_ref")).toBe(
+      "Fine.",
+    )
+
+    await expect(
+      saveReviewRule(ctx, "no-such-request", {
+        instructions: "",
+        agentApproves: false,
+        publicUrl: PUBLIC_URL,
+      }),
+    ).rejects.toThrow()
   })
 })
 

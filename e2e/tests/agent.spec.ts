@@ -205,6 +205,79 @@ test("the agent asks for a tool it lacks; the owner gives it on the request's pa
   await expect(page.getByTestId("permission-outcome")).toBeVisible()
 })
 
+test("the review comes first; its suggested instructions, edited, and Agent approves from now on are the owner's save", async ({
+  page,
+  baseURL,
+}) => {
+  const asked = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Dave", message: "Hello" },
+  })
+  const { path } = permissionFrom(toolText(asked))
+  const before = callsOf("send_postcard")
+
+  await page.goto(path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  await expect(review).toContainText("Recommends approving", {
+    timeout: 30_000,
+  })
+  // Above the request's details and the answers.
+  const reviewTop = (await review.boundingBox())!.y
+  const allowTop = (await page
+    .getByRole("button", { name: "Allow once" })
+    .boundingBox())!.y
+  expect(reviewTop).toBeLessThan(allowTop)
+
+  // What it suggests is filled in, and nothing is saved by it.
+  const box = review.getByRole("textbox", {
+    name: `Instructions for ${SLUG}/send_postcard`,
+  })
+  await expect(box).toHaveValue(
+    "Approve postcards to people the conversation names.",
+  )
+  expect(callsOf("send_postcard")).toBe(before)
+  await box.fill("Approve postcards to people the owner named.")
+  await review
+    .getByRole("button", { name: "Let your agent approve it from now on" })
+    .click()
+
+  // Reviewed again at Agent approves, this call is approved and runs.
+  await expect(page.getByTestId("permission-outcome")).toBeVisible({
+    timeout: 30_000,
+  })
+  expect(callsOf("send_postcard")).toBe(before + 1)
+  const reviewed = upstream.llmRequests.at(-1)!
+  expect(JSON.stringify(reviewed.body.messages)).toContain(
+    "Approve postcards to people the owner named.",
+  )
+
+  // The token's page shows the level and the instructions as saved.
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  await expect(
+    page
+      .getByRole("group", {
+        name: `Access to ${SLUG}/send_postcard`,
+        exact: true,
+      })
+      .getByRole("radio", { name: "Agent", exact: true }),
+  ).toBeChecked()
+  await page.getByText("Your agent's instructions").first().click()
+  await expect(
+    page.getByRole("textbox", {
+      name: `Instructions for ${SLUG}/send_postcard`,
+    }),
+  ).toHaveValue("Approve postcards to people the owner named.")
+
+  // Settings → AI agent lists them.
+  await page.goto("/settings/agent")
+  await expect(page.getByText(`${SLUG}/send_postcard`).first()).toBeVisible()
+  await expect(
+    page.getByText("Approve postcards to people the owner named.").first(),
+  ).toBeVisible()
+})
+
 test("a tool at Agent approves runs when the agent recommends it, and asks the owner when not", async ({
   page,
   baseURL,
