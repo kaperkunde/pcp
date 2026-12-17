@@ -6,8 +6,9 @@ import { useActionState, useState, useTransition } from "react"
 import { Button } from "@kaperkunde/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@kaperkunde/ui/card"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
-import { Checkbox, Input, Select } from "@kaperkunde/ui/input"
+import { Checkbox, Input } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { SecretPicker } from "@/components/secret-picker"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Switch } from "@kaperkunde/ui/switch"
@@ -172,20 +173,18 @@ export function AgentConnectionForm({
         htmlFor="agent-secret"
         hint="One of your secrets, sent as a bearer token to this address only. Never shown to an assistant."
       >
-        <Select
+        <SecretPicker
           id="agent-secret"
           name="secretId"
+          secrets={secrets}
           defaultValue={config?.secretId ?? ""}
-        >
-          <option value="">
-            {provider === "custom" ? "None" : "Choose a secret"}
-          </option>
-          {secrets.map((secret) => (
-            <option key={secret.id} value={secret.id}>
-              {secret.name}
-            </option>
-          ))}
-        </Select>
+          emptyLabel={provider === "custom" ? "None" : "Choose a secret"}
+          suggestion={{
+            label: "API key",
+            context:
+              provider === "custom" ? "AI agent" : presets[provider].title,
+          }}
+        />
       </Field>
 
       <div className="flex flex-wrap items-center gap-2">

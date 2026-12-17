@@ -67,6 +67,28 @@ export async function createSecretAction(
   return result
 }
 
+/**
+ * A secret typed into a picker (components/secret-picker.tsx): saved as a
+ * plain value, usable only by what the owner then picks it for (the pick is
+ * the scope grant, #162), and answered by its id and name for the picker to
+ * select.
+ */
+export async function createPickedSecretAction(
+  name: string,
+  value: string,
+): Promise<ActionState<{ id: string; name: string }>> {
+  const ctx = await requireContext()
+
+  return guarded(async () => {
+    const created = await createSecret(ctx, {
+      name: String(name),
+      value: String(value),
+    })
+
+    return { id: created.id, name: String(name).trim() }
+  })
+}
+
 export async function updateSecretAction(
   _previous: SecretActionResult,
   formData: FormData,
