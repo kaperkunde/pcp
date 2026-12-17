@@ -24,6 +24,15 @@ export async function addSecret(
   await dialog.getByLabel("Value").fill(value)
   await dialog.getByRole("button", { name: "Save secret" }).click()
   await expect(dialog).toBeHidden()
+  // A value that reads like a setting (a common word, a short number, and
+  // some random-looking ones) is saved and the sheet stays, retitled "Secret
+  // saved", to say so (#206): its Done closes it, and behind it the page is
+  // inert, so the list cannot be read before.
+  const saved = page.getByRole("dialog", { name: "Secret saved" })
+  if (await saved.isVisible()) {
+    await saved.getByRole("button", { name: "Done" }).click()
+    await expect(saved).toBeHidden()
+  }
   await expect(
     page.getByRole("listitem").filter({ hasText: name }).first(),
   ).toBeVisible()

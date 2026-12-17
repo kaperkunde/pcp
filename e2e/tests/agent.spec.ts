@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto"
+
 import { expect, test } from "@playwright/test"
 
 import { startUpstream, type Upstream } from "../fixtures/upstream"
@@ -22,7 +24,8 @@ test.describe.configure({ mode: "serial" })
 const RUN = Date.now().toString(36)
 const SERVER_SECRET = `Agent server key ${RUN}`
 const AGENT_SECRET = `Agent key ${RUN}`
-const AGENT_KEY = `sk-agent-${RUN}`
+// Random enough to read as a credential, as a real key does (#206).
+const AGENT_KEY = `sk-agent-${randomBytes(12).toString("hex")}`
 const SERVER_NAME = `Agent postcards ${RUN}`
 const SLUG = `agent-${RUN}`
 const TOKEN_NAME = `Reviewed assistant ${RUN}`
