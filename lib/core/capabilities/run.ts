@@ -742,19 +742,54 @@ async function firstThatWorks(
  * and a default one where the assistant gave none, so a provider that
  * requires a prompt is not left without.
  */
-export function describeImage(
+export async function describeImage(
   cap: Capability,
   providers: Provider[],
   file: InputFile,
   question: string | undefined,
   bridge: Bridge,
   publicUrl: string,
+  /**
+   * The owner's own vision model (Settings → Image understanding), asked
+   * first: the owner chose it. A tool among the token's own is the fallback
+   * where it fails.
+   */
+  chosen?: { name: string; ask: (question: string) => Promise<string> },
 ): Promise<Outcome> {
+  const asked = question?.trim() || DEFAULT_QUESTION
+  const earlier: Array<{ provider: string; error: string }> = []
+
+  if (chosen) {
+    try {
+      return ok({
+        kind: "description",
+        provider: chosen.name,
+        text: await chosen.ask(asked),
+        failed: [],
+      })
+    } catch (error) {
+      earlier.push({
+        provider: chosen.name,
+        error:
+          error instanceof Error ? error.message : "it could not be reached.",
+      })
+    }
+  }
+
+  if (providers.length === 0) {
+    return toolError(
+      `No provider did it: ${earlier.map((entry) => `${entry.provider}: ${entry.error}`).join(" | ")}`,
+      { code: "upstream" },
+    )
+  }
+
+  let merged = false
+
   return firstThatWorks(
     cap,
     providers.slice(0, MAX_DESCRIBE_PROVIDERS),
     { main: [file] },
-    { question: question?.trim() || DEFAULT_QUESTION },
+    { question: asked },
     bridge,
     publicUrl,
     (provider, value, _files, failed) => {
@@ -766,6 +801,11 @@ export function describeImage(
           error: said.error ?? "It answered with no text.",
         })
         return null
+      }
+
+      if (!merged) {
+        failed.unshift(...earlier)
+        merged = true
       }
 
       return ok({

@@ -155,6 +155,11 @@ import {
   type AiAgentConfig,
 } from "./agent/config"
 import { AgentError, type ChatEndpoint } from "./agent/client"
+import {
+  VisionError,
+  visionBaseUrl,
+  type VisionConfig,
+} from "./capabilities/vision"
 import { EMBED_PACE_WAIT_MS } from "./embeddings/limits"
 import {
   requestEmbeddings,
@@ -1849,6 +1854,45 @@ export async function aiAgentProvider(
 
   return {
     url: chatCompletionsUrl(agentBaseUrl(config)),
+    model: config.model,
+    headers: auth.headers,
+    sendOptions:
+      config.provider === "custom"
+        ? { publicOnly: true, addressCheck: notOwn }
+        : { publicOnly: true },
+  }
+}
+
+/**
+ * describe_image's vision model (Settings → Image understanding): the
+ * chat-completions address, the model, and the header made here from its
+ * text secret, which goes to capabilities/vision.ts describeWithModel and
+ * nowhere else. A preset reaches its own public address only; an address the
+ * owner typed may be on their own network (a model they run), never PCP's
+ * own. A key that is gone or cannot be sent is a VisionError of its own,
+ * never the secret's words.
+ */
+export async function imageVisionProvider(
+  ctx: VaultContext,
+  config: VisionConfig,
+): Promise<ChatEndpoint> {
+  const notOwn = (address: string, port: number) => !isOwnAddress(address, port)
+  let auth: { headers: Record<string, string> } = { headers: {} }
+
+  if (config.secretId) {
+    try {
+      auth = await bearerFromTextSecret(
+        ctx,
+        config.secretId,
+        "The image model's API key",
+      )
+    } catch {
+      throw new VisionError("key_gone")
+    }
+  }
+
+  return {
+    url: chatCompletionsUrl(visionBaseUrl(config)),
     model: config.model,
     headers: auth.headers,
     sendOptions:

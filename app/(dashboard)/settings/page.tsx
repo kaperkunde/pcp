@@ -6,6 +6,7 @@ import { CleanupCard } from "@/components/cleanup-card"
 import { CopyableValue } from "@kaperkunde/ui/copy-button"
 import { DeleteVaultCard } from "@/components/delete-vault-card"
 import { EmbeddingsCard } from "@/components/embeddings-card"
+import { ImageUnderstanding } from "@/components/image-understanding"
 import { WebSearchCard } from "@/components/web-search-card"
 import { webSearchOverview } from "@/lib/core/websearch/config"
 import { FormNote } from "@kaperkunde/ui/form-status"
@@ -130,6 +131,7 @@ export default async function SettingsPage({
           />
           <EmbeddingsCard overview={embeddings} />
           <WebSearchCard overview={webSearch} />
+          <ImageUnderstanding />
           <ListRow
             href="/settings/agent"
             icon={<IconTile icon={Bot} size="sm" />}
