@@ -40,6 +40,7 @@ model Vault {
   sharedToolAccess     VaultToolAccess[]
   toolGroupings        ToolGrouping[]
   vaultToolGroupAccess VaultToolGroupAccess[]
+  folderLevels         FolderLevel[]
   webFetchRules        WebFetchRule[]
   toolResults          ToolResult[]
   callRecords          CallRecord[]
@@ -204,6 +205,7 @@ model ApiToken {
   skills             ApiTokenSkill[]
   toolAccess         ApiTokenToolAccess[]
   toolGroupAccess    ApiTokenToolGroupAccess[]
+  folderLevels       FolderLevel[]
   permissionRequests PermissionRequest[]
   memories           Memory[]
   privateSkills      Skill[]
@@ -519,42 +521,42 @@ model WebFetchRule {
 /// owner's answer (lib/core/permissions.ts). Answerable for a day; it runs at
 /// most once, whichever way the owner answers.
 model PermissionRequest {
-  id                   String     @id
-  vaultId              String     @map("vault_id")
-  vault                Vault      @relation(fields: [vaultId], references: [id], onDelete: Cascade)
-  tokenId              String     @map("token_id")
-  token                ApiToken   @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  id                   String            @id
+  vaultId              String            @map("vault_id")
+  vault                Vault             @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  tokenId              String            @map("token_id")
+  token                ApiToken          @relation(fields: [tokenId], references: [id], onDelete: Cascade)
   /// call | register | memory_share | memory_change | access | endpoint_change
   /// | fetch | browse | browser_handover | wrapper_change | skill_change
   /// | repo_change | secret_use | secret_request | note_change | repo_share
   /// | pcp_update (and the other PermissionKind values, lib/core/constants.ts)
   kind                 String
-  serverId             String?    @map("server_id")
-  server               McpServer? @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  serverId             String?           @map("server_id")
+  server               McpServer?        @relation(fields: [serverId], references: [id], onDelete: Cascade)
   /// The upstream tool for a call; "register_server" for a new server;
   /// "memory" for a memory to share or a shared one to change;
   /// "propose_tool_access" for tool levels an assistant proposes;
   /// "web_fetch" for a web request.
-  toolName             String     @map("tool_name")
+  toolName             String            @map("tool_name")
   /// The tool's name, AES-256-GCM under the vault's data key with
   /// "permission_request:<id>:tool:<name hash>" as associated data (#96).
   /// `toolName` holds a keyed hash of it once sealed.
-  toolSealed           Bytes?     @map("tool_sealed")
+  toolSealed           Bytes?            @map("tool_sealed")
   /// The arguments (or the new server's settings) as JSON, AES-256-GCM under
   /// the vault's data key with "permission_request:<id>" as associated data.
-  argsCiphertext       Bytes      @map("args_ciphertext")
+  argsCiphertext       Bytes             @map("args_ciphertext")
   /// HMAC-SHA256 of the kind, the target and the canonical arguments under a
   /// key derived from the vault's data key, prefixed "h1:" (requestHash), so
   /// the same request asked twice finds the row it already has and the
   /// column confirms no guess without the key. Older rows hold a plain
   /// sha256 and match nothing.
-  argsHash             String     @map("args_hash")
+  argsHash             String            @map("args_hash")
   /// What the request is about (a skill, a shared memory, a note's item),
   /// as an HMAC under a key derived from the vault's data key, so the target
   /// is never stored in the clear: a second change from the same token to
   /// the same thing folds into the request still waiting, and another
   /// token's is shown as a conflict. Null on rows from before it existed.
-  targetKey            String?    @map("target_key")
+  targetKey            String?           @map("target_key")
   /// call: the parts of the answer the assistant asked for (call_tool's
   /// fields), as a JSON list of paths. Names, never values.
   fields               String?
@@ -566,37 +568,42 @@ model PermissionRequest {
   keep                 String?
   /// pending | running | executed | failed | declined | withdrawn (the
   /// assistant took it back) | closed (a hand-over's tab closed first)
-  status               String     @default("pending")
+  status               String            @default("pending")
   /// Where the owner answered: app | form | url | web; agent when the
   /// owner's AI agent allowed a call at Agent approves (#237)
   via                  String?
   /// The result text, clipped, encrypted with "permission_request:<id>:result".
-  resultCiphertext     Bytes?     @map("result_ciphertext")
-  resultIsError        Boolean    @default(false) @map("result_is_error")
+  resultCiphertext     Bytes?            @map("result_ciphertext")
+  resultIsError        Boolean           @default(false) @map("result_is_error")
   /// call: the answer as a run_code program is handed it (answers.ts
   /// answerValue, files and long texts as handles), as JSON, encrypted with
   /// "permission_request:<id>:result_json". Kept only for a call the owner
   /// allowed once, and only when short enough (REUSE_VALUE_MAX_CHARS).
-  resultJsonCiphertext Bytes?     @map("result_json_ciphertext")
+  resultJsonCiphertext Bytes?            @map("result_json_ciphertext")
   /// call allowed once that ran: until when the same token's identical call
   /// is answered with this run's answer instead of asking again. Cleared
   /// when that happens, so it answers one such call.
-  reuseUntil           DateTime?  @map("reuse_until")
+  reuseUntil           DateTime?         @map("reuse_until")
   /// call: a Write or Destructive call whose arguments hold [kept: <id>]
   /// placeholders for the token's own kept results (#208). On the owner's
   /// yes, once, PCP puts the kept values back in their place before the
   /// call runs; the arguments stored above hold the placeholders, never
   /// the values.
-  restoreKept          Boolean    @default(false) @map("restore_kept")
+  restoreKept          Boolean           @default(false) @map("restore_kept")
   /// call: the groups of the tool's grouping (#232) the call's level came
   /// from, the canonical id of its value and the name shown for it, as JSON,
   /// AES-256-GCM under the vault's data key with
   /// "permission_request:<id>:group" as associated data. Null for a call
   /// whose level is the tool's own.
-  groupCiphertext      Bytes?     @map("group_ciphertext")
-  createdAt            DateTime   @default(now()) @map("created_at")
-  expiresAt            DateTime   @map("expires_at")
-  decidedAt            DateTime?  @map("decided_at")
+  groupCiphertext      Bytes?            @map("group_ciphertext")
+  /// call: the store folders the call asks because of (#238), by path or by
+  /// a kept file that came from one, as JSON, AES-256-GCM under the vault's
+  /// data key with "permission_request:<id>:folder" as associated data.
+  /// Null for a call no folder's level asks about.
+  folderCiphertext     Bytes?            @map("folder_ciphertext")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  expiresAt            DateTime          @map("expires_at")
+  decidedAt            DateTime?         @map("decided_at")
   /// The owner's AI agent's review of it (#237), when one ran.
   review               PermissionReview?
 
@@ -1075,6 +1082,7 @@ model McpServer {
   toolAccess         ApiTokenToolAccess[]
   sharedToolAccess   VaultToolAccess[]
   toolGroupings      ToolGrouping[]
+  folderLevels       FolderLevel[]
   toolAllowances     ApiTokenToolAllowance[]
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?
@@ -1444,6 +1452,37 @@ model StorageRoot {
   @@map("storage_root")
 }
 
+/// A folder's level in a store (#238, lib/core/storage/folder-levels.ts):
+/// allowed, ask or blocked, for one token (`token_id`) or for all tokens
+/// (none), the token's own winning; a folder without one takes the nearest
+/// folder above it that has one. Written only by the owner (the store's
+/// file browser, the token's page, an answer to a request that asked
+/// because of it). The folder's path is never in the clear.
+model FolderLevel {
+  id        String    @id
+  vaultId   String    @map("vault_id")
+  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  serverId  String    @map("server_id")
+  server    McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  tokenId   String?   @map("token_id")
+  token     ApiToken? @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  /// The token's id, or "*" for all tokens: what the unique key holds.
+  tokenKey  String    @map("token_key")
+  /// A keyed hash of the store and the folder's path under the vault's key,
+  /// so a level is found and kept unique without the path.
+  pathKey   String    @map("path_key")
+  /// The folder's path below the store's top ("Kevin/private"), AES-256-GCM
+  /// under the vault's data key with "folder_level:<id>" as associated data.
+  sealed    Bytes
+  /// allowed | ask | blocked
+  access    String
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@unique([serverId, tokenKey, pathKey])
+  @@index([vaultId])
+  @@map("folder_level")
+}
+
 /// The index of an encrypted store: one row per file or folder. The name,
 /// size, type and times are in `meta`, encrypted under the vault key with
 /// "storage_entry:<id>" as associated data; the content is the object
@@ -1614,6 +1653,12 @@ model ToolResult {
   /// arguments as a handle and never reads it out (read_result, pcp.read,
   /// view_image, links, capabilities). Only the owner's page shows it.
   passOnly   Boolean    @default(false) @map("pass_only")
+  /// The store folders the file came from (#238): get_file's folder, and
+  /// those of the files a call was handed when it kept this, as JSON,
+  /// AES-256-GCM under the vault's data key with "tool_result:<id>:origin"
+  /// as associated data. Using it in another call meets those folders'
+  /// levels. Null when it came from no store.
+  origin     Bytes?
   createdAt  DateTime   @default(now()) @map("created_at")
   expiresAt  DateTime   @map("expires_at")
 

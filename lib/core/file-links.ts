@@ -159,7 +159,9 @@ export async function shareResult(
 ): Promise<SharedLink> {
   const [info] = await describeResults(ctx, input.tokenId, [input.id], now)
   const opened = info?.found
-    ? await openResult(ctx, { tokenId: input.tokenId, id: input.id }, now)
+    ? await openResult(ctx, { tokenId: input.tokenId, id: input.id }, now, {
+        as: "read",
+      })
     : null
 
   if (!info?.found || !opened) {

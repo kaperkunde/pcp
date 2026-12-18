@@ -215,7 +215,16 @@ import {
   resultNotices,
   resultOpener,
   type OpenedResult,
+  type TrackedOpener,
 } from "./tool-results"
+import {
+  folderAskLines,
+  folderAskName,
+  passOf,
+  writeFolderAsk,
+  type FolderAsk,
+  type FolderPass,
+} from "./storage/folder-levels"
 import {
   fileLine,
   requestFiles,
@@ -533,6 +542,13 @@ export type PermissionAsk =
        * levels for the token, never the tool's.
        */
       group?: GroupAsk
+      /**
+       * The call asks because of store folders' levels (#238,
+       * storage/folder-levels.ts): a path it names, or a kept file it hands
+       * on that came from one. Allow once is for this call alone; "Always
+       * allow" and "Block" write those folders' levels for the token.
+       */
+      folder?: FolderAsk
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -835,12 +851,24 @@ export async function runCall(
     executor = defaultExecutor,
     deadline = callDeadline(),
     handles,
-    tracked = passOnlyTracker(resultOpener(ctx, tokenId)),
+    folderPass,
+    opener = resultOpener(ctx, tokenId, folderPass ? { pass: folderPass } : {}),
+    tracked = passOnlyTracker(opener),
     restore = [],
   }: {
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
+    /**
+     * The store folders and kept files the owner allowed once for this
+     * call, as its request named them (#238).
+     */
+    folderPass?: FolderPass
+    /**
+     * The opener its handles are put in with, which says where what it
+     * opened came from: what the call keeps carries that on (#238).
+     */
+    opener?: TrackedOpener
     /** The owner allowed this very call, its arguments shown to them. */
     ownerAllowed?: boolean
     /**
@@ -878,7 +906,7 @@ export async function runCall(
   // as it came (`tracked`).
 
   try {
-    const kept = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId, opener.origins)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     // The values the owner allowed back in, opened here (result-handles.ts),
@@ -894,6 +922,7 @@ export async function runCall(
       keepBytes: keepers.bytes,
       open: tracked.open,
       deadline,
+      ...(folderPass ? { folderPass } : {}),
     })
     // A service that signs in, signed out: its sign-in link instead of the
     // bare error (services/signin.ts), its status read the same way. What
@@ -1071,9 +1100,12 @@ export async function runCodeCall(
     secrets,
     run,
     executor = defaultExecutor,
+    folderPass,
   }: {
     publicUrl: string
     tokenId: string
+    /** The store folders and kept files the owner allowed (#238). */
+    folderPass?: FolderPass
     /** The most characters of JSON the program is handed. */
     max: number
     /** A wrapper's call: where the owner allowed its secrets to go. */
@@ -1093,10 +1125,15 @@ export async function runCodeCall(
 
   // As in runCall: the value of a pass-only handle the call was given is
   // out of what the program sees, after keep made its handles (#158).
-  const tracked = passOnlyTracker(resultOpener(ctx, tokenId))
+  const opener = resultOpener(
+    ctx,
+    tokenId,
+    folderPass ? { pass: folderPass } : {},
+  )
+  const tracked = passOnlyTracker(opener)
 
   try {
-    const kept = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId, opener.origins)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     const answer = await executor.callTool(ctx, server, toolName, args, {
@@ -1105,6 +1142,7 @@ export async function runCodeCall(
       keep: keepers.text,
       keepBytes: keepers.bytes,
       open: tracked.open,
+      ...(folderPass ? { folderPass } : {}),
       ...(secrets ? { secrets } : {}),
       ...(run
         ? {
@@ -1206,7 +1244,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}${ask.folder ? `\nfolders ${ask.folder.places.map((place) => `${place.storeId}:${place.folder}:${place.result ?? ""}`).join(",")}` : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1412,6 +1450,54 @@ function sealGroupAsk(
 ): Uint8Array<ArrayBuffer> {
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(group), `${aad(id)}:group`),
+  )
+}
+
+function sealFolderAsk(
+  ctx: VaultContext,
+  id: string,
+  folder: FolderAsk,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
+  )
+}
+
+/** The store folders a call's request asks because of (#238), or null. */
+export function readFolderAsk(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "folderCiphertext">,
+): FolderAsk | null {
+  return row.folderCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.folderCiphertext),
+          `${aad(row.id)}:folder`,
+        ),
+      ) as FolderAsk)
+    : null
+}
+
+/**
+ * The answers to a call that asks because of store folders (#238): Allow
+ * once, or for those folders (never the tool): Always allow, Block; never
+ * "Allow for".
+ */
+function folderDecisions(ask: FolderAsk): Array<{
+  value: PermissionDecision
+  label: string
+}> {
+  const names = folderAskName(ask)
+
+  return decisionsFor("call").flatMap((decision) =>
+    decision.value === "allow_for"
+      ? []
+      : decision.value === "always"
+        ? [{ ...decision, label: `Always allow ${names}` }]
+        : decision.value === "block"
+          ? [{ ...decision, label: `Block ${names}` }]
+          : [decision],
   )
 }
 
@@ -2248,10 +2334,12 @@ async function summarizeRow(
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
   const groupAsk = readGroupAsk(ctx, row)
-  const shownGroups = groupLines(
-    groupAsk,
-    await valueAnswerOf(ctx, row, groupAsk),
-  )
+  const shownGroups = [
+    ...groupLines(groupAsk, await valueAnswerOf(ctx, row, groupAsk)),
+    // The folders it reaches or files it hands on that ask (#238): the
+    // owner's to read, never the assistant's (which folders have levels).
+    ...folderAskLines(readFolderAsk(ctx, row)),
+  ]
 
   return {
     title: row.restoreKept
@@ -2484,56 +2572,59 @@ async function toView(
     outcomeIsError: row.resultIsError,
     decisions: row.restoreKept
       ? restoreKeptDecisions()
-      : kind === "call" && readGroupAsk(ctx, row)
-        ? groupDecisions(
-            readGroupAsk(ctx, row)!,
-            await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
-          )
-        : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
-          ? decisionsFor(kind).map((decision) =>
-              decision.value === "allow_once"
-                ? { ...decision, label: "Update it" }
-                : decision,
+      : kind === "call" && readFolderAsk(ctx, row)
+        ? folderDecisions(readFolderAsk(ctx, row)!)
+        : kind === "call" && readGroupAsk(ctx, row)
+          ? groupDecisions(
+              readGroupAsk(ctx, row)!,
+              await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
             )
-          : kind === "secret_use" &&
-              (readArgs(ctx, row) as SecretUseAsk).outOfScope
-            ? // Outside its scope (#162): this use, or the site for good.
-              decisionsFor(kind)
-                .filter((decision) => decision.value !== "allow_for")
-                .map((decision) =>
-                  decision.value === "allow_once"
-                    ? { ...decision, label: "Once" }
-                    : decision.value === "always"
-                      ? { ...decision, label: "Always at this site" }
-                      : decision,
-                )
-            : kind === "secret_change"
-              ? decisionsFor(kind).map((decision) =>
-                  decision.value === "allow_once"
-                    ? {
-                        ...decision,
-                        label:
-                          SECRET_CHANGE_YES[
-                            (readArgs(ctx, row) as SecretChangeAsk).action
-                          ],
-                      }
-                    : decision,
-                )
-              : kind === "secret_request" &&
-                  (readArgs(ctx, row) as SecretRequestAsk).origins.length === 0
-                ? // No sites, so no uses to choose: it is saved, or not.
-                  decisionsFor(kind)
-                    .filter(
-                      (decision) =>
-                        decision.value === "allow_once" ||
-                        decision.value === "decline",
-                    )
-                    .map((decision) =>
-                      decision.value === "allow_once"
-                        ? { ...decision, label: "Save it" }
+          : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+            ? decisionsFor(kind).map((decision) =>
+                decision.value === "allow_once"
+                  ? { ...decision, label: "Update it" }
+                  : decision,
+              )
+            : kind === "secret_use" &&
+                (readArgs(ctx, row) as SecretUseAsk).outOfScope
+              ? // Outside its scope (#162): this use, or the site for good.
+                decisionsFor(kind)
+                  .filter((decision) => decision.value !== "allow_for")
+                  .map((decision) =>
+                    decision.value === "allow_once"
+                      ? { ...decision, label: "Once" }
+                      : decision.value === "always"
+                        ? { ...decision, label: "Always at this site" }
                         : decision,
-                    )
-                : decisionsFor(kind),
+                  )
+              : kind === "secret_change"
+                ? decisionsFor(kind).map((decision) =>
+                    decision.value === "allow_once"
+                      ? {
+                          ...decision,
+                          label:
+                            SECRET_CHANGE_YES[
+                              (readArgs(ctx, row) as SecretChangeAsk).action
+                            ],
+                        }
+                      : decision,
+                  )
+                : kind === "secret_request" &&
+                    (readArgs(ctx, row) as SecretRequestAsk).origins.length ===
+                      0
+                  ? // No sites, so no uses to choose: it is saved, or not.
+                    decisionsFor(kind)
+                      .filter(
+                        (decision) =>
+                          decision.value === "allow_once" ||
+                          decision.value === "decline",
+                      )
+                      .map((decision) =>
+                        decision.value === "allow_once"
+                          ? { ...decision, label: "Save it" }
+                          : decision,
+                      )
+                  : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -3073,6 +3164,9 @@ export async function withPermission(
         ...(ask.kind === "call" && ask.group
           ? { groupCiphertext: sealGroupAsk(scope.ctx, id, ask.group) }
           : {}),
+        ...(ask.kind === "call" && ask.folder
+          ? { folderCiphertext: sealFolderAsk(scope.ctx, id, ask.folder) }
+          : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
@@ -3156,6 +3250,7 @@ async function agentReview(
       ask.kind === "call" &&
       !ask.restoreKept &&
       !ask.group &&
+      !ask.folder &&
       effectiveLevel(
         await loadToolAccess(scope.ctx, scope.tokenId),
         ask.server.id,
@@ -3603,7 +3698,9 @@ export async function decidePermission(
   // "Allow for", and "Always allow" and "Block" are theirs (#232). One that
   // asks about a value of a per-value grouping keeps the tool's answers,
   // and may be answered for the value alone.
-  const groupAsk = kind === "call" ? readGroupAsk(ctx, row) : null
+  const folderAsk = kind === "call" ? readFolderAsk(ctx, row) : null
+  // A folder's ask is answered for its folders, before any group's.
+  const groupAsk = kind === "call" && !folderAsk ? readGroupAsk(ctx, row) : null
   const groupAnswers = groupAsk !== null && !groupAsk.perValue
   const forValue = choice === "always_value" || choice === "block_value"
 
@@ -3612,6 +3709,7 @@ export async function decidePermission(
       ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
       : decisionsFor(kind).some((offered) => offered.value === choice)) ||
     (groupAnswers && choice === "allow_for") ||
+    (folderAsk !== null && choice === "allow_for") ||
     (groupAsk?.unreadable === true &&
       choice !== "allow_once" &&
       choice !== "decline") ||
@@ -3740,6 +3838,8 @@ export async function decidePermission(
   if (choice === "block" || choice === "decline") {
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
+    } else if (choice === "block" && folderAsk) {
+      await writeFolderAsk(ctx, row.tokenId, folderAsk, "blocked")
     } else if (choice === "block" && groupAnswers && groupAsk) {
       await writeGroupAsk(ctx, row.tokenId, groupAsk, "blocked")
     } else if (choice === "block" && row.serverId) {
@@ -3767,11 +3867,13 @@ export async function decidePermission(
       ctx,
       row,
       publicUrl,
-      choice === "block"
-        ? `The owner blocked ${host ?? toolLabel(row)} for this token, so nothing ran.`
-        : kind === "access"
-          ? "The owner said no, so no tool's level changed."
-          : "The owner said no, so nothing ran.",
+      choice === "block" && folderAsk
+        ? "The owner blocked this for this token, so nothing ran."
+        : choice === "block"
+          ? `The owner blocked ${host ?? toolLabel(row)} for this token, so nothing ran.`
+          : kind === "access"
+            ? "The owner said no, so no tool's level changed."
+            : "The owner said no, so nothing ran.",
     )
   }
 
@@ -3982,6 +4084,8 @@ export async function decidePermission(
     // below.
   } else if (choice === "always" && host) {
     await writeSiteAccess(ctx, row.tokenId, host, "allowed")
+  } else if (choice === "always" && folderAsk) {
+    await writeFolderAsk(ctx, row.tokenId, folderAsk, "allowed")
   } else if (choice === "always" && groupAnswers && groupAsk) {
     await writeGroupAsk(ctx, row.tokenId, groupAsk, "allowed")
   } else if (choice === "always" && row.serverId) {
@@ -4579,6 +4683,7 @@ export async function approveByAgent(
       restoreKept: row.restoreKept,
       args: readArgs(ctx, row),
       grouped: row.groupCiphertext !== null,
+      folder: row.folderCiphertext !== null,
     }))
   ) {
     return false
@@ -4764,6 +4869,12 @@ async function executeCall(
     )
   }
 
+  // The store folders and kept files the owner was shown and allowed once
+  // (#238): only their own answer, never one that settled it or the agent's.
+  const folderAsk = readFolderAsk(ctx, row)
+  const folderPass =
+    folderAsk && ownerAllowed && !settled ? passOf(folderAsk) : undefined
+
   // A wrapper's tool runs its program for the token, the calls it would
   // ask about included: the owner allowed this call with its arguments.
   // Imported here: the runner calls back into this file.
@@ -4780,6 +4891,7 @@ async function executeCall(
         // duplicate guard watches its Write and Destructive calls.
         approved: ownerAllowed,
         ...(settled ? { settled: true } : {}),
+        ...(folderPass ? { folderPass } : {}),
       })
     : executor
 
@@ -4804,6 +4916,12 @@ async function executeCall(
     }
   }
 
+  const opener = resultOpener(
+    ctx,
+    row.tokenId,
+    folderPass ? { pass: folderPass } : {},
+  )
+
   return runCall(ctx, row.server, row.toolName, args, {
     publicUrl,
     tokenId: row.tokenId,
@@ -4813,10 +4931,9 @@ async function executeCall(
     ownerAllowed,
     executor: noting(wrapped, answered),
     handles: answered.handles,
+    ...(folderPass ? { folderPass, opener } : { opener }),
     // Shared with programAnswer, which shapes the same answer again.
-    tracked: (answered.tracked = passOnlyTracker(
-      resultOpener(ctx, row.tokenId),
-    )),
+    tracked: (answered.tracked = passOnlyTracker(opener)),
     restore,
   })
 }
@@ -5701,7 +5818,10 @@ export async function openRequestFile(
     return null
   }
 
-  return openResult(ctx, { tokenId: row.tokenId, id: input.resultId }, now)
+  // The owner's own page: no folder's level stands between them and it.
+  return openResult(ctx, { tokenId: row.tokenId, id: input.resultId }, now, {
+    as: "owner",
+  })
 }
 
 /** A hand-over waiting for the owner, as its tab shows it in the tabs view. */

@@ -323,6 +323,15 @@ import {
   toolNameWhere,
 } from "./tool-rows"
 import { collectHandleIds, missingResultMessage } from "./result-handles"
+import {
+  decideCallFolders,
+  folderNames,
+  folderRefusal,
+  levelAt,
+  loadStoreLevels,
+  notOpenMessage,
+  type FolderDecision,
+} from "./storage/folder-levels"
 import { capabilityProviders } from "./capabilities/candidates"
 import { sniffMediaType } from "./media-types"
 import { viewImage, type ViewImageArgs } from "./view-image"
@@ -1414,6 +1423,28 @@ export function buildGatewayServer(
       : null
 
     return group ? { decided, group } : { decided }
+  }
+
+  /**
+   * The store folders' side of a call (#238, storage/folder-levels.ts):
+   * the paths a store tool's call names, and the kept files any call hands
+   * on, by where they came from. The stricter of it and the tool's level
+   * decides.
+   */
+  function foldersOf(
+    target: GatewayServer,
+    tool: GatewayTool,
+    args: Record<string, unknown>,
+    restore: readonly string[] = [],
+  ): Promise<FolderDecision> {
+    return decideCallFolders(
+      scope.ctx,
+      scope.tokenId,
+      { id: target.id, name: target.name, kind: target.kind },
+      tool.name,
+      args,
+      restore,
+    )
   }
 
   /** findTool, re-reading the server once when it lacks the tool. */
@@ -3213,7 +3244,16 @@ export function buildGatewayServer(
     // Kept values to put back ask the owner, whatever the level (#208):
     // allowed once, never for a while or always.
     const restore = unfit.restore ?? []
-    const asks = decided.access === "ask" || restore.length > 0
+    // The store folders it reaches or hands files on from (#238): blocked
+    // refuses, ask asks with the folders named.
+    const folders = await foldersOf(target, tool, unfit.args, restore)
+
+    if (folders.access === "blocked") {
+      return failure(folderRefusal(folders, unfit.args), "forbidden")
+    }
+
+    const asks =
+      decided.access === "ask" || restore.length > 0 || folders.access === "ask"
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts).
     const guarded = guarding
@@ -3261,6 +3301,9 @@ export function buildGatewayServer(
           keep,
           ...(restore.length > 0 ? { restoreKept: true } : {}),
           ...(group ? { group } : {}),
+          ...(folders.access === "ask"
+            ? { folder: { places: folders.places } }
+            : {}),
         })
       } catch (error) {
         // No request was made: nothing to hold the same call back by.
@@ -3424,13 +3467,34 @@ export function buildGatewayServer(
 
     // Kept values to put back ask the owner, whatever the level (#208).
     const restoring = (unfit.restore ?? []).length > 0
+    // The store folders it reaches or hands files on from (#238).
+    const folders = await foldersOf(
+      found.server,
+      found.tool,
+      sent,
+      unfit.restore ?? [],
+    )
+
+    if (folders.access === "blocked") {
+      return {
+        ok: false,
+        error: folderRefusal(folders, sent),
+        refused: true,
+      }
+    }
+
     // One of the calls the owner allowed for this run as declared (#226):
-    // counted as it is taken, whatever comes of it.
+    // counted as it is taken, whatever comes of it. Never one a store
+    // folder asks about: the owner did not see which folder or file.
     const declared =
       !restoring &&
+      folders.access !== "ask" &&
       decided.access === "ask" &&
       covered?.take(found.server.id, found.tool.name, sent) === true
-    const asks = (decided.access === "ask" && !declared) || restoring
+    const asks =
+      (decided.access === "ask" && !declared) ||
+      restoring ||
+      folders.access === "ask"
     // The same Write or Destructive call made a little while ago is
     // answered with how that one went, not run twice (calls/guard.ts): an
     // error the program may catch.
@@ -3494,6 +3558,9 @@ export function buildGatewayServer(
             ...shape,
             ...(restoring ? { restoreKept: true } : {}),
             ...(group ? { group } : {}),
+            ...(folders.access === "ask"
+              ? { folder: { places: folders.places } }
+              : {}),
           })
         : // A run's own signal, not the request's: a run that goes on past
           // its call keeps its calls (and a wrapper's) going.
@@ -4192,7 +4259,13 @@ export function buildGatewayServer(
 
   /** A kept result of the token's, by its first bytes: its type, or null. */
   const sniffResult = async (id: string): Promise<string | null> => {
-    const opened = await openResult(scope.ctx, { tokenId: scope.tokenId, id })
+    // PCP's own look at its first bytes, never handed out.
+    const opened = await openResult(
+      scope.ctx,
+      { tokenId: scope.tokenId, id },
+      new Date(),
+      { as: "owner" },
+    )
 
     return opened && !opened.passOnly
       ? sniffMediaType(opened.bytes().subarray(0, 64))
@@ -5059,10 +5132,24 @@ export function buildGatewayServer(
     }
 
     try {
+      const clean = cleanFolder(folder)
+
+      // A folder blocked for the token (#238) takes nothing from it; one
+      // that asks is the owner's to fill on their own upload page, which
+      // names it.
+      if (
+        levelAt(
+          await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
+          folderNames(clean),
+        ).access === "blocked"
+      ) {
+        return { refused: notOpenMessage(clean) }
+      }
+
       return {
         storeId: target.id,
         storeName: target.name,
-        folder: cleanFolder(folder),
+        folder: clean,
       }
     } catch (error) {
       if (isPcpError(error)) return { refused: error.message }
@@ -6329,7 +6416,12 @@ export function buildGatewayServer(
       const started = Date.now()
       const opened =
         typeof id === "string"
-          ? await openResult(scope.ctx, { tokenId: scope.tokenId, id })
+          ? await openResult(
+              scope.ctx,
+              { tokenId: scope.tokenId, id },
+              new Date(),
+              { as: "read" },
+            )
           : null
 
       void appendRequestLog({

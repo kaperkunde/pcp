@@ -9,11 +9,18 @@ import {
   encryptString,
 } from "./crypto"
 import { db } from "./db"
-import { invalid, notFound, PassOnlyError } from "./errors"
+import { invalid, notFound, PassOnlyError, PcpError } from "./errors"
 import { newId } from "./ids"
 import { bareType, charsetOf, decodeText, isTextType } from "./media-types"
 import { loadResourceLimits, resourceLimits } from "./resources/state"
 import { openLinkName } from "./link-names"
+import {
+  openOrigin,
+  originRefusal,
+  sealOrigin,
+  type FolderPass,
+  type ResultOrigin,
+} from "./storage/folder-levels"
 import {
   openFromText,
   openText,
@@ -79,6 +86,8 @@ export type ResultKeeper = (input: {
   toolName: string
   /** A part keep named: put in arguments only, never read out (#149). */
   passOnly?: boolean
+  /** The store folders it came from (#238). */
+  origin?: ResultOrigin[]
 }) => Promise<KeptResult>
 
 /** Keeps one file's bytes for the token a call was made with. */
@@ -89,6 +98,8 @@ export type BytesKeeper = (input: {
   serverId: string | null
   toolName: string
   passOnly?: boolean
+  /** The store folders it came from (#238). */
+  origin?: ResultOrigin[]
 }) => Promise<KeptResult>
 
 export type Keepers = { text: ResultKeeper; bytes: BytesKeeper }
@@ -189,6 +200,7 @@ async function store(
     /** The id a handle already names (an upload by link); a new one otherwise. */
     id?: string
     passOnly?: boolean
+    origin?: ResultOrigin[]
   },
   now: Date,
 ): Promise<{ id: string; expiresAt: Date }> {
@@ -208,6 +220,7 @@ async function store(
       length: input.length,
       ciphertext: asBytes(input.ciphertext(id)),
       passOnly: input.passOnly === true,
+      origin: sealOrigin(ctx, id, input.origin),
       createdAt: now,
       expiresAt,
     },
@@ -228,6 +241,7 @@ export async function keepResult(
     mediaType: ResultMediaType
     name?: string | null
     passOnly?: boolean
+    origin?: ResultOrigin[]
   },
   now = new Date(),
 ): Promise<KeptResult> {
@@ -248,6 +262,7 @@ export async function keepResult(
       length: text.length,
       ciphertext: (id) => encryptString(ctx.dek, text, aad(id)),
       passOnly: input.passOnly,
+      origin: input.origin,
     },
     now,
   )
@@ -277,6 +292,7 @@ export async function keepBytes(
     mediaType: ResultMediaType
     name: string | null
     passOnly?: boolean
+    origin?: ResultOrigin[]
   },
   now = new Date(),
 ): Promise<KeptResult> {
@@ -302,6 +318,7 @@ export async function keepBytes(
       length: input.bytes.length,
       ciphertext: (id) => encrypt(ctx.dek, input.bytes, aad(id)),
       passOnly: input.passOnly,
+      origin: input.origin,
     },
     now,
   )
@@ -348,15 +365,48 @@ async function enforceTokenLimits(tokenId: string, now: Date): Promise<void> {
   }
 }
 
-export function resultKeeper(ctx: VaultContext, tokenId: string): ResultKeeper {
-  return (input) => keepResult(ctx, { tokenId, ...input })
+export function resultKeeper(
+  ctx: VaultContext,
+  tokenId: string,
+  from?: () => ResultOrigin[],
+): ResultKeeper {
+  return (input) =>
+    keepResult(ctx, {
+      tokenId,
+      ...input,
+      origin: withOrigins(input.origin, from),
+    })
 }
 
-export function resultKeepers(ctx: VaultContext, tokenId: string): Keepers {
+/**
+ * The token's keepers. `from`: the store folders of the kept files the
+ * call was handed (an opener's `origins`), which what it keeps carries on
+ * (#238): a file made from one stays under its folder's level.
+ */
+export function resultKeepers(
+  ctx: VaultContext,
+  tokenId: string,
+  from?: () => ResultOrigin[],
+): Keepers {
   return {
-    text: resultKeeper(ctx, tokenId),
-    bytes: (input) => keepBytes(ctx, { tokenId, ...input }),
+    text: resultKeeper(ctx, tokenId, from),
+    bytes: (input) =>
+      keepBytes(ctx, {
+        tokenId,
+        ...input,
+        origin: withOrigins(input.origin, from),
+      }),
   }
+}
+
+function withOrigins(
+  own: ResultOrigin[] | undefined,
+  from: (() => ResultOrigin[]) | undefined,
+): ResultOrigin[] | undefined {
+  const carried = from?.() ?? []
+  const all = [...(own ?? []), ...carried]
+
+  return all.length > 0 ? all : undefined
 }
 
 /**
@@ -497,6 +547,8 @@ export type OpenedResult = {
    * (`refusePassOnly`).
    */
   passOnly: boolean
+  /** The store folders it came from (#238); none for most. */
+  origin: ResultOrigin[]
   /** The text; a file that is not a text type refuses. */
   text(): string
   /** The bytes; a text as UTF-8. */
@@ -506,13 +558,28 @@ export type OpenedResult = {
 export type ResultOpener = (id: string) => Promise<OpenedResult | null>
 
 /**
+ * What a kept result is opened for, by the levels of the store folders it
+ * came from (#238, storage/folder-levels.ts originRefusal): `use`, handed
+ * on in a call's arguments (the default, the strictest: every folder allows
+ * it, or the owner allowed it for this call, `pass`); `read`, read out to
+ * the assistant (read_result, view_image, pcp.read, a link), which an
+ * Allow once of the get_file that kept it also covers; `owner`, for the
+ * owner's own page, a value they agreed to, and PCP's own masks.
+ */
+export type OpenAs =
+  { as: "use"; pass?: FolderPass } | { as: "read" } | { as: "owner" }
+
+/**
  * A kept result for the token that kept it; another token's, another
- * vault's, an expired one and an unknown id are all null.
+ * vault's, an expired one and an unknown id are all null. One from a store
+ * folder whose level does not let it be opened as asked (`open`) is
+ * refused, before it is decrypted.
  */
 export async function openResult(
   ctx: VaultContext,
   input: { tokenId: string; id: string },
   now = new Date(),
+  open: OpenAs = { as: "use" },
 ): Promise<OpenedResult | null> {
   // An id left out would match every row to Prisma: none is none.
   if (typeof input.id !== "string" || input.id === "") {
@@ -539,6 +606,19 @@ export async function openResult(
     return null
   }
 
+  const origin = openOrigin(ctx, row)
+
+  if (open.as !== "owner") {
+    const refused = await originRefusal(ctx, input.tokenId, row.id, origin, {
+      as: open.as,
+      ...(open.as === "use" && open.pass ? { pass: open.pass } : {}),
+    })
+
+    if (refused) {
+      throw new PcpError("forbidden", refused)
+    }
+  }
+
   const base = {
     id: row.id,
     kind: row.kind as ResultKind,
@@ -546,6 +626,7 @@ export async function openResult(
     name: resultName(ctx, row),
     length: row.length,
     passOnly: row.passOnly,
+    origin,
   }
 
   if (row.kind === "bytes") {
@@ -583,8 +664,42 @@ export function refusePassOnly(result: { id: string; passOnly: boolean }) {
   }
 }
 
-export function resultOpener(ctx: VaultContext, tokenId: string): ResultOpener {
-  return (id) => openResult(ctx, { tokenId, id })
+/** An opener that also says the store folders of what it opened (#238). */
+export type TrackedOpener = ResultOpener & {
+  /** The folders of every result it opened, for what the call keeps. */
+  origins: () => ResultOrigin[]
+}
+
+/**
+ * The opener a call's handles are put in its arguments with, for the
+ * token: `use` (above), with what the owner allowed for the call (`pass`).
+ */
+export function resultOpener(
+  ctx: VaultContext,
+  tokenId: string,
+  { pass }: { pass?: FolderPass } = {},
+): TrackedOpener {
+  const seen: ResultOrigin[] = []
+  const opener = async (id: string) => {
+    const opened = await openResult(ctx, { tokenId, id }, new Date(), {
+      as: "use",
+      ...(pass ? { pass } : {}),
+    })
+
+    if (opened) {
+      // A copy the owner allowed for this call may be read out after.
+      const allowed = pass?.results.has(id) === true
+      seen.push(
+        ...opened.origin.map((origin) =>
+          allowed ? { ...origin, r: true as const } : origin,
+        ),
+      )
+    }
+
+    return opened
+  }
+
+  return Object.assign(opener, { origins: () => [...seen] })
 }
 
 export type ResultInfo =
@@ -702,7 +817,7 @@ export async function readResult(
   },
   now = new Date(),
 ): Promise<ResultSlice> {
-  const opened = await openResult(ctx, input, now)
+  const opened = await openResult(ctx, input, now, { as: "read" })
 
   if (!opened) {
     throw notFound("That result")

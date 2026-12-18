@@ -83,6 +83,34 @@ test("a folder is made, files uploaded and dropped into it", async ({
   await expect(entries).toContainText("dropped.txt")
 })
 
+test("a folder's level is set from the file browser, and shown on the folders above and below", async ({
+  page,
+}) => {
+  await page.goto(`${storeUrl}?path=${encodeURIComponent(FOLDER)}`)
+  const form = page.getByRole("form", { name: "Set a level" })
+  await form.getByRole("combobox", { name: "For" }).selectOption("")
+  await form.getByRole("combobox", { name: "Level" }).selectOption("ask")
+  await form.getByRole("button", { name: "Save level" }).click()
+  await expect(form.getByText("Level saved.")).toBeVisible()
+
+  const here = page.getByRole("list", { name: `Levels of ${FOLDER}` })
+  await expect(here).toContainText("All tokens")
+  await expect(here).toContainText("Set on this folder.")
+  await expect(here).toContainText("Ask first")
+
+  // The top has none of its own; every level of the store is listed there.
+  await page.goto(storeUrl)
+  await expect(
+    page.getByRole("list", { name: "Levels of the top" }),
+  ).toContainText("No level set here or above")
+  const all = page.getByRole("list", { name: "Levels in this store" })
+  await expect(all).toContainText(FOLDER)
+
+  // Removed, the folder follows the one above it again.
+  await all.getByRole("button", { name: "Remove" }).click()
+  await expect(all).toHaveCount(0)
+})
+
 test("a text file and an image are previewed, and a file read in a range", async ({
   page,
 }) => {

@@ -603,7 +603,32 @@ storageConnect`), never in the background, and SFTP for nothing else;
   file browser) go through the same confinement, and a preview goes out
   only as `storage/browse.ts` decides: an image (never SVG), a PDF, a sound
   or a video as itself only when its first bytes agree, text as plain text,
-  anything else as a download. Limits go in
+  anything else as a download. A folder of a store can have a level
+  (#238, `storage/folder-levels.ts`, `folder_level`: per store, its path
+  sealed under `folder_level:<id>` and found by a keyed hash, a token's own
+  or for all tokens, the token's own winning; the nearest folder with one
+  decides, NFC, case and all), set only by the owner (the store's file
+  browser, the token's page, or their Always allow or Block on a request
+  that asked because of one); an assistant never sets, proposes or is
+  told of one. The stricter of it and the tool's level decides, in one
+  place (`decideCallFolders`, from `gateway.ts` callResolved and
+  forwardCall, a wrapper's `innerCall` and `permission-cover.ts`): a store
+  tool's paths (a move's both ends, a move or delete with everything under
+  them) and, for any tool, the kept files its arguments hand on, by their
+  sealed `tool_result.origin` (a store and path, stamped by `get_file` and
+  carried to what a call makes from them). Blocked refuses without saying
+  whether anything is there; ask is a `call` request whose sealed
+  `folder_ciphertext` names the store, folder and file to the owner only
+  (`ownerOnly`), answered Allow once (a `FolderPass` for that call alone,
+  only on the owner's own answer), Always allow or Block (the token's
+  folder level, never the tool's), never Allow for, never by the AI agent.
+  Underneath, the store checks the real path each name resolves to
+  (`pathGuard` in `files.ts` and `encrypted.ts`): a link never leads past
+  a level, a listing or find never shows a blocked folder, and a find does
+  not enter one that asks (`not_searched`); and `openResult` refuses a
+  kept file whose folder no longer allows the use (`as`: "use" for a
+  call's arguments, "read" for the readers, "owner" for the owner's own).
+  The owner's Files pages are not limited. Limits go in
   `storage/limits.ts`, and a new tool, argument or way a path is resolved
   gets a test against the test server's SFTP (`storage/storage.test.ts`)
   or a temporary data folder (`storage/stores.test.ts`); a change to the

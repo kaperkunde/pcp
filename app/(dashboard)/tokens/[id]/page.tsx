@@ -3,6 +3,7 @@ import type { Metadata } from "next"
 import { LocalDate, RelativeDate } from "@/components/local-date"
 import { PageColumn } from "@kaperkunde/ui/page"
 import { PageHeader } from "@kaperkunde/ui/page"
+import { TokenFolderLevels } from "@/components/folder-levels"
 import { TokenAvatar } from "@/components/token-avatar"
 import {
   TokenAllowances,
@@ -23,6 +24,11 @@ import { listScriptSites } from "@/lib/core/browser-scripts"
 import { ownToolReach } from "@/lib/core/own-tool-reach"
 import { listOpenPermissions } from "@/lib/core/permissions"
 import { listSharedSkills, tokenSkills } from "@/lib/core/skills"
+import {
+  folderLevelFor,
+  listFolderLevels,
+} from "@/lib/core/storage/folder-levels"
+import { listStores } from "@/lib/core/storage/roots"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
@@ -63,6 +69,8 @@ export default async function TokenPage({
     scripts,
     ownTools,
     agent,
+    stores,
+    folderLevels,
   ] = await Promise.all([
     listTokenToolAccess(ctx, id),
     listOpenPermissions(ctx, id, publicUrl),
@@ -73,7 +81,24 @@ export default async function TokenPage({
     browser ? listScriptSites(ctx, id) : [],
     ownToolReach(ctx, id),
     readAgentConfig(ctx),
+    listStores(ctx),
+    listFolderLevels(ctx),
   ])
+  // Levels per folder that count for this token (#238): its own, and those
+  // for all tokens where it has none of its own.
+  const storeName = new Map(stores.map((store) => [store.id, store.name]))
+  const counted = folderLevels.filter(
+    (level) =>
+      storeName.has(level.storeId) &&
+      (level.tokenId === id ||
+        (level.tokenId === null &&
+          !folderLevels.some(
+            (own) =>
+              own.tokenId === id &&
+              own.storeId === level.storeId &&
+              own.path === level.path,
+          ))),
+  )
   const advanced = `/tokens/${id}/advanced`
 
   return (
@@ -213,6 +238,31 @@ export default async function TokenPage({
         all={seen.all}
         selected={seen.skillIds}
         locked={locked}
+      />
+
+      <TokenFolderLevels
+        tokenId={id}
+        locked={locked}
+        stores={stores.map((store) => ({ id: store.id, name: store.name }))}
+        levels={counted.map((level) => ({
+          storeId: level.storeId,
+          storeName: storeName.get(level.storeId)!,
+          path: level.path,
+          tokenId: level.tokenId,
+          who: level.tokenId === null ? "All tokens" : token.name,
+          access: level.access,
+          effective: folderLevelFor(folderLevels, level.storeId, id, level.path)
+            .access,
+          overrides:
+            level.tokenId === null
+              ? null
+              : (folderLevels.find(
+                  (all) =>
+                    all.tokenId === null &&
+                    all.storeId === level.storeId &&
+                    all.path === level.path,
+                )?.access ?? null),
+        }))}
       />
 
       <TokenTools
