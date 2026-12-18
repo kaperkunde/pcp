@@ -19,6 +19,9 @@ import {
   getPermissionView,
 } from "./permissions"
 import { createSecret } from "./secrets"
+import { resolveSecretRef } from "./secret-refs"
+import { setSecretAnywhere } from "./secret-scope"
+import { secretUses } from "./secret-uses"
 import {
   checkSettingValue,
   SETTINGS_CHANGE_KEYS,
@@ -351,6 +354,11 @@ describe("propose_settings_change", () => {
     expect(view.warning).toContain(
       'Saving sends the secret "Brave key" to Brave Search API',
     )
+    // Outside the key's scope for web search now (#162): the owner's yes
+    // allows it, as the page says, and the setting is then a use of it.
+    expect(view.warning).toContain(
+      'It also allows "Brave key" for Web search, which it is not allowed for now.',
+    )
     expect(view.settingsChange!.secrets).toEqual([
       "Brave key",
       "OpenAI key",
@@ -364,6 +372,22 @@ describe("propose_settings_change", () => {
       provider: "brave",
       secretId: braveKeyId,
     })
+    expect(
+      (await secretUses(ctx, [braveKeyId])).get(braveKeyId)!.uses,
+    ).toMatchObject([{ name: "Web search", via: "setting" }])
+
+    // A key its scope already covers (here, allowed anywhere) says
+    // nothing more.
+    const tavily = (await resolveSecretRef(ctx, "Tavily key", {
+      kind: "setting",
+    }))!
+    await setSecretAnywhere(ctx, tavily.id, true)
+    const inScope = await propose({
+      web_search_provider: "tavily",
+      web_search_key: "Tavily key",
+    })
+    expect(inScope.isError, inScope.text).toBe(false)
+    expect((await newest()).view.warning).not.toContain("also allows")
 
     // Another provider never takes the key it had.
     const switched = await propose({ web_search_provider: "tavily" })

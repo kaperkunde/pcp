@@ -6656,8 +6656,13 @@ through each area's own checks and writes (`checkAgentConnection`,
 `checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
 `setDuplicateCallDefault`) only while the settings shown are as they were
 (`basis`). A key is named by the secret's name and found through
-`resolveSecretRef` with the `setting` use (text secrets, no consumer: the
-owner's yes is the pick, as on Settings); a provider at the address PCP
+`resolveSecretRef` with the `setting` use and the setting as its consumer
+(`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
+allows" and the owner's yes is the grant, as their pick on Settings is. A
+setting that sends a key is a use of it in `secretUses` (the AI agent,
+image understanding, web search, search's embeddings), so the Secrets page
+names it, a deletion waits until the owner changes the setting, and the
+setting stays in the key's scope while it sends it; a provider at the address PCP
 names itself (a preset) may be proposed with it, and changing the provider
 needs its own key, so no key goes to another provider. An address someone
 types, a server or a service is never proposed (search's embeddings
