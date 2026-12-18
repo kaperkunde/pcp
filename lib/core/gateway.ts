@@ -325,7 +325,11 @@ import {
 import { collectHandleIds, missingResultMessage } from "./result-handles"
 import {
   decideCallFolders,
+  folderNames,
   folderRefusal,
+  levelAt,
+  loadStoreLevels,
+  notOpenMessage,
   type FolderDecision,
 } from "./storage/folder-levels"
 import { capabilityProviders } from "./capabilities/candidates"
@@ -5128,10 +5132,24 @@ export function buildGatewayServer(
     }
 
     try {
+      const clean = cleanFolder(folder)
+
+      // A folder blocked for the token (#238) takes nothing from it; one
+      // that asks is the owner's to fill on their own upload page, which
+      // names it.
+      if (
+        levelAt(
+          await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
+          folderNames(clean),
+        ).access === "blocked"
+      ) {
+        return { refused: notOpenMessage(clean) }
+      }
+
       return {
         storeId: target.id,
         storeName: target.name,
-        folder: cleanFolder(folder),
+        folder: clean,
       }
     } catch (error) {
       if (isPcpError(error)) return { refused: error.message }
