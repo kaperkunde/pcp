@@ -5,7 +5,7 @@ import { stem, tokenize } from "../search"
  * text in a picture, fill in a PDF's form, turn a document into Markdown
  * or a PDF's page into a picture) rather than by a tool's name. Each is one of PCP's own tools, always
  * there for every token (read_image, edit_pdf, convert_document,
- * generate_image); what does
+ * generate_image, describe_image); what does
  * the work is a provider: a tool among the token's own that the words in
  * providers.ts find, called at the token's own levels and tiers as
  * execute_* would (gateway.ts forwardCall). With no provider, the tool
@@ -20,6 +20,7 @@ export const CAPABILITY_IDS = [
   "pdf_edit",
   "convert_document",
   "generate_image",
+  "describe_image",
 ] as const
 
 export type CapabilityId = (typeof CAPABILITY_IDS)[number]
@@ -200,6 +201,38 @@ export const CAPABILITIES: readonly Capability[] = [
       "logo",
     ],
     items: [OPENAI_IMAGES],
+  },
+  {
+    id: "describe_image",
+    tool: "describe_image",
+    title: "Describe images",
+    summary:
+      "Says what is in a picture, or answers a question about it, in text: a photo someone sent, a mail attachment, a screenshot.",
+    explain:
+      "An assistant that cannot look at a picture itself (a voice call shows it a blank placeholder) hands describe_image the picture's handle and, if it likes, a question, and gets the answer back as text. The provider is a vision model behind a tool you add: PCP's common items have none yet, so add an MCP server or a service of your own that takes a picture and a question, with your own account at the model's provider. The picture leaves PCP for that provider, and each call is billed there. PCP asks you first, as for any other tool you have not allowed.",
+    label: "Set up image description in PCP",
+    queryWords: [
+      "describe image",
+      "describe picture",
+      "describe photo",
+      "image description",
+      "image understanding",
+      "understand image",
+      "analyze image",
+      "analyse image",
+      "what is in image",
+      "what is in picture",
+      "what is in photo",
+      "caption image",
+      "image caption",
+      "vision",
+      "visual question",
+      "question about image",
+      "ask about image",
+      "look at image",
+      "look at photo",
+    ],
+    items: [],
   },
 ]
 

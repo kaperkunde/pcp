@@ -82,7 +82,7 @@ test("a token made to run code gets run_code and is told how", async ({
     .getByRole("switch", { name: /^Search the web/ })
   await expect(search).not.toBeChecked()
   const ownTools = page.getByRole("region", { name: "PCP's own tools" })
-  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  await ownTools.getByText(/^Can call \d+ of 13$/).click()
   const searchRow = ownTools.getByRole("listitem", { name: "Search the web" })
   await expect(searchRow).toContainText("Can't call")
   await expect(searchRow).toContainText("Turn on Search the web")
@@ -94,7 +94,7 @@ test("a token made to run code gets run_code and is told how", async ({
   ).toBeVisible()
   await page.reload()
   await expect(search).toBeChecked()
-  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  await ownTools.getByText(/^Can call \d+ of 13$/).click()
   await expect(searchRow).toContainText("Can call")
   await expect(searchRow).not.toContainText("Can't call")
 

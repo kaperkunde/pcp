@@ -42,6 +42,7 @@ export type OperationId =
   | "page_image"
   | "generate_image"
   | "edit_image"
+  | "describe"
 
 /** One of the token's tools, as detection reads it. */
 export type CandidateTool = {
@@ -186,6 +187,13 @@ const IMAGE_OPTIONS: Record<string, OperationOption> = {
 /** Tools that are about a picture but are not making one. */
 const NOT_MAKING_IMAGES =
   /edit|variation|inpaint|outpaint|upscal|mask|remove|vision|caption|describe|analy|ocr|extract|list|status|job|history|download|delete|cancel|queue|get_|search|resize|convert|compress/i
+
+/**
+ * Tools that are about a picture but do not say what is in it: making,
+ * changing or reading its text, or the housekeeping around a job.
+ */
+const NOT_DESCRIBING =
+  /generat|creat|edit|inpaint|outpaint|upscal|mask|ocr|status|poll|job|queue|list|delete|cancel|history|download|batch|health|resize|convert|compress|embed|similar|search|remove|variation/i
 
 export const OPERATIONS: Record<OperationId, Operation> = {
   read: {
@@ -344,6 +352,31 @@ export const OPERATIONS: Record<OperationId, Operation> = {
     output: "image",
     options: IMAGE_OPTIONS,
     needs: ["prompt"],
+  },
+  describe: {
+    id: "describe",
+    capability: "describe_image",
+    match: [
+      {
+        name: /describe|caption|vision|vqa|image_?(to_?text|understand|analy|question|qa)|(analy[sz]e|understand|interpret|inspect|look_?at|ask)_?(about_?)?(the_?)?(images?|pictures?|photos?)/i,
+      },
+      {
+        text: [
+          /\b(describ|analy[sz]|caption|understand|interpret|inspect|answer\w* (a )?(questions?|queries)|question\w*)\w*\b[^.]{0,60}\b(images?|pictures?|photos?|screenshots?)\b/i,
+        ],
+      },
+    ],
+    nameNot: NOT_DESCRIBING,
+    nameBonus: /describe|vision|caption|analy|understand/i,
+    inputs: "one",
+    output: "value",
+    options: {
+      question: {
+        names: ["prompt", "question", "query", "instruction", "instructions"],
+        type: "string",
+      },
+      model: { names: ["model"], type: "string", useDefault: true },
+    },
   },
   edit_image: {
     id: "edit_image",

@@ -554,6 +554,12 @@ export const PROGRAM_TOOLS: readonly ProgramTool[] = [
     label: "Convert documents",
     group: "documents",
   },
+  {
+    name: "describe_image",
+    tier: "write",
+    label: "Describe images",
+    group: "documents",
+  },
   { name: "edit_pdf", tier: "write", label: "Edit PDFs", group: "documents" },
   {
     name: "generate_image",

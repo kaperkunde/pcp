@@ -15,6 +15,8 @@ import {
 } from "../tools/outcome"
 import { capabilityPage, type Capability, type CommonItem } from "./list"
 import {
+  DEFAULT_QUESTION,
+  MAX_DESCRIBE_PROVIDERS,
   MAX_GENERATED_IMAGE_BYTES,
   MAX_IMAGE_PROVIDERS,
   MAX_READ_PROVIDERS,
@@ -35,6 +37,7 @@ import {
 import {
   CHECK_NUMBERS,
   compareReadings,
+  describedText,
   isHandle,
   READ_FIELDS,
   readText,
@@ -149,6 +152,20 @@ export const PAGE_IMAGE = z.object({
   file: RESULT_HANDLE,
   failed: z.array(z.object({ provider: z.string(), error: z.string() })),
 })
+
+/** What describe_image answers: the text, and who said it. */
+export const DESCRIPTION = z.object({
+  kind: z.literal("description"),
+  provider: z.string(),
+  /** What the picture shows, or the answer to the question; a handle if long. */
+  text: TEXT_OR_HANDLE,
+  failed: z.array(z.object({ provider: z.string(), error: z.string() })),
+})
+
+export const DESCRIBE_OUTPUT = z.discriminatedUnion("kind", [
+  NEEDS_OWNER,
+  DESCRIPTION,
+])
 
 export const CONVERT_OUTPUT = z.discriminatedUnion("kind", [
   NEEDS_OWNER,
@@ -715,6 +732,49 @@ async function firstThatWorks(
   return toolError(
     `No provider did it: ${failed.map((entry) => `${entry.provider}: ${entry.error}`).join(" | ")}`,
     { code: "upstream" },
+  )
+}
+
+/**
+ * describe_image: the best provider that looks at the picture and answers
+ * in text, tried best first (a vision model's answer is its own, never
+ * compared with another's). The question goes where the provider takes one,
+ * and a default one where the assistant gave none, so a provider that
+ * requires a prompt is not left without.
+ */
+export function describeImage(
+  cap: Capability,
+  providers: Provider[],
+  file: InputFile,
+  question: string | undefined,
+  bridge: Bridge,
+  publicUrl: string,
+): Promise<Outcome> {
+  return firstThatWorks(
+    cap,
+    providers.slice(0, MAX_DESCRIBE_PROVIDERS),
+    { main: [file] },
+    { question: question?.trim() || DEFAULT_QUESTION },
+    bridge,
+    publicUrl,
+    (provider, value, _files, failed) => {
+      const said = describedText(value)
+
+      if (said.error || said.text === null) {
+        failed.push({
+          provider: providerName(provider),
+          error: said.error ?? "It answered with no text.",
+        })
+        return null
+      }
+
+      return ok({
+        kind: "description",
+        provider: providerName(provider),
+        text: said.text,
+        failed,
+      })
+    },
   )
 }
 

@@ -330,10 +330,13 @@ import {
   MAX_GENERATED_IMAGES,
   MAX_MERGED_FILES,
   MAX_PROMPT_CHARS,
+  MAX_QUESTION_CHARS,
 } from "./capabilities/limits"
 import {
   CONVERT_OUTPUT,
   convertDocument,
+  DESCRIBE_OUTPUT,
+  describeImage,
   EDIT_OUTPUT,
   editPdf,
   GENERATE_OUTPUT,
@@ -1149,7 +1152,7 @@ export function readPathHint(mediaType: string): string {
   const type = mediaType.toLowerCase()
 
   if (type.startsWith("image/")) {
-    return " To read the text in it, pass its handle to read_image."
+    return " To read the text in it, pass its handle to read_image; to have it described or a question about it answered in text, pass its handle to describe_image."
   }
 
   if (type === "application/pdf") {
@@ -1200,7 +1203,7 @@ const PICTURE_TYPES = new Set([
 
 /** Where a description points to view_image, for a model that sees pictures. */
 const VIEW_POINTER =
-  "If you can analyse images yourself, call view_image with the handle to see the picture; read_image only extracts its text."
+  "If you can analyse images yourself, call view_image with the handle to see the picture; read_image only extracts its text, and describe_image answers in text what it shows."
 
 /**
  * The capability tools' annotations (capabilities/): they hand a file to a
@@ -4074,6 +4077,64 @@ export function buildGatewayServer(
       structuredContent: value,
     })
   }
+
+  register({
+    name: "describe_image",
+    guard: GUARD_NEVER.capability,
+    title: "Describe an image",
+    description: `Describe an image or answer a question about it, in text: what a photo, screenshot or attachment shows, who or what is in it, what a sign, chart or document in it says, by its file handle (a mail attachment, a WhatsApp or other download, an upload, a stored file). Use it where you cannot look at a picture yourself (a voice call shows pictures as blank placeholders): the answer is text. question asks something specific; left out, it describes the picture. A vision model the owner added answers, so the picture leaves PCP for that provider and each call may be billed there. read_image reads only the text in a picture (OCR), view_image shows you the picture itself. Each provider call follows this token's levels and runs at most at this tool's tier: one the owner has not allowed yet answers with their link. With no provider installed it answers with a link for the owner to set one up; once they have, call it again. ${OWNER_LINK_RULE}`,
+    input: z.object({
+      file: fileArg("The picture"),
+      question: z
+        .string()
+        .min(1)
+        .max(MAX_QUESTION_CHARS)
+        .optional()
+        .describe(
+          "What to find out about the picture, in plain words (what is the total on this receipt, what colour is the car, is anyone in the photo). Left out, the answer describes the picture in detail.",
+        ),
+    }),
+    output: DESCRIBE_OUTPUT,
+    annotations: CAPABILITY_HINTS,
+    async run(args: { file: { $result: string }; question?: string }, ctx) {
+      const cap = capability("describe_image")
+      const files = await inputFiles([args.file])
+
+      if (!Array.isArray(files)) {
+        return files
+      }
+
+      // What the file is by its first bytes, not the type it was kept as.
+      const sniffed = await sniffResult(files[0]!.id)
+
+      if (!sniffed || !PICTURE_TYPES.has(sniffed)) {
+        return failure(
+          sniffed === "application/pdf"
+            ? 'This file is a PDF, not a picture: make a page of it a picture with convert_document (to "png", page), then pass the handle it answers here; convert_document alone gives its text.'
+            : `This file is not a picture PCP can describe (${sniffed ?? files[0]!.mediaType}): a PNG, JPEG, WebP or GIF is.`,
+        )
+      }
+
+      const providers = (await providersFor(cap.id)).describe ?? []
+
+      if (providers.length === 0) {
+        return setupOutcome(
+          cap,
+          scope.publicUrl,
+          "no tool this token can use describes a picture or answers a question about one.",
+        )
+      }
+
+      return describeImage(
+        cap,
+        providers,
+        files[0]!,
+        args.question,
+        bridgeFor("describe_image", ctx.signal),
+        scope.publicUrl,
+      )
+    },
+  })
 
   register({
     name: "view_image",

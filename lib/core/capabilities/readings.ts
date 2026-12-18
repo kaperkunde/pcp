@@ -41,6 +41,17 @@ const TEXT_PATHS = [
   ["result"],
 ]
 
+/** Where a vision model's answer is, beside the paths a reader's text is. */
+const DESCRIPTION_PATHS = [
+  ["description"],
+  ["answer"],
+  ["caption"],
+  ["output_text"],
+  ["response"],
+  ["output"],
+  ["message"],
+]
+
 /** Where they say how sure they were. */
 const CONFIDENCE_PATHS = [
   ["overall_average_confidence"],
@@ -65,6 +76,7 @@ export const READ_FIELDS = [
   ...new Set(
     [
       ...TEXT_PATHS,
+      ...DESCRIPTION_PATHS,
       ...CONFIDENCE_PATHS,
       ["pages", "text"],
       ["page_details", "text"],
@@ -183,6 +195,37 @@ export function readText(value: unknown): ReadText {
         : null
 
   return { text, confidence, error: failed, format }
+}
+
+/**
+ * What a vision provider answered about a picture: its text (or a handle
+ * for one too long to hand over), or the error it said as a value. The
+ * paths a description is usually under come first, then those a reader's
+ * text is.
+ */
+export function describedText(value: unknown): {
+  text: string | Handle | null
+  error: string | null
+} {
+  for (const path of DESCRIPTION_PATHS) {
+    const found = at(value, path)
+
+    if (typeof found === "string" && found.trim()) {
+      return { text: found, error: null }
+    }
+  }
+
+  const read = readText(value)
+
+  return {
+    text:
+      typeof read.text === "string"
+        ? read.text.trim()
+          ? read.text
+          : null
+        : read.text,
+    error: read.error,
+  }
 }
 
 /** A text's words, lower case, for comparing. */

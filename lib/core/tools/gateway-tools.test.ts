@@ -91,6 +91,7 @@ const OWN_TOOLS = [
   "convert_document",
   "edit_pdf",
   "generate_image",
+  "describe_image",
   // PCP's own store, and the others by store (#90).
   "list_folder",
   "find_files",
@@ -289,6 +290,7 @@ describe("PCP's own tools", () => {
         "create_wrapper",
         "delete_secret",
         "delete_wrapper",
+        "describe_image",
         "edit_secret",
         "edit_pdf",
         "generate_image",
@@ -403,7 +405,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -458,6 +460,7 @@ describe("PCP's own tools", () => {
       convert_document: /document/,
       edit_pdf: /PDF/,
       generate_image: /^Make an image from /,
+      describe_image: /^Describe an image/,
       list_folder: /^List files in a folder/,
       find_files: /^Find files by name/,
       get_file: /^Get a file as a handle/,
@@ -1058,6 +1061,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
       [
         ...STORAGE_TOOL_NAMES,
         "read_image",
+        "describe_image",
         "view_image",
         "convert_document",
         "edit_pdf",
