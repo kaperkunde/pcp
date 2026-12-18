@@ -177,6 +177,7 @@ import {
   answeredNote,
   getPermissionView,
   isTransitFailure,
+  askValues,
   listAnsweredRequests,
   ownRequests,
   runCall,
@@ -495,6 +496,7 @@ import { scriptRunner } from "./tool-groups/run"
 import { proposeToolGroups } from "./tool-groups/admin"
 import {
   MAX_GROUP_ARGUMENT_CHARS,
+  MAX_GROUP_ARGUMENTS,
   MAX_GROUP_CALLS,
   MAX_GROUP_NAME_CHARS,
   MAX_GROUP_VALUE_CHARS,
@@ -3587,6 +3589,13 @@ export function buildGatewayServer(
     }
   }
 
+  /** A grouping's pointers as the owner reads them: "/to, /cc and /bcc". */
+  function pointerWords(pointers: readonly string[]): string {
+    return pointers.length > 1
+      ? `${pointers.slice(0, -1).join(", ")} and ${pointers.at(-1)}`
+      : (pointers[0] ?? "")
+  }
+
   /**
    * The level a declared call gets (#226): as a call with the entry's fixed
    * arguments would, except that a tool whose level depends on an argument
@@ -3602,21 +3611,27 @@ export function buildGatewayServer(
     const grouping = tool.grouping
 
     if (grouping && dependsOnArguments(tool)) {
-      let top: string | undefined
+      // Every grouped argument (#246) counts: one the entry leaves free
+      // lets the run's calls send any value there.
+      const free = grouping.arguments.some((pointer) => {
+        let top: string | undefined
 
-      try {
-        top = parsePointer(grouping.argument)[0]
-      } catch {
-        top = undefined
-      }
+        try {
+          top = parsePointer(pointer)[0]
+        } catch {
+          top = undefined
+        }
 
-      if (top === undefined || !Object.hasOwn(fixed ?? {}, top)) {
+        return top === undefined || !Object.hasOwn(fixed ?? {}, top)
+      })
+
+      if (free) {
         const decided = unreadableLevel(grouping, tool.access)
 
         return {
           decided,
           group: {
-            argument: grouping.argument,
+            argument: pointerWords(grouping.arguments),
             unreadable: true,
             groups: [],
             label: null,
@@ -3631,10 +3646,13 @@ export function buildGatewayServer(
       ? {
           decided,
           group: {
-            argument: group.argument,
+            argument: pointerWords(group.arguments ?? [group.argument]),
             unreadable: group.unreadable === true,
             groups: group.groups.map((each) => each.name),
-            label: group.label ?? group.canonical,
+            label:
+              askValues(group)
+                .map((value) => value.label ?? value.canonical)
+                .join(", ") || null,
           },
         }
       : { decided }
@@ -8003,25 +8021,29 @@ export function buildGatewayServer(
   register({
     name: "propose_tool_groups",
     title: "Propose groups for a tool",
-    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on one of its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"), a canonical program that turns the argument's value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. With per_value, the owner is asked about each value no group decides and can answer for it alone. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Propose tool groups for the owner to save: one server's tool whose level should depend on its arguments' values, such as a messaging tool's recipient or an issue tool's owner. You give the argument (a JSON Pointer, "/recipient"; or several, ["/to", "/cc", "/bcc"], so every recipient counts; an argument may be a list, each item a value), a canonical program that turns one value into one canonical id (JavaScript: the value is \`args\`, the program returns a string; it may call the Read tools in calls, of the same server, with pcp.call), a label program that turns a canonical id into a name to show the owner, and groups: each a name and its canonical ids. With per_value, the owner is asked about each value no group decides and can answer for it alone. This changes nothing by itself and sets no level: the owner reads both programs, the calls and every group in full beside what the tool has now, and saves; they give each group its level on the token's page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({
       server: z
         .string()
         .describe("The server's short name, as in server/tool."),
       tool: z.string().min(1).max(200).describe("The tool the groups are for."),
       argument: z
-        .string()
-        .min(2)
-        .max(MAX_GROUP_ARGUMENT_CHARS)
+        .union([
+          z.string().min(2).max(MAX_GROUP_ARGUMENT_CHARS),
+          z
+            .array(z.string().min(2).max(MAX_GROUP_ARGUMENT_CHARS))
+            .min(1)
+            .max(MAX_GROUP_ARGUMENTS),
+        ])
         .describe(
-          'The argument the groups are decided by, as a JSON Pointer into the tool\'s arguments: "/recipient", "/owner".',
+          'The argument the groups are decided by, as a JSON Pointer into the tool\'s arguments ("/recipient", "/owner"), or a list of them (["/to", "/cc", "/bcc"]). Each is text, a number, or a list of text or numbers, whose every item is a value. A call takes the strictest level among all its values.',
         ),
       canonical: z
         .string()
         .min(1)
         .max(MAX_SCRIPT_CHARS)
         .describe(
-          "JavaScript, the body of a function: the argument's value is the text `args`, and the program returns its canonical id as a string (every spelling of one thing the same id). It may call pcp.call(server, tool, args) for the tools in calls, and nothing else.",
+          "JavaScript, the body of a function: one value (a list's item, one at a time) is the text `args`, and the program returns its canonical id as a string (every spelling of one thing the same id). It may call pcp.call(server, tool, args) for the tools in calls, and nothing else.",
         ),
       label: z
         .string()
@@ -8067,7 +8089,7 @@ export function buildGatewayServer(
     async run(args: {
       server: string
       tool: string
-      argument: string
+      argument: string | string[]
       canonical: string
       label: string
       calls: string[]

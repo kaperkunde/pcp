@@ -20,7 +20,9 @@ import {
   getPermissionView,
   type PermissionExecutor,
 } from "../permissions"
+import { coverage } from "../permission-cover"
 import { appendRequestLog } from "../request-log"
+import { keepResult } from "../tool-results"
 import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { entryCall, withCallHandle } from "../test-handles"
@@ -44,6 +46,7 @@ import {
   setGroupLevelShared,
   writeGroupLevel,
 } from "./rows"
+import { MAX_GROUP_CALL_VALUES } from "./limits"
 import { scriptRunner } from "./run"
 
 // Two groups made one per value at most, so the bound is reached in a test.
@@ -118,6 +121,29 @@ async function connect() {
     })
   }
 
+  // A mail tool whose recipients are lists, in three arguments (#246).
+  await db().mcpTool.create({
+    data: {
+      id: randomUUID(),
+      serverId,
+      plainName: "send_mail",
+      plainDescription: "send_mail does one thing.",
+      plainInputSchema: JSON.stringify({
+        type: "object",
+        properties: {
+          to: { type: "array", items: { type: "string" } },
+          cc: { type: "array", items: { type: "string" } },
+          bcc: { type: "array", items: { type: "string" } },
+          subject: { type: "string" },
+        },
+      }),
+      annotations: JSON.stringify({
+        readOnlyHint: false,
+        destructiveHint: false,
+      }),
+    },
+  })
+
   ;({ id: tokenId } = await createApiToken(ctx, {
     name: "Claude",
     allowAllServers: true,
@@ -130,6 +156,7 @@ async function connect() {
   }))
   await writeToolAccess(ctx, tokenId, serverId, "send_postcard", "ask")
   await writeToolAccess(ctx, tokenId, serverId, "whois", "allowed")
+  await writeToolAccess(ctx, tokenId, serverId, "send_mail", "ask")
 }
 
 async function reconnect() {
@@ -284,7 +311,7 @@ describe("a tool's groups", () => {
     expect(await run(grouping, "canonical", "mom")).toBe("mom ")
   })
 
-  it("refuses a grouping by an argument that is not text or a number", async () => {
+  it("groups by text, a number or a list of them, one argument or several, and refuses anything else", async () => {
     await db().mcpTool.create({
       data: {
         id: randomUUID(),
@@ -295,8 +322,29 @@ describe("a tool's groups", () => {
           type: "object",
           properties: {
             to: { type: "array", items: { type: "string" } },
+            cc: { type: ["array", "null"], items: { type: "string" } },
+            ids: { type: "array", items: { type: "integer" } },
             who: { type: "object", properties: { a: { type: "string" } } },
             n: { type: "integer" },
+            people: {
+              type: "array",
+              items: { type: "object", properties: { email: {} } },
+            },
+            mixed: {
+              type: "array",
+              items: { anyOf: [{ type: "string" }, { type: "object" }] },
+            },
+            nested: {
+              type: "array",
+              items: { type: "array", items: { type: "string" } },
+            },
+            either: {
+              anyOf: [
+                { type: "string" },
+                { type: "array", items: { type: "boolean" } },
+              ],
+            },
+            flags: { type: "array", items: { type: "boolean" } },
           },
         }),
         annotations: JSON.stringify({ readOnlyHint: false }),
@@ -304,16 +352,48 @@ describe("a tool's groups", () => {
     })
     const input = { ...GROUPING, groups: [] }
 
-    for (const argument of ["/to", "/to/0", "/who"]) {
+    // A pointer into a list would decide by one item and let the rest by.
+    for (const argument of [
+      "/to/0",
+      "/who",
+      "/people",
+      "/mixed",
+      "/nested",
+      "/either",
+      "/flags",
+      ["/to", "/who"],
+    ]) {
       await expect(
         saveGrouping(ctx, serverId, "send_many", { ...input, argument }),
-      ).rejects.toThrow(/not text or a number/)
+      ).rejects.toThrow(/not text, a number or a list of them/)
     }
-    await saveGrouping(ctx, serverId, "send_many", {
+
+    await expect(
+      saveGrouping(ctx, serverId, "send_many", {
+        ...input,
+        argument: ["/a", "/b", "/c", "/d", "/e", "/f"],
+      }),
+    ).rejects.toThrow(/5 arguments at most/)
+    await expect(
+      saveGrouping(ctx, serverId, "send_many", { ...input, argument: [] }),
+    ).rejects.toThrow(/JSON Pointer/)
+
+    for (const argument of ["/who/a", "/n", "/to", "/ids"]) {
+      expect(
+        (await saveGrouping(ctx, serverId, "send_many", { ...input, argument }))
+          .arguments,
+      ).toEqual([argument])
+    }
+
+    // Several at once, each once, as given.
+    const saved = await saveGrouping(ctx, serverId, "send_many", {
       ...input,
-      argument: "/who/a",
+      argument: ["/to", "/cc", "/n", "/to"],
     })
-    await saveGrouping(ctx, serverId, "send_many", { ...input, argument: "/n" })
+    expect(saved.arguments).toEqual(["/to", "/cc", "/n"])
+    expect((await readGrouping(ctx, serverId, "send_many"))!.arguments).toEqual(
+      ["/to", "/cc", "/n"],
+    )
   })
 
   it("refuses a program that does not compile or a call to an unknown tool", async () => {
@@ -907,7 +987,7 @@ describe("a proposal of groups", () => {
     })
 
     const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
-    expect(grouping.argument).toBe("/to")
+    expect(grouping.arguments).toEqual(["/to"])
     expect(grouping.canonical).toBe(GROUPING.canonical)
     expect(grouping.label).toBe(GROUPING.label)
     expect(grouping.calls).toEqual([])
@@ -1045,6 +1125,361 @@ describe("a proposal of groups", () => {
         { ...proposed, calls: ["nothing"] },
       ),
     ).rejects.toThrow()
+  })
+})
+
+describe("a mail to several people (#246)", () => {
+  const MAIL = {
+    ...GROUPING,
+    argument: ["/to", "/cc", "/bcc"],
+  }
+
+  async function mailGroups(perValue = false) {
+    await saveGrouping(ctx, serverId, "send_mail", {
+      ...MAIL,
+      perValue,
+      groups: [
+        { name: "Family", values: [{ id: "mom", label: "Mom" }] },
+        { name: "Spam", values: [{ id: "spam" }] },
+      ],
+    })
+    const grouping = (await readGrouping(ctx, serverId, "send_mail"))!
+    return Object.fromEntries(grouping.groups.map((g) => [g.name, g.id]))
+  }
+
+  async function mail(args: Record<string, unknown>) {
+    const result = await client.callTool(
+      entryCall(
+        "execute_write",
+        await withCallHandle(client, {
+          server: "postcards",
+          tool: "send_mail",
+          arguments: { subject: "Hi", ...args },
+        }),
+      ),
+    )
+    return (result.content as Array<{ text?: string }>)
+      .map((part) => part.text ?? "")
+      .join("")
+  }
+
+  async function pending() {
+    return (await listPendingRequests(ctx, PUBLIC_URL)).requests
+  }
+
+  async function view(id: string) {
+    return (await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }))!
+  }
+
+  function answer(
+    id: string,
+    decision: Parameters<typeof decidePermission>[2],
+  ) {
+    return decidePermission(
+      ctx,
+      id,
+      decision,
+      { publicUrl: PUBLIC_URL, tokenId },
+      executor,
+    )
+  }
+
+  it("runs unasked only when every recipient in every argument is allowed", async () => {
+    const { Family } = await mailGroups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await reconnect()
+
+    expect(await mail({ to: ["Mom"], cc: [" MOM"], bcc: [] })).toContain(
+      "ran send_mail",
+    )
+    // Anyone else in any of them keeps the tool's own ask.
+    expect(await mail({ to: ["mom"], bcc: ["eve"] })).toMatch(/Not done yet/)
+    expect(ran.map((r) => r.tool)).toEqual(["send_mail"])
+  })
+
+  it("refuses a mixed list with a blocked recipient before anything asks or runs", async () => {
+    const { Family, Spam } = await mailGroups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await writeGroupLevel(ctx, tokenId, Spam!, "blocked")
+    await reconnect()
+
+    for (const args of [
+      { to: ["mom", "Spam"] },
+      { to: ["mom"], bcc: ["spam"] },
+    ]) {
+      expect(await mail(args)).toContain("blocked")
+    }
+    expect(ran).toEqual([])
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("reads a list with one recipient it cannot read as unreadable, for Allow once or Decline only", async () => {
+    const { Family, Spam } = await mailGroups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await writeGroupLevel(ctx, tokenId, Spam!, "blocked")
+    await reconnect()
+
+    // A kept result of the token's own: PCP puts it in later, unread here.
+    const kept = await keepResult(ctx, {
+      tokenId,
+      serverId,
+      toolName: "whois",
+      text: "mom",
+      mediaType: "text/plain",
+    })
+    expect(await mail({ to: ["mom", { $result: kept.id }] })).toContain(
+      "blocked",
+    )
+    expect(ran).toEqual([])
+
+    // With a group that asks as the strictest, the call asks, for this call.
+    await writeGroupLevel(ctx, tokenId, Spam!, "ask")
+    await writeToolAccess(ctx, tokenId, serverId, "send_mail", "allowed")
+    await reconnect()
+    expect(await mail({ to: ["mom"], cc: [{ $result: kept.id }] })).toMatch(
+      /Not done yet/,
+    )
+    const [request] = await pending()
+    const shown = await view(request!.id)
+    expect(shown.decisions.map((d) => d.value)).toEqual([
+      "allow_once",
+      "decline",
+    ])
+    expect(shown.lines.join("\n")).toContain(
+      "The to, cc and bcc could not be read for grouping",
+    )
+    expect(ran).toEqual([])
+  })
+
+  it("reads a call with more recipients than the bound as unreadable", async () => {
+    const { Family, Spam } = await mailGroups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await writeGroupLevel(ctx, tokenId, Spam!, "blocked")
+    await writeToolAccess(ctx, tokenId, serverId, "send_mail", "allowed")
+    await reconnect()
+
+    // Every one of them would pass; there are just too many to read.
+    const many = Array.from({ length: MAX_GROUP_CALL_VALUES }, () => "mom")
+    expect(await mail({ to: many })).toContain("ran send_mail")
+    expect(await mail({ to: many, bcc: ["mom"] })).toContain("blocked")
+    expect(ran).toHaveLength(1)
+  })
+
+  it("asks per value about every recipient no group decides, and answers for each of them", async () => {
+    const { Family } = await mailGroups(true)
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await reconnect()
+
+    const asked = await mail({ to: ["mom", "Eve"], cc: ["bob", "EVE"] })
+    expect(asked).toMatch(/Not done yet/)
+    const [request] = await pending()
+    const shown = await view(request!.id)
+    expect(shown.decisions.map((d) => d.value).slice(0, 3)).toEqual([
+      "always_value",
+      "block_value",
+      "allow_once",
+    ])
+    expect(shown.decisions[0]!.label).toBe(
+      "Always allow for Person eve and Person bob",
+    )
+    const lines = shown.lines.join("\n")
+    expect(lines).toContain("Person eve (eve) and Person bob (bob)")
+    expect(lines).not.toContain("(mom)")
+    // An assistant reads none of it.
+    const check = await checkPermission(scope, request!.id, { waitMs: 0 })
+    for (const text of [asked, JSON.stringify(check)]) {
+      // The recipients are the call's own arguments; nothing of a group.
+      expect(text).not.toMatch(/Person|Family|Mom|group/)
+    }
+
+    await answer(request!.id, "always_value")
+    expect(ran).toHaveLength(1)
+    const grouping = (await readGrouping(ctx, serverId, "send_mail"))!
+    const made = grouping.groups.filter((g) => g.valueGroup)
+    expect(made.map((g) => g.values.map((v) => v.id))).toEqual([
+      ["eve"],
+      ["bob"],
+    ])
+    const levels = await loadGroupLevels(ctx, tokenId)
+    expect(made.map((g) => levels.own.get(g.id))).toEqual([
+      "allowed",
+      "allowed",
+    ])
+    // The tool's own level is as it was.
+    expect(
+      effectiveAccess(
+        await loadToolAccess(ctx, tokenId),
+        serverId,
+        "send_mail",
+      ),
+    ).toBe("ask")
+
+    await reconnect()
+    expect(await mail({ to: ["bob"], bcc: ["eve", "mom"] })).toContain(
+      "ran send_mail",
+    )
+    expect(await mail({ to: ["eve", "carol"] })).toMatch(/Not done yet/)
+  })
+
+  it("blocks every recipient asked about on Block, and runs nothing", async () => {
+    await mailGroups(true)
+    await reconnect()
+    await mail({ to: ["x1"], cc: ["x2"] })
+    const [request] = await pending()
+    await answer(request!.id, "block_value")
+    expect(ran).toEqual([])
+
+    await reconnect()
+    expect(await mail({ to: ["x2"] })).toContain("blocked")
+    expect(await mail({ to: ["mom", "x1"] })).toContain("blocked")
+  })
+
+  it("offers no answer for the values alone when they would pass the bound", async () => {
+    // The bound is mocked to 2 groups made one per value.
+    await mailGroups(true)
+    await reconnect()
+    await mail({ to: ["a", "b", "c"] })
+    const [request] = await pending()
+    const shown = await view(request!.id)
+    expect(shown.decisions.map((d) => d.value)).not.toContain("always_value")
+    expect(shown.lines.join("\n")).toContain("or would with these")
+    expect(JSON.stringify(await answer(request!.id, "always_value"))).toContain(
+      "not one of the answers",
+    )
+    expect(
+      (await readGrouping(ctx, serverId, "send_mail"))!.groups.filter(
+        (g) => g.valueGroup,
+      ),
+    ).toEqual([])
+  })
+
+  it("answers for this call only when a group and recipients no group decides both ask", async () => {
+    const { Family } = await mailGroups(true)
+    await writeGroupLevel(ctx, tokenId, Family!, "ask")
+    await reconnect()
+    await mail({ to: ["mom", "eve"] })
+    const [request] = await pending()
+    const shown = await view(request!.id)
+
+    expect(shown.decisions.map((d) => d.value)).toEqual([
+      "allow_once",
+      "decline",
+    ])
+    const lines = shown.lines.join("\n")
+    expect(lines).toContain("Mom (mom)")
+    expect(lines).toContain("Family")
+    expect(lines).toContain("Person eve (eve) is in no group")
+    // Every group line is the owner's alone.
+    expect(shown.ownerOnly.length).toBeGreaterThan(0)
+    const check = await checkPermission(scope, request!.id, { waitMs: 0 })
+    expect(JSON.stringify(check)).not.toMatch(/Family|Mom|Person|group/)
+
+    for (const decision of ["always", "block", "always_value"] as const) {
+      expect(JSON.stringify(await answer(request!.id, decision))).toContain(
+        "not one of the answers",
+      )
+    }
+    expect(ran).toEqual([])
+    await answer(request!.id, "allow_once")
+    expect(ran).toHaveLength(1)
+    expect((await loadGroupLevels(ctx, tokenId)).own.get(Family!)).toBe("ask")
+  })
+
+  it("settles the waiting mails every recipient of which is now allowed", async () => {
+    await mailGroups(true)
+    await reconnect()
+    await mail({ to: ["eve", "bob"] })
+    await mail({ to: ["BOB"], cc: ["Eve"] })
+    await mail({ to: ["eve", "carol"] })
+    const waiting = await pending()
+    expect(waiting).toHaveLength(3)
+    const first = waiting.find((r) => r.createdAt === waiting[0]!.createdAt)!
+
+    await answer(first.id, "always_value")
+    const left = await pending()
+    expect(left).toHaveLength(1)
+    expect(ran.map((r) => r.args.to)).toEqual([["eve", "bob"], ["BOB"]])
+  })
+
+  it("reuses a waiting request's id only for a call with that one value", async () => {
+    const { Family, Spam } = await mailGroups()
+    await writeGroupLevel(ctx, tokenId, Family!, "allowed")
+    await writeGroupLevel(ctx, tokenId, Spam!, "blocked")
+    const covers = coverage(ctx, { publicUrl: PUBLIC_URL })
+    const request = {
+      kind: "call",
+      tokenId,
+      serverId,
+      toolName: "send_mail",
+      restoreKept: false,
+      // As a request made while the grouping read /to alone would carry it.
+      canonical: "mom",
+    }
+
+    expect(await covers({ ...request, args: { to: ["mom"] } })).toBe(true)
+    expect(
+      await covers({ ...request, args: { to: ["mom"], cc: ["spam"] } }),
+    ).toBe(false)
+  })
+
+  it("is proposed with several arguments through propose_tool_groups, shown and saved as shown", async () => {
+    await reconnect()
+    const result = await client.callTool(
+      entryCall("propose_tool_groups", {
+        server: "postcards",
+        tool: "send_mail",
+        argument: ["/to", "/cc", "/bcc"],
+        canonical: GROUPING.canonical,
+        label: GROUPING.label,
+        calls: [],
+        per_value: true,
+        groups: [{ name: "Family", values: ["mom"] }],
+      }),
+    )
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+    const row = await db().permissionRequest.findFirstOrThrow()
+    const shown = (await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(shown.toolGroups!.proposed.argument).toEqual(["/to", "/cc", "/bcc"])
+    expect(shown.lines.join("\n")).toContain(
+      "decided by its /to, /cc and /bcc arguments",
+    )
+    await answer(row.id, "allow_once")
+    expect((await readGrouping(ctx, serverId, "send_mail"))!.arguments).toEqual(
+      ["/to", "/cc", "/bcc"],
+    )
+  })
+
+  it("refuses a proposal by an argument that is not text, a number or a list of them", async () => {
+    await reconnect()
+    for (const argument of [["/to", "/subject/x"], "/to/0"]) {
+      const result = await client.callTool(
+        entryCall("propose_tool_groups", {
+          server: "postcards",
+          tool: "send_mail",
+          argument,
+          canonical: GROUPING.canonical,
+          label: GROUPING.label,
+          calls: [],
+          groups: [],
+        }),
+      )
+      expect(result.isError).toBe(true)
+    }
+    const tooMany = await client.callTool(
+      entryCall("propose_tool_groups", {
+        server: "postcards",
+        tool: "send_mail",
+        argument: ["/a", "/b", "/c", "/d", "/e", "/f"],
+        canonical: GROUPING.canonical,
+        label: GROUPING.label,
+        calls: [],
+        groups: [],
+      }),
+    )
+    expect(tooMany.isError).toBe(true)
+    expect(await db().permissionRequest.count()).toBe(0)
   })
 })
 

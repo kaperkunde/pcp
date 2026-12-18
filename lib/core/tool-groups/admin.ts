@@ -6,6 +6,7 @@ import {
   checkGroupingInput,
   cleanLabel,
   groupingBasis,
+  pointersOf,
   readGrouping,
   saveGrouping,
   type Grouping,
@@ -21,7 +22,11 @@ import { scriptRunner, type ScriptEnv, type ScriptRunner } from "./run"
 
 /** A grouping as a proposal states it: the values are canonical ids. */
 export type ProposedGrouping = {
-  argument: string
+  /**
+   * The argument's JSON Pointer, or several (#246): a list only when there
+   * are more than one, so a proposal made before reads as it was.
+   */
+  argument: string | string[]
   canonical: string
   label: string
   calls: string[]
@@ -65,9 +70,23 @@ export type ToolGroupsShown = {
   moved: boolean
 }
 
+/** One pointer as itself, several as a list: how a proposal states them. */
+function argumentOf(pointers: string[]): string | string[] {
+  return pointers.length === 1 ? pointers[0]! : pointers
+}
+
+/** The pointers a grouping or proposal is decided by, as words to show. */
+export function argumentWords(argument: string | readonly string[]): string {
+  const pointers = pointersOf(argument)
+
+  return pointers.length === 1
+    ? `its ${pointers[0]} argument`
+    : `its ${pointers.slice(0, -1).join(", ")} and ${pointers.at(-1)} arguments, every value in each`
+}
+
 function proposedOf(grouping: Grouping): ProposedGrouping {
   return {
-    argument: grouping.argument,
+    argument: argumentOf(grouping.arguments),
     canonical: grouping.canonical,
     label: grouping.label,
     calls: grouping.calls,
@@ -105,7 +124,7 @@ export async function checkProposal(
   })
 
   return {
-    argument: checked.argument,
+    argument: argumentOf(checked.arguments),
     canonical: checked.canonical,
     label: checked.label,
     calls: checked.calls,
@@ -145,7 +164,8 @@ export async function showToolGroupsChange(
   return {
     title: `Set the groups of ${ask.serverName}/${ask.tool}?`,
     lines: [
-      `The assistant proposes groups for ${ask.serverName}/${ask.tool}, decided by its ${ask.proposed.argument} argument.`,
+      `The assistant proposes groups for ${ask.serverName}/${ask.tool}, decided by ${argumentWords(ask.proposed.argument)}.`,
+      "Where an argument is a list, each of its items counts on its own, and a call takes the strictest level among all its values: it runs without asking only if every value is allowed.",
       ...(ask.proposed.perValue
         ? [
             "It asks about each value separately: a call whose value no group decides asks you, and you can answer for that value alone, which makes a group of it.",
@@ -328,7 +348,7 @@ export async function saveOwnerGrouping(
   const labels = await labelsFor(run, grouping, fresh)
 
   return saveGrouping(ctx, serverId, tool, {
-    argument: checked.argument,
+    argument: checked.arguments,
     canonical: checked.canonical,
     label: checked.label,
     calls: checked.calls,

@@ -442,11 +442,18 @@ test("a group of values decides the level of a call for a token", async ({
   await showServerTools(page)
   const row = page.locator("#tool-send_postcard")
   await row.getByRole("button", { name: "Groups by argument" }).click()
+  // Every recipient counts: the one it goes to and each it is copied to.
+  await row
+    .getByLabel("Arguments of send_postcard to group by")
+    .fill("/to\n/cc")
   await row.getByRole("button", { name: "Add a group" }).click()
   await row.getByLabel("Name of group 1").fill("Family")
   await row.getByLabel("Values to add to group 1").fill("  MOM ")
   await row.getByRole("button", { name: "Save groups" }).click()
   await expect(row.getByText("Groups saved.")).toBeVisible()
+  await expect(row.getByTestId("grouping-arguments")).toHaveText(
+    "by /to and /cc",
+  )
 
   await openToken(page, TOKEN_NAME)
   await showTools(page, SLUG)
@@ -456,23 +463,32 @@ test("a group of values decides the level of a call for a token", async ({
     "allowed",
   )
 
-  const postcard = (to: string) =>
+  const postcard = (to: string, cc?: string[]) =>
     callTool(baseURL!, token, "execute_destructive", {
       server: SLUG,
       tool: "send_postcard",
-      arguments: { to, message: "Hi" },
+      arguments: { to, message: "Hi", ...(cc ? { cc } : {}) },
     })
   const before = upstream.calls.length
 
-  // A member of the allowed group goes through unasked, as it was typed.
+  // A member of the allowed group goes through unasked, as it was typed,
+  // also with copies only to members.
   const sent = await postcard("mom")
   expect(sent.body.result?.isError ?? false, toolText(sent)).toBe(false)
   expect(upstream.calls.length).toBe(before + 1)
+  const copied = await postcard("mom", ["MOM "])
+  expect(copied.body.result?.isError ?? false, toolText(copied)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 2)
+
+  // A copy to anyone else follows the tool's own level.
+  const stranger = await postcard("mom", ["mom", "a stranger"])
+  expect(toolText(stranger)).toContain("Not done yet")
+  expect(upstream.calls.length).toBe(before + 2)
 
   // Anyone else follows the tool's own level.
   const other = await postcard("a stranger")
   expect(toolText(other)).toContain("Not done yet")
-  expect(upstream.calls.length).toBe(before + 1)
+  expect(upstream.calls.length).toBe(before + 2)
 
   // Assistants are told only that the level depends on the arguments.
   const described = await callTool(baseURL!, token, "describe", {
@@ -500,11 +516,11 @@ test("one group per value lets the owner answer for each recipient", async ({
   await row.getByRole("button", { name: "Save groups" }).click()
   await expect(row.getByText("Groups saved.")).toBeVisible()
 
-  const postcard = (to: string) =>
+  const postcard = (to: string, cc?: string[]) =>
     callTool(baseURL!, token, "execute_destructive", {
       server: SLUG,
       tool: "send_postcard",
-      arguments: { to, message: "Hi" },
+      arguments: { to, message: "Hi", ...(cc ? { cc } : {}) },
     })
   const before = upstream.calls.length
 
@@ -529,6 +545,21 @@ test("one group per value lets the owner answer for each recipient", async ({
   expect(upstream.calls.length).toBe(before + 2)
   expect(toolText(await postcard("carol"))).toContain("Not done yet")
   expect(upstream.calls.length).toBe(before + 2)
+
+  // Two people no group decides are asked about together, and one answer
+  // makes a group for each.
+  const pair = await postcard("Dan", ["bob", "Erin"])
+  expect(toolText(pair)).toContain("Not done yet")
+  const pairId = toolText(pair).match(/\/permissions\/([\w-]+)/)?.[1]
+  await page.goto(`/permissions/${pairId}`)
+  await page
+    .getByRole("button", { name: "Always allow for dan and erin" })
+    .click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(upstream.calls.length).toBe(before + 3)
+  const both = await postcard("erin", ["DAN", "bob"])
+  expect(both.body.result?.isError ?? false, toolText(both)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 4)
 
   // The answer made a group of its own on the server's page.
   await page.goto(serverPath)

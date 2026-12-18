@@ -20,7 +20,7 @@ import {
 import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
 import { collectHandleIds } from "./result-handles"
 import { decideCallFolders } from "./storage/folder-levels"
-import { decideLevel } from "./tool-groups/decide"
+import { decideLevel, readValues } from "./tool-groups/decide"
 import { scriptRunner, type ScriptRunner } from "./tool-groups/run"
 import { needsConnecting } from "./upstream"
 import { fetchHostOf, loadFetchRules } from "./web-fetch"
@@ -179,9 +179,15 @@ export function coverage(
 
         // A tool with groups is read as a call of it would be (#232): the
         // canonical id the request made is reused, else its program runs.
+        // Reused only for a call with one value as the grouping reads it
+        // now (#246): never for another value, as one a grouping by more
+        // arguments since would read beside it.
         const stored = request.canonical ?? null
+        const read = tool.grouping
+          ? readValues(args, tool.grouping.arguments)
+          : null
         const run: ScriptRunner =
-          stored !== null
+          stored !== null && read !== null && new Set(read).size === 1
             ? async (_grouping, which) =>
                 which === "canonical" ? stored : null
             : scripts(tokenId)

@@ -61,7 +61,10 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
-import { MAX_VALUE_GROUPS_PER_GROUPING } from "./tool-groups/limits"
+import {
+  MAX_GROUP_CALL_VALUES,
+  MAX_VALUE_GROUPS_PER_GROUPING,
+} from "./tool-groups/limits"
 import {
   readGrouping,
   valueAnswer,
@@ -410,7 +413,10 @@ import {
 export type GroupAsk = {
   /** The groups whose level asks, by id and name; none when unreadable. */
   groups: Array<{ id: string; name: string }>
-  /** The canonical id of the argument's value; null when unreadable. */
+  /**
+   * The canonical id every value of the call made, when they made one;
+   * null when unreadable, or when the values made several ids (#246).
+   */
   canonical: string | null
   /**
    * The value could not be read for grouping (a handle, a placeholder, a
@@ -420,14 +426,42 @@ export type GroupAsk = {
   unreadable?: boolean
   /** The name shown for it; null when none could be made. */
   label: string | null
-  /** The grouped argument's JSON Pointer. */
+  /** The grouped argument's JSON Pointer (the first, when several). */
   argument: string
+  /** Every grouped argument's JSON Pointer, when there are several (#246). */
+  arguments?: string[]
   /**
-   * A per-value grouping's value that no group decided (`groups` empty): the
-   * owner may answer for it alone ("always_value", "block_value"), which
-   * makes or finds its group in that grouping (rows.ts writeValueGroup).
+   * The values the ask is about, each with the name shown for it (#246):
+   * those in the groups that ask, or under a per-value grouping those no
+   * group decided. A request from before has `canonical` and `label` only.
+   */
+  values?: Array<{ canonical: string; label: string | null }>
+  /**
+   * Values no group decided whose tool's level asks too, beside the groups
+   * that ask (`mixed`): no answer for a group or a value settles the call,
+   * so it is answered for this call only (#246).
+   */
+  undecided?: Array<{ canonical: string; label: string | null }>
+  mixed?: boolean
+  /**
+   * A per-value grouping's values that no group decided (`groups` empty):
+   * the owner may answer for them alone ("always_value", "block_value"),
+   * which makes or finds each one's group in that grouping (rows.ts
+   * writeValueGroup).
    */
   perValue?: { groupingId: string }
+}
+
+/** The values a group's ask is about, also for a request from before #246. */
+export function askValues(
+  group: GroupAsk,
+): Array<{ canonical: string; label: string | null }> {
+  return (
+    group.values ??
+    (group.canonical !== null
+      ? [{ canonical: group.canonical, label: group.label }]
+      : [])
+  )
 }
 
 /** What the gateway knows about the request it is serving. */
@@ -1552,20 +1586,45 @@ async function valueAnswerOf(
   row: Pick<Row, "serverId" | "toolName">,
   group: GroupAsk | null,
 ): Promise<{ offer: boolean; full: boolean } | null> {
-  if (!group?.perValue || group.canonical === null || !row.serverId) {
+  const values = group ? askValues(group) : []
+
+  if (!group?.perValue || values.length === 0 || !row.serverId) {
     return null
   }
 
   return valueAnswer(
     await readGrouping(ctx, row.serverId, row.toolName),
     group.perValue.groupingId,
-    group.canonical,
+    values.map((value) => value.canonical),
   )
 }
 
-/** The name a per-value answer's buttons give the value. */
+/** One value as a line names it: its label and id, or its id. */
+function valueShown(value: { canonical: string; label: string | null }) {
+  return value.label ? `${value.label} (${value.canonical})` : value.canonical
+}
+
+/** Several things in a sentence: "a", "a and b", "a, b and c". */
+function listed(items: string[]): string {
+  return items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+}
+
+/**
+ * The name a per-value answer's buttons give the values: each by its
+ * name while that is short, else how many there are (the lines above
+ * the buttons name every one).
+ */
 function valueName(group: GroupAsk): string {
-  const name = group.label ?? group.canonical ?? "this value"
+  const values = askValues(group)
+  const names = listed(values.map((value) => value.label ?? value.canonical))
+
+  if (values.length > 1) {
+    return names.length > 60 ? `these ${values.length}` : names
+  }
+
+  const name = names || "this value"
 
   return name.length > 60 ? `${name.slice(0, 59)}…` : name
 }
@@ -1603,7 +1662,7 @@ function groupDecisions(
   const names = groupNames(group)
 
   return decisionsFor("call").flatMap((decision) =>
-    group.unreadable
+    group.unreadable || group.mixed
       ? decision.value === "allow_once" || decision.value === "decline"
         ? [decision]
         : []
@@ -2395,35 +2454,57 @@ function groupLines(
     return []
   }
 
-  const argument = group.argument.split("/").at(-1) || "value"
+  const pointers = group.arguments ?? [group.argument]
+  const names = pointers.map((pointer) => pointer.split("/").at(-1) || "value")
+  const argument = names.length === 1 ? names[0]! : listed(names)
+  const values = askValues(group)
+  const several = values.length > 1
+  const shown = listed(values.map(valueShown))
+  // "The to is bob", or "Among the to and cc, bob is" / "bob and eve are".
+  const among = (rest: string) =>
+    several || pointers.length > 1
+      ? `Among the ${argument}, ${shown} ${several ? "are" : "is"} ${rest}`
+      : `The ${argument} is ${shown}, ${rest}`
 
-  if (group.perValue && group.canonical !== null) {
-    const who = group.label
-      ? `${group.label} (${group.canonical})`
-      : group.canonical
+  if (group.unreadable || values.length === 0) {
+    return [
+      `The ${argument} could not be read for grouping (a kept or secret value, a value that is not text or a number, more than ${MAX_GROUP_CALL_VALUES} values, or a program that failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+    ]
+  }
+
+  if (group.perValue) {
+    const answers = several
+      ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for each of these ${values.length} values alone (a group for each), for this token, from now on; the other answers are for the tool.`
+      : `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${pointers.length > 1 ? "value" : argument} alone, for this token, from now on; the other answers are for the tool.`
 
     return [
-      `The ${argument} is ${who}, which no group of this tool decides yet, so the tool's own level asks you.`,
+      several || pointers.length > 1
+        ? among(
+            "in no group of this tool yet, so the tool's own level asks you.",
+          )
+        : `The ${argument} is ${shown}, which no group of this tool decides yet, so the tool's own level asks you.`,
       value?.offer
-        ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${argument} alone, for this token, from now on; the other answers are for the tool.`
+        ? answers
         : value?.full
-          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per ${argument}, the most it keeps, so this answer cannot make another: remove some on the server's page, or answer for the tool.`
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value, the most it keeps, or would with these, so this answer cannot make them: remove some on the server's page, or answer for the tool.`
           : `This tool's groups changed since the assistant asked, so only answers for the tool are offered.`,
     ]
   }
 
-  if (group.unreadable || group.canonical === null) {
+  const count = group.groups.length
+  const inGroups = among(
+    `in the ${count === 1 ? "group" : "groups"} ${groupNames(group)}, which ${count === 1 ? "asks" : "ask"} you first.`,
+  )
+
+  if (group.mixed) {
     return [
-      `The ${argument} could not be read for grouping (it is a kept or secret value, or the program that names its group failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+      inGroups,
+      `${listed((group.undecided ?? []).map(valueShown))} ${(group.undecided ?? []).length === 1 ? "is" : "are"} in no group, so the tool's own level asks you too. Allow once answers for this call only.`,
     ]
   }
 
-  const who = group.label
-    ? `${group.label} (${group.canonical})`
-    : group.canonical
-
   return [
-    `The ${argument} is ${who}, in the ${group.groups.length === 1 ? "group" : "groups"} ${groupNames(group)}, which ${group.groups.length === 1 ? "asks" : "ask"} you first. Always allow and Block apply to ${group.groups.length === 1 ? "that group" : "those groups"}, not to the tool.`,
+    `${inGroups} Always allow and Block apply to ${count === 1 ? "that group" : "those groups"}, not to the tool.`,
   ]
 }
 
@@ -3710,7 +3791,7 @@ export async function decidePermission(
       : decisionsFor(kind).some((offered) => offered.value === choice)) ||
     (groupAnswers && choice === "allow_for") ||
     (folderAsk !== null && choice === "allow_for") ||
-    (groupAsk?.unreadable === true &&
+    ((groupAsk?.unreadable === true || groupAsk?.mixed === true) &&
       choice !== "allow_once" &&
       choice !== "decline") ||
     // Kept values are put back for this one call, never for a while or
@@ -3790,7 +3871,7 @@ export async function decidePermission(
 
   // An answer for one value of a per-value grouping (#232): its group's
   // level for the token, made for it if need be; never the tool's.
-  if (forValue && groupAsk?.perValue && groupAsk.canonical !== null) {
+  if (forValue && groupAsk?.perValue && askValues(groupAsk).length > 0) {
     try {
       await writeValueGroup(
         ctx,
@@ -3799,8 +3880,7 @@ export async function decidePermission(
           serverId: row.serverId ?? "",
           tool: row.toolName,
           groupingId: groupAsk.perValue.groupingId,
-          canonical: groupAsk.canonical,
-          label: groupAsk.label,
+          values: askValues(groupAsk),
         },
         choice === "block_value" ? "blocked" : "allowed",
       )

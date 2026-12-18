@@ -90,7 +90,7 @@ import {
   passCovers,
   type FolderPass,
 } from "../storage/folder-levels"
-import { groupAskOf } from "../tool-groups/ask"
+import { askArguments, groupAskOf } from "../tool-groups/ask"
 import { decideLevel } from "../tool-groups/decide"
 import { scriptRunner } from "../tool-groups/run"
 import { groupingFor } from "../tool-groups/token"
@@ -753,7 +753,7 @@ async function innerCall(
         groups: [],
         canonical: decided.canonical ?? "",
         label: null,
-        argument: grouped.grouping.argument,
+        ...askArguments(grouped.grouping),
       }
     }
   }

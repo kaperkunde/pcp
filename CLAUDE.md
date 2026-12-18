@@ -399,7 +399,8 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   `confirmShare` unchanged). A new way in gets a test against
   `fake-github.ts`.
 - Groups by argument (`lib/core/tool-groups/`, #232): a tool's level can depend
-  on one argument's value. A grouping (`tool_grouping`: a JSON Pointer, a
+  on its arguments' values. A grouping (`tool_grouping`: one JSON Pointer or
+  up to `MAX_GROUP_ARGUMENTS`, #246, a
   `canonical` and a `label` program, the Read tools of the same server they may
   call, sealed under `tool_grouping:<id>`) holds groups (`tool_group`) of exact
   canonical ids; a group's level is a token's own or all tokens', the token's
@@ -408,6 +409,14 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
   else the tool's level when no matched group has a level (a grouping none of
   whose groups has a level is inert, and a missing argument matches nothing).
+  Lists (#246): each item at a pointer is a value of its own, a missing or
+  null argument and an empty list have none (a call with none keeps the
+  tool's level), and the call takes the strictest of its values' levels,
+  each value the strictest of its groups or else the tool's; the canonical
+  program runs once per distinct value, one at a time, within one run's time
+  (`GROUP_SCRIPT_TIMEOUT_MS`), and one item it cannot read, one failed run or
+  more than `MAX_GROUP_CALL_VALUES` values makes the whole call unreadable
+  (below), never decided by the rest.
   A grouping may be per value (`perValue`, sealed with it; `per_value` on
   `propose_tool_groups`): never inert for want of levels, and a readable value
   no group with a level decides gets the tool's level with the decision
@@ -417,7 +426,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   tool's own answers as they are; either writes the token's own level on the
   group holding just that id, made for it if none does (`writeValueGroup` in
   `rows.ts`: named by its label, `valueGroup`), never the tool's, and Always
-  allow settles what it now covers. Such groups are ordinary on the
+  allow settles what it now covers. With several such values in one call the
+  ask is about all of them (`GroupAsk.values`, each named on the page), and
+  either answer writes a group for each in one transaction or nothing; where a
+  group that asks and values no group decides both make it ask (`mixed`), it
+  offers Allow once and Decline only. Such groups are ordinary on the
   owner's pages, counted apart from `MAX_GROUPS_PER_TOOL` up to
   `MAX_VALUE_GROUPS_PER_GROUPING` (at the bound the ask offers neither and
   says why), outside a proposal's `basis`, and kept when a proposal is saved.
@@ -427,8 +440,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   any group has a level stricter than the tool's own for the token, the call
   gets the strictest such level (Blocked refuses, Ask asks, and the request
   says the argument could not be read for grouping, offering Allow once and
-  Decline only), else the tool's own. The grouped argument is text or a
-  number (the owner's save and `propose_tool_groups` refuse any other), and
+  Decline only), else the tool's own. Each grouped argument is text, a
+  number or a list of them (the owner's save and `propose_tool_groups`
+  refuse any other, and a pointer into a list), and
   the canonical id is exactly what the program returned. The group lines of a
   request are `ownerOnly`: no text an assistant reads carries a group's name,
   label or id. A Block or Always allow on a group's ask writes only the groups

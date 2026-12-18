@@ -620,13 +620,14 @@ function buildServer(
       inputSchema: z.object({
         to: z.string().describe("Recipient"),
         message: z.string().describe("What to write"),
+        cc: z.array(z.string()).optional().describe("Others who get a copy"),
       }),
       annotations: { destructiveHint: true },
     },
-    async ({ to, message }) => {
+    async ({ to, message, cc }) => {
       calls.push({
         tool: "send_postcard",
-        args: { to, message },
+        args: { to, message, ...(cc ? { cc } : {}) },
         authorization: authorization(),
       })
       return { content: [{ type: "text", text: `Sent to ${to}: ${message}` }] }

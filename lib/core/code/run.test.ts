@@ -3001,4 +3001,83 @@ describe("a program's declared calls (#226)", () => {
     )
     expect(refused.text).not.toContain("Enemies")
   })
+
+  it("decides a declared call grouped by several arguments by every value in each, and one left free as unreadable (#246)", async () => {
+    const serverId = await postcardsId()
+    await writeToolAccess(
+      ctx,
+      scope.tokenId,
+      serverId,
+      "send_postcard",
+      "allowed",
+    )
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      argument: ["/to", "/cc"],
+      canonical: "return args.trim().toLowerCase()",
+      label: "return args",
+      calls: [],
+      groups: [{ name: "Strangers", values: [{ id: "bob" }] }],
+    })
+    const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
+    await writeGroupLevel(ctx, scope.tokenId, grouping.groups[0]!.id, "ask")
+    await rebuild()
+
+    // Both fixed, no value in a group that asks: it runs.
+    const friends = await run(
+      `await pcp.call("postcards", "send_postcard", { to: "Ada", cc: ["Cy"] })`,
+      {
+        requires: [
+          {
+            server: "postcards",
+            tool: "send_postcard",
+            args: { to: "Ada", cc: ["Cy"] },
+          },
+        ],
+      },
+    )
+    expect(friends.text).toContain("finished")
+
+    // One value of the list in a group that asks: asked.
+    const listed = await run(
+      `await pcp.call("postcards", "send_postcard", { to: "Ada", cc: ["Cy", "Bob"] })`,
+      {
+        requires: [
+          {
+            server: "postcards",
+            tool: "send_postcard",
+            args: { to: "Ada", cc: ["Cy", "Bob"] },
+          },
+        ],
+      },
+    )
+    expect(listed.text).toContain("Nothing of the program ran")
+    const listedRequest = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending" },
+    })
+    const listedView = (await getPermissionView(ctx, listedRequest.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(listedView.ownerOnly.join("\n")).toContain("Strangers")
+
+    // /to fixed but /cc left free: the run's calls may copy anyone, so the
+    // strictest group level applies.
+    const free = await run(
+      `await pcp.call("postcards", "send_postcard", { to: "Ada", cc: ["Bob"] })`,
+      {
+        requires: [
+          { server: "postcards", tool: "send_postcard", args: { to: "Ada" } },
+        ],
+      },
+    )
+    expect(free.text).toContain("Nothing of the program ran")
+    const freeRequest = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending", id: { not: listedRequest.id } },
+    })
+    const freeView = (await getPermissionView(ctx, freeRequest.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(freeView.ownerOnly.join("\n")).toContain(
+      "depends on /to and /cc, which the declaration leaves free",
+    )
+  })
 })
