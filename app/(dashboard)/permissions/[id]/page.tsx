@@ -9,6 +9,7 @@ import {
   ListChecks,
   Play,
   Server,
+  Settings,
   SlidersHorizontal,
   SquareCode,
   StickyNote,
@@ -187,6 +188,7 @@ export default async function PermissionPage({
     (access && pending) ||
     view.proposedAccess !== null ||
     view.proposedLimits !== null ||
+    view.settingsChange !== null ||
     view.wrapper !== null ||
     view.toolGroups !== null ||
     view.skill !== null ||
@@ -379,6 +381,7 @@ export default async function PermissionPage({
               privateAddresses={view.offersPrivateAddresses}
               access={view.proposedAccess}
               limits={view.proposedLimits}
+              settings={view.settingsChange}
               sites={view.secretSites}
               scopeChanges={
                 view.secretChange?.action === "scope"
@@ -478,6 +481,8 @@ function RequestTile({ view }: { view: PermissionView }) {
       return <IconTile size="lg" icon={Timer} className={tile} />
     case "limits_change":
       return <IconTile size="lg" icon={Gauge} className={tile} />
+    case "settings_change":
+      return <IconTile size="lg" icon={Settings} className={tile} />
     case "pcp_update":
       return <IconTile size="lg" icon={Download} className={tile} />
     case "run":
@@ -731,6 +736,14 @@ function PendingNote({ view }: { view: PermissionView }) {
             Servers
           </Link>
           .
+        </p>
+      )
+    case "settings_change":
+      return (
+        <p className={note}>
+          Saving writes the values above, and only if these settings did not
+          change since the assistant asked; nothing else in Settings changes.
+          Each answer is about this change alone: the next one asks you again.
         </p>
       )
     case "sign_in_change":

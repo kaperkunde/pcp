@@ -6633,3 +6633,39 @@ given back). A wrapper's
 inner calls still ask as they would, and so does a browser site. It writes
 no level and settles no other request. Proposals of every kind get a
 recommendation only.
+
+## Settings an assistant proposes
+
+An assistant reads and proposes a short, closed list of the owner's
+settings (#264, `lib/core/settings-changes.ts`): the AI agent's model, steps
+and time limit; the image model's provider, model and key; web search's
+provider and key; search's embeddings model and what it embeds; the
+browser's time zone and language; and the default time the duplicate guard
+remembers a call. `get_settings` (Read) answers each with its value now in
+words, its bounds or choices, and whether it can be proposed yet (the AI
+agent's and the embeddings' only once the owner set them up), with a key by
+the secret's name only for a token that may list secrets (else "set").
+`propose_settings_change` (Write) is a `settings_change` request that
+always asks, whatever the token's levels, and that the AI agent never
+answers (`approveByAgent` takes calls only): each setting before and after
+in plain words, what it affects, the assistant's note on why, and a
+warning where a secret would be sent to a provider; the new values are
+filled in and editable beside the approval (`checkChosenSettings`), and the
+yes (Save the settings; Not now; never a standing answer) writes them
+through each area's own checks and writes (`checkAgentConnection`,
+`checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
+`setDuplicateCallDefault`) only while the settings shown are as they were
+(`basis`). A key is named by the secret's name and found through
+`resolveSecretRef` with the `setting` use (text secrets, no consumer: the
+owner's yes is the pick, as on Settings); a provider at the address PCP
+names itself (a preset) may be proposed with it, and changing the provider
+needs its own key, so no key goes to another provider. An address someone
+types, a server or a service is never proposed (search's embeddings
+connection, a SearXNG address, a custom image model), and neither is
+anything the owner alone changes (`OWNER_ONLY_SETTINGS`): the password,
+recovery key, Touch ID and sessions; secrets' values; credentials and
+public-only; the machine's settings; export, restore and deleting the
+vault; the persistent browser profile; every level and a token's options;
+the AI agent's connection, tools, instructions and on switch; pacing,
+which is the floor an assistant's own pace never goes below; and repeated
+calls' per-tool times.

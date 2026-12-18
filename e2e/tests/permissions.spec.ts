@@ -451,6 +451,79 @@ test("an assistant proposes tool levels and tiers; nothing changes until you sav
   expect(refused.body.result?.isError).toBe(true)
 })
 
+test("an assistant proposes a settings change; you see it before and after, edit it and save it (#264)", async ({
+  page,
+  baseURL,
+}) => {
+  const proposer = await createToken(page, `Settings assistant ${RUN}`)
+
+  const read = toolText(await callTool(baseURL!, proposer, "get_settings", {}))
+  expect(read).toContain(
+    "repeated_calls_minutes (Repeated calls → Default time)",
+  )
+  expect(read).toContain("Only the owner changes:")
+
+  const proposed = await callTool(
+    baseURL!,
+    proposer,
+    "propose_settings_change",
+    {
+      changes: { repeated_calls_minutes: 90 },
+      note: "Long imports repeat the same call within the hour.",
+    },
+  )
+  expect(proposed.body.result?.isError ?? false, toolText(proposed)).toBe(false)
+  const { path, id } = permissionFrom(toolText(proposed))
+
+  await page.goto(path)
+  await expect(
+    page.getByRole("heading", {
+      name: "Change Repeated calls → Default time?",
+    }),
+  ).toBeVisible()
+  await expect(
+    page.getByText(
+      "Repeated calls → Default time: PCP's default, 30 minutes → 90 minutes.",
+      { exact: false },
+    ),
+  ).toBeVisible()
+  await expect(
+    page.getByText(
+      "Why, in the assistant's words: Long imports repeat the same call within the hour.",
+    ),
+  ).toBeVisible()
+
+  // Filled in as proposed; the owner changes it before saving.
+  const minutes = page.getByLabel("Repeated calls → Default time (minutes)")
+  await expect(minutes).toHaveValue("90")
+  await minutes.fill("45")
+  const waited = callTool(baseURL!, proposer, "check_permission", { id })
+  await page.getByRole("button", { name: "Save the settings" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "Repeated calls → Default time 45 minutes",
+  )
+  expect(toolText(await waited)).toContain(
+    "Repeated calls → Default time 45 minutes",
+  )
+  expect(
+    toolText(await callTool(baseURL!, proposer, "get_settings", {})),
+  ).toContain(
+    "repeated_calls_minutes (Repeated calls → Default time): 45 minutes",
+  )
+
+  // Back to PCP's default, as the owner saves it, for the rest of the suite.
+  const reset = await callTool(baseURL!, proposer, "propose_settings_change", {
+    changes: { repeated_calls_minutes: null },
+    note: "Back to PCP's default.",
+  })
+  await page.goto(permissionFrom(toolText(reset)).path)
+  await expect(minutes).toHaveValue("")
+  await page.getByRole("button", { name: "Save the settings" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "PCP's default, 30 minutes",
+  )
+})
+
 test("Allow for lets a tool run without asking until the time is up or you end it", async ({
   page,
   baseURL,

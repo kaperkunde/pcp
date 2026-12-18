@@ -46,6 +46,7 @@ export const SECRET_REF_USES = [
   "caldav",
   "google_account",
   "signing",
+  "setting",
 ] as const
 
 export type SecretRefUseKind = (typeof SECRET_REF_USES)[number]
@@ -87,6 +88,12 @@ export type SecretRefUse = SecretRefConsumer &
      * a token or a token secret.
      */
     | { kind: "signing" }
+    /**
+     * A provider's API key in the owner's settings (web search, image
+     * understanding; #264): no consumer of its own, the owner's pick on
+     * Settings or their yes to a settings_change being the grant.
+     */
+    | { kind: "setting" }
   )
 
 export type ResolvedSecret = {
@@ -115,6 +122,7 @@ export function secretKindsFor(use: SecretRefUse): readonly OwnerSecretKind[] {
     case "caldav":
     case "google_account":
     case "signing":
+    case "setting":
       return ["text"]
   }
 }
