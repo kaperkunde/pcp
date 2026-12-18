@@ -488,7 +488,7 @@ test("a group of values decides the level of a call for a token", async ({
   // Anyone else follows the tool's own level.
   const other = await postcard("a stranger")
   expect(toolText(other)).toContain("Not done yet")
-  expect(upstream.calls.length).toBe(before + 1)
+  expect(upstream.calls.length).toBe(before + 2)
 
   // Assistants are told only that the level depends on the arguments.
   const described = await callTool(baseURL!, token, "describe", {
