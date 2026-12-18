@@ -1,6 +1,7 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
+import { readAgentConfig, writeAgentConfig } from "./agent/config"
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import { bindOrigin, sitesOf } from "./browser-secrets"
 import type { VaultContext } from "./context"
@@ -29,6 +30,7 @@ import { entryCall } from "./test-handles"
 import { scratchDatabase } from "./test-db"
 import { keepBytes, keepResult } from "./tool-results"
 import { setupVault } from "./vault"
+import { writeWebSearchConfig } from "./websearch/config"
 
 // An assistant's proposals about one of the owner's secrets (#162):
 // edit_secret, rotate_secret, change_secret_scope and delete_secret, as it
@@ -808,6 +810,65 @@ describe("delete_secret", () => {
     expect(done.isError, textOf(done)).not.toBe(true)
     expect(textOf(done)).toContain('deleted the secret "Linear key"')
     expect(await db().secret.count({ where: { id: keyId } })).toBe(0)
+  })
+})
+
+describe("a secret a setting sends (#264)", () => {
+  it("waits to delete it until the owner changes the setting, which it names", async () => {
+    await writeWebSearchConfig(ctx, { provider: "brave", secretId: keyId })
+    await call("delete_secret", { name: "Linear key", reason: "Unused." })
+    const { row, view } = await newest()
+
+    expect(view.secretChange).toMatchObject({
+      action: "delete",
+      uses: [{ name: "Web search", kind: "setting", via: "setting" }],
+      blocking: [{ name: "Web search", via: "setting" }],
+    })
+    const blocked = await decide(row.id, { publicUrl: PUBLIC_URL })
+    expect(blocked.isError).toBe(true)
+    expect(textOf(blocked)).toMatch(/used by Web search\. Change those first/)
+    expect(await db().secret.count({ where: { id: keyId } })).toBe(1)
+
+    // The owner takes the key off Settings → Web search, then answers again.
+    await writeWebSearchConfig(ctx, null)
+    const done = await decide(row.id, { publicUrl: PUBLIC_URL })
+    expect(done.isError, textOf(done)).not.toBe(true)
+    expect(await db().secret.count({ where: { id: keyId } })).toBe(0)
+  })
+
+  it("gives a setting the new value on a rotation, and lists it among what gets it", async () => {
+    await writeAgentConfig(ctx, {
+      provider: "openai",
+      model: "gpt-5-mini",
+      secretId: keyId,
+      features: {
+        reviewRequests: {
+          on: false,
+          tools: [],
+          maxSteps: 6,
+          timeoutMs: 60_000,
+        },
+      },
+    })
+    await call("rotate_secret", {
+      name: "Linear key",
+      reason: "The old key leaked.",
+      generate: { format: "alphanumeric", length: 40 },
+    })
+    const { row, view } = await newest()
+
+    expect(view.secretChange).toMatchObject({
+      action: "rotate",
+      uses: [{ name: "AI agent", kind: "setting", via: "setting" }],
+    })
+    const done = await decide(row.id, {
+      publicUrl: PUBLIC_URL,
+      generate: { format: "alphanumeric", length: 40 },
+    })
+    expect(done.isError, textOf(done)).not.toBe(true)
+    // The setting reads its key by the secret, so it sends the new value.
+    expect(await readSecretValue(ctx, keyId)).toMatch(/^[A-Za-z0-9]{40}$/)
+    expect((await readAgentConfig(ctx))?.secretId).toBe(keyId)
   })
 })
 

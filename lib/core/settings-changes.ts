@@ -41,6 +41,7 @@ import { invalid, isPcpError, PcpError } from "./errors"
 import { hiddenCharacter } from "./memories"
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
+import { SETTING_USES, type SettingWithSecret } from "./secret-uses"
 import {
   checkWebSearchConfig,
   readWebSearchConfig,
@@ -561,14 +562,40 @@ export function checkSettingsNote(input: string): string {
 
 type Values = Partial<Record<SettingsKey, SettingValue>>
 
-/** One text secret by its name (resolveSecretRef), or words on why not. */
-async function secretIdOf(ctx: VaultContext, name: string): Promise<string> {
-  const found = await resolveSecretRef(ctx, name, { kind: "setting" })
+/**
+ * How a key named in a proposal meets its secret's scope: an assistant's
+ * proposal asks ("also allows" on the page), the owner's save is the grant.
+ */
+type KeyScope = { mode: "ask" | "granted"; alsoAllows: AlsoAllows[] }
+
+/** A secret a proposal would let a setting send, outside its scope now. */
+export type AlsoAllows = { secret: string; setting: string }
+
+/**
+ * One text secret by its name (resolveSecretRef, use "setting" with the
+ * setting as its consumer), or words on why not.
+ */
+async function secretIdOf(
+  ctx: VaultContext,
+  name: string,
+  setting: SettingWithSecret,
+  scope: KeyScope,
+): Promise<string> {
+  const consumer = SETTING_USES[setting]
+  const found = await resolveSecretRef(ctx, name, {
+    kind: "setting",
+    consumer: { id: consumer.id, name: consumer.name },
+    scope: scope.mode,
+  })
 
   if (!found) {
     throw invalid(
       `PCP holds no text secret called "${name}": name one list_secrets lists. A new secret is added by the owner under Secrets first.`,
     )
+  }
+
+  if (!found.inScope) {
+    scope.alsoAllows.push({ secret: found.name, setting: consumer.name })
   }
 
   return found.id
@@ -585,6 +612,7 @@ async function planWrites(
   ctx: VaultContext,
   state: State,
   values: Values,
+  scope: KeyScope,
 ): Promise<Array<() => Promise<void>>> {
   const writes: Array<() => Promise<void>> = []
   const named = (prefix: string) =>
@@ -648,7 +676,12 @@ async function planWrites(
     const secretId = has(values, "image_model_key")
       ? values.image_model_key === null
         ? null
-        : await secretIdOf(ctx, String(values.image_model_key))
+        : await secretIdOf(
+            ctx,
+            String(values.image_model_key),
+            "imageVision",
+            scope,
+          )
       : (base?.secretId ?? null)
     const config = await checkVisionConnection(ctx, {
       provider,
@@ -681,7 +714,12 @@ async function planWrites(
     const secretId = has(values, "web_search_key")
       ? values.web_search_key === null
         ? null
-        : await secretIdOf(ctx, String(values.web_search_key))
+        : await secretIdOf(
+            ctx,
+            String(values.web_search_key),
+            "webSearch",
+            scope,
+          )
       : (base?.secretId ?? null)
     // A search the owner runs keeps its address or service: only a key
     // may be proposed for it.
@@ -764,6 +802,11 @@ export type SettingsChangeAsk = {
   note: string
   /** The settings shown as they were: written only over these. */
   basis: string
+  /**
+   * The keys named that their secret's scope does not cover for the
+   * setting now: the owner's yes allows them (the use is the grant).
+   */
+  alsoAllows?: AlsoAllows[]
 }
 
 function basisOf(changes: Array<{ key: SettingsKey; before: SettingValue }>) {
@@ -820,9 +863,12 @@ export async function proposeSettingsChange(
     return null
   }
 
-  await planWrites(ctx, state, valuesOf(changes))
+  const scope: KeyScope = { mode: "ask", alsoAllows: [] }
+
+  await planWrites(ctx, state, valuesOf(changes), scope)
 
   return {
+    ...(scope.alsoAllows.length > 0 ? { alsoAllows: scope.alsoAllows } : {}),
     changes: SETTINGS_CHANGE_KEYS.flatMap((key) =>
       changes.filter((change) => change.key === key),
     ),
@@ -887,7 +933,16 @@ export function describeSettingsAsk(ask: SettingsChangeAsk): {
       `Why, in the assistant's words: ${ask.note}`,
       "Only these change, and only if they are still as shown here. You can change the new values below before you save.",
     ],
-    warning: sent.length > 0 ? sent.join(" ") : null,
+    warning:
+      sent.length > 0 || (ask.alsoAllows ?? []).length > 0
+        ? [
+            ...sent,
+            ...(ask.alsoAllows ?? []).map(
+              (also) =>
+                `It also allows "${also.secret}" for ${also.setting}, which it is not allowed for now.`,
+            ),
+          ].join(" ")
+        : null,
   }
 }
 
@@ -1019,7 +1074,11 @@ export async function saveSettingsChange(
   let writes: Array<() => Promise<void>>
 
   try {
-    writes = await planWrites(ctx, state, valuesOf(changed))
+    // The owner's yes is the grant of a key they leave or choose.
+    writes = await planWrites(ctx, state, valuesOf(changed), {
+      mode: "granted",
+      alsoAllows: [],
+    })
   } catch (error) {
     if (isPcpError(error)) {
       throw new PcpError("state", `Nothing was saved: ${error.message}`)

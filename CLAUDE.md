@@ -500,8 +500,13 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   each before and after, is editable beside the approval
   (`checkChosenSettings`) and writes through each area's own checks only
   while its `basis` holds. A key is a secret's name through
-  `resolveSecretRef` (use `setting`), for a preset provider only and named
-  only by a token that may list secrets; a new provider takes its own key.
+  `resolveSecretRef` (use `setting`, the setting its consumer:
+  `secret-uses.ts SETTING_USES`, "also allows" on the page when outside
+  the key's scope), for a preset provider only and named only by a token
+  that may list secrets; a new provider takes its own key. Every setting
+  that sends a key (the AI agent, image understanding, web search,
+  search's embeddings) is a use of it in `secretUses` (via `setting`, not
+  a server: no scope row, no alert), and a new one goes there too.
   Everything in `OWNER_ONLY_SETTINGS` stays out: never add the password,
   sessions, secrets' values, credentials or public-only, host settings,
   export, restore or deleting the vault, the persistent profile, a level,
@@ -1263,7 +1268,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   new way in.
 - A secret's scope (`lib/core/secret-scope.ts`, #162) is where it may be
   used: `secret_scope` rows (servers, endpoints, mail and calendar
-  accounts, services, wrappers), whatever uses it now (always in scope
+  accounts, services, wrappers), whatever uses it now (the Google sign-in
+  and the owner's settings too, which have no row; always in scope
   while it does), its sites, or `scope_anywhere`. Only the owner's pages
   widen it: the Secrets page's Scope, their own pick of a secret on a
   server's page (the use is the grant), or their yes to a proposal whose

@@ -20,7 +20,12 @@ import {
 } from "./secret-meta"
 import { clearAlerts, writeServer } from "./server-meta"
 import { openResult } from "./tool-results"
-import { blockingUses, namesInWords, secretUses } from "./secret-uses"
+import {
+  blockingUses,
+  isServerUse,
+  namesInWords,
+  secretUses,
+} from "./secret-uses"
 import { parseTotpSeed, totpCode, totpSeedProblem } from "./totp"
 import { looksLikeCredential } from "./value-masks"
 
@@ -612,7 +617,7 @@ export async function updateSecret(
   await db().secret.update({ where: { id }, data })
 
   // A new value is the fix for "rejected the credentials": those alerts of
-  // everything that uses it (servers, API endpoints, mail and calendar
+  // every server that uses it (servers, API endpoints, mail and calendar
   // accounts, services and wrappers: secret-uses.ts) are over until a call
   // says otherwise. Other alerts (unreachable, refused) say nothing about
   // the credential.
@@ -621,11 +626,7 @@ export async function updateSecret(
 
     await clearAlerts(
       ctx,
-      [
-        ...new Set(
-          uses.filter((use) => use.via !== "repo").map((use) => use.id),
-        ),
-      ],
+      [...new Set(uses.filter(isServerUse).map((use) => use.id))],
       ["auth_required"],
     )
   }
