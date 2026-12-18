@@ -39,6 +39,11 @@ type SessionState = {
   /** The instructions' key rules were repeated in an answer. */
   mirrored: boolean
   /**
+   * The owner's notes search has said in this session, by server slug or
+   * skill ref, with the text said: said again only when it changed.
+   */
+  notesTold: Map<string, string>
+  /**
    * Answers to the token's requests are looked for from this time on (ms);
    * null until the session first looks.
    */
@@ -70,6 +75,7 @@ function fresh(now: number): SessionState {
     memoryRead: false,
     reminded: false,
     mirrored: false,
+    notesTold: new Map(),
     answeredSince: null,
     answeredTold: new Map(),
     answeredRunning: new Map(),
@@ -132,6 +138,37 @@ export function takeMirror(key: string, now = Date.now()): boolean {
 
   state.mirrored = true
   return true
+}
+
+/** The most owner's notes a session keeps track of having said. */
+export const MAX_NOTES_TOLD = 200
+
+/**
+ * Whether the session has been told this owner's note (by server slug or
+ * skill ref) already, as it reads now; saying it counts as telling. False
+ * the first time and when the text changed, so the owner's edit reaches
+ * an assistant that read the old one.
+ */
+export function noteSeen(
+  key: string,
+  about: string,
+  note: string,
+  now = Date.now(),
+): boolean {
+  const state = current(key, now)
+
+  if (state.notesTold.get(about) === note) {
+    return true
+  }
+
+  state.notesTold.delete(about)
+  state.notesTold.set(about, note)
+
+  while (state.notesTold.size > MAX_NOTES_TOLD) {
+    state.notesTold.delete(state.notesTold.keys().next().value as string)
+  }
+
+  return false
 }
 
 /** The rules were repeated another way (search's standing rules, or read_memory every). */

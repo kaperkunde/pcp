@@ -1073,13 +1073,14 @@ describe("search and describe", () => {
 
     expect(found.isError).toBe(false)
     const lines = found.text.split("\n")
-    // The tool and the skill both name the task; the memory only mentions it.
+    // The tool and the skill both name the task; the memory only mentions it,
+    // well under them, so it is left out.
     expect(lines.slice(0, 2).sort()).toEqual([
       "skill skill:send-postcards — Send a postcard to a friend: who, what to write, and when.",
       "tool postcards/send_postcard [destructive: execute_destructive] — send postcards for the owner.",
     ])
-    expect(lines.slice(2)).toContain(
-      "memory /memories/shared/friends.md — Grace likes postcards from the sea.",
+    expect(lines.slice(2).some((line) => line.startsWith("memory "))).toBe(
+      false,
     )
     expect(lines.at(-1)).toBe("search takes a ref as it is here, as ref.")
 
