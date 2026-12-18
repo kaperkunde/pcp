@@ -9,6 +9,8 @@ import { getServer } from "./servers"
 import { scratchDatabase } from "./test-db"
 import { keepBytes, keepResult, openResult } from "./tool-results"
 import { setupVault } from "./vault"
+import { writeFolderLevel } from "./storage/folder-levels"
+import { ensureOwnStore } from "./storage/roots"
 import { toolNamed } from "./test-servers"
 
 // A kept result named in a call's arguments reaches the upstream as what it
@@ -124,6 +126,67 @@ describe("a handle in an endpoint call's arguments", () => {
       name: "Rex, a very good dog",
       photo: PNG.toString("base64"),
     })
+  })
+
+  it("from a store folder that asks is sent only with the owner's pass for it (#238)", async () => {
+    const server = await pets()
+    const store = await ensureOwnStore(ctx)
+    await writeFolderLevel(ctx, {
+      storeId: store,
+      path: "Kevin/private",
+      tokenId: null,
+      access: "ask",
+    })
+    const file = (
+      await keepBytes(ctx, {
+        tokenId,
+        serverId: store,
+        toolName: "get_file",
+        bytes: PNG,
+        mediaType: "image/png",
+        name: "rex.png",
+        origin: [{ s: store, p: "Kevin/private/rex.png" }],
+      })
+    ).id
+    const args = { body: { name: "Rex", photo: { $result: file } } }
+
+    await expect(
+      runCall(ctx, server, "createPet", args, { ...PUBLIC, tokenId }),
+    ).rejects.toThrow(/asked about first/)
+    // A pass for another file is none for this one.
+    await expect(
+      runCall(ctx, server, "createPet", args, {
+        ...PUBLIC,
+        tokenId,
+        folderPass: { folders: new Set(), results: new Set(["other"]) },
+      }),
+    ).rejects.toThrow(/asked about first/)
+    expect(api.requests).toEqual([])
+
+    const answer = await runCall(ctx, server, "createPet", args, {
+      ...PUBLIC,
+      tokenId,
+      folderPass: { folders: new Set(), results: new Set([file]) },
+    })
+    expect(answer.isError).toBeUndefined()
+    expect(JSON.parse(api.requests[0]!.body).photo).toBe(PNG.toString("base64"))
+
+    // Blocked (the token's own, over the one for all tokens), no pass
+    // opens it.
+    await writeFolderLevel(ctx, {
+      storeId: store,
+      path: "Kevin/private",
+      tokenId,
+      access: "blocked",
+    })
+    await expect(
+      runCall(ctx, server, "createPet", args, {
+        ...PUBLIC,
+        tokenId,
+        folderPass: { folders: new Set(), results: new Set([file]) },
+      }),
+    ).rejects.toThrow(/blocked/)
+    expect(api.requests).toHaveLength(1)
   })
 
   it("is refused by name before anything is sent when the token has no such result", async () => {

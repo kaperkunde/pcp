@@ -2,6 +2,7 @@ import type { Readable } from "node:stream"
 
 import { PassOnlyError, PcpError } from "../errors"
 import type { SealedFile } from "./encrypted"
+import { OPEN_GUARD, type PathGuard } from "./folder-levels"
 import {
   MAX_DELETE_ENTRIES,
   MAX_DEPTH,
@@ -88,6 +89,8 @@ export type StorageFolder = {
     maxBytes: number,
   ): Promise<{
     path: string
+    /** Where it really is, below the top (a link followed). */
+    at: string
     name: string
     bytes: Buffer
     modified: string
@@ -220,7 +223,18 @@ export function refusalFromSftp(error: unknown, what: string): never {
 export async function openFolder(
   fs: RemoteFs,
   rootPath: string,
-  { umask }: { umask: number },
+  {
+    umask,
+    guard = OPEN_GUARD,
+  }: {
+    umask: number
+    /**
+     * The token's folder levels (#238, folder-levels.ts): checked on the
+     * real path each name comes to, so a link is no way past one. None for
+     * the owner's own pages.
+     */
+    guard?: PathGuard
+  },
 ): Promise<StorageFolder> {
   let rootReal: string
 
@@ -262,6 +276,8 @@ export async function openFolder(
       )
     }
 
+    guard.reach(relativeTo(rootReal, real))
+
     let stat: RemoteStat
 
     try {
@@ -291,6 +307,8 @@ export async function openFolder(
     const parentNames = names.slice(0, -1)
     const parent = await folderAt(parentNames, joinRelative(parentNames))
     const leaf = names[names.length - 1]!
+    // The name itself, as levels match it: a level may be set on it.
+    guard.reach([...relativeTo(rootReal, parent), leaf])
 
     return { names, parent, own: under(parent, [leaf]), leaf }
   }
@@ -445,6 +463,8 @@ export async function openFolder(
       }
 
       real = link.real
+      // Where the link leads is what is read: its own level counts.
+      guard.reach(relativeTo(rootReal, real))
 
       try {
         stat = await fs.stat(real)
@@ -474,8 +494,12 @@ export async function openFolder(
       )
       const base = relative(real)
       const out: Entry[] = []
+      const here = relativeTo(rootReal, real)
 
       for (const { name, stat } of entries) {
+        // A blocked folder (or file) is not there for this token.
+        if (!guard.shows([...here, name])) continue
+
         const entry = entryOf(base, name, stat)
 
         if (stat.type === "link") {
@@ -522,8 +546,12 @@ export async function openFolder(
         }
 
         const base = relative(next.real)
+        const here = relativeTo(rootReal, next.real)
 
         for (const { name, stat } of listed.entries) {
+          // Neither a blocked folder's name nor what is in it.
+          if (!guard.shows([...here, name])) continue
+
           if (
             test(name) &&
             (!type || stat.type === type) &&
@@ -537,8 +565,13 @@ export async function openFolder(
             }
           }
 
-          // Links are never followed: a folder is looked in only once.
-          if (stat.type === "folder" && next.depth < MAX_DEPTH) {
+          // Links are never followed: a folder is looked in only once, and
+          // one whose level asks first is passed over (#238).
+          if (
+            stat.type === "folder" &&
+            next.depth < MAX_DEPTH &&
+            guard.enters([...here, name])
+          ) {
             queue.push({
               real: under(next.real, [name]),
               depth: next.depth + 1,
@@ -576,6 +609,7 @@ export async function openFolder(
 
       return {
         path: joinRelative(splitPath(raw)),
+        at: relative(found.real),
         name: found.name,
         bytes,
         modified,
@@ -677,6 +711,8 @@ export async function openFolder(
             )
           }
 
+          guard.reach(relativeTo(rootReal, path))
+
           try {
             await fs.mkdir(path, folderMode)
             await fs.chmod(path, folderMode)
@@ -723,6 +759,11 @@ export async function openFolder(
           `A name ending in ${PART_SUFFIX} is PCP's own.`,
         )
       }
+
+      // What moves goes whole, from one place to the other: every level at
+      // or under either counts (#238).
+      guard.reachAll(relativeTo(rootReal, from.own))
+      guard.reachAll(relativeTo(rootReal, to.own))
 
       const source = await lstatOrNull(from.own).catch((error) =>
         refusalFromSftp(error, fromRaw),
@@ -792,6 +833,9 @@ export async function openFolder(
           "The folder itself cannot be deleted here; the owner removes it on the server.",
         )
       }
+
+      // A folder goes with everything in it (#238).
+      guard.reachAll(relativeTo(rootReal, own))
 
       const stat = await lstatOrNull(own).catch((error) =>
         refusalFromSftp(error, raw),

@@ -57,6 +57,7 @@ import {
   type StorageConnect,
   type StoreMode,
 } from "./storage/roots"
+import type { FolderPass } from "./storage/folder-levels"
 import { remoteFs } from "./storage/sftp"
 import {
   makeExitDialer,
@@ -3073,6 +3074,11 @@ export type CallOptions = {
    */
   open?: ResultOpener
   /**
+   * The store folders the owner allowed once for this call (#238): a
+   * store's tool reaches them (storage/folder-levels.ts pathGuard).
+   */
+  folderPass?: FolderPass
+  /**
    * Where a wrapper's call may carry the owner's secrets
    * (lib/core/wrappers/placeholders.ts): each {"$secret": name} in the
    * arguments is replaced here, only at a place this names, and the values
@@ -3485,6 +3491,7 @@ async function dispatchKind(
     runId,
     pace,
     timeoutMs,
+    folderPass,
   }: CallOptions,
   placed: string[],
   /** A Google server's call again, with its token renewed first. */
@@ -3540,6 +3547,7 @@ async function dispatchKind(
       tokenId,
       keepBytes,
       open,
+      ...(folderPass ? { folderPass } : {}),
     })
   }
 

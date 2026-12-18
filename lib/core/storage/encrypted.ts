@@ -19,6 +19,7 @@ import {
   unwrapFileKey,
   wrapFileKey,
 } from "./crypt"
+import { OPEN_GUARD, type PathGuard } from "./folder-levels"
 import {
   clampRange,
   type Entry,
@@ -370,6 +371,8 @@ export async function openEncryptedFolder(
   ctx: VaultContext,
   store: EncryptedStore,
   fs: RemoteFs,
+  /** The token's folder levels (#238); none for the owner's own pages. */
+  guard: PathGuard = OPEN_GUARD,
 ): Promise<StorageFolder> {
   const { serverId } = store
   const key = (parentId: string, name: string) =>
@@ -409,6 +412,7 @@ export async function openEncryptedFolder(
       id = found.id
     }
 
+    guard.reach(names)
     return id
   }
 
@@ -422,6 +426,7 @@ export async function openEncryptedFolder(
 
     const parentId = await folderAt(names.slice(0, -1))
     const leaf = names[names.length - 1]!
+    guard.reach(names)
     return { names, parentId, leaf, entry: await child(parentId, leaf) }
   }
 
@@ -672,7 +677,10 @@ export async function openEncryptedFolder(
       const base = joinRelative(names)
       const max = Math.min(limit, MAX_LIST_ENTRIES)
       const rows = await children(id)
-      const entries = rows.map((row) => entryOf(base, row))
+      // A blocked folder (or file) is not there for this token (#238).
+      const entries = rows
+        .map((row) => entryOf(base, row))
+        .filter((entry) => guard.shows(splitPath(entry.path)))
 
       entries.sort((a, b) =>
         a.type === "folder" && b.type !== "folder"
@@ -705,6 +713,10 @@ export async function openEncryptedFolder(
 
         for (const row of await children(next.id)) {
           const entry = entryOf(next.path, row)
+          const at = splitPath(entry.path)
+
+          // Neither a blocked folder's name nor what is in it (#238).
+          if (!guard.shows(at)) continue
 
           if (test(entry.name) && (!type || entry.type === type)) {
             matches.push(entry)
@@ -715,7 +727,7 @@ export async function openEncryptedFolder(
             }
           }
 
-          if (row.folder && next.depth < MAX_DEPTH) {
+          if (row.folder && next.depth < MAX_DEPTH && guard.enters(at)) {
             queue.push({ id: row.id, path: entry.path, depth: next.depth + 1 })
           }
         }
@@ -745,6 +757,7 @@ export async function openEncryptedFolder(
 
       return {
         path: joinRelative(names),
+        at: joinRelative(names),
         name: meta.n,
         bytes: Buffer.concat(chunks),
         modified: meta.m,
@@ -833,6 +846,7 @@ export async function openEncryptedFolder(
           )
         }
 
+        guard.reach(names.slice(0, index + 1))
         const made = newId()
 
         try {
@@ -885,6 +899,9 @@ export async function openEncryptedFolder(
       }
 
       const moving = from.entry
+      // What moves goes whole: every level at or under either end (#238).
+      guard.reachAll(from.names)
+      guard.reachAll(to.names)
 
       if (to.entry?.id === moving.id) {
         return {
@@ -975,6 +992,9 @@ export async function openEncryptedFolder(
       if (!entry) {
         throw new PcpError("not_found", `${joinRelative(names)} is not there.`)
       }
+
+      // A folder goes with everything in it (#238).
+      guard.reachAll(names)
 
       const inside = entry.folder ? await descendants(entry.id) : []
 

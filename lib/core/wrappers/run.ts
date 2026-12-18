@@ -84,6 +84,12 @@ import {
 } from "../tools/family"
 import { argumentsRefusal, validate } from "../tools/validate"
 import { findServerBySlug, type OpenServer } from "../server-meta"
+import {
+  decideCallFolders,
+  folderRefusal,
+  passCovers,
+  type FolderPass,
+} from "../storage/folder-levels"
 import { groupAskOf } from "../tool-groups/ask"
 import { decideLevel } from "../tool-groups/decide"
 import { scriptRunner } from "../tool-groups/run"
@@ -126,6 +132,12 @@ export type WrapperEnv = {
    * group makes ask still asks (#232).
    */
   settled?: boolean
+  /**
+   * The store folders and kept files the owner allowed once for this call
+   * of the wrapper's tool (#238): its inner calls reach those, and nothing
+   * else that asks, without asking again.
+   */
+  folderPass?: FolderPass
   /** The token's servers and levels, when the caller has them already. */
   servers?: GatewayServer[]
   signal?: AbortSignal
@@ -753,7 +765,27 @@ async function innerCall(
       ? clampTabPace(checked.args, definition.pace)
       : checked.args
   const restoring = (checked.restore ?? []).length > 0
-  const asking = restoring || innerAsks
+  // The store folders it reaches or hands files on from (#238), whichever
+  // way the wrapper's calls are leveled: blocked refuses, and one that asks
+  // stops the run with the owner's request for this call, unless the owner
+  // allowed exactly those for the wrapper's call (a run they approved
+  // covers what they were shown, never more).
+  const folders = await decideCallFolders(
+    env.ctx,
+    env.tokenId,
+    { id: target.id, name: target.name, kind: target.kind },
+    name,
+    sent,
+    checked.restore ?? [],
+  )
+
+  if (folders.access === "blocked") {
+    return { ok: false, refused: true, error: folderRefusal(folders, sent) }
+  }
+
+  const folderAsks =
+    folders.access === "ask" && !passCovers(env.folderPass, folders)
+  const asking = restoring || innerAsks || folderAsks
 
   // The same Write or Destructive call the token made a little while ago,
   // through this wrapper or any other way, is not made twice
@@ -805,6 +837,7 @@ async function innerCall(
         (groupAsk.groups.length > 0 || groupAsk.unreadable || groupAsk.perValue)
           ? { group: groupAsk }
           : {}),
+        ...(folderAsks ? { folder: { places: folders.places } } : {}),
         ...shape,
       })
       const end = endOfOutcome(outcome, before)
@@ -830,6 +863,7 @@ async function innerCall(
       // only where a binding says so, the browser's type included
       // (upstream.ts).
       secrets,
+      ...(env.folderPass ? { folderPass: env.folderPass } : {}),
       ...shape,
     })
     await endCall(guarded.ticket, endOfOutcome(outcome, before))

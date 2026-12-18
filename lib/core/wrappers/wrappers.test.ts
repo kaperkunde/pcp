@@ -71,6 +71,8 @@ import { setToolTier, toolTier, toolTierInfo } from "../tool-tiers"
 import { tierNotices } from "../owner-notices"
 import { keepBytes, keepResult } from "../tool-results"
 import { setupVault } from "../vault"
+import { writeFolderLevel } from "../storage/folder-levels"
+import { ensureOwnStore } from "../storage/roots"
 import { setAssistantPaceBounds, setPacingServer } from "../pacing/config"
 import { resetPacing, setPacingClock } from "../pacing/pace"
 import { EMPTY_CONFIG, saveResourceConfig } from "../resources/state"
@@ -2248,6 +2250,73 @@ describe("whose levels a wrapper's calls follow", () => {
       }
     },
   )
+
+  it("meets a store folder's level on a call it makes (#238)", async () => {
+    const store = await ensureOwnStore(ctx)
+    const asked = await call("create_wrapper", {
+      name: "Shelf",
+      description: "Reads one file.",
+      tools: [
+        {
+          name: "shelf",
+          description: "Gets a file from PCP's own store.",
+          input_schema: {
+            type: "object",
+            properties: { word: { type: "string" } },
+            required: ["word"],
+          },
+          program:
+            'return await pcp.call("pcp-files", "get_file", { path: args.word })',
+          calls: ["pcp-files/get_file"],
+        },
+      ],
+    })
+    expect(asked.text).toContain("Not done yet")
+    const yes = await decidePermission(
+      ctx,
+      (await newestRequest()).id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+    )
+    expect(yes.isError).not.toBe(true)
+    const wrapper = openServer(
+      ctx,
+      await db().mcpServer.findFirstOrThrow({ where: { kind: "wrapper" } }),
+    )
+    await writeToolAccess(ctx, scope.tokenId, wrapper.id, "shelf", "allowed")
+    await writeFolderLevel(ctx, {
+      storeId: store,
+      path: "Kevin",
+      tokenId: null,
+      access: "ask",
+    })
+    await writeFolderLevel(ctx, {
+      storeId: store,
+      path: "Kevin/private",
+      tokenId: scope.tokenId,
+      access: "blocked",
+    })
+    const shelf = (word: string) =>
+      call("execute_read", {
+        server: "shelf",
+        tool: "shelf",
+        arguments: { word },
+      })
+    const before = await db().permissionRequest.count()
+
+    // Blocked: refused, never asked, whatever the wrapper's approval says.
+    const blocked = await shelf("Kevin/private/sig.pdf")
+    expect(blocked.text).toContain("does not open")
+    expect(await db().permissionRequest.count()).toBe(before)
+
+    // Ask: the run stops with the owner's request for that call, naming
+    // the folder on the owner's page.
+    const asking = await shelf("Kevin/notes.pdf")
+    expect(asking.text).toContain("Not done yet")
+    const row = await newestRequest()
+    expect(row.folderCiphertext).not.toBeNull()
+    expect(row.serverId).toBe(store)
+  })
 
   it("applies the strictest group level when a grouped call's program fails", async () => {
     await saveGrouping(ctx, endpointId, "echo", {

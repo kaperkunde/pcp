@@ -19,6 +19,7 @@ import {
 } from "./fetch/rules"
 import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
 import { collectHandleIds } from "./result-handles"
+import { decideCallFolders } from "./storage/folder-levels"
 import { decideLevel } from "./tool-groups/decide"
 import { scriptRunner, type ScriptRunner } from "./tool-groups/run"
 import { needsConnecting } from "./upstream"
@@ -154,7 +155,25 @@ export function coverage(
           (entry) => entry.name === request.toolName,
         )
 
-        if (!tool) {
+        if (!server || !tool) {
+          return false
+        }
+
+        const args = (request.args ?? {}) as Record<string, unknown>
+
+        // The store folders it reaches or hands files on from (#238), as
+        // the gateway reads them: a folder that still asks keeps it waiting.
+        if (
+          (
+            await decideCallFolders(
+              ctx,
+              tokenId,
+              { id: server.id, name: server.name, kind: server.kind },
+              tool.name,
+              args,
+            )
+          ).access !== "allowed"
+        ) {
           return false
         }
 
@@ -171,7 +190,7 @@ export function coverage(
           (
             await decideLevel({
               grouping: tool.grouping,
-              args: (request.args ?? {}) as Record<string, unknown>,
+              args,
               base: tool.access,
               run,
             })
@@ -278,12 +297,17 @@ async function loadServers(
  */
 export async function agentCovers(
   ctx: VaultContext,
-  request: CoverableRequest & { grouped: boolean },
+  request: CoverableRequest & {
+    grouped: boolean
+    /** It asked because of store folders (#238): the owner's alone. */
+    folder?: boolean
+  },
 ): Promise<boolean> {
   if (
     request.kind !== "call" ||
     request.restoreKept ||
     request.grouped ||
+    request.folder === true ||
     !request.serverId ||
     collectHandleIds(request.args ?? {}).length > 0
   ) {
@@ -302,6 +326,16 @@ export async function agentCovers(
     tool.agent === true &&
     tool.access === "ask" &&
     tool.grouping === undefined &&
-    (await toolReviewOn(ctx, server.id, tool.name))
+    (await toolReviewOn(ctx, server.id, tool.name)) &&
+    // Nor a call a store folder's level asks about now (#238).
+    (
+      await decideCallFolders(
+        ctx,
+        request.tokenId,
+        { id: server.id, name: server.name, kind: server.kind },
+        tool.name,
+        (request.args ?? {}) as Record<string, unknown>,
+      )
+    ).access === "allowed"
   )
 }
