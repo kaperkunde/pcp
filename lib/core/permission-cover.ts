@@ -182,7 +182,6 @@ export function coverage(
         // Reused only for a call with one value as the grouping reads it
         // now (#246): never for another value, as one a grouping by more
         // arguments since would read beside it.
-        const args = (request.args ?? {}) as Record<string, unknown>
         const stored = request.canonical ?? null
         const read = tool.grouping
           ? readValues(args, tool.grouping.arguments)
