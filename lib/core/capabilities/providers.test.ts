@@ -775,3 +775,119 @@ describe("generate_image's providers", () => {
     ).toEqual(["body", "size"])
   })
 })
+
+// ---- describe_image ------------------------------------------------------
+
+/** A vision tool that takes the picture as base64 and a question. */
+const visionMcp = tool(
+  "vision",
+  "analyze_image",
+  "Describe a picture or answer a question about it with a vision model.",
+  {
+    type: "object",
+    properties: {
+      image_base64: { type: "string", description: "The picture, base64." },
+      question: { type: "string" },
+      model: { type: "string", default: "vision-1" },
+    },
+    required: ["image_base64", "question"],
+  },
+)
+
+describe("describe_image's providers", () => {
+  it("finds a vision tool by its words and the picture it takes, never by a vendor", () => {
+    const [found] = findProviders("describe", [visionMcp])
+
+    expect(found).toMatchObject({
+      operation: "describe",
+      input: { kind: "base64", path: ["image_base64"] },
+    })
+    expect(hasProvider("describe_image", [visionMcp])).toBe(true)
+
+    // By its description alone, with a handle and an optional prompt.
+    const described = tool(
+      "gw",
+      "run_model",
+      "Answers questions about an image: describe what a photo shows.",
+      {
+        type: "object",
+        properties: { image: FILE, prompt: { type: "string" } },
+        required: ["image"],
+      },
+    )
+
+    expect(findProviders("describe", [described])[0]).toMatchObject({
+      input: { kind: "handle", many: false },
+    })
+  })
+
+  it("leaves out tools that make, change or read the text of pictures, and ones with no picture to take", () => {
+    expect(findProviders("describe", [...imagesApi, ...docling])).toEqual([])
+    expect(
+      findProviders("describe", [
+        tool("v", "describe_image_status", "Status of a describe job.", {
+          type: "object",
+          properties: { image: FILE },
+        }),
+        tool("v", "describe_text", "Describe a text.", {
+          type: "object",
+          properties: { text: { type: "string" } },
+        }),
+        tool(
+          "v",
+          "ocr_image",
+          "OCR: read the text in an image.",
+          visionMcp.schema,
+        ),
+      ]),
+    ).toEqual([])
+  })
+
+  it("is not taken for one of the other capabilities' providers", () => {
+    expect(findProviders("read", [visionMcp])).toEqual([])
+    expect(findProviders("generate_image", [visionMcp])).toEqual([])
+    expect(findProviders("edit_image", [visionMcp])).toEqual([])
+  })
+
+  it("sends the question where the tool takes one, and the schema's own model", async () => {
+    const [provider] = findProviders("describe", [visionMcp])
+    const calls: Array<Record<string, unknown>> = []
+    const bridge: Bridge = async ({ args }) => {
+      calls.push(args)
+      return { ok: true, value: { description: "A kite." } }
+    }
+    const run = await runProvider(
+      provider!,
+      { main: [{ id: "r1", name: "a.png", mediaType: "image/png" }] },
+      { question: "What is it?" },
+      bridge,
+    )
+
+    expect(run).toMatchObject({ ok: true })
+    expect(calls).toEqual([
+      {
+        image_base64: { $result: "r1" },
+        question: "What is it?",
+        model: "vision-1",
+      },
+    ])
+  })
+
+  it("is named by a query that asks for a picture to be described", () => {
+    for (const query of [
+      "describe this photo",
+      "what is in this picture",
+      "analyze image from whatsapp",
+      "image understanding",
+    ]) {
+      expect(
+        capabilitiesNamed(query).map((c) => c.id),
+        query,
+      ).toContain("describe_image")
+    }
+
+    expect(capabilitiesNamed("ocr a meter photo").map((c) => c.id)).toEqual([
+      "read_image",
+    ])
+  })
+})

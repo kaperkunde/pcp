@@ -17,6 +17,7 @@ describe("PCP's own tools a program may call", () => {
       "web_fetch",
       "read_image",
       "convert_document",
+      "describe_image",
       "edit_pdf",
       "generate_image",
       "list_folder",

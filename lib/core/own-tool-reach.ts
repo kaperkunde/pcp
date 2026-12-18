@@ -36,6 +36,7 @@ export type OwnToolReach = {
 const NO_PROVIDER: Record<string, string> = {
   read_image: "No image reader among its servers",
   convert_document: "No document converter among its servers",
+  describe_image: "No image describer among its servers",
   edit_pdf: "No PDF editor among its servers",
   generate_image: "No image provider among its servers",
 }

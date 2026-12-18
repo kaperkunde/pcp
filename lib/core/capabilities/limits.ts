@@ -58,3 +58,13 @@ export const MAX_GENERATED_IMAGE_BYTES = 25 * 1024 * 1024
 
 /** generate_image tries at most this many providers, best first. */
 export const MAX_IMAGE_PROVIDERS = 2
+
+/** describe_image's question, in characters. */
+export const MAX_QUESTION_CHARS = 4_000
+
+/** describe_image tries at most this many providers, best first. */
+export const MAX_DESCRIBE_PROVIDERS = 2
+
+/** What describe_image asks a provider where the assistant gave no question. */
+export const DEFAULT_QUESTION =
+  "Describe this image in detail: what it shows, any text in it, and anything notable."

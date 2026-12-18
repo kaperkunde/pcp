@@ -591,11 +591,11 @@ the token can call itself, at the same levels: a wrapper's program and a
 wrapper lists it in its `calls` as `pcp/get_file`. There is nothing extra to
 tick: web_search comes with **Search the web**, web_fetch with **Read web
 pages**, and the rest work through the servers the token reaches (the store
-tools in the stores it reaches, read_image, convert_document, edit_pdf and
+tools in the stores it reaches, read_image, describe_image, convert_document, edit_pdf and
 generate_image through the servers that do the work). **PCP's own tools** on
 a token's page lists them, each with whether it can call it and, where it
 cannot, what is missing. Only these tools: web_search, web_fetch, read_image,
-convert_document, edit_pdf, generate_image, list_folder, find_files,
+convert_document, describe_image, edit_pdf, generate_image, list_folder, find_files,
 get_file, save_file, make_folder and move. Never one of the tools that propose or administer
 (register_server, the secret tools, memory, update_pcp, permissions). A call
 follows the token's levels and its tier (a program of `run_read` cannot call

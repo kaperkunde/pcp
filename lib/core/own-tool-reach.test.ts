@@ -51,6 +51,7 @@ describe("PCP's own tools on a token's page", () => {
     for (const name of [
       "read_image",
       "convert_document",
+      "describe_image",
       "edit_pdf",
       "generate_image",
     ]) {

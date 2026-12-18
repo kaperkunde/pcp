@@ -323,7 +323,12 @@ describe("a capability with no provider", () => {
       passOnly: true,
     })
 
-    for (const tool of ["convert_document", "read_image", "edit_pdf"]) {
+    for (const tool of [
+      "convert_document",
+      "read_image",
+      "edit_pdf",
+      "describe_image",
+    ]) {
       const answer = await call(tool, {
         file: { $result: kept.id },
         ...(tool === "convert_document" ? { to: "markdown" } : {}),
@@ -1288,5 +1293,281 @@ describe("generate_image saving to a store", () => {
     expect(answer.text).toContain("do not call generate_image again")
     expect(ran).toHaveLength(1)
     expect(await db().storageEntry.count()).toBe(0)
+  })
+})
+
+/** A vision server that takes the picture as base64 and a question. */
+const VISION_MCP: FakeTool[] = [
+  {
+    name: "analyze_image",
+    description:
+      "Describe a picture or answer a question about it with a vision model.",
+    schema: {
+      type: "object",
+      properties: {
+        image_base64: { type: "string", description: "The picture, base64." },
+        question: { type: "string" },
+        model: { type: "string", default: "vision-1" },
+      },
+      required: ["image_base64", "question"],
+      additionalProperties: false,
+    },
+    annotations: WRITES,
+  },
+]
+
+/** A vision API that takes the picture by handle and a prompt. */
+const VISION_API: FakeTool[] = [
+  {
+    name: "ask_about_image",
+    description: "Ask a vision model a question about an image.",
+    schema: {
+      type: "object",
+      properties: { image: FILE, prompt: { type: "string" } },
+      required: ["image"],
+      additionalProperties: false,
+    },
+    annotations: WRITES,
+  },
+]
+
+/** A kept picture of the token's: real bytes, which PCP tells by its first. */
+async function keptPicture(name = "photo.png"): Promise<string> {
+  const kept = await keepBytes(ctx, {
+    tokenId: scope.tokenId,
+    serverId: null,
+    toolName: "test",
+    bytes: Buffer.from(await smallPng(), "base64"),
+    mediaType: "image/png",
+    name,
+  })
+  return kept.id
+}
+
+describe("describe_image", () => {
+  it("with no provider answers with the owner's link to its page, last, and says it asked", async () => {
+    const id = await keptPicture()
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError).toBe(false)
+    expect(answer.structured).toMatchObject({
+      kind: "needs_owner",
+      reason: "setup",
+      url: `${PUBLIC_URL}/plugins/describe_image`,
+      label: "Set up image description in PCP",
+      capability: "describe_image",
+    })
+    expect(answer.text.trimEnd().split("\n").at(-1)).toBe(
+      `[Set up image description in PCP](${PUBLIC_URL}/plugins/describe_image)`,
+    )
+    expect(answer.text).toContain("call describe_image again")
+    expect(ran).toEqual([])
+    expect(vi.mocked(appendRequestLog)).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: "describe_image", asked: true }),
+    )
+  })
+
+  it("is named in search before it is set up, and not once a provider is there", async () => {
+    const query = async () => {
+      const client = await connect()
+      const found = (await client.callTool({
+        name: "search",
+        arguments: { query: "describe this photo someone sent me" },
+      })) as CallToolResult
+      await client.close()
+      return found.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("\n")
+    }
+
+    expect(await query()).toMatch(
+      /not installed: Describe images \(pcp describe_image\)/,
+    )
+
+    await server("vision", VISION_MCP)
+    expect(await query()).not.toMatch(/not installed: Describe images/)
+  })
+
+  it("hands a provider that takes base64 the picture and the question, and answers its text", async () => {
+    await server("vision", VISION_MCP)
+    const id = await keptPicture()
+    answers["vision/analyze_image"] = json({
+      description: "A red kite over a beach.",
+    })
+
+    const answer = await call("describe_image", {
+      file: { $result: id },
+      question: "What is in the sky?",
+    })
+
+    expect(answer.isError, answer.text).toBe(false)
+    expect(answer.structured).toMatchObject({
+      kind: "description",
+      provider: "vision/analyze_image",
+      text: "A red kite over a beach.",
+      failed: [],
+    })
+    expect(ran).toEqual([
+      {
+        server: "vision",
+        tool: "analyze_image",
+        args: {
+          image_base64: { $result: id },
+          question: "What is in the sky?",
+          model: "vision-1",
+        },
+      },
+    ])
+    expect(vi.mocked(appendRequestLog)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: "describe_image",
+        server: "vision",
+        upstreamTool: "analyze_image",
+        ok: true,
+      }),
+    )
+  })
+
+  it("asks to describe the picture where no question is given, so a required prompt is filled", async () => {
+    await server("vision", VISION_MCP)
+    const id = await keptPicture()
+    answers["vision/analyze_image"] = json({ answer: "A kite." })
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.structured).toMatchObject({ text: "A kite." })
+    expect(ran[0]!.args.question).toMatch(/^Describe this image in detail/)
+  })
+
+  it("passes a handle to a provider that takes one, and reads a plain text answer", async () => {
+    await server("vision", VISION_API)
+    const id = await keptPicture()
+    answers["vision/ask_about_image"] = () => ({
+      content: [{ type: "text", text: "Two people at a table." }],
+    })
+
+    const answer = await call("describe_image", {
+      file: { $result: id },
+      question: "Who is there?",
+    })
+
+    expect(answer.structured).toMatchObject({
+      kind: "description",
+      text: "Two people at a table.",
+    })
+    expect(ran[0]!.args).toEqual({
+      image: { $result: id },
+      prompt: "Who is there?",
+    })
+  })
+
+  it("tries the next provider when one answers an error or no text", async () => {
+    await server("vision", VISION_MCP)
+    await server("api", VISION_API)
+    const id = await keptPicture()
+    answers["vision/analyze_image"] = json({ error: "quota exceeded" })
+    answers["api/ask_about_image"] = json({ text: "A harbour at dusk." })
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError).toBe(false)
+    expect(answer.structured).toMatchObject({
+      text: "A harbour at dusk.",
+      failed: [{ provider: "vision/analyze_image", error: "quota exceeded" }],
+    })
+  })
+
+  it("says so when every provider failed", async () => {
+    await server("vision", VISION_MCP)
+    const id = await keptPicture()
+    answers["vision/analyze_image"] = json({ error: "quota exceeded" })
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError).toBe(true)
+    expect(answer.text).toContain("vision/analyze_image: quota exceeded")
+  })
+
+  it("refuses a file that is not a picture by its bytes, before any provider runs", async () => {
+    await server("vision", VISION_MCP)
+    const text = await keptFile("note.png", "image/png")
+    const pdf = await keepBytes(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "test",
+      bytes: Buffer.from("%PDF-1.7\n"),
+      mediaType: "application/pdf",
+      name: "a.pdf",
+    })
+
+    const notPicture = await call("describe_image", { file: { $result: text } })
+    const aPdf = await call("describe_image", { file: { $result: pdf.id } })
+
+    expect(notPicture.isError).toBe(true)
+    expect(notPicture.text).toMatch(/not a picture PCP can describe/)
+    expect(aPdf.isError).toBe(true)
+    expect(aPdf.text).toContain('convert_document (to "png"')
+    expect(ran).toEqual([])
+  })
+
+  it("refuses a file that is not the token's", async () => {
+    await server("vision", VISION_MCP)
+    const answer = await call("describe_image", { file: { $result: "nope" } })
+
+    expect(answer.isError).toBe(true)
+    expect(answer.text).toMatch(/not there for this token/)
+    expect(ran).toEqual([])
+  })
+
+  it("passes on the owner's link when the provider's tool asks, and runs nothing", async () => {
+    await server("vision", VISION_MCP, { analyze_image: "ask" })
+    const id = await keptPicture()
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.structured).toMatchObject({
+      kind: "needs_owner",
+      reason: "permission",
+    })
+    expect(answer.text).toContain("vision/analyze_image, which needs the owner")
+    expect(ran).toEqual([])
+  })
+
+  it("refuses a provider tool above the capability tool's tier, naming the entry that runs it", async () => {
+    // No hints: Destructive, above describe_image's Write.
+    await server("vision", [{ ...VISION_MCP[0]!, annotations: undefined }])
+    const id = await keptPicture()
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError).toBe(true)
+    expect(answer.text).toContain("execute_destructive")
+    expect(ran).toEqual([])
+  })
+
+  it("does not take a picture generator or a reader of text for a describer", async () => {
+    await server("images", IMAGES_API)
+    await server("conv", CONVERTER)
+    const id = await keptPicture()
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.structured).toMatchObject({
+      kind: "needs_owner",
+      reason: "setup",
+    })
+    expect(ran).toEqual([])
+  })
+
+  it("refuses a question past its limit before anything runs", async () => {
+    await server("vision", VISION_MCP)
+    const id = await keptPicture()
+    const answer = await call("describe_image", {
+      file: { $result: id },
+      question: "x".repeat(4_001),
+    })
+
+    expect(answer.isError).toBe(true)
+    expect(ran).toEqual([])
   })
 })

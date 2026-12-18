@@ -750,7 +750,10 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `convert_document` (also a PDF's page to a picture, `to: "png"`) and
   `generate_image` (Write, spends money: held by the duplicate guard, its
   `store`/`folder` saving through the store's own `save_file`; its common
-  item is an API endpoint, `CommonItem.kind`) are
+  item is an API endpoint, `CommonItem.kind`) and
+  `describe_image` (Write: a picture's description, or the answer to a
+  question about it, as text from a vision provider tried best first; no
+  common item yet, so its setup answer names none) are
   PCP's own tools for every token; `view_image` (`view-image.ts`) is PCP's
   own Read tool beside them, not a capability: it shows a kept picture
   itself and calls no provider. The work is a

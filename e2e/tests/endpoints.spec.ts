@@ -260,6 +260,7 @@ const GATEWAY_TOOLS = [
   "convert_document",
   "edit_pdf",
   "generate_image",
+  "describe_image",
   // PCP's own store, and the others by store (#90).
   "list_folder",
   "find_files",

@@ -5880,7 +5880,7 @@ Some work an assistant asks for by what it is, not by a tool's name: read
 the text in a picture or a scan, fill in or merge a PDF, turn a document
 into Markdown or a PDF's page into a picture. Each is a capability
 (`lib/core/capabilities/list.ts`, a typed list: `read_image`, `pdf_edit`,
-`convert_document`) and one of PCP's own tools that every token has
+`convert_document`, `generate_image`, `describe_image`) and one of PCP's own tools that every token has
 (`read_image`, `edit_pdf`, `convert_document`). The tool does no work
 itself: a provider does, one of the token's own tools.
 
@@ -5969,6 +5969,37 @@ the pictures again. The common item is an API endpoint
 (`endpoints/openai-images/` in the common repository: `CommonItem.kind`
 "endpoint", added with the owner's own key on the import page), not a
 service.
+
+`describe_image` says in text what a picture shows, or answers a question
+about it (`question`, up to `MAX_QUESTION_CHARS`), for an assistant that
+cannot look at pictures itself (a voice call shows them as blank
+placeholders). It is a capability of its own, not an extension of
+`read_image`: that one is OCR and compares several readers, which a vision
+model's answer cannot be; a description is one provider's words. A Write
+tool like the others (`GUARD_NEVER`: describing one picture twice is no
+harm, unlike generating). The file is checked by its first bytes (a PNG,
+JPEG, WebP or GIF; a PDF is pointed to `convert_document`'s `to: "png"`)
+before any provider runs. Its provider is the `describe` operation
+(`providers.ts`): a tool found by what its name or description says
+(describe, caption, analyse, ask about, an image, a photo) that takes a
+picture as a handle or base64 (never a path in its folder without the file
+step), and not one that makes, edits or reads the text of pictures
+(`NOT_DESCRIBING`). The question goes where the provider takes one
+(`prompt`, `question`, `query`, `instruction`), and `DEFAULT_QUESTION` where
+the assistant gave none, so a provider that requires a prompt is filled;
+a required `model` takes the schema's own default. At most
+`MAX_DESCRIBE_PROVIDERS` are tried best first; its text is read off
+`description`, `answer`, `caption`, `output_text`, `response`, `output`,
+`text` or a plain text answer (`readings.ts describedText`), a provider that
+answers an error or no text failing. The picture leaves PCP for that
+provider, which is the owner's choice of tool and the owner's account, so
+the capability's page says so. PCP's common items have none yet: a vision
+model behind an OpenAI-compatible chat API takes the picture inside a JSON
+message (a data URL), which an API endpoint written from its OpenAPI schema
+cannot build from a handle, so the item would be a small MCP service that
+takes `image_base64` and a `question` and holds the key as its own secret.
+Until it exists, the owner adds an MCP server or service of their own
+(`register_server`).
 
 `view_image` (`lib/core/view-image.ts`) is PCP's own Read tool, not a
 capability: it calls no provider. It shows the assistant one of its kept
