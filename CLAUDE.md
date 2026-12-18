@@ -490,6 +490,23 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   cleared, never lifting a block set since. Add a test for each new field
   (`proposed-access.test.ts`, `register-server.test.ts`,
   `wrappers.test.ts`).
+- The owner's settings an assistant may propose (#264,
+  `lib/core/settings-changes.ts`) are one closed list (`SETTINGS_CHANGE_KEYS`:
+  the AI agent's model, steps and time limit, the image model, web search's
+  provider and key, search's embeddings model and what it embeds, the
+  browser's time zone and language, the repeated-calls default), read with
+  `get_settings` and proposed with `propose_settings_change`: a
+  `settings_change` request that always asks (never the AI agent's), shows
+  each before and after, is editable beside the approval
+  (`checkChosenSettings`) and writes through each area's own checks only
+  while its `basis` holds. A key is a secret's name through
+  `resolveSecretRef` (use `setting`), for a preset provider only and named
+  only by a token that may list secrets; a new provider takes its own key.
+  Everything in `OWNER_ONLY_SETTINGS` stays out: never add the password,
+  sessions, secrets' values, credentials or public-only, host settings,
+  export, restore or deleting the vault, the persistent profile, a level,
+  the agent's connection, tools or switch, pacing, or an address someone
+  types. A new field gets a test in `settings-changes.test.ts`.
 - Mail accounts (`lib/core/mail/`) never read a secret: `upstream.ts` hands
   in a `MailCredential` (the header, the login, or an OAuth bearer from
   `credential()`, renewed through `endpointToken` like an API endpoint's). Mail travels encrypted only (TLS, or STARTTLS that

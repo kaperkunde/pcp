@@ -172,7 +172,10 @@ export default async function TokenPage({
                           : // Its limits too (lib/core/gate/).
                             request.proposedLimits
                             ? "Review limits and decide"
-                            : null,
+                            : // Its settings too (settings-changes.ts).
+                              request.settingsChange
+                              ? "Review settings and decide"
+                              : null,
             revision: request.revision,
             conflicts: request.conflicts.map(({ id, tokenName }) => ({
               id,

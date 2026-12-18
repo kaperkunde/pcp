@@ -444,6 +444,14 @@ import {
 import { gateClassOf } from "./gate/limits"
 import { limitsLine, MAX_LIMITS_NOTE, proposeLimits } from "./gate/proposals"
 import {
+  MAX_SETTINGS_NOTE,
+  OWNER_ONLY_SETTINGS,
+  proposeSettingsChange,
+  readSettingsForAssistant,
+  settingsField,
+  type SettingsKey,
+} from "./settings-changes"
+import {
   MAX_SIGN_IN_REASON,
   prepareSignInChange,
   type SignInChangeArgs,
@@ -5940,6 +5948,189 @@ export function buildGatewayServer(
       }
 
       return asked({ kind: "limits_change", input: ask })
+    },
+  })
+
+  // The owner's settings (#264, settings-changes.ts): read the ones an
+  // assistant may propose, and propose changes the owner saves on PCP's
+  // page. Everything else in Settings is the owner's alone.
+  const SETTING_VALUE = z
+    .union([z.string(), z.number(), z.boolean()])
+    .nullable()
+
+  register({
+    name: "get_settings",
+    title: "Read the owner's settings",
+    description: `Get PCP's settings an assistant may propose changes to: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, and the default time repeated calls are held back. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
+    input: z.object({}),
+    output: z.object({
+      settings: z.array(
+        z.object({
+          key: z.string(),
+          area: z.string(),
+          label: z.string(),
+          type: z.enum(["text", "integer", "boolean", "choice", "secret"]),
+          value: SETTING_VALUE,
+          shown: z.string(),
+          proposable: z.boolean(),
+          why_not: z.string().optional(),
+          choices: z.array(z.string()).optional(),
+          min: z.number().optional(),
+          max: z.number().optional(),
+          unit: z.string().optional(),
+        }),
+      ),
+      owner_only: z.array(z.string()),
+    }),
+    annotations: READS,
+    async run() {
+      const settings = await readSettingsForAssistant(scope.ctx, {
+        secretNames: scope.manageEndpoints,
+      })
+      const value = { settings, owner_only: [...OWNER_ONLY_SETTINGS] }
+
+      return ok(value, {
+        text: `${settings
+          .map(
+            (setting) =>
+              `${setting.key} (${setting.area} → ${setting.label}): ${setting.shown}${setting.proposable ? "" : ` [not proposable now: ${setting.why_not}]`}`,
+          )
+          .join(
+            "\n",
+          )}\nOnly the owner changes: ${OWNER_ONLY_SETTINGS.join("; ")}.\n${JSON.stringify(value)}`,
+      })
+    },
+  })
+
+  /** One proposable setting as an argument, its bounds from its field. */
+  const settingArg = (key: SettingsKey, describe: string) => {
+    const field = settingsField(key)
+    const base =
+      field.type === "integer"
+        ? z.number().int().min(field.min!).max(field.max!)
+        : field.type === "boolean"
+          ? z.boolean()
+          : field.type === "choice"
+            ? z.enum(
+                field.choices!.map((choice) => choice.value) as [
+                  string,
+                  ...string[],
+                ],
+              )
+            : z.string().max(4 * field.maxChars!)
+
+    return (field.nullable ? base.nullable() : base)
+      .optional()
+      .describe(describe)
+  }
+
+  register({
+    name: "propose_settings_change",
+    title: "Propose a settings change",
+    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, or the default time repeated calls are held back (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    input: z.object({
+      changes: z
+        .object({
+          ai_agent_model: settingArg(
+            "ai_agent_model",
+            "The model the AI agent reviews permission requests with, as its provider names it.",
+          ),
+          ai_agent_review_steps: settingArg(
+            "ai_agent_review_steps",
+            "Turns the AI agent may take on one review.",
+          ),
+          ai_agent_review_seconds: settingArg(
+            "ai_agent_review_seconds",
+            "The time limit of one review, in seconds.",
+          ),
+          image_model_provider: settingArg(
+            "image_model_provider",
+            "describe_image's provider, at its own address. A new provider needs image_model_key too.",
+          ),
+          image_model: settingArg(
+            "image_model",
+            "describe_image's model, as its provider names it.",
+          ),
+          image_model_key: settingArg(
+            "image_model_key",
+            "The NAME of the text secret sent to the image model's provider as its API key.",
+          ),
+          web_search_provider: settingArg(
+            "web_search_provider",
+            "web_search's provider, at its own address. A new provider needs web_search_key too.",
+          ),
+          web_search_key: settingArg(
+            "web_search_key",
+            "The NAME of the text secret sent to the search provider as its API key.",
+          ),
+          embeddings_model: settingArg(
+            "embeddings_model",
+            "The model search's embeddings come from; null for the server's own where it has one.",
+          ),
+          embeddings_tools: settingArg(
+            "embeddings_tools",
+            "Send tools' names and descriptions to the embeddings provider.",
+          ),
+          embeddings_skills: settingArg(
+            "embeddings_skills",
+            "Send skills' text to the embeddings provider.",
+          ),
+          embeddings_memories: settingArg(
+            "embeddings_memories",
+            "Send memories' text to the embeddings provider.",
+          ),
+          browser_time_zone: settingArg(
+            "browser_time_zone",
+            "The browser's time zone, as in the tz database (Europe/Amsterdam); null for the machine's own.",
+          ),
+          browser_language: settingArg(
+            "browser_language",
+            "The browser's language and region (nl-NL, en-GB); null for the machine's own.",
+          ),
+          repeated_calls_minutes: settingArg(
+            "repeated_calls_minutes",
+            "How long a Write or Destructive call is remembered against repeats, in minutes; null for PCP's default.",
+          ),
+        })
+        .describe("Only the settings to change; the rest stay as they are."),
+      note: z
+        .string()
+        .max(4 * MAX_SETTINGS_NOTE)
+        .describe(
+          `Why these settings, for the owner, in one line of at most ${MAX_SETTINGS_NOTE} characters.`,
+        ),
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing would change, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    async run(args: { changes: Record<string, unknown>; note: string }) {
+      if (
+        !checkRateLimit(`settings-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const ask = await proposeSettingsChange(
+        scope.ctx,
+        args.changes,
+        args.note,
+        { secretNames: scope.manageEndpoints },
+      )
+
+      if (!ask) {
+        return ok(
+          { kind: "unchanged" },
+          { text: "Nothing to propose: the settings are already so." },
+        )
+      }
+
+      return asked({ kind: "settings_change", input: ask })
     },
   })
 

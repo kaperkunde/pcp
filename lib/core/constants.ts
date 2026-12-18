@@ -235,6 +235,7 @@ export type PermissionKind =
   | "tab_pace"
   | "limits_change"
   | "sign_in_change"
+  | "settings_change"
   | "tool_groups_change"
   | "pcp_update"
   | "run"

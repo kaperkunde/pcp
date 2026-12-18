@@ -41,6 +41,13 @@ import {
 } from "@/lib/core/constants"
 import type { ProposedAccessShown } from "@/lib/core/proposed-access"
 import type { LimitsShown } from "@/lib/core/gate/proposals"
+import type { SettingsChangeShown } from "@/lib/core/settings-changes"
+import {
+  initialSettingInputs,
+  SettingsChangeFields,
+  settingsFromInputs,
+  type SettingInputs,
+} from "@/components/settings-change-fields"
 import {
   initialLimitInputs,
   LimitsFields,
@@ -144,6 +151,7 @@ export function PermissionDecision({
   revision,
   access = null,
   limits = null,
+  settings = null,
   sites = null,
   scopeChanges = null,
   alsoAllows = [],
@@ -181,6 +189,8 @@ export function PermissionDecision({
   access?: ProposedAccessShown | null
   /** A server's limits the assistant proposed, editable (lib/core/gate/). */
   limits?: LimitsShown | null
+  /** Settings the assistant proposed, editable (settings-changes.ts). */
+  settings?: SettingsChangeShown | null
   sites?: SecretSitesShown | null
   scopeChanges?: {
     secretName: string
@@ -246,6 +256,10 @@ export function PermissionDecision({
   )
   const [limitInputs, setLimitInputs] = useState<LimitInputs>(() =>
     limits ? initialLimitInputs(limits.fields) : {},
+  )
+
+  const [settingInputs, setSettingInputs] = useState<SettingInputs>(() =>
+    settings ? initialSettingInputs(settings) : {},
   )
 
   const credentialForm = `permission-${id}-credentials`
@@ -341,6 +355,9 @@ export function PermissionDecision({
             }
           : undefined,
         chosenLimits ? chosenLimits.limits : undefined,
+        settings && agrees
+          ? settingsFromInputs(settings, settingInputs)
+          : undefined,
       )
 
       return result.status === "ok"
@@ -758,6 +775,24 @@ export function PermissionDecision({
             fields={limits.fields}
             inputs={limitInputs}
             onChange={setLimitInputs}
+            disabled={pending}
+          />
+        </fieldset>
+      ) : null}
+      {settings ? (
+        <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
+          <legend className="mb-1 text-[15px] text-foreground">
+            New values
+          </legend>
+          <p className="m-0 text-xs text-muted-foreground">
+            Filled in as the assistant proposed; change any before you save.
+            Only these settings change. You can change them later on their own
+            pages.
+          </p>
+          <SettingsChangeFields
+            shown={settings}
+            inputs={settingInputs}
+            onChange={setSettingInputs}
             disabled={pending}
           />
         </fieldset>

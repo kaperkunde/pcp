@@ -279,6 +279,9 @@ const GATEWAY_TOOLS = [
   // A server's limits, read and proposed (#143).
   "get_server_limits",
   "propose_server_limits",
+  // The owner's settings, read and proposed (#264).
+  "get_settings",
+  "propose_settings_change",
   // A server's sign-in, proposed (#249).
   "change_sign_in",
   // PCP's version and update, the owner's secrets, a service's sign-in.
