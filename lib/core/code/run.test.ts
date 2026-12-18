@@ -737,7 +737,7 @@ describe("a program's calls", () => {
           server: "pcp",
           name: "PCP",
           description: expect.stringContaining("PCP's own tools"),
-          tools: 10,
+          tools: 11,
         },
       ],
       tools: [
