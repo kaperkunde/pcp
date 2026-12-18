@@ -472,6 +472,7 @@ import {
   noteAnswersTold,
   noteMemoryRead,
   noteMirrored,
+  noteSeen,
   takeMemoryReminder,
   takeMirror,
 } from "./clients/sessions"
@@ -1802,7 +1803,7 @@ export function buildGatewayServer(
     .max(50)
     .optional()
     .describe(
-      "How many results (default 10; with kind pcp and no query, every one of PCP's own tools).",
+      "At most how many results (default 5; matches far weaker than the best are left out; with no query, a listing of up to 10, and with kind pcp every one of PCP's own tools).",
     )
 
   type SearchArgs = {
@@ -2172,7 +2173,8 @@ export function buildGatewayServer(
     // PCP's own tools listed whole when asked for by kind alone.
     const everyOwn = args.kind === "pcp" && args.query.trim() === ""
     const results = searchEverything(items, args.query, {
-      limit: args.limit ?? (everyOwn ? Math.max(10, ownTools.length) : 10),
+      limit:
+        args.limit ?? (everyOwn ? Math.max(10, ownTools.length) : undefined),
       server: args.server,
       kind: args.kind,
       similarities,
@@ -2211,12 +2213,21 @@ export function buildGatewayServer(
       )
     }
 
+    // The owner's note on a server or skill is said once a session: an app
+    // that has it needs it again only when the note changed. Without a
+    // detected client there is no session, and every answer says it.
+    const noteTexts = ownerNotes(servers, skills)
     const notes = ownerNotesFor(
       results
         .filter((result) => result.kind !== "pcp")
         .map((result) => result.ref),
-      ownerNotes(servers, skills),
-    )
+      noteTexts,
+    ).filter((line) => {
+      const from = "Owner's note on ".length
+      const key = line.slice(from, line.indexOf(": ", from))
+
+      return !client || !noteSeen(client.sessionKey, key, noteTexts.get(key)!)
+    })
     // A name with an app's prefix: say what the name is.
     const prefixed = args.query
       .trim()

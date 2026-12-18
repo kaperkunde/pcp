@@ -9,6 +9,9 @@ import {
   pcpToolNote,
   searchEverything,
   searchTools,
+  SEARCH_CUTOFF,
+  SEARCH_LIMIT,
+  semanticKey,
   stem,
   summarize,
   synonymsOf,
@@ -320,10 +323,8 @@ describe("searchEverything", () => {
       { tools, skills, memories },
       "pull requests",
     ).map((result) => `${result.kind} ${result.ref}`)
-    expect(pulls.slice(0, 2)).toEqual([
-      "tool github/list_pull_requests",
-      "skill skill:release-notes",
-    ])
+    // The skill only mentions them in passing: well under the best match.
+    expect(pulls).toEqual(["tool github/list_pull_requests"])
   })
 
   it("keeps to one kind, or to one server's tools", () => {
@@ -590,5 +591,111 @@ describe("PCP's own tools in search (#41)", () => {
     )
     expect(said.call_handle).toBeUndefined()
     expect(said.outputSchema).toBeUndefined()
+  })
+})
+
+describe("how much a search answers with", () => {
+  const server = (
+    slug: string,
+    description: string,
+    names: Array<[string, string]>,
+  ): ToolCandidate[] =>
+    names.map(([name, text]) => ({
+      server: slug,
+      serverName: slug,
+      serverDescription: description,
+      name,
+      title: null,
+      description: text,
+    }))
+  // One server whose every tool shares the query's word, and a second one
+  // whose single tool is named by it.
+  const notes = server(
+    "notes",
+    "Notes: write, list and read notes.",
+    Array.from({ length: 12 }, (_, at) => [
+      `note_${at}`,
+      `Reads note ${at} from the notebook.`,
+    ]),
+  )
+  const mail = server("mail", "Mail.", [
+    ["send_note", "Send a short message to someone by email."],
+  ])
+
+  it("gives SEARCH_LIMIT results by default and more only when asked", () => {
+    const refs = (limit?: number) =>
+      searchEverything({ tools: notes }, "read note", { limit }).map(
+        (result) => result.ref,
+      )
+
+    expect(SEARCH_LIMIT).toBe(5)
+    expect(refs()).toHaveLength(SEARCH_LIMIT)
+    expect(refs(8)).toHaveLength(8)
+    expect(refs(1)).toHaveLength(1)
+  })
+
+  it("lists up to ten when there is nothing to rank by", () => {
+    expect(searchEverything({ tools: notes }, "", {})).toHaveLength(10)
+    expect(searchEverything({ tools: notes }, "", { limit: 3 })).toHaveLength(3)
+  })
+
+  it("leaves out matches well below the best one", () => {
+    const all = searchEverything({ tools: [...notes, ...mail] }, "send email", {
+      limit: 50,
+    })
+    const best = Math.max(...all.map((result) => result.score))
+
+    // Every one that is left is within the cutoff of the best...
+    expect(all.length).toBeGreaterThan(0)
+    expect(all.every((result) => result.score >= best * SEARCH_CUTOFF)).toBe(
+      true,
+    )
+    // ...and the note tools that only share a word with a send_note name
+    // by their server's words are not among them.
+    expect(all.map((result) => result.ref)).toEqual(["mail/send_note"])
+  })
+
+  it("keeps a name the query gives first, and never counts it against the rest", () => {
+    const tools = [...notes, ...mail]
+    const given = searchEverything({ tools }, "send_note", { limit: 50 })
+
+    expect(given[0]!.ref).toBe("mail/send_note")
+    // The name's score (1000) is not the line the others are held to.
+    const related = searchEverything({ tools }, "note_3 notebook", {
+      limit: 50,
+    })
+
+    expect(related[0]!.ref).toBe("notes/note_3")
+    expect(related.length).toBeGreaterThan(1)
+  })
+
+  it("drops a meaning far from the nearest, and keeps a name given exactly", () => {
+    const tools = [...notes, ...mail]
+    const near = new Map<string, number>([
+      [semanticKey("tool", "mail/send_note"), 0.9],
+      // Close to the nearest, and just inside the band: a sliver of a boost.
+      [semanticKey("tool", "notes/note_1"), 0.88],
+      [semanticKey("tool", "notes/note_2"), 0.75],
+      // Most of the catalogue is far off, which is what the band is set from.
+      ...Array.from({ length: 6 }, (_, at): [string, number] => [
+        semanticKey("tool", `notes/note_${at + 3}`),
+        0.01,
+      ]),
+    ])
+    const found = searchEverything({ tools }, "message someone", {
+      similarities: near,
+      limit: 50,
+    }).map((result) => result.ref)
+
+    expect(found[0]).toBe("mail/send_note")
+    expect(found).toContain("notes/note_1")
+    expect(found).not.toContain("notes/note_2")
+
+    const exact = searchEverything({ tools }, "notes/note_2", {
+      similarities: near,
+      limit: 50,
+    }).map((result) => result.ref)
+
+    expect(exact[0]).toBe("notes/note_2")
   })
 })
