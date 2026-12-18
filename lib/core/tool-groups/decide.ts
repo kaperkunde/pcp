@@ -168,6 +168,32 @@ function hasArgument(args: Record<string, unknown>, pointer: string): boolean {
   }
 }
 
+/**
+ * The level of a call whose value PCP cannot read (see above): the
+ * strictest group level above `base`, if any group has one, else `base`.
+ * Also a run's declaration (code/declared.ts) that leaves the grouped
+ * argument free: its calls may have any value there.
+ */
+export function unreadableLevel(
+  grouping: GatewayGrouping,
+  base: ToolAccess,
+): LevelDecision {
+  const own: LevelDecision = { access: base, groups: [], canonical: null }
+
+  if (base === "blocked") {
+    return own
+  }
+
+  const strictest = [...grouping.levels.values()].reduce<ToolAccess>(
+    (found, level) => (STRICTNESS[level] > STRICTNESS[found] ? level : found),
+    base,
+  )
+
+  return strictest === base
+    ? own
+    : { access: strictest, groups: [], canonical: null, unreadable: true }
+}
+
 /** The level a call gets, and the groups that gave it (see above). */
 export async function decideLevel({
   grouping,
@@ -194,16 +220,7 @@ export async function decideLevel({
 
   // A value PCP cannot read, or an id it cannot make, is never a way past
   // a stricter group: the strictest level of any group applies.
-  const unreadable = (): LevelDecision => {
-    const strictest = [...grouping.levels.values()].reduce<ToolAccess>(
-      (found, level) => (STRICTNESS[level] > STRICTNESS[found] ? level : found),
-      base,
-    )
-
-    return strictest === base
-      ? own
-      : { access: strictest, groups: [], canonical: null, unreadable: true }
-  }
+  const unreadable = (): LevelDecision => unreadableLevel(grouping, base)
   const value = readArgument(args, grouping.argument)
 
   if (value === null) {

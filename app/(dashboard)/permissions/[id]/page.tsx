@@ -7,6 +7,7 @@ import {
   Globe,
   KeyRound,
   ListChecks,
+  Play,
   Server,
   SlidersHorizontal,
   SquareCode,
@@ -35,6 +36,7 @@ import { PermissionReview } from "@/components/permission-review"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
 import { reviewRuleFor } from "@/lib/core/agent/request-rule"
 import { RepoReview } from "@/components/repo-review"
+import { RunReview } from "@/components/run-review"
 import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
 import { IconTile } from "@/components/ui/icon-tile"
@@ -70,6 +72,14 @@ const STATUS: Record<string, string> = {
   withdrawn: "Withdrawn by the assistant, so nothing ran.",
   closed: "The tab was closed before you were done, so nothing more happens.",
   expired: "This expired without an answer, so nothing ran.",
+}
+
+/** The same, for one run of a program (#226): the yes runs nothing itself. */
+const RUN_STATUS: Record<string, string> = {
+  ...STATUS,
+  executed:
+    "You allowed this run. It goes ahead when the assistant sends the program again.",
+  failed: "You allowed this run, but it could not be recorded.",
 }
 
 /** The same, for tool levels an assistant proposed. */
@@ -243,6 +253,14 @@ export default async function PermissionPage({
 
         {view.memory ? (
           <MemoryReview memory={view.memory} asking={view.kind} />
+        ) : view.run ? (
+          <>
+            <RunReview shown={view.run} />
+            {/* The lines after the calls the review lists. */}
+            <PermissionLines
+              lines={view.lines.slice(view.run.entries.length)}
+            />
+          </>
         ) : (
           <PermissionLines lines={view.lines} />
         )}
@@ -260,7 +278,11 @@ export default async function PermissionPage({
         {view.full ? (
           <ShownInFull
             parts={view.full}
-            open={view.kind === "script_use" || view.kind === "pcp_update"}
+            open={
+              view.kind === "script_use" ||
+              view.kind === "pcp_update" ||
+              view.kind === "run"
+            }
           />
         ) : null}
         {view.warning && view.memory ? (
@@ -376,8 +398,11 @@ export default async function PermissionPage({
             status={
               memory && showOutcome
                 ? null
-                : ((access ? ACCESS_STATUS : STATUS)[view.status] ??
-                  view.status)
+                : ((access
+                    ? ACCESS_STATUS
+                    : view.kind === "run"
+                      ? RUN_STATUS
+                      : STATUS)[view.status] ?? view.status)
             }
             tone={STATUS_TONE[view.status] ?? "off"}
             outcome={showOutcome ? view.outcome : null}
@@ -455,6 +480,8 @@ function RequestTile({ view }: { view: PermissionView }) {
       return <IconTile size="lg" icon={Gauge} className={tile} />
     case "pcp_update":
       return <IconTile size="lg" icon={Download} className={tile} />
+    case "run":
+      return <IconTile size="lg" icon={Play} className={tile} />
     default:
       return <IconTile size="lg" icon={Server} className={tile} />
   }
@@ -564,6 +591,20 @@ function PendingNote({ view }: { view: PermissionView }) {
             Settings → Pacing
           </Link>
           .
+        </p>
+      )
+    case "run":
+      return (
+        <p className={note}>
+          Allow this run lets this one run of the program make the calls above,
+          each up to its count, without stopping to ask you. It sets no level:
+          the next run asks again, and a call the program did not declare still
+          asks you on its own. Your levels on{" "}
+          <Link href={`/tokens/${view.tokenId}`} className="underline">
+            the token&apos;s page
+          </Link>{" "}
+          stay as they are, and a tool you block there is refused even in this
+          run.
         </p>
       )
     case "pcp_update":

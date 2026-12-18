@@ -22,7 +22,16 @@ import {
   type GatewayScope,
 } from "../gateway"
 import { setDuplicateCallWindow } from "../calls/config"
-import { decidePermission, type PermissionExecutor } from "../permissions"
+import {
+  decidePermission,
+  getPermissionView,
+  type PermissionExecutor,
+} from "../permissions"
+import {
+  readGrouping,
+  saveGrouping,
+  writeGroupLevel,
+} from "../tool-groups/rows"
 import { withCallHandle, entryCall, listEveryTool } from "../test-handles"
 import { appendRequestLog } from "../request-log"
 import { createServer } from "../servers"
@@ -40,7 +49,10 @@ import { writeToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
 import {
   MAX_CALLS_PER_RUN,
+  MAX_DECLARED_CALLS,
+  MAX_DECLARED_ENTRIES,
   MAX_MEDIA_PER_RUN,
+  RUN_APPROVAL_MS,
   MAX_SLEEP_MS,
   MAX_WAITS_PER_RUN,
 } from "./limits"
@@ -1471,7 +1483,7 @@ describe("the sandbox's languages", () => {
         (tool) => tool.name === "run_destructive",
       )!.inputSchema.properties as Record<string, { enum?: string[] }>
 
-    expect(Object.keys(await schema())).toEqual(["code", "rerun"])
+    expect(Object.keys(await schema())).toEqual(["code", "rerun", "requires"])
 
     const dir = mkdtempSync(path.join(tmpdir(), "pcp-runner-"))
     const socketPath = path.join(dir, "sandbox.sock")
@@ -2519,5 +2531,474 @@ describe("waits", () => {
     expect(message).toMatch(/no result within 50 ms/)
     expect(message).toMatch(/may have gone through/)
     expect(finished).toBe(false)
+  })
+})
+
+describe("a program's declared calls (#226)", () => {
+  beforeEach(async () => {
+    await connect()
+  })
+
+  const MAIL_PROGRAM = `
+    await pcp.call("postcards", "send_postcard", { to: "Grace", text: "Hi" })
+    await pcp.call("postcards", "send_postcard", { to: "Ada", text: "Hi" })
+    await pcp.call("postcards", "archive", { all: true })
+    return "done"
+  `
+  const MAIL_REQUIRES = [
+    {
+      server: "postcards",
+      tool: "send_postcard",
+      args: { text: "Hi" },
+      times: 2,
+    },
+    { server: "postcards", tool: "archive" },
+  ]
+
+  /** The gateway built again for the same token, after its levels changed. */
+  async function rebuild() {
+    await client.close()
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(scope, await loadGatewayServers(scope), {
+      executor,
+    }).connect(serverSide)
+    client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+  }
+
+  async function postcardsId(): Promise<string> {
+    return (await db().mcpServer.findFirstOrThrow({ select: { id: true } })).id
+  }
+
+  /** The owner's yes to the run's one request, as their page sends it. */
+  async function allowRun(): Promise<string> {
+    const request = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending" },
+    })
+    const answer = await decidePermission(ctx, request.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    const said = (answer.content as Array<{ text?: string }>)
+      .map((part) => part.text ?? "")
+      .join("")
+
+    expect(said).toContain("Call run_destructive again now with the same code")
+    return request.id
+  }
+
+  it("runs at once, asking nothing, when every declared call is allowed already", async () => {
+    const result = await run(
+      `await pcp.call("postcards", "archive", { all: true }); return "ok"`,
+      { requires: [{ server: "postcards", tool: "archive" }] },
+    )
+
+    expect(result.text).toContain("finished")
+    expect(ran).toEqual([{ tool: "archive", args: { all: true } }])
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("asks once for every declared call that would ask, before anything runs, with the link last", async () => {
+    const result = await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain("Nothing of the program ran")
+    expect(result.text).toContain("Not done yet")
+    expect(result.text).toContain(
+      'postcards/send_postcard (Destructive), up to 2 calls: text = "Hi"; any other arguments',
+    )
+    expect(result.text).toContain(
+      "1 other tool the declaration names runs without asking",
+    )
+    expect(result.text.trimEnd()).toMatch(/\]\(\S+\/permissions\/[\w-]+\)$/)
+    expect(ran).toEqual([])
+
+    const requests = await db().permissionRequest.findMany()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ kind: "run", serverId: null })
+    expect(openRequestTool(ctx, requests[0]!)).toBe("run_destructive")
+
+    // The owner's page shows each call that asks in full, and flags it.
+    const view = (await getPermissionView(ctx, requests[0]!.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(view.run).toEqual({
+      entries: [
+        {
+          name: "postcards/send_postcard",
+          serverName: "Postcards",
+          tier: "destructive",
+          times: 2,
+          args: [{ name: "text", value: '"Hi"' }],
+        },
+      ],
+      alreadyAllowed: 1,
+      language: "javascript",
+      minutes: RUN_APPROVAL_MS / 60_000,
+    })
+    expect(view.warning).toContain("Destructive: postcards/send_postcard")
+    expect(view.decisions.map((decision) => decision.value)).toEqual([
+      "allow_once",
+      "decline",
+    ])
+    expect(view.full?.[0]?.text).toContain('"Ada"')
+
+    // The run's own line in the log names the request it made.
+    expect(
+      logLines().find(
+        (line) => line.tool === "run_destructive" && !line.upstreamTool,
+      ),
+    ).toMatchObject({ asked: true, request: requests[0]!.id })
+
+    // Sent again before the owner answered: the same request, not a second.
+    const again = await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    expect(again.text).toContain("Nothing of the program ran")
+    expect(await db().permissionRequest.count()).toBe(1)
+  })
+
+  it("runs the whole program on the owner's one yes, once, and the next run asks again", async () => {
+    await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    const id = await allowRun()
+
+    // Nothing ran on the yes itself.
+    expect(ran).toEqual([])
+
+    const done = await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    expect(done.isError, done.text).toBe(false)
+    expect(done.text).toContain("finished")
+    expect(returned(done.text)).toBe("done")
+    expect(done.text).toContain("- postcards/send_postcard: 2 of 2 made")
+    expect(ran.map((call) => call.args.to ?? "archive")).toEqual([
+      "Grace",
+      "Ada",
+      "archive",
+    ])
+    // Each call is a line of its own in the log, as ever.
+    expect(
+      logLines().filter((line) => line.upstreamTool === "send_postcard"),
+    ).toHaveLength(2)
+
+    // It set no level and covers no later run: the same run asks anew.
+    const later = await run(MAIL_PROGRAM.replace('"done"', '"again"'), {
+      requires: MAIL_REQUIRES,
+    })
+    expect(later.text).toContain("Nothing of the program ran")
+    expect(ran).toHaveLength(3)
+    expect(await db().permissionRequest.count({ where: { kind: "run" } })).toBe(
+      2,
+    )
+    // No level was written: the token's levels are the ones connect set.
+    expect(await db().apiTokenToolAccess.count()).toBe(8)
+
+    // check_permission tells the assistant how to use it, not that it ran.
+    const checked = await client.callTool({
+      name: "execute_read",
+      arguments: { tool: "check_permission", arguments: { id } },
+    })
+    const said = (checked.content as Array<{ text?: string }>)
+      .map((part) => part.text ?? "")
+      .join("")
+    expect(said).toContain("The owner allowed this run")
+    expect(said).not.toContain("and it ran")
+  })
+
+  it("asks as usual for a call the declaration does not name, or past its count", async () => {
+    await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    await allowRun()
+    const program = `
+      await pcp.call("postcards", "send_postcard", { to: "Grace", text: "Hi" })
+      await pcp.call("postcards", "send_postcard", { to: "Ada", text: "Bye" })
+    `
+    // Its own declaration: a run answers only the yes for this very run.
+    const own = await run(program, { requires: MAIL_REQUIRES })
+    expect(own.text).toContain("Nothing of the program ran")
+
+    const second = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending" },
+    })
+    await decidePermission(ctx, second.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    const result = await run(program, { requires: MAIL_REQUIRES })
+
+    // "Bye" is not the declared text: that call asks the owner on its own.
+    expect(result.text).toContain("stopped at postcards/send_postcard")
+    expect(result.text).toContain("- postcards/send_postcard: 1 of 2 made")
+    expect(ran.map((call) => call.args.text)).toEqual(["Hi"])
+    const call = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "call" },
+    })
+    expect(openRequestTool(ctx, call)).toBe("send_postcard")
+
+    // Past its count: the third declared call asks too.
+    ran.length = 0
+    const thrice = `
+      for (const to of ["Lin", "Max", "Sam"]) {
+        await pcp.call("postcards", "send_postcard", { to, text: "Hi" })
+      }
+    `
+    await run(thrice, { requires: MAIL_REQUIRES })
+    const third = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending" },
+    })
+    await decidePermission(ctx, third.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    const counted = await run(thrice, { requires: MAIL_REQUIRES })
+    expect(counted.text).toContain("stopped at postcards/send_postcard")
+    expect(ran.map((each) => each.args.to)).toEqual(["Lin", "Max"])
+  })
+
+  it("is answered only with the owner's yes: Not now runs nothing, and a standing answer is refused", async () => {
+    await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    const request = await db().permissionRequest.findFirstOrThrow()
+
+    for (const standing of ["always", "allow_for", "block"] as const) {
+      const answer = await decidePermission(ctx, request.id, standing, {
+        publicUrl: PUBLIC_URL,
+        minutes: 60,
+      })
+      expect(answer.isError).toBe(true)
+    }
+
+    await decidePermission(ctx, request.id, "decline", {
+      publicUrl: PUBLIC_URL,
+    })
+    const after = await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    expect(after.text).toContain("Nothing of the program ran")
+    expect(ran).toEqual([])
+    expect(
+      await db().permissionRequest.count({ where: { status: "pending" } }),
+    ).toBe(1)
+  })
+
+  it("is not taken by another program, another entry, or past its time", async () => {
+    await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+    await allowRun()
+
+    const other = await run(`${MAIL_PROGRAM}\n// changed`, {
+      requires: MAIL_REQUIRES,
+    })
+    expect(other.text).toContain("Nothing of the program ran")
+    const fewer = await run(MAIL_PROGRAM, {
+      requires: [{ ...MAIL_REQUIRES[0]!, times: 1 }, MAIL_REQUIRES[1]!],
+    })
+    expect(fewer.text).toContain("Nothing of the program ran")
+    expect(ran).toEqual([])
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.setSystemTime(Date.now() + RUN_APPROVAL_MS + 60_000)
+      const late = await run(MAIL_PROGRAM, { requires: MAIL_REQUIRES })
+      expect(late.text).toContain("Nothing of the program ran")
+      expect(ran).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("refuses the run before anything runs or asks for a blocked tool, one above the tier, or an argument the tool lacks", async () => {
+    const blocked = await run(MAIL_PROGRAM, {
+      requires: [...MAIL_REQUIRES, { server: "postcards", tool: "burn_cards" }],
+    })
+    expect(blocked.isError).toBe(true)
+    expect(blocked.text).toContain(
+      "The owner has blocked postcards/burn_cards for this token.",
+    )
+    expect(blocked.text).toContain("nothing of the program ran")
+
+    const above = await run(
+      MAIL_PROGRAM,
+      { requires: MAIL_REQUIRES },
+      "run_write",
+    )
+    expect(above.isError).toBe(true)
+    expect(above.text).toContain(
+      "postcards/send_postcard is a Destructive tool, above this program's tier",
+    )
+
+    const unknown = await run(MAIL_PROGRAM, {
+      requires: [{ server: "postcards", tool: "teleport" }],
+    })
+    expect(unknown.isError).toBe(true)
+
+    expect(ran).toEqual([])
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("refuses a declaration that fixes a handle, a secret or a placeholder, names a call twice, or goes past its bounds", async () => {
+    for (const args of [
+      { file: { $result: "abc" } },
+      { text: { $secret: "github" } },
+      { text: "[kept: 1234-abcd]" },
+    ]) {
+      const result = await run(MAIL_PROGRAM, {
+        requires: [{ server: "postcards", tool: "send_postcard", args }],
+      })
+      expect(result.isError, JSON.stringify(args)).toBe(true)
+      expect(result.text).toContain("Leave that argument out of args")
+    }
+
+    const twice = await run(MAIL_PROGRAM, {
+      requires: [MAIL_REQUIRES[1]!, MAIL_REQUIRES[1]!],
+    })
+    expect(twice.text).toContain("declared twice")
+
+    const many = await run(MAIL_PROGRAM, {
+      requires: Array.from({ length: MAX_DECLARED_ENTRIES + 1 }, (_, i) => ({
+        server: "postcards",
+        tool: "send_postcard",
+        args: { to: `n${i}` },
+      })),
+    })
+    expect(many.isError).toBe(true)
+
+    const calls = await run(MAIL_PROGRAM, {
+      requires: [
+        { ...MAIL_REQUIRES[0]!, times: MAX_DECLARED_CALLS },
+        { server: "postcards", tool: "archive" },
+      ],
+    })
+    expect(calls.text).toContain(
+      `a declaration names ${MAX_DECLARED_CALLS} at most`,
+    )
+    expect(ran).toEqual([])
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("still guards the run's calls against a repeat, and never covers kept values to put back", async () => {
+    const kept = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: "tok_8f3KdPq2ZxW91mLr",
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    const program = `
+      const said = []
+      await pcp.call("postcards", "send_postcard", { to: "Grace", text: "Hi" })
+      try {
+        await pcp.call("postcards", "send_postcard", { to: "Grace", text: "Hi" })
+      } catch (error) { said.push(error.code) }
+      await pcp.call("postcards", "send_postcard", { to: "Ada", text: "Hi [" + "kept: ${kept.id}]" })
+      return said
+    `
+    const requires = [{ server: "postcards", tool: "send_postcard", times: 3 }]
+    await run(program, { requires })
+    await allowRun()
+    const result = await run(program, { requires })
+
+    // The repeat answered duplicate_call, as in any run (#115).
+    expect(ran.map((call) => call.args.to)).toEqual(["Grace"])
+    expect(result.text).toContain("stopped at postcards/send_postcard")
+    const put = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "call" },
+    })
+    expect(put.restoreKept).toBe(true)
+    expect(result.text).toContain("- postcards/send_postcard: 2 of 3 made")
+  })
+
+  it("decides a grouped tool's declared call by its fixed value, and one left free as a value PCP cannot read", async () => {
+    const serverId = await postcardsId()
+    await writeToolAccess(
+      ctx,
+      scope.tokenId,
+      serverId,
+      "send_postcard",
+      "allowed",
+    )
+    await saveGrouping(ctx, serverId, "send_postcard", {
+      argument: "/to",
+      canonical: "return args.trim().toLowerCase()",
+      label: "return args",
+      calls: [],
+      groups: [
+        { name: "Strangers", values: [{ id: "bob" }] },
+        { name: "Enemies", values: [{ id: "mallory" }] },
+      ],
+    })
+    const grouping = (await readGrouping(ctx, serverId, "send_postcard"))!
+    const id = (name: string) =>
+      grouping.groups.find((group) => group.name === name)!.id
+    await writeGroupLevel(ctx, scope.tokenId, id("Strangers"), "ask")
+    await rebuild()
+
+    const program = `
+      await pcp.call("postcards", "send_postcard", { to: "Bob" })
+      await pcp.call("postcards", "send_postcard", { to: "Ada" })
+    `
+
+    // A fixed value no group asks about: nothing to ask, it runs.
+    const friend = await run(
+      `await pcp.call("postcards", "send_postcard", { to: "Cy" })`,
+      {
+        requires: [
+          { server: "postcards", tool: "send_postcard", args: { to: "Cy" } },
+        ],
+      },
+    )
+    expect(friend.text).toContain("finished")
+
+    // A fixed value in a group that asks: asked, its group on the owner's
+    // page only.
+    const fixed = await run(program, {
+      requires: [
+        { server: "postcards", tool: "send_postcard", args: { to: "Bob" } },
+        { server: "postcards", tool: "send_postcard", args: { to: "Ada" } },
+      ],
+    })
+    expect(fixed.text).toContain("Nothing of the program ran")
+    expect(fixed.text).not.toContain("Strangers")
+    const fixedRequest = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run" },
+    })
+    const fixedView = (await getPermissionView(ctx, fixedRequest.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(fixedView.run?.entries.map((entry) => entry.args)).toEqual([
+      [{ name: "to", value: '"Bob"' }],
+    ])
+    expect(fixedView.ownerOnly.join("\n")).toContain("Strangers")
+
+    // Left free: the strictest group level (Ask) applies, and the owner's
+    // yes covers whatever value comes.
+    const free = await run(program, {
+      requires: [{ server: "postcards", tool: "send_postcard", times: 2 }],
+    })
+    expect(free.text).toContain("Nothing of the program ran")
+    expect(free.text).not.toContain("strictest level of its groups")
+    const freeRequest = await db().permissionRequest.findFirstOrThrow({
+      where: { kind: "run", status: "pending", id: { not: fixedRequest.id } },
+    })
+    const freeView = (await getPermissionView(ctx, freeRequest.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(freeView.ownerOnly.join("\n")).toContain(
+      "which the declaration leaves free",
+    )
+    await decidePermission(ctx, freeRequest.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    ran.length = 0
+    const covered = await run(program, {
+      requires: [{ server: "postcards", tool: "send_postcard", times: 2 }],
+    })
+    expect(covered.text).toContain("finished")
+    expect(ran.map((call) => call.args.to)).toEqual(["Bob", "Ada"])
+    // Only the call that asked used the yes.
+    expect(covered.text).toContain("- postcards/send_postcard: 1 of 2 made")
+
+    // A group that blocks: a declaration that leaves the value free is
+    // refused, since its calls may have any value.
+    await writeGroupLevel(ctx, scope.tokenId, id("Enemies"), "blocked")
+    await rebuild()
+    const refused = await run(`${program}\n// with Enemies blocked`, {
+      requires: [{ server: "postcards", tool: "send_postcard", times: 2 }],
+    })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain(
+      "blocked postcards/send_postcard with such arguments",
+    )
+    expect(refused.text).not.toContain("Enemies")
   })
 })
