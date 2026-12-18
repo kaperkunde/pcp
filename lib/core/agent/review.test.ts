@@ -593,6 +593,7 @@ describe("the agent's tools", () => {
           "github__get_ref",
           ...CATALOGUE,
           "submit_review",
+          "defer_to_owner",
         ])
         return callsTool("github__get_ref", { ref: "main" })
       }
@@ -617,6 +618,7 @@ describe("the agent's tools", () => {
         expect(request.body.tools?.map((tool) => tool.function.name)).toEqual([
           ...CATALOGUE,
           "submit_review",
+          "defer_to_owner",
         ])
         return callsTool("github__get_ref", { ref: "main" })
       }
@@ -629,8 +631,12 @@ describe("the agent's tools", () => {
 })
 
 describe("the tools it could be given (#251)", () => {
+  /** The last tool answer it read (a note of PCP's may follow it). */
   function lastAnswer(request: FakeRequest): string {
-    return String(request.body.messages.at(-1)?.content ?? "")
+    return String(
+      request.body.messages.findLast((message) => message.role === "tool")
+        ?.content ?? "",
+    )
   }
 
   it("lists and describes the Read tools the token reaches, and calls none it was not given", async () => {
@@ -1042,7 +1048,7 @@ describe("a failure", () => {
     expect((await rowOf(id)).status).toBe("pending")
   })
 
-  it("is a review that never submits", async () => {
+  it("is not a review that never submits: that one is left to you (#263)", async () => {
     const scope = await token()
     await agentOn()
     const { executor } = stub()
@@ -1051,7 +1057,11 @@ describe("a failure", () => {
     script = () => ({ content: "I think it is fine." })
     const shown = await review(id, executor)
 
-    expect(shown?.status).toBe("failed")
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({
+      recommendation: "needs_you",
+      deferred: "unreadable",
+    })
     expect((await rowOf(id)).status).toBe("pending")
   })
 })
@@ -1158,6 +1168,7 @@ describe("the asking token's reach", () => {
         expect(request.body.tools?.map((tool) => tool.function.name)).toEqual([
           ...CATALOGUE,
           "submit_review",
+          "defer_to_owner",
         ])
         return callsTool("github__get_ref", { ref: "main" })
       }
@@ -1495,5 +1506,345 @@ describe("auto-review per tool (#254)", () => {
     await expect(
       setToolReview(ctx, serverId, "no_such_tool", false),
     ).rejects.toThrow()
+  })
+})
+
+describe("when it cannot decide (#263)", () => {
+  const offered = (request: FakeRequest) =>
+    (request.body.tools ?? []).map((tool) => tool.function.name).sort()
+  const FINAL = ["defer_to_owner", "submit_review"]
+
+  async function atAgentApproves(scope: GatewayScope) {
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "agent")
+  }
+
+  it("defer_to_owner is offered on every turn and ends the review at once, recommending nothing, even at Agent approves", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const scope = await token()
+    await atAgentApproves(scope)
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () =>
+      callsTool("defer_to_owner", {
+        reason: "Only you know whether you want this model on.",
+      })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(1)
+    expect(offered(fake.requests[0]!)).toContain("defer_to_owner")
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({
+      recommendation: "needs_you",
+      deferred: "agent",
+      summary: "Only you know whether you want this model on.",
+      approved: false,
+    })
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+    // The prompt tells it it may, and what its budget is.
+    const system = String(fake.requests[0]!.body.messages[0]!.content)
+    expect(system).toContain("defer_to_owner")
+    expect(system).toMatch(/at most \d+ turns/)
+  })
+
+  it("wins over anything else asked for in the same turn: nothing else runs, and nothing approves", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const scope = await token()
+    await atAgentApproves(scope)
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () => ({
+      content: null,
+      toolCalls: [
+        {
+          id: "a",
+          function: {
+            name: "submit_review",
+            arguments: JSON.stringify({
+              summary: "Fine.",
+              recommendation: "approve",
+              reasons: [],
+              risks: [],
+            }),
+          },
+        },
+        {
+          id: "b",
+          function: {
+            name: "defer_to_owner",
+            arguments: JSON.stringify({ reason: "Not sure after all." }),
+          },
+        },
+        {
+          id: "c",
+          function: { name: "github__get_ref", arguments: "{}" },
+        },
+      ],
+    })
+    const shown = await review(id, executor)
+
+    expect(shown?.review).toMatchObject({
+      deferred: "agent",
+      recommendation: "needs_you",
+      approved: false,
+      looked: [],
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it("an answer cut off by the output limit is asked for once more, shorter, then handed to you; never failed", async () => {
+    await agentOn()
+    const scope = await token()
+    await atAgentApproves(scope)
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () => ({
+      content: null,
+      finishReason: "length",
+      toolCalls: [
+        {
+          id: "cut",
+          function: {
+            name: "submit_review",
+            arguments: '{"summary":"It turns on the model munito/deep',
+          },
+        },
+      ],
+    })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(2)
+    expect(JSON.stringify(fake.requests[1]!.body.messages)).toContain("cut off")
+    expect(offered(fake.requests[1]!)).toEqual(FINAL)
+    expect(fake.requests[0]!.body.max_tokens).toBeGreaterThanOrEqual(8_000)
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({
+      recommendation: "needs_you",
+      deferred: "unreadable",
+      approved: false,
+    })
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+  })
+
+  it("a review in text, or no answer at all, is asked for once more, then handed to you", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = () => ({ content: "I think it is fine." })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(2)
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({ deferred: "unreadable" })
+  })
+
+  it("an answer PCP cannot read at all is tried once more, then handed to you", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = () => ({ message: "not a message" })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(2)
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({ deferred: "unreadable" })
+  })
+
+  it("reads what providers send loosely where it is safe: a call with no id, reasons as one string, a recommendation's case", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = () => ({
+      message: {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            type: "function",
+            function: {
+              name: "submit_review",
+              arguments: {
+                summary: "It turns a model on.",
+                recommendation: " Needs_You ",
+                reasons: "Only the owner knows.",
+              },
+            },
+          },
+        ],
+      },
+    })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(1)
+    expect(shown?.review).toMatchObject({
+      recommendation: "needs_you",
+      reasons: ["Only the owner knows."],
+      risks: [],
+      deferred: null,
+    })
+  })
+
+  it("approves only on approve itself: another word for it is unreadable, and handed to you", async () => {
+    await agentOn()
+    const scope = await token()
+    await atAgentApproves(scope)
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    script = () =>
+      callsTool("submit_review", {
+        summary: "Fine.",
+        recommendation: "allow",
+        reasons: [],
+        risks: [],
+      })
+    const shown = await review(id, executor)
+
+    expect(shown?.review).toMatchObject({
+      deferred: "unreadable",
+      approved: false,
+    })
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+  })
+
+  it("a model that keeps calling tools gets a last turn of submit or defer only, then is handed to you", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const config = (await readAgentConfig(ctx))!
+    config.features.reviewRequests.maxSteps = 3
+    await writeAgentConfig(ctx, config)
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = () => callsTool("github__get_ref", { ref: "main" })
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(3)
+    expect(offered(fake.requests[2]!)).toEqual(FINAL)
+    expect(shown?.status).toBe("done")
+    expect(shown?.review).toMatchObject({
+      deferred: "steps",
+      recommendation: "needs_you",
+    })
+  })
+
+  it("once it asked you for a tool, its next turn is its last", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    script = (request, index) =>
+      index === 0
+        ? callsTool("pcp_request_tools", {
+            tools: [{ tool: "github/get_ref", reason: "To see the ref." }],
+          })
+        : offered(request).includes("pcp_find_tools")
+          ? callsTool("pcp_find_tools", {})
+          : submits("needs_you")
+    const shown = await review(id, executor)
+
+    expect(fake.requests).toHaveLength(2)
+    expect(offered(fake.requests[1]!)).toEqual(FINAL)
+    expect(shown?.review?.asks).toHaveLength(1)
+  })
+
+  it("as its time runs out, the next turn is its last, before the deadline cuts it off", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+    const seen: string[][] = []
+    let now = Date.now()
+    vi.spyOn(Date, "now").mockImplementation(() => now)
+
+    const shown = await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      model: async () => ({
+        complete: async (_messages, tools) => {
+          const names = tools.map((tool) => tool.function.name).sort()
+          seen.push(names)
+          // Each turn takes 110 s of the review's 300.
+          now += 110_000
+          const answer: ChatAnswer = names.includes("github__get_ref")
+            ? {
+                content: null,
+                toolCalls: [
+                  {
+                    id: `g${seen.length}`,
+                    type: "function",
+                    function: { name: "github__get_ref", arguments: "{}" },
+                  },
+                ],
+              }
+            : {
+                content: null,
+                toolCalls: [
+                  {
+                    id: "s",
+                    type: "function",
+                    function: {
+                      name: "submit_review",
+                      arguments: JSON.stringify({
+                        summary: "Out of time, so yours.",
+                        recommendation: "needs_you",
+                        reasons: [],
+                        risks: [],
+                      }),
+                    },
+                  },
+                ],
+              }
+          return answer
+        },
+      }),
+    })
+
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toEqual(FINAL)
+    expect(shown?.review).toMatchObject({ recommendation: "needs_you" })
+  })
+
+  it("keeps what it spent, and nothing of the request, for your page and PCP's log", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope, { ref: "secret-branch-name" })
+    const info = vi.spyOn(console, "info").mockImplementation(() => {})
+    const usage = { prompt_tokens: 100, completion_tokens: 20 }
+
+    script = (_request, index) =>
+      index === 0
+        ? { ...callsTool("github__get_ref", { ref: "main" }), usage }
+        : { ...submits("decline"), usage }
+    const shown = await review(id, executor)
+
+    expect(shown?.stats).toMatchObject({
+      turns: 2,
+      toolCalls: 1,
+      promptTokens: 200,
+      completionTokens: 40,
+      ended: "decline",
+    })
+    expect(shown?.stats?.ms).toBeGreaterThanOrEqual(0)
+    expect(await readReview(ctx, id)).toMatchObject({
+      stats: { turns: 2, ended: "decline" },
+    })
+    const logged = JSON.stringify(info.mock.calls)
+    expect(logged).toContain('"turns":2')
+    expect(logged).not.toContain("secret-branch-name")
+    expect(logged).not.toContain("It reads one thing")
   })
 })

@@ -1368,6 +1368,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `propose_tool_access` that names `auto_review` or `instructions` (shown
   whole and editable, written only over the rule it was proposed against,
   `was`).
+  A review the agent cannot decide ends at once (#263, `defer_to_owner`,
+  offered every turn, winning over anything else in its turn), as does one
+  whose answer is unreadable after one reminder or that ran out of turns:
+  stored as `needs_you` with `deferred`, never an approval, its reason on
+  the request's page; approve is the word itself, never a loose reading.
+  Its numbers (`stats`, never its words) are kept and logged.
   "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`

@@ -126,11 +126,15 @@ export function PermissionReview({
           </span>
         ) : review?.review ? (
           <>
-            <Badge
-              variant={RECOMMENDATION[review.review.recommendation].variant}
-            >
-              {RECOMMENDATION[review.review.recommendation].label}
-            </Badge>
+            {review.review.deferred ? (
+              <Badge variant="warning">Hands it to you</Badge>
+            ) : (
+              <Badge
+                variant={RECOMMENDATION[review.review.recommendation].variant}
+              >
+                {RECOMMENDATION[review.review.recommendation].label}
+              </Badge>
+            )}
             {review.review.approved ? (
               <Badge variant="secondary">Approved and ran it</Badge>
             ) : null}
@@ -143,9 +147,20 @@ export function PermissionReview({
         ) : null}
       </div>
 
+      {!running && review?.review?.deferred ? (
+        <p className="text-sm text-muted-foreground">
+          It recommends nothing: decide as usual below.
+        </p>
+      ) : null}
+
       {!running && review?.review ? (
         <div className="flex flex-col gap-2 text-sm">
-          <p className="break-words whitespace-pre-line">
+          <p
+            className="break-words whitespace-pre-line"
+            data-testid={
+              review.review.deferred ? "agent-deferral-reason" : undefined
+            }
+          >
             {review.review.summary}
           </p>
           <ReviewList title="Why" items={review.review.reasons} />
@@ -167,6 +182,12 @@ export function PermissionReview({
       {!running && review?.failure ? (
         <p className="text-sm text-muted-foreground" role="note">
           No review: {review.failure}
+        </p>
+      ) : null}
+
+      {!running && review?.stats ? (
+        <p className="text-xs text-muted-foreground">
+          {statsLine(review.stats)}
         </p>
       ) : null}
 
@@ -195,7 +216,9 @@ export function PermissionReview({
       reviewOn &&
       agentOn &&
       state.pending &&
-      (review?.failure || review?.stale) ? (
+      (review?.failure ||
+        review?.stale ||
+        (review?.review?.deferred && review.review.deferred !== "agent")) ? (
         <div>
           <Button
             type="button"
@@ -214,6 +237,7 @@ export function PermissionReview({
                     finishedAt: null,
                     review: null,
                     failure: null,
+                    stats: null,
                   },
                 })
               })
@@ -241,6 +265,20 @@ export function PermissionReview({
       ) : null}
     </section>
   )
+}
+
+/** What a review spent, numbers only (#263). */
+function statsLine(stats: NonNullable<ReviewShown["stats"]>): string {
+  const plural = (count: number, one: string) =>
+    `${count.toLocaleString("en")} ${one}${count === 1 ? "" : "s"}`
+  const tokens = stats.promptTokens + stats.completionTokens
+
+  return [
+    `${(stats.ms / 1_000).toFixed(1)} s`,
+    plural(stats.turns, "turn"),
+    plural(stats.toolCalls, "tool call"),
+    ...(tokens > 0 ? [plural(tokens, "token")] : []),
+  ].join(" · ")
 }
 
 /**

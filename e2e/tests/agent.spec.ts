@@ -119,6 +119,8 @@ test("a request at Ask is reviewed for the owner, and still waits for them", asy
   page,
   baseURL,
 }) => {
+  // check_permission holds a pending request for OWNER_WAIT_MS (45 s).
+  test.setTimeout(120_000)
   const asked = await callTool(baseURL!, token, "execute_destructive", {
     server: SLUG,
     tool: "send_postcard",
@@ -154,6 +156,50 @@ test("a request at Ask is reviewed for the owner, and still waits for them", asy
   await page.getByRole("button", { name: "Allow once" }).click()
   await expect(page.getByTestId("permission-outcome")).toBeVisible()
   expect(callsOf("send_postcard")).toBe(1)
+})
+
+test("the agent may leave a request to the owner at once, recommending nothing, with its reason and what it spent", async ({
+  page,
+  baseURL,
+}) => {
+  // check_permission holds a pending request for OWNER_WAIT_MS (45 s).
+  test.setTimeout(120_000)
+  const before = upstream.llmRequests.length
+  const sent = callsOf("send_postcard")
+  const asked = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Frank", message: "Hello" },
+  })
+  const { path, id } = permissionFrom(toolText(asked))
+
+  await page.goto(path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  await expect(review).toContainText("Hands it to you", { timeout: 30_000 })
+  await expect(review.getByTestId("agent-deferral-reason")).toHaveText(
+    "Only you know whether Frank should get a postcard.",
+  )
+  await expect(review).toContainText("It recommends nothing")
+  await expect(review).toContainText("1 turn · 0 tool calls")
+  // One turn, and it was offered the way out from the start.
+  const reviewed = upstream.llmRequests
+    .slice(before)
+    .filter((request) =>
+      JSON.stringify(request.body.messages).includes("Frank"),
+    )
+  expect(reviewed).toHaveLength(1)
+  expect(reviewed[0]!.body.tools?.map((tool) => tool.function.name)).toContain(
+    "defer_to_owner",
+  )
+
+  // The assistant never hears it, and the request waits for you.
+  const checked = toolText(
+    await callTool(baseURL!, token, "check_permission", { id }),
+  )
+  expect(checked).not.toContain("Frank should get")
+  await page.getByRole("button", { name: "Not now" }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(callsOf("send_postcard")).toBe(sent)
 })
 
 test("the agent asks for a tool it lacks; the owner gives it on the request's page and it reviews again", async ({

@@ -437,6 +437,7 @@ export async function setRequestToolReviewAction(
                 stale: false,
                 startedAt: new Date(),
                 finishedAt: null,
+                stats: null,
               }),
               status: "running" as const,
               failure: null,

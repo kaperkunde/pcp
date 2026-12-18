@@ -83,8 +83,12 @@ export const AGENT_MAX_SUMMARY_CHARS = 1_200
 export const AGENT_MAX_REASONS = 8
 export const AGENT_MAX_REASON_CHARS = 400
 
-/** The model's output, per turn. */
-export const AGENT_MAX_OUTPUT_TOKENS = 2_000
+/**
+ * The model's output, per turn. A reasoning model counts its thinking in
+ * it: at 2,000 a slow one could spend it all before its review and send
+ * one cut off mid-word, which PCP could not read (#263).
+ */
+export const AGENT_MAX_OUTPUT_TOKENS = 8_000
 
 /** The address and the model as the owner may type them. */
 export const AGENT_MAX_URL_CHARS = 500
