@@ -453,6 +453,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Install and restart",
     decline: "Not now",
   },
+  // One run of a program whose declaration names calls that ask (#226):
+  // that run only, never a level or a standing yes.
+  run: {
+    allow_once: "Allow this run",
+    decline: "Not now",
+  },
   // A secret the owner types in for the browser, and how its uses go: the
   // next one only, every one for an hour, or every one.
   secret_request: {

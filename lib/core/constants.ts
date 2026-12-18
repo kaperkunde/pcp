@@ -237,6 +237,7 @@ export type PermissionKind =
   | "sign_in_change"
   | "tool_groups_change"
   | "pcp_update"
+  | "run"
   | "wrapper_change"
   | "skill_change"
   | "repo_change"

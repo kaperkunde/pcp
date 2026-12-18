@@ -2737,6 +2737,38 @@ three parts:
   that decodes to one, image, audio and file blocks) kept as handles on
   sight, so their bytes never enter the program. An OAuth server to connect
   or a browser site to allow stops the run the same way, with its link.
+- **A declaration** (#226, `code/declared.ts`) is the one approval for a
+  run that makes several calls the owner has not allowed: `requires` beside
+  the code, a list of `{server, tool, args?, times?}` (top-level arguments
+  fixed exactly, the rest free; `times` 1 by default; at most
+  `MAX_DECLARED_ENTRIES` entries, `MAX_DECLARED_CALLS` calls and
+  `MAX_DECLARED_ARGS_CHARS` of fixed values; never a handle, a `$secret` or a
+  placeholder, never a whole server). It is an argument of the entry rather
+  than `pcp.require` inside the program because it is checked by the entry's
+  one validator and planned before anything runs (a program cannot have
+  made calls before it asks), it is part of the run's identity (the
+  approval names the code and the list together, `describeAsk`'s hash), and
+  it works the same for the sandbox's bash and Python. The gateway plans it
+  in `runCode`'s `before` hook, ahead of the program: an unknown tool or
+  argument, a tool above the entry's tier (`tierRefusal`) or a blocked one
+  refuses the run; a grouped tool whose grouped argument is fixed is decided
+  by `decideLevel` as a call with it, and one left free by `unreadableLevel`
+  (the strictest group level above the tool's, as an argument PCP cannot
+  read); an entry whose level asks goes on the page. None asking, the run
+  goes on as before. Otherwise nothing runs and one `run` request
+  (`noteOwnerAsked`, link last) shows each asking entry whole (tool, tier,
+  count, fixed values and that the rest is free, Destructive flagged, the
+  group lines `ownerOnly`) and the program. Its only yes is **Allow this
+  run** (no Always allow, Allow for or Block; the AI agent and `settleCovered`
+  leave it alone): the request is marked executed with `reuseUntil`
+  `RUN_APPROVAL_MS` ahead, and the next run of the same code, language and
+  list through the same entry takes it once (`claimApprovedRun`), with a
+  `RunCoverage` that `forwardCall` consults only where the level came out
+  "ask": a matching call runs and counts, the narrowest entry first. A call
+  outside it or past its count asks as before, a block or the tier gate
+  still refuses first, `restoreKept` is never covered, the duplicate guard
+  and the request log see every call, and the answer says what of the
+  declaration was used. It writes no level and settles no other request.
 
 **Images and videos** (`code/media.ts`, the bridge's `media` operation) are
 there so an assistant looks at a small picture rather than a large one.

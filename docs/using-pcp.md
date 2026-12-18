@@ -656,6 +656,26 @@ under the `run` entry it came through, and on the **Log** page. A program has no
 your secrets, and stops after 3 minutes, 15 seconds of computing, its memory
 (**Settings → Resources**, above) or 100 calls (five of them at a time).
 
+**One yes for a run.** A program that makes several calls you have not
+allowed yet would stop at each of them in turn. Instead the assistant can
+name them up front in `requires`, beside the code: for each, the server and
+tool, the arguments it fixes (any it leaves out may be anything) and how many
+times (`times`, 1 if left out), at most 20 entries and 50 calls in all. PCP
+checks the list before anything of the program runs: a tool you blocked (or
+blocked for such arguments, by a group), one above the entry's tier or one
+the server does not have refuses the whole run. Calls your levels allow
+already ask nothing; the rest go on one page, **Allow these calls for one
+run of a program?**, which shows each one with its tier, its count, the
+values it fixes and what it leaves free, flags a Destructive one, and shows
+the program whole. **Allow this run** covers one run of that very program
+with that very list, started by the assistant within 30 minutes: inside it,
+each listed call runs without asking, up to its count. It writes no level,
+answers no other request, and nothing else is covered: a call outside the
+list, or past its count, asks you as before, a blocked tool or group stays
+blocked, a repeated Write call is still held back, and every call still has
+its own line in the log. A program that sends no `requires` runs exactly as
+above.
+
 **Shell and Python programs.** Where PCP runs in Docker or Podman from a
 checkout, add the sandbox and an assistant can also send a bash or Python
 program, which runs in a container of its own beside PCP, with `jq`, the
