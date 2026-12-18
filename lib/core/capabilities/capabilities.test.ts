@@ -21,6 +21,9 @@ import { setToolTier } from "../tool-tiers"
 import { ensureOwnStore } from "../storage/roots"
 import { keepBytes, openResult } from "../tool-results"
 import { setupVault } from "../vault"
+import { startFakeLlm } from "../agent/fake-llm"
+import { createSecret } from "../secrets"
+import { writeVisionConfig } from "./vision"
 import { PROVIDER_FILES } from "./run"
 import { entryCall } from "../test-handles"
 import { serverSlugWhere } from "../server-meta"
@@ -1569,5 +1572,132 @@ describe("describe_image", () => {
 
     expect(answer.isError).toBe(true)
     expect(ran).toEqual([])
+  })
+})
+
+describe("describe_image with the model the owner chose", () => {
+  let llm: Awaited<ReturnType<typeof startFakeLlm>> | null = null
+
+  afterEach(async () => {
+    await llm?.close()
+    llm = null
+  })
+
+  async function choose(
+    script: Parameters<typeof startFakeLlm>[0],
+  ): Promise<void> {
+    llm = await startFakeLlm(script)
+    const { id } = await createSecret(ctx, {
+      name: "vision-key",
+      value: "sk-vision-0123456789abcdef",
+    })
+    await writeVisionConfig(ctx, {
+      provider: "custom",
+      url: llm.url,
+      model: "vision-test",
+      secretId: id,
+    })
+  }
+
+  it("asks it with no tool among the token's own, sending the picture and the question", async () => {
+    await choose(() => ({ content: "A red kite over a beach." }))
+    const id = await keptPicture()
+
+    const answer = await call("describe_image", {
+      file: { $result: id },
+      question: "What is in the sky?",
+    })
+
+    expect(answer.isError, answer.text).toBe(false)
+    expect(answer.structured).toMatchObject({
+      kind: "description",
+      provider: "image model vision-test",
+      text: "A red kite over a beach.",
+      failed: [],
+    })
+    expect(ran).toEqual([])
+    const [request] = llm!.requests
+    expect(request!.headers.authorization).toBe(
+      "Bearer sk-vision-0123456789abcdef",
+    )
+    const content = (
+      request!.body.messages[0] as { content: Array<Record<string, unknown>> }
+    ).content
+    expect(content[0]).toEqual({ type: "text", text: "What is in the sky?" })
+    expect(String((content[1]!.image_url as { url: string }).url)).toMatch(
+      /^data:image\/png;base64,/,
+    )
+  })
+
+  it("is no longer missing in search, and says so in describe, and its reach says it can be called", async () => {
+    await choose(() => ({ content: "x" }))
+    const client = await connect()
+    const found = (await client.callTool({
+      name: "search",
+      arguments: { query: "describe this photo someone sent me" },
+    })) as CallToolResult
+    const described = (await client.callTool(
+      entryCall("describe", { ref: "describe_image" }),
+    )) as CallToolResult
+    await client.close()
+    const text = (result: CallToolResult) =>
+      result.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("\n")
+
+    expect(text(found)).not.toMatch(/not installed: Describe images/)
+    expect(text(described)).toContain("image model vision-test")
+  })
+
+  it("never sends a file that is not a picture, or one that holds a part keep named", async () => {
+    await choose(() => ({ content: "x" }))
+    const text = await keptFile("note.png", "image/png")
+    const secret = await keepBytes(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "test",
+      bytes: Buffer.from(await smallPng(), "base64"),
+      mediaType: "image/png",
+      name: "secret.png",
+      passOnly: true,
+    })
+
+    const notPicture = await call("describe_image", { file: { $result: text } })
+    const passOnly = await call("describe_image", {
+      file: { $result: secret.id },
+    })
+
+    expect(notPicture.isError).toBe(true)
+    expect(passOnly.isError).toBe(true)
+    expect(passOnly.text).toMatch(/never reads it out/)
+    expect(llm!.requests).toEqual([])
+  })
+
+  it("says why when the model fails and nothing else can answer, without the provider's words", async () => {
+    await choose(() => ({ status: 400, body: '{"error":"secret detail"}' }))
+    const id = await keptPicture()
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError).toBe(true)
+    expect(answer.text).toContain("image model vision-test")
+    expect(answer.text).toContain("may not take pictures")
+    expect(answer.text).not.toContain("secret detail")
+  })
+
+  it("falls back to a tool of the token's own where the model fails, and lists the failure", async () => {
+    await choose(() => ({ status: 429 }))
+    await server("vision", VISION_MCP)
+    const id = await keptPicture()
+    answers["vision/analyze_image"] = json({ description: "A harbour." })
+
+    const answer = await call("describe_image", { file: { $result: id } })
+
+    expect(answer.isError, answer.text).toBe(false)
+    expect(answer.structured).toMatchObject({
+      provider: "vision/analyze_image",
+      text: "A harbour.",
+      failed: [{ provider: "image model vision-test" }],
+    })
   })
 })
