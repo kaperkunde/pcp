@@ -2,7 +2,13 @@
 
 import { Cable, Lock, RefreshCw } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { type FormEvent, useActionState, useEffect, useState } from "react"
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useActionState,
+  useEffect,
+  useState,
+} from "react"
 
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
@@ -36,6 +42,12 @@ import {
   readDuckDnsPaste,
 } from "@/lib/core/constants"
 import type { NetworkOverview } from "@/lib/core/network/runtime"
+import {
+  pcpggControls,
+  type PcpggPanel,
+  pcpggPanel,
+  pcpggSummary,
+} from "@/lib/pcpgg-panel"
 
 export const SELF_HOSTING_GUIDE =
   "https://github.com/kaperkunde/pcp/blob/main/docs/self-hosting.md"
@@ -56,10 +68,26 @@ function confirmed(question: string) {
   }
 }
 
-function LetsEncryptAgreement() {
+function LetsEncryptAgreement({
+  checked,
+  onCheckedChange,
+}: {
+  /** Kept by the form around it, so a failed attempt does not clear it. */
+  checked?: boolean
+  onCheckedChange?: (checked: boolean) => void
+} = {}) {
+  const kept =
+    checked === undefined
+      ? {}
+      : {
+          checked,
+          onChange: (event: ChangeEvent<HTMLInputElement>) =>
+            onCheckedChange?.(event.target.checked),
+        }
+
   return (
     <Label className="font-normal">
-      <Checkbox name="agreed" required />
+      <Checkbox name="agreed" required {...kept} />
       <span>
         I accept the{" "}
         <a
@@ -78,22 +106,6 @@ function LetsEncryptAgreement() {
 // ---------------------------------------------------------------------------
 // pcp.gg
 
-/** The grey line under "pcp.gg": whether it is on, and how it is doing. */
-function pcpggState(pcpgg: NetworkOverview["pcpgg"]) {
-  if (!pcpgg) return "Off"
-
-  switch (pcpgg.state) {
-    case "online":
-      return pcpgg.name ? `Online at ${pcpgg.name}` : "Online"
-    case "rejected":
-      return "Key not accepted"
-    case "offline":
-      return "Offline"
-    default:
-      return "Connecting…"
-  }
-}
-
 export function PcpggCard({
   pcpgg,
   ports,
@@ -108,11 +120,41 @@ export function PcpggCard({
   username: string
   variant?: Variant
 }) {
+  const router = useRouter()
   const buttonVariant = variant === "row" ? "secondary" : "default"
-  const [state, action] = useActionState<NetworkResult, FormData>(
+  const [state, action, sending] = useActionState<NetworkResult, FormData>(
     savePcpggAction,
     { status: "idle" },
   )
+  // What the owner typed stays here, so a failed attempt never empties it.
+  // Having connected before means the agreement was accepted then.
+  const [key, setKey] = useState("")
+  const [agreed, setAgreed] = useState(Boolean(pcpgg))
+  // Disconnecting starts over: nothing typed before it is kept.
+  const [hadLink, setHadLink] = useState(Boolean(pcpgg))
+  if (hadLink !== Boolean(pcpgg)) {
+    setHadLink(Boolean(pcpgg))
+    if (!pcpgg) {
+      setKey("")
+      setAgreed(false)
+    }
+  }
+  const panel = pcpggPanel(pcpgg, sending)
+  const controls = pcpggControls(panel)
+
+  // PCP keeps trying while it connects or is offline: follow along, so no
+  // state stays on screen after it has changed.
+  useEffect(() => {
+    if (!controls.follow) return
+    const timer = setInterval(() => router.refresh(), 3_000)
+    return () => clearInterval(timer)
+  }, [controls.follow, router])
+
+  const failed = panel.kind === "failed"
+  const shownError =
+    state.status === "error" && !(failed && state.error === panel.reason)
+      ? state.error
+      : null
 
   return (
     <SettingsItem
@@ -120,83 +162,94 @@ export function PcpggCard({
       id="pcpgg"
       title="pcp.gg"
       icon={Cable}
-      state={pcpggState(pcpgg)}
+      state={pcpggSummary(panel)}
       about="pcp.gg gives PCP a name of its own, such as you.pcp.gg, and carries connections to that name to this computer over a connection PCP opens itself. Assistants reach PCP from anywhere, with nothing to change on your router and nothing else to run. PCP gets its own certificate for the name from Let's Encrypt, so what passes through pcp.gg stays encrypted to PCP."
-      defaultOpen={
-        pcpgg?.state === "rejected" ||
-        pcpgg?.state === "offline" ||
-        Boolean(pcpgg?.httpsTurnedOff)
-      }
+      defaultOpen={failed}
     >
-      {pcpgg ? (
+      {panel.kind === "not_connected" ? null : (
         <PcpggStatus
+          panel={panel}
           pcpgg={pcpgg}
           ports={ports}
           pinnedPublicUrl={pinnedPublicUrl}
           username={username}
         />
-      ) : null}
-      <form action={action} className="flex flex-col gap-4" aria-label="pcp.gg">
-        {pcpgg ? null : (
-          <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-muted-foreground [&_strong]:font-medium [&_strong]:text-foreground">
-            <li>
-              Sign in at pcp.gg and choose your name.{" "}
-              <ButtonLink
-                href={PCPGG_URL}
-                target="_blank"
-                rel="noreferrer"
-                variant="secondary"
-                size="sm"
-                className="ml-1"
-              >
-                Open pcp.gg
-              </ButtonLink>
-            </li>
-            <li>
-              Copy the <strong>connection key</strong> from your pcp.gg
-              dashboard and paste it below.
-            </li>
-          </ol>
-        )}
-        <Field
-          label="Connection key"
-          htmlFor="pcpgg-key"
-          hint={
-            pcpgg
-              ? `Saved: ${pcpgg.keyHint} Paste a new one when you replace it on pcp.gg.`
-              : undefined
-          }
+      )}
+      {controls.form ? (
+        <form
+          action={action}
+          className="flex flex-col gap-4"
+          aria-label="pcp.gg"
         >
-          <Input
-            id="pcpgg-key"
-            name="key"
-            type="password"
-            autoComplete="off"
-            placeholder={pcpgg ? KEEP : "pcpgg_…"}
-            required={!pcpgg}
+          {panel.kind === "not_connected" ? (
+            <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-muted-foreground [&_strong]:font-medium [&_strong]:text-foreground">
+              <li>
+                Sign in at pcp.gg and choose your name.{" "}
+                <ButtonLink
+                  href={PCPGG_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  variant="secondary"
+                  size="sm"
+                  className="ml-1"
+                >
+                  Open pcp.gg
+                </ButtonLink>
+              </li>
+              <li>
+                Copy the <strong>connection key</strong> from your pcp.gg
+                dashboard and paste it below.
+              </li>
+            </ol>
+          ) : null}
+          <Field
+            label="Connection key"
+            htmlFor="pcpgg-key"
+            hint={
+              pcpgg
+                ? `Saved: ${pcpgg.keyHint} Paste a new one when you replace it on pcp.gg.`
+                : undefined
+            }
+          >
+            <Input
+              id="pcpgg-key"
+              name="key"
+              type="password"
+              autoComplete="off"
+              placeholder={pcpgg ? KEEP : "pcpgg_…"}
+              required={!pcpgg}
+              value={key}
+              onChange={(event) => setKey(event.target.value)}
+            />
+          </Field>
+          <LetsEncryptAgreement checked={agreed} onCheckedChange={setAgreed} />
+          <p className="text-xs text-muted-foreground">
+            Unlike your secrets, this key is stored on your server unencrypted,
+            so PCP stays connected while you are signed out. Someone who reads
+            it could answer for your pcp.gg name until you replace the key on
+            pcp.gg; it opens nothing in PCP.
+          </p>
+          <FormError error={shownError} />
+          <FormNote
+            message={
+              state.status === "ok" && !failed && panel.kind !== "connected"
+                ? state.message
+                : null
+            }
           />
-        </Field>
-        <LetsEncryptAgreement />
-        <p className="text-xs text-muted-foreground">
-          Unlike your secrets, this key is stored on your server unencrypted, so
-          PCP stays connected while you are signed out. Someone who reads it
-          could answer for your pcp.gg name until you replace the key on pcp.gg;
-          it opens nothing in PCP.
-        </p>
-        <FormError error={state.status === "error" ? state.error : null} />
-        <FormNote message={state.status === "ok" ? state.message : null} />
-        <div>
-          <SubmitButton variant={buttonVariant} pendingText="Connecting…">
-            {pcpgg ? "Save and connect" : "Connect to pcp.gg"}
-          </SubmitButton>
-        </div>
-      </form>
-      {pcpgg ? (
+          <div>
+            <SubmitButton variant={buttonVariant} pendingText="Connecting…">
+              {failed ? "Try again" : "Connect to pcp.gg"}
+            </SubmitButton>
+          </div>
+        </form>
+      ) : null}
+      {controls.disconnect ? (
         <form
           action={disablePcpggAction}
           onSubmit={confirmed(
             `Disconnect from pcp.gg? Assistants can no longer reach PCP${
-              pcpgg.name ? ` at ${pcpgg.name}` : ""
+              pcpgg?.name ? ` at ${pcpgg.name}` : ""
             }, and PCP stops serving HTTPS for that name.`,
           )}
         >
@@ -210,43 +263,33 @@ export function PcpggCard({
 }
 
 function PcpggStatus({
+  panel,
   pcpgg,
   ports,
   pinnedPublicUrl,
   username,
 }: {
-  pcpgg: NonNullable<NetworkOverview["pcpgg"]>
+  panel: PcpggPanel
+  pcpgg: NetworkOverview["pcpgg"]
   ports: NetworkOverview["ports"]
   pinnedPublicUrl: string | null
   username: string
 }) {
-  const router = useRouter()
-  const { state, name, error, retryAt, https, httpsTurnedOff } = pcpgg
-  const waiting =
-    state === "connecting" || (state === "online" && !https && !httpsTurnedOff)
-
-  // Connecting takes a moment: follow along until it is online.
-  useEffect(() => {
-    if (!waiting) return
-    const timer = setInterval(() => router.refresh(), 3_000)
-    return () => clearInterval(timer)
-  }, [waiting, router])
+  const name = pcpgg?.name ?? null
 
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="pcpgg-status">
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
-          {state === "online" ? (
-            <Badge>Online</Badge>
-          ) : state === "rejected" ? (
-            <Badge variant="destructive">Key not accepted</Badge>
-          ) : state === "offline" ? (
-            <Badge variant="warning">Offline</Badge>
+          {panel.kind === "connected" ? (
+            <Badge>Connected</Badge>
+          ) : panel.kind === "failed" ? (
+            <Badge variant="destructive">Failed</Badge>
           ) : (
             <Badge variant="secondary">Connecting…</Badge>
           )}
           <span>
-            {state === "online" && name ? (
+            {panel.kind === "connected" && name ? (
               <>
                 Assistants reach PCP at <strong>{name}</strong>
               </>
@@ -257,44 +300,34 @@ function PcpggStatus({
             )}
           </span>
         </div>
-        {state === "rejected" ? (
-          <p className="text-destructive" role="alert">
-            {error} PCP will not try again until you save a key.
-          </p>
-        ) : state === "offline" ? (
+        {panel.kind === "failed" ? (
           <>
-            {error ? <p className="text-warning">{error}</p> : null}
-            {retryAt ? (
+            <p className="text-destructive" role="alert">
+              {panel.reason}
+            </p>
+            {panel.keyRefused ? (
               <p className="text-muted-foreground">
-                PCP tries again at <LocalDate value={retryAt} />.
+                Paste a new key below to try again.
+              </p>
+            ) : panel.retryAt ? (
+              <p className="text-muted-foreground">
+                PCP tries again at <LocalDate value={panel.retryAt} />, or you
+                can try now.
               </p>
             ) : null}
           </>
         ) : null}
       </div>
-      {state === "rejected" ? null : https ? (
+      {panel.kind === "connected" && pcpgg?.https ? (
         <HttpsStatus
-          https={https}
+          https={pcpgg.https}
           ports={ports}
           pinnedPublicUrl={pinnedPublicUrl}
           username={username}
         />
-      ) : httpsTurnedOff ? (
-        <div
-          className="flex flex-col gap-2"
-          data-testid="pcpgg-https-turned-off"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="destructive">No certificate</Badge>
-          </div>
-          <p className="text-destructive" role="alert">
-            {httpsTurnedOff.error}
-          </p>
-          <p className="text-muted-foreground">
-            PCP stopped asking at <LocalDate value={httpsTurnedOff.at} />.
-          </p>
-          <PcpggRetryButton />
-        </div>
+      ) : null}
+      {panel.kind === "failed" && panel.retry === "https" ? (
+        <PcpggRetryButton />
       ) : null}
     </div>
   )
