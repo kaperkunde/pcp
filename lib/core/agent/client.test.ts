@@ -143,7 +143,7 @@ describe("a request", () => {
         AbortSignal.timeout(5_000),
       )
 
-      expect(answer).toEqual({ content: "ok", toolCalls: [] })
+      expect(answer).toMatchObject({ content: "ok", toolCalls: [] })
       const [sent] = fake.requests
       expect(sent!.headers.authorization).toBe(`Bearer ${KEY}`)
       expect(sent!.body.model).toBe("test-model")
@@ -238,7 +238,7 @@ describe("readChatAnswer", () => {
           ],
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       content: null,
       toolCalls: [
         {

@@ -232,7 +232,8 @@ export type Upstream = {
    * first when it was given one. For a request that names "Carol" without
    * one, it finds add_numbers in PCP's list and asks the owner for it
    * (#251). For one that names "Erin" it answers after four seconds and
-   * suggests it need not review the tool (#254). Every request it got,
+   * suggests it need not review the tool (#254). One that names "Frank" it
+   * leaves to the owner at once (defer_to_owner, #263). Every request it got,
    * headers and body.
    */
   llmUrl: string
@@ -280,11 +281,16 @@ function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
   const lookup = tools.find((name) => name.endsWith("__add_numbers"))
   const answers = messages.filter((entry) => entry.role === "tool")
 
-  if (
-    !lookup &&
-    tools.includes("pcp_request_tools") &&
-    JSON.stringify(messages).includes("Carol")
-  ) {
+  // A request only the owner can judge: it leaves it to them at once,
+  // recommending nothing (#263).
+  if (JSON.stringify(messages).includes("Frank")) {
+    return call("defer_to_owner", {
+      reason: "Only you know whether Frank should get a postcard.",
+    })
+  }
+
+  // Its last turn after asking offers submit_review and defer_to_owner only.
+  if (!lookup && JSON.stringify(messages).includes("Carol")) {
     if (answers.length === 0) {
       return call("pcp_find_tools", { query: "add_numbers" })
     }

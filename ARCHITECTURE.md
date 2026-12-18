@@ -6511,6 +6511,21 @@ whole and editable beside it, and written by the owner's save only while
 each tool's rule is still that (`access-requests.ts checkAccessRules`).
 Proposed instructions are kept even where they match the owner's, so a
 proposal cannot test for the owner's text.
+A review may end without a recommendation (#263): `defer_to_owner`, offered
+on every turn with a one-sentence reason, ends it at once and wins over
+anything else asked in the same turn; PCP ends it the same way when an
+answer cannot be read once more (a reply cut at the output limit, text in
+place of a call, a shape it cannot parse) or the turns run out. Each is
+stored as `needs_you` with `deferred` (`agent`, `unreadable`, `steps`), so
+it never approves. The last turn offers only `submit_review` and
+`defer_to_owner` and comes early: after the agent asked the owner for a
+tool, or once the time left is under two of its slowest turns. Only the
+provider failing (HTTP, unreachable, a turn past the deadline) is kept as
+failed. `submit_review` is read loosely only where that cannot approve
+(a recommendation's case, reasons as one string, no summary for anything
+but approve); approve is the word itself. Each review keeps its numbers
+(`stats`: time, turns, tool calls, tokens, how it ended) sealed with it and
+logs only those, never the request or the model's words.
 The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text

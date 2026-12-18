@@ -35,7 +35,14 @@ export type ChatTool = {
   }
 }
 
-export type ChatAnswer = { content: string | null; toolCalls: ToolCall[] }
+export type ChatAnswer = {
+  content: string | null
+  toolCalls: ToolCall[]
+  /** Why the provider stopped: "length" when the output limit cut it (#263). */
+  finishReason?: string | null
+  /** Tokens, as the provider counted them, when it says (#263). */
+  usage?: { promptTokens: number; completionTokens: number }
+}
 
 /** Why a request to the agent failed, in PCP's words only. */
 export type AgentFailure =
@@ -194,8 +201,12 @@ export function readChatAnswer(text: string): ChatAnswer {
     throw new AgentError("bad_answer")
   }
 
-  const message = (parsed as { choices?: Array<{ message?: unknown }> } | null)
-    ?.choices?.[0]?.message as
+  const choice = (
+    parsed as {
+      choices?: Array<{ message?: unknown; finish_reason?: unknown }>
+    } | null
+  )?.choices?.[0]
+  const message = choice?.message as
     { content?: unknown; tool_calls?: unknown } | undefined
 
   if (!message || typeof message !== "object") {
@@ -223,14 +234,17 @@ export function readChatAnswer(text: string): ChatAnswer {
       throw new AgentError("bad_answer")
     }
 
-    for (const call of message.tool_calls as unknown[]) {
+    for (const [index, call] of (message.tool_calls as unknown[]).entries()) {
       const fn = (
         call as { function?: { name?: unknown; arguments?: unknown } }
       )?.function
-      const id = (call as { id?: unknown })?.id
+      // Some providers leave the id out (#263): one is made up, as the
+      // answer that goes back to it only has to match within this turn.
+      const given = (call as { id?: unknown })?.id
+      const id =
+        typeof given === "string" && given !== "" ? given : `call_${index}`
 
       if (
-        typeof id !== "string" ||
         !fn ||
         typeof fn.name !== "string" ||
         (typeof fn.arguments !== "string" &&
@@ -253,5 +267,30 @@ export function readChatAnswer(text: string): ChatAnswer {
     }
   }
 
-  return { content: content || null, toolCalls }
+  const usage = (
+    parsed as {
+      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }
+    }
+  ).usage
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : 0
+
+  return {
+    content: content || null,
+    toolCalls,
+    finishReason:
+      typeof choice?.finish_reason === "string"
+        ? choice.finish_reason.slice(0, 40)
+        : null,
+    ...(usage && typeof usage === "object"
+      ? {
+          usage: {
+            promptTokens: count(usage.prompt_tokens),
+            completionTokens: count(usage.completion_tokens),
+          },
+        }
+      : {}),
+  }
 }
