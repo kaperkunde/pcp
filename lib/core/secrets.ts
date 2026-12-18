@@ -19,7 +19,7 @@ import {
   secretNameWhere,
 } from "./secret-meta"
 import { clearAlerts, writeServer } from "./server-meta"
-import { resultOpener } from "./tool-results"
+import { openResult } from "./tool-results"
 import { blockingUses, namesInWords, secretUses } from "./secret-uses"
 import { parseTotpSeed, totpCode, totpSeedProblem } from "./totp"
 import { looksLikeCredential } from "./value-masks"
@@ -329,7 +329,10 @@ export async function readSecretValueFromResult(
   tokenId: string,
   resultId: string,
 ): Promise<ValueFromResult> {
-  const opened = await resultOpener(ctx, tokenId)(resultId)
+  // After the owner's yes on the page that named it (#174).
+  const opened = await openResult(ctx, { tokenId, id: resultId }, new Date(), {
+    as: "owner",
+  })
 
   if (!opened) {
     return {

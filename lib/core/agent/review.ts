@@ -523,6 +523,7 @@ async function runReview(
       toolSealed: true,
       restoreKept: true,
       groupCiphertext: true,
+      folderCiphertext: true,
       argsHash: true,
       status: true,
       expiresAt: true,
@@ -631,6 +632,7 @@ async function reviewClaimed(
     serverId: string | null
     restoreKept: boolean
     groupCiphertext: Uint8Array | null
+    folderCiphertext: Uint8Array | null
   },
   claimed: Claimed,
 ): Promise<ReviewShown | null> {
@@ -655,6 +657,7 @@ async function reviewClaimed(
       restoreKept: row.restoreKept,
       args: await readArgsOf(ctx, requestId),
       grouped: row.groupCiphertext !== null,
+      folder: row.folderCiphertext !== null,
     }))
   let stored: StoredReview
 

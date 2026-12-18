@@ -273,6 +273,7 @@ async function readVault(vaultId: string): Promise<ExportPayloadJson> {
           vaultToolGroupAccess: (
             await tx.vaultToolGroupAccess.findMany(byVault)
           ).map(rowJson),
+          folderLevels: (await tx.folderLevel.findMany(byVault)).map(rowJson),
           settings: settings.map(rowJson),
           browserProfiles: (await tx.browserProfile.findMany(byVault)).map(
             rowJson,
@@ -678,6 +679,9 @@ async function writeExport(
         await inChunks(tables.vaultToolGroupAccess, (data) =>
           tx.vaultToolGroupAccess.createMany({ data }),
         )
+        await inChunks(tables.folderLevels, (data) =>
+          tx.folderLevel.createMany({ data }),
+        )
         await inChunks(tables.webFetchRules, (data) =>
           tx.webFetchRule.createMany({ data }),
         )
@@ -785,6 +789,7 @@ export async function wipeVault(
   await tx.vaultToolAccess.deleteMany(byVault)
   await tx.apiTokenToolAccess.deleteMany(byToken)
   await tx.vaultToolGroupAccess.deleteMany(byVault)
+  await tx.folderLevel.deleteMany(byVault)
   await tx.apiTokenToolGroupAccess.deleteMany(byToken)
   await tx.toolGroup.deleteMany({ where: { grouping: { vaultId } } })
   await tx.toolGrouping.deleteMany(byVault)

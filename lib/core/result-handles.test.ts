@@ -30,6 +30,7 @@ function text(id: string, value: string): OpenedResult {
     name: null,
     length: value.length,
     passOnly: false,
+    origin: [],
     text: () => value,
     bytes: () => Buffer.from(value, "utf8"),
   }
@@ -43,6 +44,7 @@ function file(id: string, bytes: Buffer, mediaType: string): OpenedResult {
     name: "f",
     length: bytes.length,
     passOnly: false,
+    origin: [],
     text: () => {
       if (!mediaType.startsWith("text/")) {
         throw new Error(`Result ${id} is ${mediaType}, not text`)

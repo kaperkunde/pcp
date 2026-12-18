@@ -689,10 +689,12 @@ export async function checkRun(
   const failed = record.state === "failed"
 
   if (record.outcomeId) {
-    const opened = await openResult(scope.ctx, {
-      tokenId: scope.tokenId,
-      id: record.outcomeId,
-    })
+    const opened = await openResult(
+      scope.ctx,
+      { tokenId: scope.tokenId, id: record.outcomeId },
+      new Date(),
+      { as: "read" },
+    )
 
     if (opened) {
       return text(
@@ -1139,7 +1141,9 @@ export async function runProgram(
       return refuse(`A run reads at most ${MAX_READS_PER_RUN} kept results.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1347,7 +1351,9 @@ export async function runProgram(
       return refuse(`A run keeps at most ${MAX_KEEPS_PER_RUN} values.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1424,7 +1430,9 @@ export async function runProgram(
       )
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())

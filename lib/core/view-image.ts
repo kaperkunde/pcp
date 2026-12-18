@@ -367,10 +367,12 @@ export async function viewImage(
   args: ViewImageArgs,
   deps: ViewImageDeps,
 ): Promise<Outcome> {
-  const opened = await openResult(scope.ctx, {
-    tokenId: scope.tokenId,
-    id: args.file.$result,
-  })
+  const opened = await openResult(
+    scope.ctx,
+    { tokenId: scope.tokenId, id: args.file.$result },
+    new Date(),
+    { as: "read" },
+  )
 
   if (!opened) {
     return toolError(missingResultMessage(), { code: "not_found" })
@@ -414,10 +416,12 @@ export async function viewImage(
         return frame
       }
 
-      const picture = await openResult(scope.ctx, {
-        tokenId: scope.tokenId,
-        id: frame.id,
-      })
+      const picture = await openResult(
+        scope.ctx,
+        { tokenId: scope.tokenId, id: frame.id },
+        new Date(),
+        { as: "read" },
+      )
 
       if (!picture) {
         return toolError("PCP could not take a frame of that video.", {

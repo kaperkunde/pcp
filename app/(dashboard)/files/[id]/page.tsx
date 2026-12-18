@@ -4,11 +4,13 @@ import { notFound } from "next/navigation"
 
 import { PageColumn } from "@kaperkunde/ui/page"
 import { PageHeader } from "@kaperkunde/ui/page"
+import { StoreFolderLevels } from "@/components/folder-levels"
 import { StorageBrowser } from "@/components/storage-browser"
 import { StorageCard } from "@/components/storage-card"
 import { ButtonLink } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
 import { IconTile } from "@/components/ui/icon-tile"
+import { listApiTokens } from "@/lib/core/api-tokens"
 import { isPcpError } from "@/lib/core/errors"
 import {
   PAGE_UPLOAD_BYTES,
@@ -17,6 +19,10 @@ import {
   TEXT_SHOW_ALL_BYTES,
 } from "@/lib/core/storage/browse"
 import type { Listing } from "@/lib/core/storage/files"
+import {
+  folderLevelFor,
+  listFolderLevels,
+} from "@/lib/core/storage/folder-levels"
 import { loadStorageRoot, storageRootView } from "@/lib/core/storage/roots"
 import { withStorageFolder } from "@/lib/core/upstream"
 import { publicUrlFor } from "@/lib/server/public-url"
@@ -66,6 +72,27 @@ export default async function StoreFilesPage({
     if (!isPcpError(error) && !(error instanceof Error)) throw error
     problem = error.message.split("\n")[0]!
   }
+
+  // Levels per folder (#238): this folder's, for all tokens and for each
+  // token with one in this store, and every level the store has.
+  const [tokens, levels] = await Promise.all([
+    listApiTokens(ctx),
+    listFolderLevels(ctx, { storeId: id }),
+  ])
+  const tokenName = new Map(tokens.map((token) => [token.id, token.name]))
+  const shownPath = listing?.path ?? ""
+  const withLevels = [
+    ...new Set(
+      levels.flatMap((level) => (level.tokenId ? [level.tokenId] : [])),
+    ),
+  ].filter((tokenId) => tokenName.has(tokenId))
+  const here = [
+    { who: "All tokens", ...folderLevelFor(levels, id, null, shownPath) },
+    ...withLevels.map((tokenId) => ({
+      who: tokenName.get(tokenId)!,
+      ...folderLevelFor(levels, id, tokenId, shownPath),
+    })),
+  ].map(({ who, access, at }) => ({ who, access, at }))
 
   const crumbs = (listing?.path ?? "").split("/").filter(Boolean)
   const base = `/files/${id}`
@@ -139,6 +166,27 @@ export default async function StoreFilesPage({
           {problem}
         </Card>
       )}
+      {listing ? (
+        <StoreFolderLevels
+          storeId={id}
+          path={shownPath}
+          tokens={tokens
+            .filter((token) => token.revokedAt === null)
+            .map((token) => ({ id: token.id, name: token.name }))}
+          here={here}
+          levels={levels.map((level) => ({
+            storeId: id,
+            storeName: loaded.server.name,
+            path: level.path,
+            tokenId: level.tokenId,
+            who:
+              level.tokenId === null
+                ? "All tokens"
+                : (tokenName.get(level.tokenId) ?? "A token"),
+            access: level.access,
+          }))}
+        />
+      ) : null}
       <StorageCard view={view} browse={false} />
     </PageColumn>
   )

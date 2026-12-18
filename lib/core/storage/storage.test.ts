@@ -25,6 +25,7 @@ import {
   withStorageFolder,
 } from "../upstream"
 import { setupVault } from "../vault"
+import { writeFolderLevel } from "./folder-levels"
 import { OBJECTS_FOLDER } from "./limits"
 import { createStorageRoot, loadStorageRoot, updateStorageRoot } from "./roots"
 import { toolsWhere } from "../test-servers"
@@ -482,6 +483,192 @@ describe("folders, moving and deleting", () => {
     )
     expect(removed).toMatchObject({ path: "a", type: "folder", removed: 5 })
     expect(fs.readdirSync(top)).toEqual([])
+  })
+})
+
+describe("levels per folder (#238)", () => {
+  async function levelled(mode: string) {
+    const id = await addRoot({ mode })
+    fs.mkdirSync(path.join(top, "Kevin", "private"), { recursive: true })
+    fs.mkdirSync(path.join(top, "Kevin", "ask"), { recursive: true })
+    fs.writeFileSync(path.join(top, "Kevin", "private", "sig.pdf"), "%PDF-1 s")
+    fs.writeFileSync(path.join(top, "Kevin", "ask", "stamp.pdf"), "%PDF-1 a")
+    fs.writeFileSync(path.join(top, "Kevin", "notes.pdf"), "%PDF-1 n")
+    await writeFolderLevel(ctx, {
+      storeId: id,
+      path: "Kevin/private",
+      tokenId: null,
+      access: "blocked",
+    })
+    await writeFolderLevel(ctx, {
+      storeId: id,
+      path: "Kevin/ask",
+      tokenId,
+      access: "ask",
+    })
+    return id
+  }
+
+  async function passed(
+    id: string,
+    tool: string,
+    args: Record<string, unknown>,
+    folders: string[],
+  ) {
+    const opener = resultOpener(ctx, tokenId)
+    return callServerTool(ctx, await getServer(ctx, id), tool, args, {
+      ...PUBLIC,
+      tokenId,
+      keep: resultKeepers(ctx, tokenId).text,
+      keepBytes: resultKeepers(ctx, tokenId).bytes,
+      open: opener,
+      folderPass: {
+        folders: new Set(folders.map((folder) => `${id}\n${folder}`)),
+        results: new Set(),
+      },
+    })
+  }
+
+  it("hides a blocked folder from listings and finds, and skips one that asks", async () => {
+    const id = await levelled("plain")
+
+    const listed = data(await call(id, "list_folder", { path: "Kevin" }))
+    expect(
+      (listed.entries as Array<{ name: string }>).map((entry) => entry.name),
+    ).toEqual(["ask", "notes.pdf"])
+
+    const found = data(await call(id, "find_files", { name: "*.pdf" }))
+    expect(
+      (found.matches as Array<{ path: string }>).map((match) => match.path),
+    ).toEqual(["Kevin/notes.pdf"])
+    expect(found.not_searched).toEqual(["Kevin/ask"])
+  })
+
+  it("refuses a link into a blocked or asking folder, whatever its name", async () => {
+    const id = await levelled("plain")
+    fs.symlinkSync(path.join(top, "Kevin", "private"), path.join(top, "door"))
+    fs.symlinkSync(
+      path.join(top, "Kevin", "ask", "stamp.pdf"),
+      path.join(top, "stamp.pdf"),
+    )
+
+    // The link itself is listed (it is in an open folder), never what is
+    // behind it.
+    expect(refusal(await call(id, "list_folder", { path: "door" }))).toMatch(
+      /does not open/,
+    )
+    expect(
+      refusal(await call(id, "get_file", { path: "door/sig.pdf" })),
+    ).toMatch(/does not open/)
+    expect(refusal(await call(id, "get_file", { path: "stamp.pdf" }))).toMatch(
+      /asked about first/,
+    )
+  })
+
+  it("refuses a move out of a blocked folder and a delete that holds one", async () => {
+    const id = await levelled("plain")
+
+    expect(
+      refusal(
+        await call(id, "move", {
+          from: "Kevin/private/sig.pdf",
+          to: "sig.pdf",
+        }),
+      ),
+    ).toMatch(/does not open/)
+    expect(
+      refusal(await call(id, "delete", { path: "Kevin", recursive: true })),
+    ).toMatch(/does not open/)
+    expect(
+      refusal(await call(id, "move", { from: "Kevin", to: "Moved" })),
+    ).toMatch(/does not open/)
+    expect(fs.existsSync(path.join(top, "Kevin", "private", "sig.pdf"))).toBe(
+      true,
+    )
+  })
+
+  it("reaches a folder that asks only with the owner's pass, and keeps where the file came from", async () => {
+    const id = await levelled("plain")
+
+    expect(
+      refusal(await call(id, "get_file", { path: "Kevin/ask/stamp.pdf" })),
+    ).toMatch(/asked about first/)
+    // A pass for another folder is no pass for this one.
+    expect(
+      refusal(
+        await passed(id, "get_file", { path: "Kevin/ask/stamp.pdf" }, [
+          "Kevin",
+        ]),
+      ),
+    ).toMatch(/asked about first/)
+
+    const got = data(
+      await passed(id, "get_file", { path: "Kevin/ask/stamp.pdf" }, [
+        "Kevin/ask",
+      ]),
+    )
+    const handle = (got.result as { $result: string }).$result
+    // Read out, as the owner allowed; handed on, refused until asked.
+    expect(
+      (
+        await openResult(ctx, { tokenId, id: handle }, new Date(), {
+          as: "read",
+        })
+      )
+        ?.bytes()
+        .toString("latin1")
+        .startsWith("%PDF"),
+    ).toBe(true)
+    expect(
+      refusal(
+        await call(id, "save_file", {
+          path: "copy.pdf",
+          file: { $result: handle },
+        }),
+      ),
+    ).toMatch(/asked about first/)
+    expect(fs.existsSync(path.join(top, "copy.pdf"))).toBe(false)
+
+    // A blocked folder never opens, pass or not.
+    expect(
+      refusal(
+        await passed(id, "get_file", { path: "Kevin/private/sig.pdf" }, [
+          "Kevin/private",
+        ]),
+      ),
+    ).toMatch(/does not open/)
+  })
+
+  it("holds in an encrypted folder too", async () => {
+    const id = await addRoot({ mode: "encrypted" })
+    data(
+      await call(id, "make_folder", { path: "Kevin/private", parents: true }),
+    )
+    data(
+      await call(id, "save_file", { path: "Kevin/private/a.txt", text: "x" }),
+    )
+    data(await call(id, "save_file", { path: "Kevin/b.txt", text: "y" }))
+    await writeFolderLevel(ctx, {
+      storeId: id,
+      path: "Kevin/private",
+      tokenId: null,
+      access: "blocked",
+    })
+
+    const listed = data(await call(id, "list_folder", { path: "Kevin" }))
+    expect(
+      (listed.entries as Array<{ name: string }>).map((entry) => entry.name),
+    ).toEqual(["b.txt"])
+    expect(
+      refusal(await call(id, "get_file", { path: "Kevin/private/a.txt" })),
+    ).toMatch(/does not open/)
+    expect(
+      refusal(
+        await call(id, "move", { from: "Kevin/private/a.txt", to: "a.txt" }),
+      ),
+    ).toMatch(/does not open/)
+    const found = data(await call(id, "find_files", { name: "*.txt" }))
+    expect(JSON.stringify(found)).not.toContain("a.txt")
   })
 })
 
