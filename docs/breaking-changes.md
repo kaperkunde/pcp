@@ -6,6 +6,26 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## `search` answers with fewer results, and says an owner's note once a session
+
+The result lines are as they were. What changed is how many there are and what
+follows them:
+
+- Without `limit`, a search with a query gives at most 5 results (it was 10).
+  Ask for more with `limit` (up to 50). With no query (a `server` or `kind`
+  alone) a listing is still up to 10, and `kind` `pcp` lists every one of PCP's
+  own tools.
+- A match that scores less than 0.4 of the best one is left out, however
+  high `limit` is, so a query nothing answers well gives a short answer, or
+  "Nothing matches". A name the query gives, whole or begun, always stays
+  and stays first. With an embeddings provider the same holds for how near
+  a meaning is.
+- "Owner's note on <server>: …" (and on a skill) follows the results the
+  first time a session meets that server or skill, and again only if the
+  owner changed the note. It is always in the answer of `search` with a
+  tool's or skill's `ref` (`ownerNote`), and in `list_tools`. If a note is
+  not in an answer, you read it already in this conversation.
+
 ## A service's host port left out is one PCP picks
 
 `register_server` for a service: a `publish_ports` entry's `host` is

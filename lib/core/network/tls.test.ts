@@ -192,6 +192,88 @@ describe("a round", () => {
     expect(challengeOrder({ ...config, via: "pcpgg" })[0]).toBe("tls-alpn-01")
   })
 
+  it("asks only with the challenges a listener is open for, and not at all when none is (#245)", async () => {
+    const asked: string[][] = []
+    const issue: Issuer = async ({ domain, challengeTypes }) => {
+      asked.push(challengeTypes)
+      return selfSignedCertificate(domain)
+    }
+    const open = { port: 0, listening: true }
+    const refused = (port: number) => ({
+      port,
+      listening: false,
+      error: `PCP is not allowed to use port ${port}.`,
+    })
+
+    // Port 80 taken: TLS-ALPN-01 alone, rather than a check that must fail.
+    await round(
+      issue,
+      {},
+      {
+        now: new Date(),
+        edge: { http: refused(80), https: open },
+      },
+    )
+    expect(asked).toEqual([["tls-alpn-01"]])
+
+    // Neither open (a Mac refusing 443 on loopback before #245's fix):
+    // Let's Encrypt is not asked, and the page says why in PCP's words.
+    const pcpgg = "aidemo.pcp.test"
+    const none = await round(
+      issue,
+      {},
+      {
+        domain: pcpgg,
+        config: { ...config, domain: pcpgg, via: "pcpgg" },
+        edge: { http: refused(80), https: refused(443) },
+      },
+    )
+
+    expect(asked).toHaveLength(1)
+    expect(none.turnOff).toBe(true)
+    expect(none.status).toMatchObject({ state: "failed", domain: pcpgg })
+    expect(none.status.lastError).toMatch(/did not ask Let's Encrypt/)
+    expect(none.status.lastError).toMatch(/not allowed to use port 443/)
+
+    // Once it has had a certificate, the same waits like any failure.
+    const renewed = "renewed.example.com"
+    const renewal = await round(
+      issue,
+      {
+        domain: renewed,
+        notBefore: now.toISOString(),
+        notAfter: now.toISOString(),
+      },
+      {
+        domain: renewed,
+        config: { ...config, domain: renewed },
+        edge: { http: refused(80), https: refused(443) },
+      },
+    )
+    expect(asked).toHaveLength(1)
+    expect(renewal.turnOff).toBeUndefined()
+    expect(renewal.status).toMatchObject({ state: "failed", failures: 1 })
+    expect(renewal.status.nextAttemptAt).toBeDefined()
+  })
+
+  it("points at pcp.gg when Let's Encrypt could not get its validation data (#245)", async () => {
+    const pcpgg = "aidemo.pcp.test"
+    const { issue } = issuer(
+      new Error("178.105.246.42: Error getting validation data"),
+    )
+    const { status } = await round(
+      issue,
+      {},
+      {
+        domain: pcpgg,
+        config: { ...config, domain: pcpgg, via: "pcpgg" },
+      },
+    )
+
+    expect(status.lastError).toMatch(/Error getting validation data\./)
+    expect(status.lastError).toMatch(/online at pcp\.gg/)
+  })
+
   it("gets a certificate and keeps it readable by PCP alone", async () => {
     const { issue, calls } = issuer("ok")
     const told: TlsStatus[] = []

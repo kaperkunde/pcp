@@ -431,6 +431,7 @@ function tlsRound(force: boolean): Promise<void> {
       expectedIp: (await getDdnsStatus()).lastIp,
       challenges: state.challenges,
       issue: state.issuer,
+      edge: state.edge?.status,
       onIssuing: async (issuing) => {
         if (await unchanged()) await saveTlsStatus(issuing)
       },

@@ -512,3 +512,29 @@ test("removing the agent stops the reviews; Agent approves then asks", async ({
   expect(upstream.llmRequests.length).toBe(seen)
   await page.getByRole("button", { name: "Not now" }).click()
 })
+
+test("the owner chooses the model behind describe_image, which is tried with a picture", async ({
+  page,
+}) => {
+  await page.goto("/settings#image-understanding")
+  const form = page.getByRole("form", { name: "Image understanding model" })
+
+  await form.getByRole("radio", { name: "Custom" }).check()
+  await form.getByLabel("Address").fill(upstream.llmUrl)
+  await form.getByLabel("Model").fill("fake-vision")
+  await form
+    .getByLabel("API key (optional)")
+    .selectOption({ label: AGENT_SECRET })
+  await form.getByRole("button", { name: "Set up" }).click()
+  await expect(form).toContainText("describe_image now asks it")
+
+  // The test sends a picture and the key, to the address typed and no other.
+  const sent = upstream.llmRequests.at(-1)!
+  expect(sent.authorization).toBe(`Bearer ${AGENT_KEY}`)
+  expect(JSON.stringify(sent.body)).toContain('"image_url"')
+  expect(JSON.stringify(sent.body)).toContain("data:image/png;base64,")
+
+  page.once("dialog", (dialog) => void dialog.accept())
+  await form.getByRole("button", { name: "Remove" }).click()
+  await expect(form.getByRole("button", { name: "Set up" })).toBeVisible()
+})

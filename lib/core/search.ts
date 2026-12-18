@@ -44,6 +44,27 @@ const STOP_WORDS = new Set([
 const EXACT = 1000
 const PREFIX = 500
 
+/**
+ * How many results a search with a query gives unless it is asked for more:
+ * the first few are the ones worth reading, and every further line is read
+ * by the model on every search. (A listing with nothing to rank by stays at
+ * UNRANKED_LIMIT.)
+ */
+export const SEARCH_LIMIT = 5
+
+/** How many a search with nothing to rank by lists (a server's tools, a kind). */
+export const UNRANKED_LIMIT = 10
+
+/**
+ * A result must score at least this share of the best one that is not a
+ * name given (a name's score, 500 and up, would put every other result
+ * under the line). Under it a match is a word the query happened to share
+ * (a server's name, a common verb), not an answer; with an embeddings
+ * provider the blend counts the same way, so a meaning well below the
+ * nearest goes too. A name the query gives, whole or begun, always stays.
+ */
+export const SEARCH_CUTOFF = 0.4
+
 /** Words from a query or a name: lower case, split on case and symbols. */
 export function tokenize(text: string): string[] {
   return text
@@ -718,11 +739,12 @@ export function searchEverything(
   },
   query: string,
   {
-    limit = 10,
+    limit,
     server,
     kind,
     similarities = null,
   }: {
+    /** At most this many; SEARCH_LIMIT with a query, UNRANKED_LIMIT without. */
     limit?: number
     server?: string | null
     kind?: SearchKind | null
@@ -855,10 +877,10 @@ export function searchEverything(
       ...(kind === "pcp" ? pcpResults : []),
     ]
       .sort(order)
-      .slice(0, limit)
+      .slice(0, limit ?? UNRANKED_LIMIT)
   }
 
-  return blend([
+  const ranked = blend([
     ...toolResults,
     ...pcpResults,
     ...skillResults,
@@ -866,7 +888,17 @@ export function searchEverything(
   ])
     .filter((result) => result.score > 0)
     .sort(order)
-    .slice(0, limit)
+  const best = Math.max(
+    0,
+    ...ranked.map((result) => result.score).filter((score) => score < PREFIX),
+  )
+
+  return ranked
+    .filter(
+      (result) =>
+        result.score >= PREFIX || result.score >= best * SEARCH_CUTOFF,
+    )
+    .slice(0, limit ?? SEARCH_LIMIT)
 }
 
 /** One of PCP's own tools as describe gives it. */

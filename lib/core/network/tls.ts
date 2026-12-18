@@ -7,6 +7,7 @@ import { dataDir } from "../data-dir"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import { ddnsHostname, type DdnsConfig, normalizeHostname } from "./ddns"
+import type { EdgeStatus } from "./edge"
 
 /**
  * HTTPS with a Let's Encrypt certificate, for an owner without a proxy of
@@ -398,8 +399,10 @@ function explain(
   const message = (error instanceof Error ? error.message : String(error))
     .trim()
     .replace(/\.+$/, "")
+  // "Error getting validation data" is how Let's Encrypt says it could not
+  // finish the handshake or the request at all.
   const unreachable =
-    /connection|timeout|firewall|refused|unauthorized|invalid response|404|dns/i.test(
+    /connection|timeout|firewall|refused|unauthorized|invalid response|404|dns|validation data/i.test(
       message,
     )
   const hint = !unreachable
@@ -420,6 +423,11 @@ function explain(
  * try fails, `turnOff` says to turn HTTPS off: what went wrong is usually
  * the router or the name, which no retry fixes, and Let's Encrypt should
  * not be asked every hour on the off chance.
+ *
+ * With `edge`, only the challenges whose listener is open are tried, and
+ * Let's Encrypt is not asked at all while none is: its check could only
+ * fail, cost one of the few failed checks it allows a name an hour, and
+ * say less than the listener's own error (kaperkunde/pcp#245).
  */
 export async function runTlsRound({
   domain,
@@ -432,6 +440,7 @@ export async function runTlsRound({
   challenges,
   resolve4,
   onIssuing,
+  edge,
 }: {
   domain: string | null
   config: TlsConfig
@@ -442,6 +451,8 @@ export async function runTlsRound({
   issue?: Issuer
   challenges: ChallengeStore
   resolve4?: (name: string) => Promise<string[]>
+  /** The listeners that answer the challenges, as they are now. */
+  edge?: EdgeStatus
   /** Told before PCP asks, so the page can say a certificate is on its way. */
   onIssuing?: (status: TlsStatus) => Promise<void>
 }): Promise<{
@@ -484,6 +495,50 @@ export async function runTlsRound({
     return { status: previous, certificate: existing }
   }
 
+  const failed = (lastError: string, warning?: string) => {
+    if (!existing && !previous.notAfter) {
+      return {
+        status: {
+          state: "failed" as const,
+          domain,
+          lastError,
+          warning,
+          turnedOffAt: now.toISOString(),
+        },
+        certificate: null,
+        turnOff: true,
+      }
+    }
+
+    const failures = (previous.failures ?? 0) + 1
+    const wait = Math.min(RETRY_FIRST_MS * 2 ** (failures - 1), RETRY_MAX_MS)
+
+    return {
+      status: {
+        // A certificate that still works keeps being served while renewal
+        // fails.
+        state: existing ? ("active" as const) : ("failed" as const),
+        domain,
+        // Also what marks this name as one that has had a certificate.
+        notBefore: existing?.notBefore.toISOString() ?? previous.notBefore,
+        notAfter: existing?.notAfter.toISOString() ?? previous.notAfter,
+        lastError,
+        warning,
+        failures,
+        nextAttemptAt: new Date(now.getTime() + wait).toISOString(),
+      },
+      certificate: existing,
+    }
+  }
+
+  const challengeTypes = challengeOrder(config).filter(
+    (type) => !edge || (type === "http-01" ? edge.http : edge.https).listening,
+  )
+
+  if (edge && challengeTypes.length === 0) {
+    return failed(notListening(domain, edge))
+  }
+
   // A pcp.gg name points at pcp.gg, not at this network, and should.
   const warning =
     config.via === "pcpgg"
@@ -502,7 +557,7 @@ export async function runTlsRound({
       domain,
       email: config.email,
       challenges,
-      challengeTypes: challengeOrder(config),
+      challengeTypes,
     })
     writeCertificate(domain, key, cert)
     const saved = readCertificate(domain)
@@ -521,42 +576,20 @@ export async function runTlsRound({
       certificate: saved,
     }
   } catch (error) {
-    const lastError = explain(domain, error, config.via)
-
-    if (!existing && !previous.notAfter) {
-      return {
-        status: {
-          state: "failed",
-          domain,
-          lastError,
-          warning,
-          turnedOffAt: now.toISOString(),
-        },
-        certificate: null,
-        turnOff: true,
-      }
-    }
-
-    const failures = (previous.failures ?? 0) + 1
-    const wait = Math.min(RETRY_FIRST_MS * 2 ** (failures - 1), RETRY_MAX_MS)
-
-    return {
-      status: {
-        // A certificate that still works keeps being served while renewal
-        // fails.
-        state: existing ? "active" : "failed",
-        domain,
-        // Also what marks this name as one that has had a certificate.
-        notBefore: existing?.notBefore.toISOString() ?? previous.notBefore,
-        notAfter: existing?.notAfter.toISOString() ?? previous.notAfter,
-        lastError,
-        warning,
-        failures,
-        nextAttemptAt: new Date(now.getTime() + wait).toISOString(),
-      },
-      certificate: existing,
-    }
+    return failed(explain(domain, error, config.via), warning)
   }
+}
+
+/** Why PCP did not ask: no listener is open to answer the check. */
+function notListening(domain: string, edge: EdgeStatus): string {
+  const errors = [edge.https.error, edge.http.error].filter(
+    (error): error is string => !!error,
+  )
+  const why = errors.length
+    ? errors.join(" ")
+    : "Its listeners for Let's Encrypt's check are not open yet."
+
+  return `PCP did not ask Let's Encrypt for a certificate for ${domain}, since nothing here could answer its check. ${why}`
 }
 
 // ---------------------------------------------------------------------------

@@ -2737,6 +2737,38 @@ three parts:
   that decodes to one, image, audio and file blocks) kept as handles on
   sight, so their bytes never enter the program. An OAuth server to connect
   or a browser site to allow stops the run the same way, with its link.
+- **A declaration** (#226, `code/declared.ts`) is the one approval for a
+  run that makes several calls the owner has not allowed: `requires` beside
+  the code, a list of `{server, tool, args?, times?}` (top-level arguments
+  fixed exactly, the rest free; `times` 1 by default; at most
+  `MAX_DECLARED_ENTRIES` entries, `MAX_DECLARED_CALLS` calls and
+  `MAX_DECLARED_ARGS_CHARS` of fixed values; never a handle, a `$secret` or a
+  placeholder, never a whole server). It is an argument of the entry rather
+  than `pcp.require` inside the program because it is checked by the entry's
+  one validator and planned before anything runs (a program cannot have
+  made calls before it asks), it is part of the run's identity (the
+  approval names the code and the list together, `describeAsk`'s hash), and
+  it works the same for the sandbox's bash and Python. The gateway plans it
+  in `runCode`'s `before` hook, ahead of the program: an unknown tool or
+  argument, a tool above the entry's tier (`tierRefusal`) or a blocked one
+  refuses the run; a grouped tool whose grouped argument is fixed is decided
+  by `decideLevel` as a call with it, and one left free by `unreadableLevel`
+  (the strictest group level above the tool's, as an argument PCP cannot
+  read); an entry whose level asks goes on the page. None asking, the run
+  goes on as before. Otherwise nothing runs and one `run` request
+  (`noteOwnerAsked`, link last) shows each asking entry whole (tool, tier,
+  count, fixed values and that the rest is free, Destructive flagged, the
+  group lines `ownerOnly`) and the program. Its only yes is **Allow this
+  run** (no Always allow, Allow for or Block; the AI agent and `settleCovered`
+  leave it alone): the request is marked executed with `reuseUntil`
+  `RUN_APPROVAL_MS` ahead, and the next run of the same code, language and
+  list through the same entry takes it once (`claimApprovedRun`), with a
+  `RunCoverage` that `forwardCall` consults only where the level came out
+  "ask": a matching call runs and counts, the narrowest entry first. A call
+  outside it or past its count asks as before, a block or the tier gate
+  still refuses first, `restoreKept` is never covered, the duplicate guard
+  and the request log see every call, and the answer says what of the
+  declaration was used. It writes no level and settles no other request.
 
 **Images and videos** (`code/media.ts`, the bridge's `media` operation) are
 there so an assistant looks at a small picture rather than a large one.
@@ -5992,14 +6024,28 @@ a required `model` takes the schema's own default. At most
 `description`, `answer`, `caption`, `output_text`, `response`, `output`,
 `text` or a plain text answer (`readings.ts describedText`), a provider that
 answers an error or no text failing. The picture leaves PCP for that
-provider, which is the owner's choice of tool and the owner's account, so
-the capability's page says so. PCP's common items have none yet: a vision
-model behind an OpenAI-compatible chat API takes the picture inside a JSON
-message (a data URL), which an API endpoint written from its OpenAPI schema
-cannot build from a handle, so the item would be a small MCP service that
-takes `image_base64` and a `question` and holds the key as its own secret.
-Until it exists, the owner adds an MCP server or service of their own
-(`register_server`).
+provider, which is the owner's choice and the owner's account, so the
+capability's page says so.
+
+The owner's own model is the first provider (`capabilities/vision.ts`,
+Settings → Image understanding and the capability's page): an
+OpenAI-compatible chat-completions API that takes pictures, kept as the
+vault's `imageVision` setting (a preset or a typed address, a model, a text
+secret by id; the same checks as the AI agent's connection, which it is not
+tied to). `upstream.ts imageVisionProvider` is the only place its key is
+read: a preset reaches its own public address only, a typed address may be on
+the owner's own network, never PCP's own. `describeWithModel` sends the
+kept picture (opened by `describe_image` itself, never a pass-only result,
+at most `MAX_VISION_IMAGE_BYTES`) as a data URL in one message, bounded in
+body, answer and time, and fails only with a fixed reason (`VisionError`),
+never the provider's words or the key. It is asked first; where it fails, a
+tool among the token's own that describes pictures (the `describe` operation)
+is tried, and with neither the answer is the owner's link. The saved setting
+is tried once with a one-pixel picture, so a model that takes no pictures is
+refused where it is chosen. The token's page counts it as a way to call
+`describe_image`, and search no longer says it is not installed. A common
+item (a service or endpoint) would be another way, not needed for it: an API
+endpoint cannot build the data URL from a handle.
 
 `view_image` (`lib/core/view-image.ts`) is PCP's own Read tool, not a
 capability: it calls no provider. It shows the assistant one of its kept

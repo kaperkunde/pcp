@@ -9,6 +9,10 @@ import { Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { createPickedSecretAction } from "@/lib/actions/secrets"
 import { suggestSecretName } from "@/lib/secret-suggestion"
+import {
+  loginNameHints,
+  secretFieldHints,
+} from "@/components/secret-field-hints"
 
 export type SecretOption = { id: string; name: string }
 
@@ -179,8 +183,7 @@ export function SecretPicker({
                 onChange={(event) => setNewName(event.target.value)}
                 onKeyDown={onEnter}
                 maxLength={100}
-                autoComplete="off"
-                spellCheck={false}
+                {...loginNameHints}
               />
             </Field>
             <Field
@@ -195,8 +198,7 @@ export function SecretPicker({
                 value={newValue}
                 onChange={(event) => setNewValue(event.target.value)}
                 onKeyDown={onEnter}
-                autoComplete="off"
-                spellCheck={false}
+                {...secretFieldHints}
               />
             </Field>
           </div>

@@ -21,6 +21,10 @@ import {
   createSecretAction,
   type SecretActionResult,
 } from "@/lib/actions/secrets"
+import {
+  loginNameHints,
+  secretFieldHints,
+} from "@/components/secret-field-hints"
 
 /**
  * Adding a secret: the Secrets page's primary action, a sheet over the
@@ -168,8 +172,7 @@ function AddSecretForm({ onSaved }: { onSaved: () => void }) {
           name="value"
           defaultValue={typed.value}
           required
-          autoComplete="off"
-          spellCheck={false}
+          {...secretFieldHints}
           className="min-h-16 font-mono"
         />
       </Field>
@@ -184,8 +187,7 @@ function AddSecretForm({ onSaved }: { onSaved: () => void }) {
             name="loginName"
             defaultValue={typed.loginName}
             maxLength={200}
-            autoComplete="off"
-            spellCheck={false}
+            {...loginNameHints}
           />
         </Field>
       ) : null}

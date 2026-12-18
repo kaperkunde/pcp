@@ -209,7 +209,7 @@ export const CAPABILITIES: readonly Capability[] = [
     summary:
       "Says what is in a picture, or answers a question about it, in text: a photo someone sent, a mail attachment, a screenshot.",
     explain:
-      "An assistant that cannot look at a picture itself (a voice call shows it a blank placeholder) hands describe_image the picture's handle and, if it likes, a question, and gets the answer back as text. The provider is a vision model behind a tool you add: PCP's common items have none yet, so add an MCP server or a service of your own that takes a picture and a question, with your own account at the model's provider. The picture leaves PCP for that provider, and each call is billed there. PCP asks you first, as for any other tool you have not allowed.",
+      "An assistant that cannot look at a picture itself (a voice call shows it a blank placeholder) hands describe_image the picture's handle and, if it likes, a question, and gets the answer back as text. You choose the model on this page: a hosted one (OpenAI, Anthropic, OpenRouter) with your own API key, or one you run yourself at an address you type. The picture leaves PCP for that model, and each question is billed to your account there. A tool of your own that takes a picture and a question (an MCP server or service) works too, and is used where the model you chose cannot answer. PCP asks you first, as for any other tool you have not allowed.",
     label: "Set up image description in PCP",
     queryWords: [
       "describe image",

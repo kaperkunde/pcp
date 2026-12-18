@@ -4,6 +4,7 @@ import type { Metadata } from "next"
 
 import { PageColumn } from "@kaperkunde/ui/page"
 import { PageHeader } from "@kaperkunde/ui/page"
+import { ImageUnderstanding } from "@/components/image-understanding"
 import { AddCommonRepoButton } from "@/components/repo-forms"
 import { Badge } from "@kaperkunde/ui/badge"
 import { ButtonLink } from "@kaperkunde/ui/button"
@@ -89,6 +90,10 @@ export default async function CapabilityPage({
           assistant can try again.
         </p>
       </Card>
+
+      {cap.id === "describe_image" ? (
+        <ImageUnderstanding variant="card" />
+      ) : null}
 
       {running.length > 0 ? (
         <Card className="gap-2">
