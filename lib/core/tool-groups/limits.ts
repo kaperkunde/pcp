@@ -27,9 +27,24 @@ export const MAX_GROUP_NAME_CHARS = 60
 export const MAX_SCRIPT_CHARS = 10_000
 /** The tools of its server the programs may call. */
 export const MAX_GROUP_CALLS = 10
-/** The argument's JSON Pointer, in characters. */
+/** One argument's JSON Pointer, in characters. */
 export const MAX_GROUP_ARGUMENT_CHARS = 200
-/** One run of a program, from start to end, the calls it waits on included. */
+/**
+ * Arguments one grouping is decided by (#246): a mail's /to, /cc and /bcc,
+ * every value of each counting.
+ */
+export const MAX_GROUP_ARGUMENTS = 5
+/**
+ * Values one call is decided by, a list's items each counting, over all
+ * of the grouping's arguments (#246). A call with more is unreadable for
+ * grouping (decide.ts), never decided by the first of them.
+ */
+export const MAX_GROUP_CALL_VALUES = 50
+/**
+ * One run of a program, from start to end, the calls it waits on included;
+ * also every run one call's values take together (a list's items run one
+ * at a time, each within what is left of it).
+ */
 export const GROUP_SCRIPT_TIMEOUT_MS = 20_000
 /** Calls one run of a program makes. */
 export const MAX_GROUP_SCRIPT_CALLS = 5

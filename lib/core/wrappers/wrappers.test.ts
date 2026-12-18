@@ -153,6 +153,27 @@ function spec(origin: string) {
           responses: { "200": { description: "ok" } },
         },
       },
+      "/send": {
+        post: {
+          operationId: "send",
+          summary: "Sends a note to people",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    to: { type: "array", items: { type: "string" } },
+                    cc: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "ok" } },
+        },
+      },
       "/count": {
         get: {
           operationId: "count",
@@ -2415,6 +2436,87 @@ describe("whose levels a wrapper's calls follow", () => {
     expect((await lookup("bob")).text).toContain("Not done yet")
     expect(api.requests).toHaveLength(1)
   })
+
+  it.each(["approved", "token"] as const)(
+    "meets the strictest level of a list's values on a call it makes, in %s mode (#246)",
+    async (mode) => {
+      await saveGrouping(ctx, endpointId, "send", {
+        argument: ["/body/to", "/body/cc"],
+        canonical: "return args.trim().toLowerCase()",
+        label: "return args",
+        calls: [],
+        groups: [
+          { name: "Kin", values: [{ id: "mom" }, { id: "dad" }] },
+          { name: "Spam", values: [{ id: "spammer" }] },
+        ],
+      })
+      const grouping = (await readGrouping(ctx, endpointId, "send"))!
+      const kin = grouping.groups.find((g) => g.name === "Kin")!.id
+      const spam = grouping.groups.find((g) => g.name === "Spam")!.id
+      await writeToolAccess(ctx, scope.tokenId, endpointId, "send", "ask")
+      await writeGroupLevel(ctx, scope.tokenId, kin, "allowed")
+      await writeGroupLevel(ctx, scope.tokenId, spam, "blocked")
+      const wrapper = await approvedWrapper(
+        {
+          ...ECHO_TOOL,
+          name: "note",
+          description: "Sends a note to the people named, comma between.",
+          input_schema: {
+            type: "object",
+            // The echo tool's shape, which approvedWrapper is typed for.
+            properties: { people: { type: "string" } } as unknown as {
+              word: { type: string }
+            },
+            required: ["people"],
+          },
+          program:
+            'const [to, cc] = args.people.split(";"); return await pcp.call("things", "send", { body: { to: to.split(","), cc: cc ? cc.split(",") : [] } })',
+          calls: ["things/send"],
+          replaces: [],
+        },
+        { call_levels: mode, secrets: [] },
+      )
+      await writeToolAccess(ctx, scope.tokenId, wrapper.id, "note", "allowed")
+      api.requests.length = 0
+      const note = (people: string) =>
+        call("execute_destructive", {
+          server: "lookup",
+          tool: "note",
+          arguments: { people },
+        })
+
+      // Every value allowed: in "approved" mode it runs unasked.
+      const family = await note("Mom,dad; MOM")
+      if (mode === "approved") {
+        expect(family.isError, family.text).toBe(false)
+        expect(api.requests).toHaveLength(1)
+      } else {
+        expect(family.text).toContain("Not done yet")
+        expect(api.requests).toHaveLength(0)
+      }
+      const sent = api.requests.length
+
+      // One blocked value among allowed ones, in either argument: never run.
+      const blocked = await note("mom;dad,Spammer")
+      if (mode === "approved") {
+        expect(blocked.isError).toBe(true)
+        expect(blocked.text).toContain("blocked")
+      } else {
+        expect(blocked.text).toContain("Not done yet")
+        const row = await newestRequest()
+        const yes = await decidePermission(ctx, row.id, "allow_once", {
+          publicUrl: PUBLIC_URL,
+        })
+        expect(JSON.stringify(yes)).toContain("blocked")
+      }
+      expect(api.requests).toHaveLength(sent)
+
+      // One value no group decides keeps the tool's ask for the inner call.
+      const other = await note("mom,eve")
+      expect(other.text).toContain("Not done yet")
+      expect(api.requests).toHaveLength(sent)
+    },
+  )
 
   it("still asks about a grouped call inside a request another answer settled", async () => {
     await saveGrouping(ctx, endpointId, "echo", {

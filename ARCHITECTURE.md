@@ -6238,6 +6238,28 @@ proposal is saved. An assistant only proposes a grouping
 only as shown), never a level; assistants are told only that the level
 depends on the arguments.
 
+A grouping can be decided by a list and by several arguments (#246), such as
+a mail's `/to`, `/cc` and `/bcc` (`MAX_GROUP_ARGUMENTS` pointers, sealed as
+the first `argument` and the `more`, so one from before reads and hashes as
+it did). Each item of a list is a value of its own; a missing or null
+argument and an empty list have none, and a call with no value at all keeps
+the tool's level. The canonical program runs once per distinct value, one at
+a time, all of a call's runs sharing one run's time
+(`GROUP_SCRIPT_TIMEOUT_MS`); each id takes the strictest level of its groups,
+or the tool's when none decides it, and the call the strictest of its ids':
+it runs unasked only when every value is allowed and is refused when any one
+is Blocked. One item PCP cannot read (a handle, a secret, a `[kept:]`
+placeholder, an object, a list in a list), one program that fails, or more
+than `MAX_GROUP_CALL_VALUES` values in all makes the whole call unreadable,
+never decided by the values it could read. A per-value ask is about every
+value no group decides at once: its page names each, and "Always allow for"
+and "Block" write the token's level on a group of its own for each of them,
+in one transaction, or nothing when they would pass the bound. Where a group
+that asks and values no group decides both make the call ask, no answer for a
+group or a value would settle it, so the request offers Allow once and
+Decline only. The owner's save and `propose_tool_groups` take text, a number
+or a list of them at each pointer, and refuse a pointer into a list.
+
 A tool can also have a level for **all tokens** (`vault_tool_access`, the
 "All tokens" box on a token's page), and a token's own level wins over it:
 the specific line beats the general one. So a token's own `ask` is stored
