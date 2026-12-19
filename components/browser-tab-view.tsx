@@ -22,6 +22,13 @@ import {
   keyPress,
   KEYBOARD_BOX_MAX,
 } from "@/lib/browser-keyboard"
+import {
+  dragToWheel,
+  fitSize,
+  mapPoint,
+  OVERLAY_TUCK_MS,
+  pastTapSlop,
+} from "@/lib/browser-fullscreen"
 import { BROWSER_INPUT_EVERY_MS, BROWSER_VIEWPORT } from "@/lib/core/constants"
 import type { InputEvent } from "@/lib/core/browser/input-protocol"
 import type { FrameMetadata } from "@/lib/core/browser/screencast"
@@ -40,6 +47,13 @@ import type { ActionState } from "@/lib/server/action-state"
  * focuses it, and what the keyboard does to it goes to the page (see
  * `lib/browser-keyboard.ts`). Paste reads the clipboard, or, where the
  * browser will not give it, takes the text in a box you can paste into.
+ *
+ * Full screen draws the picture as large as the screen allows (the tab's
+ * viewport is not resized; only the picture is scaled, and the pointer is
+ * mapped back through where it is drawn). It asks the browser for real full
+ * screen and, where that is not offered (iPhone), covers the window instead.
+ * Keyboard, Paste and Leave sit over the picture and tuck to the edge while
+ * you scroll; Escape always leaves and never goes to the page.
  */
 
 type Status = "connecting" | "live" | "lost" | "closed" | "signed-out" | "full"
@@ -108,6 +122,23 @@ export function BrowserTabView({
     null,
   )
   const holding = view.control === "owner"
+
+  // Full screen: the stage is the picture's frame, `full` whether it covers
+  // the screen, `screen` the room it has, `tucked` the overlay buttons
+  // pushed to the edge while you scroll.
+  const stage = useRef<HTMLDivElement>(null)
+  const [full, setFull] = useState(false)
+  const [screen, setScreen] = useState({ width: 0, height: 0 })
+  const [tucked, setTucked] = useState(false)
+  const tuckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A finger on the picture in full screen: a tap clicks, a drag scrolls.
+  const touch = useRef<{
+    id: number
+    start: { x: number; y: number }
+    last: { x: number; y: number }
+    scrolling: boolean
+    down: boolean
+  } | null>(null)
 
   // The pictures: one EventSource, drawn newest-first, reconnecting after
   // a dropped connection unless the tab is gone.
@@ -312,20 +343,89 @@ export function BrowserTabView({
     }
   }, [flush])
 
-  const point = (event: { clientX: number; clientY: number }) => {
-    const target = canvas.current!
-    const rect = target.getBoundingClientRect()
-    const frame = metaRef.current
-    const width = frame?.deviceWidth ?? BROWSER_VIEWPORT.width
-    const height = frame?.deviceHeight ?? BROWSER_VIEWPORT.height
+  const point = (event: { clientX: number; clientY: number }) =>
+    mapPoint(
+      canvas.current!.getBoundingClientRect(),
+      metaRef.current,
+      BROWSER_VIEWPORT,
+      event,
+    )
 
-    return {
-      x: ((event.clientX - rect.left) * width) / rect.width,
-      y:
-        ((event.clientY - rect.top) * height) / rect.height -
-        (frame?.offsetTop ?? 0),
-    }
+  const tuck = () => {
+    setTucked(true)
+    if (tuckTimer.current) clearTimeout(tuckTimer.current)
+    tuckTimer.current = setTimeout(() => setTucked(false), OVERLAY_TUCK_MS)
   }
+
+  const enterFullScreen = () => {
+    setFull(true)
+    // Real full screen where the browser has it; elsewhere (iPhone) the
+    // stage already covers the window.
+    void stage.current?.requestFullscreen?.().catch(() => undefined)
+  }
+
+  const leaveFullScreen = useCallback(() => {
+    setFull(false)
+    setTucked(false)
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!full) return
+
+    const measure = () =>
+      setScreen({
+        width: window.visualViewport?.width ?? window.innerWidth,
+        height: window.visualViewport?.height ?? window.innerHeight,
+      })
+    // The browser's own way out (Escape in real full screen) ends it too.
+    const onChange = () => {
+      if (!document.fullscreenElement) setFull(false)
+    }
+    // Escape leaves, whatever has the focus, and never reaches the page:
+    // the owner can always get out.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      leaveFullScreen()
+    }
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    measure()
+    window.addEventListener("resize", measure)
+    window.visualViewport?.addEventListener("resize", measure)
+    document.addEventListener("fullscreenchange", onChange)
+    window.addEventListener("keydown", onKey, true)
+
+    return () => {
+      document.body.style.overflow = overflow
+      window.removeEventListener("resize", measure)
+      window.visualViewport?.removeEventListener("resize", measure)
+      document.removeEventListener("fullscreenchange", onChange)
+      window.removeEventListener("keydown", onKey, true)
+    }
+  }, [full, leaveFullScreen])
+
+  useEffect(
+    () => () => {
+      if (tuckTimer.current) clearTimeout(tuckTimer.current)
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => undefined)
+      }
+    },
+    [],
+  )
+
+  const drawn = fitSize(
+    {
+      width: meta?.deviceWidth ?? BROWSER_VIEWPORT.width,
+      height: meta?.deviceHeight ?? BROWSER_VIEWPORT.height,
+    },
+    screen,
+  )
 
   const push = (event: InputEvent) => {
     if (holding) queue.current.push(event)
@@ -413,6 +513,7 @@ export function BrowserTabView({
 
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
+      if (stage.current?.dataset.full === "true") tuck()
       const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 800 : 1
       push({
         type: "wheel",
@@ -483,6 +584,42 @@ export function BrowserTabView({
 
   // An assistant handed it over: it goes back when you answer its request.
   const handover = view.handover
+
+  const pasteForm =
+    holding && pasteBox !== null ? (
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          sendPasted()
+        }}
+      >
+        <label htmlFor="browser-paste-text" className="text-sm">
+          This browser will not hand over the clipboard. Paste the text here and
+          send it to the page.
+        </label>
+        <Textarea
+          id="browser-paste-text"
+          value={pasteBox}
+          maxLength={10_000}
+          autoFocus
+          onChange={(event) => setPasteBox(event.target.value)}
+        />
+        <div className="flex gap-2">
+          <Button type="submit" size="sm" disabled={pasteBox === ""}>
+            Send to the page
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setPasteBox(null)}
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    ) : null
 
   return (
     <div className="flex flex-col gap-3">
@@ -657,6 +794,15 @@ export function BrowserTabView({
           )}
           <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="browser-fullscreen-button"
+            onClick={enterFullScreen}
+          >
+            Full screen
+          </Button>
+          <Button
+            type="button"
             variant="plain"
             size="sm"
             disabled={pending || status === "closed" || status === "signed-out"}
@@ -673,42 +819,18 @@ export function BrowserTabView({
 
       <FormError error={error} />
 
-      {holding && pasteBox !== null ? (
-        <form
-          className="flex flex-col gap-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            sendPasted()
-          }}
-        >
-          <label htmlFor="browser-paste-text" className="text-sm">
-            This browser will not hand over the clipboard. Paste the text here
-            and send it to the page.
-          </label>
-          <Textarea
-            id="browser-paste-text"
-            value={pasteBox}
-            maxLength={10_000}
-            autoFocus
-            onChange={(event) => setPasteBox(event.target.value)}
-          />
-          <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={pasteBox === ""}>
-              Send to the page
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setPasteBox(null)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      ) : null}
+      {!full ? pasteForm : null}
 
-      <div className="relative w-full max-w-[1280px] overflow-hidden rounded-xl bg-card ring-1 ring-separator">
+      <div
+        ref={stage}
+        data-testid="browser-stage"
+        data-full={full}
+        className={
+          full
+            ? "fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black"
+            : "relative w-full max-w-[1280px] overflow-hidden rounded-xl bg-card ring-1 ring-separator"
+        }
+      >
         <canvas
           ref={canvas}
           width={meta?.deviceWidth ?? BROWSER_VIEWPORT.width}
@@ -717,10 +839,14 @@ export function BrowserTabView({
           aria-label={`The page in tab ${view.id}: ${view.title || view.url}`}
           data-testid="browser-frame"
           data-frames={frames}
-          className={`block h-auto w-full outline-none ${holding ? "cursor-default focus-visible:ring-2 focus-visible:ring-primary" : "cursor-not-allowed"}`}
-          style={{
-            aspectRatio: `${meta?.deviceWidth ?? BROWSER_VIEWPORT.width} / ${meta?.deviceHeight ?? BROWSER_VIEWPORT.height}`,
-          }}
+          className={`block outline-none ${full ? "touch-none" : "h-auto w-full"} ${holding ? "cursor-default focus-visible:ring-2 focus-visible:ring-primary" : "cursor-not-allowed"}`}
+          style={
+            full && drawn.width > 0
+              ? { width: drawn.width, height: drawn.height }
+              : {
+                  aspectRatio: `${meta?.deviceWidth ?? BROWSER_VIEWPORT.width} / ${meta?.deviceHeight ?? BROWSER_VIEWPORT.height}`,
+                }
+          }
           onContextMenu={(event) => event.preventDefault()}
           onMouseDown={(event) => {
             // A tap on the picture must not take the focus from the keyboard.
@@ -730,6 +856,39 @@ export function BrowserTabView({
           }}
           onPointerMove={(event) => {
             if (!holding) return
+            const finger = touch.current
+
+            if (finger && finger.id === event.pointerId) {
+              const at = { x: event.clientX, y: event.clientY }
+              if (!finger.scrolling && pastTapSlop(finger.start, at)) {
+                finger.scrolling = true
+                tuck()
+              }
+
+              if (finger.scrolling) {
+                const rect = event.currentTarget.getBoundingClientRect()
+                const frame = metaRef.current
+                const delta = dragToWheel(
+                  finger.last,
+                  at,
+                  { width: rect.width, height: rect.height },
+                  {
+                    width: frame?.deviceWidth ?? BROWSER_VIEWPORT.width,
+                    height: frame?.deviceHeight ?? BROWSER_VIEWPORT.height,
+                  },
+                )
+                finger.last = at
+                push({
+                  type: "wheel",
+                  t: event.timeStamp,
+                  ...point(event),
+                  ...delta,
+                  modifiers: 0,
+                })
+              }
+              return
+            }
+
             const native = event.nativeEvent
             const samples = native.getCoalescedEvents?.() ?? []
 
@@ -746,6 +905,16 @@ export function BrowserTabView({
           onPointerDown={(event) => {
             if (!holding) return
             typing.current = document.activeElement === box.current
+            const fingered = full && event.pointerType === "touch"
+            touch.current = fingered
+              ? {
+                  id: event.pointerId,
+                  start: { x: event.clientX, y: event.clientY },
+                  last: { x: event.clientX, y: event.clientY },
+                  scrolling: false,
+                  down: false,
+                }
+              : null
 
             if (typing.current) {
               // What the box holds is about the field before this tap.
@@ -763,6 +932,8 @@ export function BrowserTabView({
               Math.abs(at.y - last.y) < 5
             const count = again ? Math.min(last.count + 1, 3) : 1
             lastDown.current = { t: event.timeStamp, ...at, count }
+            // A finger in full screen clicks only if it turns out a tap.
+            if (touch.current) return
             push({
               type: "down",
               t: event.timeStamp,
@@ -776,6 +947,26 @@ export function BrowserTabView({
           onPointerUp={(event) => {
             if (!holding) return
             if (typing.current) box.current?.focus()
+            const finger = touch.current
+
+            if (finger && finger.id === event.pointerId) {
+              touch.current = null
+              if (finger.scrolling) return
+              const at = point(event)
+              const base = {
+                t: event.timeStamp,
+                ...at,
+                button: "left" as const,
+                buttons: 1,
+                clickCount: lastDown.current.count,
+                modifiers: 0,
+              }
+              push({ type: "move", t: base.t, ...at, buttons: 0, modifiers: 0 })
+              push({ type: "down", ...base })
+              push({ type: "up", ...base, buttons: 0 })
+              return
+            }
+
             push({
               type: "up",
               t: event.timeStamp,
@@ -933,6 +1124,51 @@ export function BrowserTabView({
                 })
             }}
           />
+        ) : null}
+        {full ? (
+          <div
+            data-testid="browser-fullscreen-overlay"
+            data-tucked={tucked}
+            className={`absolute right-0 top-3 z-10 flex max-w-[calc(100%-0.75rem)] flex-col items-end gap-2 transition-all duration-200 hover:translate-x-0 hover:opacity-100 focus-within:translate-x-0 focus-within:opacity-100 ${tucked ? "translate-x-[calc(100%-1.25rem)] opacity-60" : "mr-3"}`}
+          >
+            <div className="flex gap-2 rounded-xl bg-card/90 p-2 shadow-lg backdrop-blur">
+              {holding ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="browser-fullscreen-keyboard"
+                    onClick={openKeyboard}
+                  >
+                    Keyboard
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="browser-fullscreen-paste"
+                    onClick={() => void paste()}
+                  >
+                    Paste
+                  </Button>
+                </>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                data-testid="browser-fullscreen-leave"
+                onClick={leaveFullScreen}
+              >
+                Leave full screen
+              </Button>
+            </div>
+            {pasteForm ? (
+              <div className="w-72 max-w-full rounded-xl bg-card p-3 shadow-lg">
+                {pasteForm}
+              </div>
+            ) : null}
+          </div>
         ) : null}
         {frames === 0 && status !== "closed" ? (
           <p className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">

@@ -468,6 +468,54 @@ test("the live view: Take over and Hand back switch back and forth without a rel
   await expect(live.getByRole("button", { name: /^Close/ })).toBeEnabled()
 })
 
+test("the live view: full screen fits the picture to the screen, keeps overlay buttons, and Escape leaves", async ({
+  page,
+  baseURL,
+}) => {
+  const opened = toolText(
+    await browse(baseURL!, "tabs", {
+      action: "open",
+      url: `${upstream.browserUrl}/form`,
+    }),
+  )
+  const tab =
+    opened.match(/Opened a new tab: ([^\s.]+)[ .]/)?.[1] ?? tabOf(opened)
+
+  await page.goto(`/browser?tab=${tab}`)
+  const live = page.getByRole("region", { name: "Live tab" })
+  const stage = page.getByTestId("browser-stage")
+  const frame = page.getByTestId("browser-frame")
+  await expect(frame).toBeVisible()
+  await clickHydrated(live.getByRole("button", { name: "Take over" }))
+  await expect(live.getByRole("button", { name: "Hand back" })).toBeVisible()
+
+  await page.setViewportSize({ width: 700, height: 600 })
+  await clickHydrated(page.getByTestId("browser-fullscreen-button"))
+  await expect(stage).toHaveAttribute("data-full", "true")
+
+  // The picture is as large as the screen allows, with its proportions.
+  const box = (await frame.boundingBox())!
+  expect(box.width).toBeLessThanOrEqual(700)
+  expect(box.height).toBeLessThanOrEqual(600)
+  expect(Math.abs(box.width / box.height - 1.6)).toBeLessThan(0.02)
+  expect(box.width).toBeGreaterThan(650)
+
+  for (const id of ["keyboard", "paste", "leave"]) {
+    await expect(page.getByTestId(`browser-fullscreen-${id}`)).toBeVisible()
+  }
+
+  // Escape always gets out.
+  await frame.focus()
+  await page.keyboard.press("Escape")
+  await expect(stage).toHaveAttribute("data-full", "false")
+
+  // And so does the button.
+  await clickHydrated(page.getByTestId("browser-fullscreen-button"))
+  await expect(stage).toHaveAttribute("data-full", "true")
+  await page.getByTestId("browser-fullscreen-leave").click()
+  await expect(stage).toHaveAttribute("data-full", "false")
+})
+
 test("the live view: a stream that dropped for a while comes back, and the buttons with it", async ({
   page,
   baseURL,
