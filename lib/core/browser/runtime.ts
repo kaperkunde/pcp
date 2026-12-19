@@ -71,7 +71,7 @@ import {
   storePersistentArchive,
 } from "./persistent"
 import { usesPersistentProfile, type PersistentSite } from "./persistent-sites"
-import { loadProfile, saveProfile } from "./profile"
+import { loadProfile, newContextFromProfile, saveProfile } from "./profile"
 import { writeProfile, type ProfileArchive } from "./profile-archive"
 import { readBrowserRegion, resolveRegion, type ResolvedRegion } from "./region"
 import { makeScratchDir, removeScratchDir } from "./scratch"
@@ -956,15 +956,17 @@ async function start(
     throw error
   }
 
-  const context = await newBrowserContext(browser, mode, {
-    ...contextOptions(
-      browser.version(),
-      mode,
-      process.platform,
-      region.timeZone,
-    ),
-    storageState: (await loadProfile(ctx)) ?? undefined,
-  })
+  const baseOptions = contextOptions(
+    browser.version(),
+    mode,
+    process.platform,
+    region.timeZone,
+  )
+  const context = await newContextFromProfile(
+    await loadProfile(ctx),
+    (storageState) =>
+      newBrowserContext(browser, mode, { ...baseOptions, storageState }),
+  )
   let persistent: PersistentContext | null = null
 
   if (profile && persistentContext) {
