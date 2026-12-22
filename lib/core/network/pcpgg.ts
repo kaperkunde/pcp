@@ -24,6 +24,12 @@ import { clearTlsConfig, getTlsConfig, getTlsStatus } from "./tls"
 export const PCPGG_CONFIG_KEY = "pcpgg.config"
 export const PCPGG_STATUS_KEY = "pcpgg.status"
 
+/**
+ * How long PCP fails to reach pcp.gg in a row before it restarts, where
+ * something brings it back (pcpgg-watch.ts, lib/server/restart.ts).
+ */
+export const PCPGG_RESTART_AFTER_MS = 10 * 60_000
+
 export const PCPGG_KEY_PREFIX = "pcpgg_"
 const KEY_PATTERN = /pcpgg_[A-Za-z0-9_-]{16,250}/
 

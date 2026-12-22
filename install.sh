@@ -847,6 +847,9 @@ install_container() {
   if [ "$PCP_HTTPS" = 1 ]; then
     set -- "$@" -p 80:8080 -p 443:8443
   fi
+  # Tells PCP that it is restarted when it ends: it ends itself to get a
+  # fresh network when pcp.gg stays out of reach.
+  set -- "$@" -e PCP_INSTALLER=1
   # Tells PCP's Settings page that it is updated by itself.
   if [ "$PCP_AUTO_UPDATE" = 1 ]; then
     set -- "$@" -e PCP_AUTO_UPDATE=1
@@ -908,6 +911,9 @@ write_unit() {
     # pull and start whatever the tag names, with no signature checked, and
     # it cannot follow an image pinned by its digest. The daily update is
     # this installer's own timer, as without Quadlet.
+    # PCP ends itself to get a fresh network when pcp.gg stays out of reach,
+    # and Restart=always below brings it back.
+    printf 'Environment=PCP_INSTALLER=1\n'
     if [ "$PCP_AUTO_UPDATE" = 1 ]; then
       printf 'Environment=PCP_AUTO_UPDATE=1\n'
     fi

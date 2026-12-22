@@ -4838,6 +4838,14 @@ them; on port 80 pcp.gg passes on only Let's Encrypt's HTTP-01 challenge. The wi
 package's (`@kaperkunde/pcpgg-protocol`), protocol version 1; the tests run
 against its relay (`@kaperkunde/pcpgg-protocol/relay`).
 
+Where the Linux installer runs PCP (`PCP_INSTALLER`, which install.sh sets
+in the unit and on `docker run`, inside the image), `pcpgg-watch.ts` counts
+the time the connector has not reached pcp.gg; after
+`PCPGG_RESTART_AFTER_MS` `lib/server/restart.ts` sends the process its own
+SIGTERM and the runtime's restart policy starts it again, with a new network.
+An answer from pcp.gg (any of its close codes) is not a failure to reach it,
+and nothing is counted while pcp.gg is off or anywhere else PCP runs.
+
 `reconcileNetwork()` starts the connector while a key is saved and pcp.gg
 has not refused it, and stops it otherwise. pcp.gg's `ready` message names
 the hostnames; PCP keeps the first and, once online, turns HTTPS on for it
