@@ -24,6 +24,7 @@ import {
   pcpggSettled,
   reconcileNetwork,
   setNetworkIssuer,
+  startNetwork,
 } from "./runtime"
 import { selfSignedCertificate } from "./test-certificate"
 import { ACME_TLS_PROTOCOL } from "./edge"
@@ -375,7 +376,7 @@ describe("PCP connected to pcp.gg", () => {
         href: "/settings#pcpgg",
       },
     ])
-    // Nothing is tried again, not even after a restart.
+    // Nothing is tried again while it runs.
     await reconcileNetwork()
     await sleep(200)
     expect((await networkOverview()).pcpgg?.state).toBe("rejected")
@@ -390,6 +391,39 @@ describe("PCP connected to pcp.gg", () => {
     await connect()
     expect((await networkOverview()).pcpgg?.state).toBe("online")
     expect(await getHostSetting(PCPGG_CONFIG_KEY)).toContain(KEY)
+  })
+
+  it("tries a refused key once more at the next start, and stays refused if pcp.gg refuses it again", async () => {
+    const restart = async () => {
+      const holder = globalThis as unknown as {
+        [key: symbol]: { started: boolean } | undefined
+      }
+      holder[Symbol.for("pcp.network")]!.started = false
+      await startNetwork()
+      await pcpggSettled()
+    }
+
+    directory.keys.clear()
+    await connect()
+    expect((await networkOverview()).pcpgg?.state).toBe("rejected")
+
+    // The restart tries again; pcp.gg still refuses: refused as before.
+    await restart()
+    const again = (await networkOverview()).pcpgg
+    expect(again).toMatchObject({ state: "rejected" })
+    expect(again?.error).toMatch(/did not accept this connection key/)
+    await reconcileNetwork()
+    await sleep(200)
+    expect((await networkOverview()).pcpgg?.state).toBe("rejected")
+
+    // pcp.gg takes the key again: the next start brings PCP back by itself.
+    directory.keys.set(KEY, {
+      deviceId: "dev_alice",
+      hostnames: [NAME],
+      generation: 1,
+    })
+    await restart()
+    expect((await networkOverview()).pcpgg?.state).toBe("online")
   })
 
   it("takes no name from pcp.gg that is not under its own domain", async () => {

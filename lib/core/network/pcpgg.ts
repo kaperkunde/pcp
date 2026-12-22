@@ -36,7 +36,7 @@ export type PcpggConfig = {
 /** What outlives a restart: the name, and a key pcp.gg turned down. */
 export type PcpggSaved = {
   name?: string
-  /** Why pcp.gg refused the key; PCP does not try it again. */
+  /** Why pcp.gg refused the key; PCP tries it once more at the next start, not before. */
   rejected?: string
   rejectedAt?: string
 }

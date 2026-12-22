@@ -126,6 +126,20 @@ export async function startNetwork(): Promise<void> {
   }
 
   state.started = true
+
+  // A key pcp.gg turned down is tried once more at every start: the refusal
+  // may have been pcp.gg's own trouble or a name that is back, and the owner
+  // may be away from the box and unable to save the settings there. Refused
+  // again, it is marked again and stays so until the next start.
+  const saved = await getPcpggSaved().catch(() => null)
+
+  if (saved?.rejected) {
+    const { rejected: _rejected, rejectedAt: _rejectedAt, ...kept } = saved
+    await savePcpggSaved(kept).catch((error) =>
+      console.error("[network] could not clear the refused key", error),
+    )
+  }
+
   await reconcileNetwork().catch((error) =>
     console.error("[network] could not start", error),
   )
