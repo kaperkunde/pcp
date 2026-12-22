@@ -885,7 +885,12 @@ write_unit() {
   {
     printf '# PCP. Written by install.sh; running the installer again rewrites it.\n'
     printf '# Logs: %s\n' "$JOURNAL"
-    printf '[Unit]\nDescription=PCP\n\n'
+    printf '[Unit]\nDescription=PCP\n'
+    # Never give up restarting: a few quick failures at boot (the network
+    # not up yet, so rootless Podman's pasta fails) would otherwise trip the
+    # start limit and leave PCP down for good. A user unit cannot wait for
+    # network-online.target (it is a system unit), so it retries instead.
+    printf 'StartLimitIntervalSec=0\n\n'
     printf '[Container]\nImage=%s\nContainerName=%s\n' "$IMAGE_REF" "$CONTAINER"
     printf 'PublishPort=%s%s:3000\n' "$(http_bind)" "$PCP_PORT"
     if [ "$PCP_HTTPS" = 1 ]; then
@@ -922,7 +927,7 @@ write_unit() {
       printf 'GroupAdd=%s\n' "$GPU_GROUP"
     fi
     printf '\n'
-    printf '[Service]\nRestart=always\n\n'
+    printf '[Service]\nRestart=always\nRestartSec=10s\n\n'
     printf '[Install]\nWantedBy=%s\n' "$WANTED_BY"
   } >"$UNIT"
 }

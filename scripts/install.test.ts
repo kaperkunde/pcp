@@ -63,6 +63,7 @@ const UNIT = `# PCP. Written by install.sh; running the installer again rewrites
 # Logs: journalctl --user -u pcp -f
 [Unit]
 Description=PCP
+StartLimitIntervalSec=0
 
 [Container]
 Image=${PINNED}
@@ -74,6 +75,7 @@ Environment=PCP_HOST_UPDATER=2
 
 [Service]
 Restart=always
+RestartSec=10s
 
 [Install]
 WantedBy=default.target
