@@ -158,6 +158,13 @@ name, and paste the connection key from your pcp.gg dashboard under
 name and gets its own HTTPS certificate for it. Nothing changes on your
 router, and the rest of this section does not apply.
 
+Where the Linux installer runs PCP, and PCP cannot reach pcp.gg for ten
+minutes in a row, it restarts its container to get a fresh network (a
+container started before the computer's network was up can stay cut off).
+While your internet is down it does this about every ten minutes. An install
+made before this learns it with its next update, or when you run the
+installer again. A refused connection key never restarts it.
+
 To do it with your own name and router instead, three things to line up: a **name** that points at your home
 connection, your **router** sending the traffic to the computer running PCP,
 and **HTTPS**. Do them in this order.

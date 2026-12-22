@@ -31,7 +31,12 @@ export async function register() {
 
     // Dynamic DNS and HTTPS, if the owner turned them on: off by default,
     // so nothing listens or runs here for anyone with a proxy of their own.
-    const { startNetwork } = await import("@/lib/core/network/runtime")
+    const { setNetworkRestart, startNetwork } =
+      await import("@/lib/core/network/runtime")
+    // In the Linux installer's container, PCP restarts itself when pcp.gg
+    // stays out of reach (lib/server/restart.ts).
+    const { installerRestart } = await import("@/lib/server/restart")
+    setNetworkRestart(installerRestart())
     await startNetwork()
 
     // The daily check for a newer release, unless the owner turned it off:
