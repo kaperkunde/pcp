@@ -569,6 +569,7 @@ import {
 import { argumentsRefusal } from "./tools/validate"
 import {
   checkCallArguments,
+  keptFilesOf,
   familyTool,
   keptResultsOf,
   placeholderCheck,
@@ -3039,6 +3040,7 @@ export function buildGatewayServer(
         writes: tier !== "read",
         target: `${target.slug}/${name}`,
         kept: restorableIn(target),
+        files: keptFilesOf(scope.ctx, scope.tokenId),
         // The browser's type takes a secret as its text, which PCP types
         // (resolveCall refuses one anywhere else).
         ...(target.kind === "browser" && name === "type"

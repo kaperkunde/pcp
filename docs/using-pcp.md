@@ -354,7 +354,10 @@ to a PDF, a PDF or image an API endpoint answers with) and any part named in
 `keep` come back as a handle,
 `{"$result": "<id>", …}`, with its type and size. Put that handle in any later
 call's arguments and PCP puts the value there: a text as text, a file as
-base64. `get_attachment` reads any attachment that way, and `send_email` and
+base64. A tool that takes a path on its own machine (a `media_path`) cannot use
+that: PCP refuses a file's handle there and tells the assistant to put the file
+where the server reads it first, with the service's `put_file` or in a storage
+folder, and pass the path. `get_attachment` reads any attachment that way, and `send_email` and
 `create_draft` take handles as attachments, so an attachment from one mail
 account can be sent from another, or handed to an API. The permission page
 shows each handle as a file (its name, type, size, the tool that kept it and

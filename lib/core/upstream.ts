@@ -3742,6 +3742,15 @@ async function dispatchKind(
       )
     }
 
+    // The server is up and turned this one call down for its size: nothing
+    // about its state changes, and the assistant can send less.
+    if (SdkHttpError.isInstance(error) && error.data?.status === 413) {
+      return familyError(
+        `${server.name} refused ${toolName}: the call is larger than it takes (HTTP 413). Send less in its arguments; a picture can be made smaller with pcp.image.compress in a program.`,
+        "invalid_arguments",
+      )
+    }
+
     const failure = describeFailure(server, error, connection)
     failure.message = makeRedactor([
       ...placed,
