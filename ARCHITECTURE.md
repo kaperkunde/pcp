@@ -4901,7 +4901,9 @@ and before the one it leads to (`updates/semver.ts`). The owner picks a
 channel under Settings → Updates (`update.config`'s `channel`; by default
 the one the running PCP came from): **Stable** reads the latest release
 only, and never takes a build for it; **Develop** takes the latest version
-among the newest releases, a build or a release. Changing it forgets what the
+among the newest releases, a build or a release; the desktop app passes over
+one that has no app for its computer attached (`desktopInstaller`), which it
+could not install. Changing it forgets what the
 last check found, between rounds, so an answer for the other channel is never
 written back, and asks again at once while the check is on.
 

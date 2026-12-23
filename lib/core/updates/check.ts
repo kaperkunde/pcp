@@ -42,6 +42,7 @@ export async function runUpdateRound({
   fetchFn = fetch,
   url,
   channel = "stable",
+  installer = null,
 }: {
   status: UpdateStatus
   now: Date
@@ -49,13 +50,15 @@ export async function runUpdateRound({
   fetchFn?: typeof fetch
   url?: string
   channel?: UpdateChannel
+  /** In the desktop app: the file a build of develop must have for it. */
+  installer?: string | null
 }): Promise<UpdateStatus> {
   if (!force && !updateDue(status, now)) {
     return status
   }
 
   try {
-    const latest = await fetchLatestRelease(fetchFn, url, channel)
+    const latest = await fetchLatestRelease(fetchFn, url, channel, installer)
 
     return {
       ...status,
