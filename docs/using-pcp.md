@@ -424,6 +424,11 @@ once more, or when it runs out of turns or time before deciding; **Review
 again** is there for those. Under every review, a line says what it spent:
 seconds, turns, tool calls and tokens, never what it read.
 
+You never have to wait for a review: once you answer, or the assistant takes
+the request back, it stops and asks your model nothing more. The page then
+says it stopped, not that it failed. Your provider may still charge for the
+turn that was under way.
+
 An assistant can also help with a large set of tools: `propose_tool_access`
 takes levels for many tools at once, by name or by pattern (`list_*`), and
 hands you a link to a page in PCP with its levels filled in and each change

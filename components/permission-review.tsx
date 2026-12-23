@@ -185,6 +185,12 @@ export function PermissionReview({
         </p>
       ) : null}
 
+      {!running && review?.stopped ? (
+        <p className="text-sm text-muted-foreground" role="note">
+          {review.stopped}
+        </p>
+      ) : null}
+
       {!running && review?.stats ? (
         <p className="text-xs text-muted-foreground">
           {statsLine(review.stats)}
@@ -237,6 +243,7 @@ export function PermissionReview({
                     finishedAt: null,
                     review: null,
                     failure: null,
+                    stopped: null,
                     stats: null,
                   },
                 })

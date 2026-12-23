@@ -626,7 +626,7 @@ model PermissionReview {
   request    PermissionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
   vaultId    String            @map("vault_id")
   vault      Vault             @relation(fields: [vaultId], references: [id], onDelete: Cascade)
-  /// running | done | failed
+  /// running | done | failed | stopped (its request no longer waited)
   status     String
   /// The request's argsHash the review read: one folded into since is
   /// reviewed again, and the agent approves only the version it read.

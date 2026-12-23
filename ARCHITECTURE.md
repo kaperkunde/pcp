@@ -6602,6 +6602,15 @@ failed. `submit_review` is read loosely only where that cannot approve
 but approve); approve is the word itself. Each review keeps its numbers
 (`stats`: time, turns, tool calls, tokens, how it ended) sealed with it and
 logs only those, never the request or the model's words.
+A review stops once its request no longer waits (`agent/stop.ts`): what
+ends a request (the owner's answer, the assistant withdrawing it, its tab
+closing) aborts the model call under way in this process, without waiting
+for it, and every review reads whether its request still waits before each
+turn and tool call, which also covers another process and an expiry. A tool
+call under way ends on its own, so the stop never counts against a server
+at the gate. It is kept as `stopped`, never as failed, and still counts in
+the token's reviews an hour, since it spent the owner's credit: asking and
+withdrawing is no way past that limit.
 The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text
