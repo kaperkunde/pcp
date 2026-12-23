@@ -7,7 +7,7 @@
  * The scopes are the narrowest that make the server's tools work, from each
  * server's own published list (its protected-resource metadata at
  * /.well-known/oauth-protected-resource/mcp/v1): reading mail, drafting but
- * not sending it, writing only the Drive files PCP made or the owner opened
+ * not sending it, managing its filters and no other setting, writing only the Drive files PCP made or the owner opened
  * with it (drive.file), and reading the rest.
  */
 
@@ -39,8 +39,18 @@ export type GoogleProduct = {
   url: string
   /** What an assistant is told the server is for. */
   description: string
-  /** The scopes it asks for, whole addresses. */
+  /** The scopes its server needs to be of use, whole addresses. */
   scopes: readonly string[]
+  /**
+   * Scopes only some of its tools need: asked for with the others, but the
+   * server is there, and stays, without them (a sign-in from before PCP
+   * asked for them, or an owner who left them out at Google).
+   */
+  extra?: {
+    scopes: readonly string[]
+    /** What they let an assistant do, after "to". */
+    purpose: string
+  }
   /** What the owner reads on the page: what it lets an assistant do. */
   allows: string
   /** Ticked when the owner has not chosen yet. */
@@ -58,10 +68,16 @@ export const GOOGLE_PRODUCTS: readonly GoogleProduct[] = [
     slug: "google-gmail",
     url: "https://gmailmcp.googleapis.com/mcp/v1",
     description:
-      "Your Gmail: search and read mail, and write drafts and organise labels. It cannot send mail.",
+      "Your Gmail: search and read mail, and write drafts and organise labels and filters. It cannot send mail.",
     scopes: scopes("gmail.readonly", "gmail.compose", "gmail.modify"),
+    // create_filter takes this or gmail.settings.basic, which would also
+    // open every other mail setting (signatures, vacation replies, IMAP).
+    extra: {
+      scopes: scopes("gmail.settings.filters"),
+      purpose: "manage your mail filters",
+    },
     allows:
-      "Read and search your mail, write drafts, and label and archive mail. It cannot send mail.",
+      "Read and search your mail, write drafts, label and archive mail, and manage your filters. It cannot send mail.",
     defaultOn: true,
   },
   {
@@ -208,13 +224,18 @@ export function defaultGoogleProducts(): GoogleProductId[] {
   )
 }
 
-/** The scopes of these products together, once each, in a stable order. */
+/** Every scope PCP asks Google for a product, the extra ones last. */
+export function askedScopes(product: GoogleProduct): string[] {
+  return [...product.scopes, ...(product.extra?.scopes ?? [])]
+}
+
+/** What PCP asks for these products together, once each, in a stable order. */
 export function scopesOf(products: readonly string[]): string[] {
   const wanted = new Set<string>()
 
   for (const product of GOOGLE_PRODUCTS) {
     if (products.includes(product.id)) {
-      for (const scope of product.scopes) {
+      for (const scope of askedScopes(product)) {
         wanted.add(scope)
       }
     }
@@ -223,7 +244,7 @@ export function scopesOf(products: readonly string[]): string[] {
   return [...wanted]
 }
 
-/** The products among these whose every scope is among `granted`. */
+/** The products among these whose server can be used with `granted`. */
 export function coveredProducts(
   products: readonly string[],
   granted: readonly string[],

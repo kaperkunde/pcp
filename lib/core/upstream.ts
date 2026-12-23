@@ -218,6 +218,7 @@ import {
   unansweredRequest,
 } from "./google/approval"
 import { googleEndpoints, googleFetch } from "./google/endpoints"
+import { insufficientScope, missingPermission } from "./google/permission"
 import { withListDefaults } from "./google/wire"
 import {
   RECONNECT_MESSAGE,
@@ -3672,6 +3673,22 @@ async function dispatchKind(
       )
     }
 
+    const unpermitted = result.isError
+      ? await googlePermissionError(
+          ctx,
+          server,
+          toolName,
+          publicUrl,
+          result.content.flatMap((part) =>
+            part.type === "text" ? [part.text] : [],
+          ),
+        )
+      : null
+
+    if (unpermitted) {
+      return unpermitted
+    }
+
     // A server that echoes what it was sent (a debugging tool, an error
     // quoting the request) must not hand its credential to the assistant.
     return scrubResult(result, await connection.secrets())
@@ -3723,6 +3740,23 @@ async function dispatchKind(
         ]).text(declinedMessage(server.name, toolName, [unanswered])),
         "upstream",
       )
+    }
+
+    // A permission the owner has not given at Google: the server is fine.
+    const unpermitted = await googlePermissionError(
+      ctx,
+      server,
+      toolName,
+      publicUrl,
+      [
+        error instanceof Error ? error.message : "",
+        SdkHttpError.isInstance(error) ? String(error.data?.text ?? "") : "",
+        connection?.refusal()?.challenge ?? "",
+      ],
+    )
+
+    if (unpermitted) {
+      return unpermitted
     }
 
     // The server answered, with a JSON-RPC error: it is up, and the call
@@ -3779,6 +3813,38 @@ async function dispatchKind(
   } finally {
     await connection?.close()
   }
+}
+
+/**
+ * The tool error for a Google call refused for want of a scope the owner has
+ * not granted, with the link to the Google page; null when `said` (what
+ * Google answered) is anything else, or nothing PCP asks for is lacking.
+ */
+async function googlePermissionError(
+  ctx: VaultContext,
+  server: OpenServer,
+  toolName: string,
+  publicUrl: string,
+  said: string[],
+): Promise<CallToolResult | null> {
+  const text = said.join("\n")
+
+  if (
+    server.authType !== "google" ||
+    !server.accountId ||
+    !insufficientScope(text)
+  ) {
+    return null
+  }
+
+  const { granted } = await requireGoogleAccountById(ctx, server.accountId)
+  const message = missingPermission(server, toolName, {
+    said: text,
+    granted,
+    publicUrl,
+  })
+
+  return message ? familyError(message, "forbidden") : null
 }
 
 /**
