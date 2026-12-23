@@ -63,6 +63,7 @@ const OWN_TOOLS = [
   "propose_settings_change",
   "get_version",
   "update_pcp",
+  "report_problem",
   "read_result",
   "share_result",
   "receive_file",
@@ -150,6 +151,7 @@ const PROPOSALS = [
   "delete_wrapper",
   "update_endpoint",
   "update_pcp",
+  "report_problem",
 ]
 
 let cleanup: () => Promise<void>
@@ -316,6 +318,7 @@ describe("PCP's own tools", () => {
         "share_result",
         "update_endpoint",
         "update_pcp",
+        "report_problem",
         "update_wrapper",
         "web_search",
       ].sort(),
@@ -364,6 +367,7 @@ describe("PCP's own tools", () => {
       "update_wrapper",
       "delete_wrapper",
       "update_pcp",
+      "report_problem",
     ]) {
       expect(
         tools.find((tool) => tool.name === name)!.description,
@@ -411,7 +415,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -439,6 +443,7 @@ describe("PCP's own tools", () => {
       propose_settings_change: /^Propose settings changes/,
       get_version: /^Get PCP's version/,
       update_pcp: /^Update PCP to the newes/,
+      report_problem: /^Report a problem with PCP/,
       check_run: /run/,
       read_result: /result/,
       share_result: /file/,
@@ -1075,6 +1080,8 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         "edit_pdf",
         // Its request is found again while it waits; a refusal is asked anew.
         "update_pcp",
+        // Called again on purpose: it says what came of the report.
+        "report_problem",
       ].sort(),
     )
     expect(declared("reads")).toEqual(["memory", "web_fetch"])

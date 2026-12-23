@@ -34,7 +34,8 @@ The sidebar (`components/app-sidebar.tsx`) has two groups:
 - **Every day:** Home, Servers, Assistants, Memories, Skills, Files (every
   store and its file browser), and Browser below Files while the browser is
   added and enabled.
-- **Now and then:** Secrets, Log, Settings.
+- **Now and then:** Secrets, Log, Settings, Support (reports about PCP, and
+  where they go: the setting sits with them, not under Settings).
 
 At the bottom: the update notice, the owner's name and **Lock**. The bell
 next to the logo lists what is waiting; Home shows the same count. On a

@@ -177,10 +177,18 @@ export const SIGNIN_LINKS = z.object({
  * (create_upload_link) its id, for check_upload; something to set up
  * (reason "setup") the capability it is for, whose tool to call again once
  * the owner has; an account to sign in to (reason "signin") its server,
- * for check_server.
+ * for check_server; a report about PCP (reason "report") nothing more:
+ * report_problem with the same arguments says what came of it.
  */
 export const NEEDS_OWNER = needsOwnerSchema({
-  reason: z.enum(["permission", "connect", "upload", "setup", "signin"]),
+  reason: z.enum([
+    "permission",
+    "connect",
+    "upload",
+    "setup",
+    "signin",
+    "report",
+  ]),
   connect: CONNECT_LINKS.optional(),
   signin: SIGNIN_LINKS.optional(),
   server: SERVER_STATE.optional(),

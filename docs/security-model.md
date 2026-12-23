@@ -30,6 +30,12 @@ Consequences worth knowing:
   gets a signature PCP works out from the secret, never the secret; how it
   signs (a recipe or a standard scheme) is data with no code in it, and a
   token PCP fetches for it lives in memory only.
+- A report about PCP itself (Support) leaves your PCP only on your press,
+  after you read all of it: by default you carry it to the public support page
+  yourself, and PCP sends one only to an address and with a key you filled in.
+  PCP takes out what looks private first, but it cannot recognise everything:
+  read it. Problems your AI agent runs into go by themselves only if you turn
+  that on, and then hold nothing the agent or a request wrote.
 - An AI agent of your own (Settings → AI agent) sees what a request shows
   you and what the Read tools you picked for it answer, and sends it to the
   model's provider; its key is one of your secrets, sent to that address

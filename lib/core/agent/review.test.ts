@@ -26,6 +26,8 @@ import {
 import { readRequestLog } from "../request-log"
 import { createSecret } from "../secrets"
 import { createServer } from "../servers"
+import { saveSupportConfig } from "../support/config"
+import { listReports } from "../support/reports"
 import { scratchDatabase } from "../test-db"
 import { writeToolAccess } from "../tool-access"
 import { setToolTier } from "../tool-tiers"
@@ -77,8 +79,13 @@ import { readReview, reviewRequest } from "./review"
 // runs a call it recommends, and every case it never runs one.
 
 const PUBLIC_URL = "http://localhost:3000"
-/** PCP's own functions every review has (#251). */
-const CATALOGUE = ["pcp_find_tools", "pcp_describe_tool", "pcp_request_tools"]
+/** PCP's own functions every review has (#251), and how it reports trouble. */
+const CATALOGUE = [
+  "pcp_find_tools",
+  "pcp_describe_tool",
+  "pcp_request_tools",
+  "pcp_report_trouble",
+]
 const KEY = "sk-review-test-key-0123456789"
 
 let cleanup: () => Promise<void>
@@ -577,6 +584,76 @@ describe("never approved by the agent", () => {
 
     expect(approved).toBe(AGENT_APPROVALS_PER_TOKEN)
     expect(calls).toHaveLength(AGENT_APPROVALS_PER_TOKEN)
+  })
+})
+
+describe("trouble with PCP itself", () => {
+  const troubled = (details: string) => (_: FakeRequest, index: number) =>
+    index === 0
+      ? callsTool("pcp_report_trouble", {
+          trouble: "missing_information",
+          details,
+        })
+      : submits("decline")
+
+  it("is kept for the owner without the request's arguments, once, and the review goes on", async () => {
+    const scope = await token()
+    await agentOn()
+    script = (request, index) =>
+      troubled("Nothing says what release-candidate is.")(request, index % 2)
+
+    const first = await ask(scope, { ref: "release-candidate" })
+    const shown = await reviewRequest(ctx, first, { publicUrl: PUBLIC_URL })
+    expect(shown?.review).toMatchObject({
+      recommendation: "decline",
+      looked: [],
+    })
+    await reviewRequest(ctx, await ask(scope, { ref: "other" }), {
+      publicUrl: PUBLIC_URL,
+    })
+
+    const reports = await listReports(ctx)
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({ source: "agent", status: "waiting" })
+    expect(reports[0]!.outgoing).toContain("Nothing says what [value] is.")
+    expect(reports[0]!.outgoing).toContain("Kind of server: mcp.")
+    expect(reports[0]!.outgoing).not.toMatch(/github|create_ref|Claude/i)
+  })
+
+  it("is noted by PCP when a review fails inside it, without what the error said", async () => {
+    await agentOn()
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const shown = await reviewRequest(ctx, await ask(await token()), {
+      publicUrl: PUBLIC_URL,
+      model: async () => {
+        throw new Error("secret words")
+      },
+    })
+
+    expect(shown?.status).toBe("failed")
+    const [report] = await listReports(ctx)
+    expect(report!.outgoing).toContain("failed inside PCP")
+    expect(report!.outgoing).not.toContain("secret words")
+  })
+
+  it("is not offered once the owner switched the agent's reports off", async () => {
+    await agentOn()
+    await saveSupportConfig(ctx, {
+      on: true,
+      page: "",
+      directUrl: "",
+      secretId: null,
+      agent: "off",
+    })
+    script = troubled("Anything.")
+    const id = await ask(await token())
+    const shown = await reviewRequest(ctx, id, { publicUrl: PUBLIC_URL })
+
+    expect(shown?.review?.recommendation).toBe("decline")
+    expect(
+      fake.requests[0]!.body.tools?.map((tool) => tool.function.name),
+    ).not.toContain("pcp_report_trouble")
+    expect(await listReports(ctx)).toEqual([])
   })
 })
 
@@ -1194,7 +1271,8 @@ describe("the asking token's reach", () => {
     })
     expect(toolbox.chatTools.map((tool) => tool.function.name)).toEqual([
       "github__get_ref",
-      ...CATALOGUE,
+      // A review adds the trouble tool itself (trouble.ts).
+      ...CATALOGUE.filter((name) => name !== "pcp_report_trouble"),
     ])
 
     await writeToolAccess(ctx, scope.tokenId, serverId, "get_ref", "blocked")

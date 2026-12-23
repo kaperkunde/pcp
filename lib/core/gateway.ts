@@ -200,6 +200,12 @@ import {
   noteRerun,
   withLogNote,
 } from "./request-log"
+import { SUPPORT_MAX_TEXT_CHARS } from "./support/limits"
+import {
+  writeReport,
+  type ReportKind,
+  type ReportStatus,
+} from "./support/reports"
 import {
   RERUN_IN_CODE,
   RERUN_ON_CALL,
@@ -1296,6 +1302,16 @@ function dependsOnArguments(tool: GatewayTool): boolean {
     tool.grouping !== undefined &&
     (tool.grouping.levels.size > 0 || tool.grouping.perValue === true)
   )
+}
+
+/** What report_problem says once the owner answered. */
+const REPORT_OUTCOMES: Record<Exclude<ReportStatus, "waiting">, string> = {
+  sending: "The owner agreed: PCP is sending the report now.",
+  sent: "The owner sent this report and PCP's support has it.",
+  carried:
+    "The owner took this report to PCP's support page to send it there; PCP cannot see whether they did.",
+  discarded:
+    "The owner read this report and chose not to send it. Do not report it again.",
 }
 
 /** PCP's own tools a gateway built by buildGatewayServer has. */
@@ -6339,6 +6355,63 @@ export function buildGatewayServer(
       }
 
       return asked({ kind: "pcp_update", input: proposed.ask })
+    },
+  })
+
+  // A problem with PCP itself, or an idea (lib/core/support/): the owner
+  // reads it and sends it, on PCP's page. Called again with the same text it
+  // says what came of it, so it needs no check of its own.
+  register({
+    name: "report_problem",
+    title: "Report a problem with PCP",
+    description: `Report a problem with PCP itself (a bug, feedback, an idea or feature request for PCP's makers): PCP keeps your text and the owner reads it on PCP's page, then sends it to PCP's support or discards it; nothing leaves their PCP before. For PCP and its own tools only: not for a server, app or website the owner uses, and not for a refusal that says what to do. Write what you did, what you expected and what happened, in general terms: never a secret, a tool's arguments or results, mail, a name, a host name or an address (PCP takes out what it recognises). Report one problem once. ${OWNER_LINK_RULE} ${nextMessageCheck("report_problem again with the same arguments, which says what came of it and reports nothing twice,", "it was sent")}`,
+    input: z.object({
+      kind: z
+        .enum(["problem", "idea"])
+        .describe("problem: something in PCP is wrong. idea: a wish for PCP."),
+      text: z
+        .string()
+        .trim()
+        .min(1)
+        .max(SUPPORT_MAX_TEXT_CHARS)
+        .describe(
+          "The report, in plain text, for people who do not know the owner or this conversation.",
+        ),
+    }),
+    output: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("reported"),
+        status: z.enum(["sending", "sent", "carried", "discarded"]),
+      }),
+      NEEDS_OWNER,
+    ]),
+    annotations: PROPOSES,
+    guard: {
+      never:
+        "Asks the owner each time; the same report made again is the one PCP has, with what came of it.",
+    },
+    async run(args: { kind: ReportKind; text: string }) {
+      const report = await writeReport(scope.ctx, {
+        ...args,
+        tokenId: scope.tokenId,
+        publicUrl: scope.publicUrl,
+      })
+
+      if (report.status !== "waiting") {
+        return ok(
+          { kind: "reported", status: report.status },
+          { text: REPORT_OUTCOMES[report.status] },
+        )
+      }
+
+      const label = "Read the report"
+      const url = `${scope.publicUrl}/support/${encodeURIComponent(report.id)}`
+
+      noteOwnerAsked()
+      return needsOwner(
+        { kind: "needs_owner", reason: "report", url, label },
+        `Not sent yet: the owner reads the report on PCP's page and sends or discards it there. ${nextMessageCheck("report_problem again with the same arguments", "it was sent")}\n\n${linkLastText(url, label)}`,
+      )
     },
   })
 

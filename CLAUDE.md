@@ -512,6 +512,19 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   export, restore or deleting the vault, the persistent profile, a level,
   the agent's connection, tools or switch, pacing, or an address someone
   types. A new field gets a test in `settings-changes.test.ts`.
+- Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
+  for a support system. By default the owner carries a report to the public
+  page (`support/limits.ts DEFAULT_SUPPORT_PAGE`); PCP sends one only with an
+  address and text secret of the owner's (the vault's `support` setting, the
+  owner's alone; the header from `upstream.ts supportEndpoint`). Every text
+  goes through `scrub.ts`, and leaves only as the owner was shown it
+  (`basis`). `report_problem` (an assistant's) only writes one down and links
+  the page; called again with the same text it says what came of it. The AI
+  agent's (`agent/trouble.ts`) are PCP's own words and facts, never a name,
+  with the model's words apart in `details`: where the owner lets them go by
+  themselves, `details` never does. Same trouble once, a few a day, and a
+  review never fails or waits for one. A new field or way in gets a test in
+  `support/support.test.ts`.
 - Mail accounts (`lib/core/mail/`) never read a secret: `upstream.ts` hands
   in a `MailCredential` (the header, the login, or an OAuth bearer from
   `credential()`, renewed through `endpointToken` like an API endpoint's). Mail travels encrypted only (TLS, or STARTTLS that

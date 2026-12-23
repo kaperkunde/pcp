@@ -6,6 +6,7 @@ import {
   Globe,
   House,
   KeyRound,
+  LifeBuoy,
   ListChecks,
   Lock,
   ScrollText,
@@ -61,6 +62,7 @@ const SECONDARY: NavItem[] = [
   { href: "/secrets", label: "Secrets", icon: KeyRound },
   { href: "/log", label: "Log", icon: ScrollText },
   { href: "/settings", label: "Settings", icon: SlidersHorizontal },
+  { href: "/support", label: "Support", icon: LifeBuoy },
 ]
 
 function isActive(item: NavItem, pathname: string): boolean {

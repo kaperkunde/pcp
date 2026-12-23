@@ -155,6 +155,7 @@ test("issues an API token and describes the servers behind it", async ({
       "delete_secret",
       "edit_secret",
       "get_version",
+      "report_problem",
       "request_secret",
       "rotate_secret",
       "update_pcp",
