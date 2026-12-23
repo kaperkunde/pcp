@@ -71,9 +71,13 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    Tasks and contacts, and Chat and Classroom if you like) and choose
    **Connect**: one Google consent covers them all, and PCP keeps a server
    for each product, signed in through that one sign-in and renewed on its
-   own. Gmail can draft mail but not send it, and Drive can write only the
-   files PCP made or you opened with it. Every tool starts at **Ask you
-   first**. Adding a product later asks Google only for what it lacks;
+   own. Gmail can draft mail and manage your filters but not send mail, and
+   Drive can write only the files PCP made or you opened with it. Every tool starts at **Ask you
+   first**. Adding a product later asks Google only for what it lacks. When a
+   newer PCP asks for a permission your sign-in does not have yet (managing
+   Gmail's filters, for one), your servers keep working without it and the
+   Google page shows that it is waiting, with **Allow at Google**; a tool that
+   needs it answers with a link to that page.
    **Disconnect Google** revokes PCP's access at Google. Only you set this up:
    an assistant that needs it is sent to the page.
 

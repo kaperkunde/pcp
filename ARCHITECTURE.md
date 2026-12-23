@@ -6439,6 +6439,14 @@ owner's app. A Google tool list without the revision's cache hints is read
 as having them absent (`google/wire.ts`); every other server keeps the 2025
 handshake and declares no client capability.
 
+A Google product's `scopes` are what its server needs to exist; `extra`
+scopes (`google/products.ts`: Gmail's filters) are asked for with them but
+only some tools need them, so a sign-in without them keeps its servers and
+the Google page shows the permission as waiting. A call Google refuses for
+want of a scope PCP asks for and was not granted is a `forbidden` tool error
+with the link to that page (`google/permission.ts`), and the server's status
+stays as it was.
+
 `propose_tool_access` lets an assistant suggest levels for its own token,
 many at once (`lib/core/access-requests.ts`): each change names a server,
 tool names or `*` patterns (none for the whole server) and a level, later

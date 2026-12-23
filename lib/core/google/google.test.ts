@@ -79,12 +79,18 @@ let challenge = ""
  * approval_choice, or a form of some other kind; null, nothing.
  */
 let confirm: "approval" | "other" | "url" | null
+/** How Gmail refuses a call for want of a scope, when it does. */
+let lacksScope: "answer" | "json-rpc" | "http" | null
 /** What PCP answered to it, with what it sent back. */
 let answered: {
   response: unknown
   requestState: unknown
   arguments: unknown
 }[]
+
+const FILTERS = "https://www.googleapis.com/auth/gmail.settings.filters"
+/** The scopes Google names when create_filter lacks one, either enough. */
+const INSUFFICIENT_FOR = `https://www.googleapis.com/auth/gmail.settings.basic ${FILTERS}`
 
 const REQUEST_STATE = JSON.stringify({
   elicitationId: "el-1",
@@ -161,6 +167,7 @@ beforeEach(async () => {
   grantedScope = null
   challenge = ""
   confirm = null
+  lacksScope = null
   answered = []
   google = await startTestApi(async (req, res) => {
     const path = req.url.split("?")[0]!
@@ -321,6 +328,26 @@ beforeEach(async () => {
     if (!accepted.has(sent)) {
       res.setHeader("www-authenticate", 'Bearer error="invalid_token"')
       return json(res, 401, { error: { code: 401, status: "UNAUTHENTICATED" } })
+    }
+
+    if (lacksScope) {
+      const message = `Insufficient scope: required "${INSUFFICIENT_FOR}".`
+
+      if (lacksScope === "http") {
+        res.setHeader(
+          "www-authenticate",
+          `Bearer error="insufficient_scope", scope="${INSUFFICIENT_FOR}"`,
+        )
+        return json(res, 403, { error: { code: 403, message } })
+      }
+
+      return lacksScope === "json-rpc"
+        ? json(res, 200, {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32000, message },
+          })
+        : answer({ isError: true, content: [{ type: "text", text: message }] })
     }
 
     if (confirm) {
@@ -1244,6 +1271,114 @@ describe("adding and taking away products", () => {
     })
     expect((await servers())[0]).toMatchObject({ connected: false })
     expect(google.requests.some((req) => req.url === "/revoke")).toBe(true)
+  })
+})
+
+describe("a permission PCP asks for since the owner connected", () => {
+  /** A sign-in from before PCP asked for Gmail's filters. */
+  async function connectedBefore() {
+    grantedScope = scopesOf(["gmail"])
+      .filter((scope) => scope !== FILTERS)
+      .join(" ")
+    await connect(settings({ products: ["gmail"] }))
+
+    return getServer(ctx, (await servers())[0]!.id)
+  }
+
+  const gmailView = async () =>
+    (await googleView(ctx, { publicUrl: PUBLIC_URL })).products.find(
+      (product) => product.id === "gmail",
+    )
+
+  it("asks for the filters and no other mail setting", () => {
+    expect(
+      scopesOf(["gmail"]).filter((scope) => scope.includes("settings")),
+    ).toEqual([FILTERS])
+  })
+
+  it("keeps Gmail without it, shows it waiting, and asks only for it", async () => {
+    const gmail = await connectedBefore()
+    const without = { clientSecretValue: undefined }
+
+    expect(await gmailView()).toMatchObject({
+      granted: true,
+      waiting: "manage your mail filters",
+    })
+
+    // Off and on again: the server comes back without the new permission.
+    await saveGoogleSettings(ctx, settings({ ...without, products: [] }), {
+      publicUrl: PUBLIC_URL,
+    })
+    const saved = await saveGoogleSettings(
+      ctx,
+      settings({ ...without, products: ["gmail"] }),
+      { publicUrl: PUBLIC_URL },
+    )
+
+    expect(saved.needsConsent).toBe(true)
+    expect(await servers()).toMatchObject([{ id: gmail.id, enabled: true }])
+    expect(
+      (
+        await callServerTool(
+          ctx,
+          gmail,
+          "gmail_find",
+          {},
+          { publicUrl: PUBLIC_URL },
+        )
+      ).isError,
+    ).not.toBe(true)
+
+    grantedScope = scopesOf(["gmail"]).join(" ")
+    accessTokens = ["at-1"]
+    const { url } = await connect(settings({ ...without, products: ["gmail"] }))
+
+    expect(url.searchParams.get("scope")).toBe(`openid email ${FILTERS}`)
+    expect(await gmailView()).toMatchObject({ granted: true, waiting: null })
+  })
+
+  it.each(["answer", "json-rpc", "http"] as const)(
+    "says which permission a refused call lacks, with the page's link last (%s)",
+    async (shape) => {
+      const gmail = await connectedBefore()
+
+      lacksScope = shape
+      const result = await callServerTool(
+        ctx,
+        gmail,
+        "create_filter",
+        {},
+        { publicUrl: PUBLIC_URL },
+      )
+      const text = (result.content[0] as { text: string }).text
+
+      expect(result.isError).toBe(true)
+      expect(errorCodeOf(result)).toBe("forbidden")
+      expect(text).toContain("to manage your mail filters")
+      expect(text).toContain("(gmail.settings.filters)")
+      expect(text.split("\n").at(-1)).toBe(
+        `[Allow it at Google in PCP](${PUBLIC_URL}/servers/google)`,
+      )
+      expect((await getServer(ctx, gmail.id)).status).toBe("ok")
+    },
+  )
+
+  it("leaves Google's own words where the page would not help", async () => {
+    await connect(settings({ products: ["gmail"] }))
+    const gmail = await getServer(ctx, (await servers())[0]!.id)
+
+    lacksScope = "answer"
+    const result = await callServerTool(
+      ctx,
+      gmail,
+      "create_filter",
+      {},
+      { publicUrl: PUBLIC_URL },
+    )
+
+    expect((result.content[0] as { text: string }).text).toMatch(
+      /^Insufficient scope/,
+    )
   })
 })
 

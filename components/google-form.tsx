@@ -1,5 +1,6 @@
 "use client"
 
+import { TriangleAlert } from "lucide-react"
 import Link from "next/link"
 import { useActionState, useState } from "react"
 
@@ -33,6 +34,7 @@ export type GoogleProductRow = {
   scopes: string[]
   chosen: boolean
   granted: boolean
+  waiting: string | null
   server: {
     id: string
     enabled: boolean
@@ -77,6 +79,9 @@ export function GoogleForm({
   const lacking = products.filter(
     (product) => chosen.has(product.id) && !product.granted,
   )
+  const waiting = connected
+    ? products.filter((product) => product.waiting && chosen.has(product.id))
+    : []
   const toggle = (id: string, on: boolean) =>
     setChosen((current) => {
       const next = new Set(current)
@@ -97,6 +102,32 @@ export function GoogleForm({
 
   return (
     <form action={action} className="flex flex-col gap-8">
+      {waiting.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-3 rounded-xl bg-warning/10 p-4 ring-1 ring-warning/30"
+          data-testid="google-waiting"
+        >
+          <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden />
+          <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1 text-[13px] leading-relaxed">
+            <p className="font-medium">A new permission is waiting</p>
+            {waiting.map((product) => (
+              <p key={product.id} className="text-muted-foreground">
+                {product.name} can also {product.waiting} once you agree at
+                Google. Everything else keeps working without it.
+              </p>
+            ))}
+          </div>
+          <SubmitButton
+            name="intent"
+            value="connect"
+            variant="secondary"
+            pendingText="Opening Google…"
+            data-testid="google-allow-waiting"
+          >
+            Allow at Google
+          </SubmitButton>
+        </div>
+      ) : null}
       <ListSection
         title="Your Google client"
         description="Google lets you make a client of your own for an assistant, so the sign-in stays between you, Google and PCP. PCP never has to be approved by Google."
