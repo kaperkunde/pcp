@@ -623,6 +623,11 @@ describe("an MCP server as it describes and answers its tools", () => {
         })
       }
 
+      if (params?.name === "large") {
+        res.statusCode = 413
+        return res.end("Payload too large")
+      }
+
       if (params?.name === "broken") {
         res.statusCode = 502
         return res.end("Bad gateway")
@@ -686,6 +691,16 @@ describe("an MCP server as it describes and answers its tools", () => {
       "Shaped answered picky with an error (JSON-RPC -32602): count must be a number",
     )
     expect(JSON.stringify(picky.content)).not.toContain("could not be reached")
+    expect((await getServer(ctx, id)).status).toBe("ok")
+
+    // Too large a call is the call's fault: said so, and not marked down.
+    const large = await callServerTool(ctx, server, "large", {}, PUBLIC)
+    expect(large.isError).toBe(true)
+    expect(large._meta).toEqual({
+      "gg.pcp/error": { code: "invalid_arguments" },
+    })
+    expect(JSON.stringify(large.content)).toContain("HTTP 413")
+    expect(JSON.stringify(large.content)).not.toContain("could not be reached")
     expect((await getServer(ctx, id)).status).toBe("ok")
 
     // It did not: thrown as a failure on the way, and marked.

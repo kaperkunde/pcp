@@ -5597,7 +5597,10 @@ cannot work are answered with every problem and the schema, and leave no
 permission request for the owner. A reference to another document is
 refused (PCP fetches none), a pattern that could take exponential time is
 left to the tool, OpenAPI's `nullable` is honoured, and a kept result's
-handle stands for a string. `run_code`'s `pcp.call` keeps naming a server
+handle stands for a string. A kept file's handle in an MCP server's path
+argument (`tools/path-arguments.ts`: by its name, unless it says it takes
+base64 or the handle says `as`) is refused the same way, naming `put_file`
+and `save_file`: it would arrive as the file's base64. `run_code`'s `pcp.call` keeps naming a server
 and a tool, decided by `resolveCall`, and its arguments are checked the
 same way before it runs or asks.
 

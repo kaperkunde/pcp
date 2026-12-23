@@ -54,7 +54,11 @@ import {
   type SecretGrant,
 } from "./placeholders"
 import { typedPartsLabel } from "./secret-literals"
-import { checkCallArguments, keptResultsOf } from "../call-arguments"
+import {
+  checkCallArguments,
+  keptFilesOf,
+  keptResultsOf,
+} from "../call-arguments"
 import { isStorageKind } from "../servers"
 import {
   checkPaceRange,
@@ -638,6 +642,7 @@ async function innerCall(
       secretAt: () => true,
       writes: tier !== "read",
       target: `${slug}/${name}`,
+      files: keptFilesOf(env.ctx, env.tokenId),
       ...(restorable ? { kept: keptResultsOf(env.ctx, env.tokenId) } : {}),
     },
   )

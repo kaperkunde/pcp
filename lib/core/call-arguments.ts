@@ -21,6 +21,7 @@ import { storageTool } from "./storage/tools"
 import { applyAliases } from "./tools/define"
 import type { InnerTool, Rename } from "./tools/family"
 import { answerHint } from "./tools/answer-hint"
+import { handlesAtPaths, PATH_HINT, pathProblem } from "./tools/path-arguments"
 import { validate } from "./tools/validate"
 import type { OpenServer } from "./server-meta"
 import { describeResults } from "./tool-results"
@@ -58,6 +59,14 @@ export function keptResultsOf(
   return async (ids) =>
     (await describeResults(ctx, tokenId, ids)).flatMap((info) =>
       info.found ? [info.id] : [],
+    )
+}
+
+/** Which of these result ids are files (bytes) the token has kept. */
+export function keptFilesOf(ctx: VaultContext, tokenId: string): KeptResultsOf {
+  return async (ids) =>
+    (await describeResults(ctx, tokenId, ids)).flatMap((info) =>
+      info.found && info.kind === "bytes" ? [info.id] : [],
     )
 }
 
@@ -167,6 +176,7 @@ export async function checkCallArguments(
     writes = false,
     target = toolName,
     kept,
+    files,
   }: {
     /** Where, by JSON Pointer, {"$secret": name} may stand for a string. */
     secretAt?: (pointer: string) => boolean
@@ -183,6 +193,11 @@ export async function checkCallArguments(
      * is refused.
      */
     kept?: KeptResultsOf
+    /**
+     * The calling token's kept files: one given to an MCP server's path
+     * argument is refused (tools/path-arguments.ts).
+     */
+    files?: KeptResultsOf
     /** Whose tabs a browser refusal about the tab lists. */
     tabs?: {
       ctx: Pick<VaultContext, "vaultId">
@@ -208,6 +223,7 @@ export async function checkCallArguments(
   const checked = await checkShape(server, toolName, storedSchema, args, {
     ...(secretAt ? { secretAt } : {}),
     ...(tabs ? { tabs } : {}),
+    ...(files ? { files } : {}),
   })
 
   return checked.fits && placeholder
@@ -224,8 +240,10 @@ async function checkShape(
   {
     secretAt,
     tabs,
+    files,
   }: {
     secretAt?: (pointer: string) => boolean
+    files?: KeptResultsOf
     tabs?: {
       ctx: Pick<VaultContext, "vaultId">
       tokenId: string
@@ -273,7 +291,20 @@ async function checkShape(
   const problems = validate(schema, args, secretAt ? { secretAt } : {})
 
   if (problems.length === 0) {
-    return { fits: true, args, notes: [], renames: [] }
+    const misplaced =
+      files && server.kind === "mcp"
+        ? await filesAtPaths(schema, args, files)
+        : []
+
+    return misplaced.length === 0
+      ? { fits: true, args, notes: [], renames: [] }
+      : {
+          fits: false,
+          problems: misplaced,
+          notes: [],
+          renames: [],
+          hint: PATH_HINT,
+        }
   }
 
   const hint = answerHint(args, problems)
@@ -285,6 +316,25 @@ async function checkShape(
     renames: [],
     ...(hint ? { hint } : {}),
   }
+}
+
+/** One problem per path argument that was given a kept file's handle. */
+async function filesAtPaths(
+  schema: unknown,
+  args: Record<string, unknown>,
+  files: KeptResultsOf,
+): Promise<string[]> {
+  const at = handlesAtPaths(schema, args)
+
+  if (at.length === 0) {
+    return []
+  }
+
+  const kept = new Set(await files([...new Set(at.flatMap(({ ids }) => ids))]))
+
+  return at
+    .filter(({ ids }) => ids.some((id) => kept.has(id)))
+    .map(({ name }) => pathProblem(name))
 }
 
 /**
