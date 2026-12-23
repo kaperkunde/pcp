@@ -4180,9 +4180,10 @@ one, search is keywords alone, as above, and nothing below runs.
 **Providers.** Voyage AI (`VOYAGE_EMBEDDINGS_URL`, public addresses only,
 its API key one of the owner's text secrets), any OpenAI-compatible
 `/v1/embeddings` address the owner types (an optional text secret as the
-bearer; any address but PCP's own), or one of the owner's API endpoints, as
-a service registers one: text-embeddings-inference from PCP's common items,
-launched on an SSH server like any service. An endpoint is called at its own
+bearer; any address but PCP's own; for a Token Center, whose app key is that
+secret, also the user it charges, sent as `x-token-user`), or one of the
+owner's API endpoints, as a service registers one: text-embeddings-inference
+from PCP's common items, launched on an SSH server like any service. An endpoint is called at its own
 address with its own credential and its public-only rule. The choice is the
 vault's setting `embeddings` (`embeddings/config.ts`): the provider, the
 model, a secret and a server by id, never a value, and what it may embed.
@@ -4211,9 +4212,11 @@ the vault's provider), waiting `EMBED_PACE_WAIT_MS` at most for its turn.
 under the vault's key with `embedding_vector:<id>`, found by an HMAC (a key
 derived from the vault's key) of the provider, address and model and the
 text embedded. A changed text has another hash, so it is embedded again and
-the old row is no longer used; a row's `used_at` is written once a day at
-most, and the cleanup removes rows no search used for `EMBED_STALE_MS`. The
-cache is never exported, and a restore or a deleted vault wipes it.
+the old row is no longer used; one whose length is not the query vector's
+(the provider changed its model behind the same name) is removed by the
+search that finds it and embedded again by a later one; a row's `used_at` is
+written once a day at most, and the cleanup removes rows no search used for
+`EMBED_STALE_MS`. The cache is never exported, and a restore or a deleted vault wipes it.
 
 **A search.** Inside the search's request only, never on a timer: the
 query is embedded (`EMBED_QUERY_TIMEOUT_MS`) while the items' cached

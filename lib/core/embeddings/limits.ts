@@ -55,6 +55,9 @@ export const EMBED_TOUCH_MS = DAY
 export const EMBED_MAX_MODEL_CHARS = 200
 export const EMBED_MAX_URL_CHARS = 500
 
+/** The user a Token Center charges, as the owner may type it. */
+export const EMBED_MAX_TOKEN_USER_CHARS = 200
+
 /**
  * The longest an embeddings request waits for its turn under pacing
  * (pacing/index.ts paceEmbeddings) before search goes on with keywords.
