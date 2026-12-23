@@ -10,7 +10,11 @@ import { db } from "../db"
 import { byServerName, SERVER_META_SELECT, serverName } from "../server-meta"
 import { invalid } from "../errors"
 import { getSetting, setSetting } from "../settings"
-import { EMBED_MAX_MODEL_CHARS, EMBED_MAX_URL_CHARS } from "./limits"
+import {
+  EMBED_MAX_MODEL_CHARS,
+  EMBED_MAX_TOKEN_USER_CHARS,
+  EMBED_MAX_URL_CHARS,
+} from "./limits"
 import { byName, SECRET_META_SELECT, secretName } from "../secret-meta"
 
 /**
@@ -38,6 +42,12 @@ export type EmbeddingsConfig =
       model: string
       /** A text secret sent as a bearer token, when it takes one. */
       secretId: string | null
+      /**
+       * Who pays, for a Token Center: its x-token-user header, beside the
+       * app key in the secret. Not a secret itself. Left out for any other
+       * server.
+       */
+      tokenUser?: string
       /**
        * Send input_type "query" / "document" as Voyage AI does, for a server
        * whose model embeds the two apart (an instruction-tuned one behind
@@ -86,6 +96,7 @@ const ConfigSchema = z.discriminatedUnion("provider", [
     url: z.string().min(1).max(EMBED_MAX_URL_CHARS),
     model: Model.min(1),
     secretId: Id.nullable(),
+    tokenUser: z.string().min(1).max(EMBED_MAX_TOKEN_USER_CHARS).optional(),
     inputType: z.boolean().optional(),
     embed: Embed,
   }),
@@ -208,7 +219,14 @@ export async function checkEmbeddingsConfig(
       if (input.secretId) await textSecret(input.secretId, "the API key")
       const url = checkEmbeddingsUrl(input.url)
       embeddingsUrl(url)
-      return withInputType({ ...input, url, model })
+      const { tokenUser, ...rest } = input
+      const user = checkTokenUser(tokenUser)
+      return withInputType({
+        ...rest,
+        url,
+        model,
+        ...(user ? { tokenUser: user } : {}),
+      })
     }
     case "endpoint": {
       const server = await db().mcpServer.findFirst({
@@ -223,6 +241,25 @@ export async function checkEmbeddingsConfig(
       return withInputType({ ...input, model })
     }
   }
+}
+
+/** A Token Center user as a header can carry it, or nothing for none. */
+function checkTokenUser(input = ""): string {
+  const user = input.trim()
+
+  if (user.length > EMBED_MAX_TOKEN_USER_CHARS) {
+    throw invalid(
+      `Keep the Token Center user under ${EMBED_MAX_TOKEN_USER_CHARS} characters.`,
+    )
+  }
+
+  if (/[^\x21-\x7e]/.test(user)) {
+    throw invalid(
+      "A Token Center user is letters, digits and signs, with no spaces.",
+    )
+  }
+
+  return user
 }
 
 /** `inputType` kept only when on: off is the same as left out. */

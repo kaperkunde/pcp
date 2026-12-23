@@ -182,7 +182,8 @@ function ProviderForm({
       ) : provider === "openai" ? (
         <p className="text-xs text-muted-foreground">
           Any address that answers OpenAI&apos;s /v1/embeddings: OpenAI itself,
-          or Ollama, LocalAI or text-embeddings-inference on your own network.
+          a Token Center, or Ollama, LocalAI or text-embeddings-inference on
+          your own network.
         </p>
       ) : (
         <p className="text-xs text-muted-foreground">
@@ -258,6 +259,23 @@ function ProviderForm({
               label: "API key",
               context: provider === "voyage" ? "Voyage AI" : "Embeddings",
             }}
+          />
+        </Field>
+      ) : null}
+
+      {provider === "openai" ? (
+        <Field
+          label="Token Center user (optional)"
+          htmlFor="embeddings-token-user"
+          hint="Only for a Token Center: the user it charges, sent as x-token-user. Its app key is the API key above."
+        >
+          <Input
+            id="embeddings-token-user"
+            name="tokenUser"
+            defaultValue={
+              config?.provider === "openai" ? (config.tokenUser ?? "") : ""
+            }
+            autoComplete="off"
           />
         </Field>
       ) : null}

@@ -325,6 +325,19 @@ export async function semanticScores(
       return null
     }
 
+    // The provider's vectors have another length than when these were kept
+    // (another model behind the same address and name): they compare with
+    // nothing, so they go, and later searches embed their items again.
+    const outgrown = [...cached.values()].filter(
+      (row) => row.vector.length !== vector.length,
+    )
+
+    if (outgrown.length) {
+      await db().embeddingVector.deleteMany({
+        where: { id: { in: outgrown.map((row) => row.id) } },
+      })
+    }
+
     // The vectors used, written as used once a day at most.
     const stale = [...cached.values()]
       .filter((row) => now.getTime() - row.usedAt.getTime() >= EMBED_TOUCH_MS)

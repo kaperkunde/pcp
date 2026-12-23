@@ -1742,18 +1742,23 @@ export async function embeddingProvider(
         sendOptions: { publicOnly: true },
       }
       break
-    case "openai":
+    case "openai": {
+      const { headers, redact } = config.secretId
+        ? await bearerFromTextSecret(ctx, config.secretId)
+        : { headers: {}, redact: [] }
       request = {
         url: embeddingsUrl(config.url),
         style: "openai",
         inputType: config.inputType,
         model: config.model,
-        ...(config.secretId
-          ? await bearerFromTextSecret(ctx, config.secretId)
-          : { headers: {}, redact: [] }),
+        headers: config.tokenUser
+          ? { ...headers, "x-token-user": config.tokenUser }
+          : headers,
+        redact,
         sendOptions: { publicOnly: true, addressCheck: notOwn },
       }
       break
+    }
     case "endpoint": {
       const server = await findServer(ctx, {
         id: config.serverId,
