@@ -87,9 +87,14 @@ export function parseRelease(value: unknown): Release {
 /**
  * The develop channel's answer: a list of releases, newest first. The latest
  * version among them counts, a release or a build; a draft (which GitHub
- * shows nobody without a credential) or an entry PCP cannot read does not.
+ * shows nobody without a credential) or an entry PCP cannot read does not,
+ * nor, for a desktop app, one without `installer`, the app's own file: it
+ * would be offered a version it cannot install.
  */
-export function parseReleaseList(value: unknown): Release {
+export function parseReleaseList(
+  value: unknown,
+  installer: string | null = null,
+): Release {
   if (!Array.isArray(value)) {
     throw new PcpError("upstream", UNREADABLE)
   }
@@ -110,6 +115,10 @@ export function parseReleaseList(value: unknown): Release {
     try {
       release = parseRelease(entry)
     } catch {
+      continue
+    }
+
+    if (installer && !release.assets.includes(installer)) {
       continue
     }
 
@@ -155,6 +164,7 @@ export async function fetchLatestRelease(
   fetchFn: Fetch = fetch,
   url?: string,
   channel: UpdateChannel = "stable",
+  installer: string | null = null,
 ): Promise<Release> {
   const value = await fetchJson(
     fetchFn,
@@ -163,7 +173,7 @@ export async function fetchLatestRelease(
   )
 
   if (channel === "develop") {
-    return parseReleaseList(value)
+    return parseReleaseList(value, installer)
   }
 
   const release = parseRelease(value)

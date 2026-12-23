@@ -47,8 +47,8 @@ GitHub Actions runs the checks on pull requests only
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
 the browser's); the Playwright suite; and, only for a pull request that
 changes `desktop/`, the Touch ID keychain module built for both Mac
-architectures and loaded once on a macOS runner (a push to develop builds it
-with the Mac apps instead). The one
+architectures and loaded once on a macOS runner (a push to develop does not
+build it; a release does, with the Mac apps). The one
 thing a push runs is the release workflow, on `main` (below).
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
@@ -117,21 +117,22 @@ come from.
 
 Every push to `develop` gets the same, ahead of the releases
 (`.github/workflows/develop.yml`): the checks a pull request runs (`ci.yml`),
-and once they pass, the apps and images built from that commit as a GitHub
+and once they pass, the images built from that commit as a GitHub
 pre-release tagged `vX.Y.Z-dev.N`, X.Y.Z being the release `develop` leads to
-and N the run number. Nothing is committed: the version is written into the
+and N the run number. The desktop apps are built for releases only, so an app
+on the develop channel is offered the next version that has them. Nothing is committed: the version is written into the
 build's checkout only. The images are pushed as `<version>` and `develop`
 (never `latest`), which `PCP_CHANNEL=develop` in `install.sh` and
 `PCP_TAG=develop` with compose pull. A pre-release is never GitHub's latest
 release, so the stable channel, the README's links and the app's updater keep
 to `main`'s releases; an owner on the develop channel (Settings → Updates) is
-offered each build, then the release. So a release later than every build of
+offered each build, then the release (in the desktop app, the release). So a release later than every build of
 `develop` moves the `develop` tag as well as `latest` (`release.yml`,
 `scripts/version.mjs leads`): the fast-forward of `develop` builds nothing,
 and that channel would otherwise be offered the release and pull the build it
 already runs. Only the newest five builds stay on the
-release page. `release.yml` and `develop.yml` share the app and image builds
-(`build-desktop.yml`, `build-images.yml`), and `release.yml` ignores the `-dev`
+release page. `release.yml` and `develop.yml` share the image build
+(`build-images.yml`), and `release.yml` ignores the `-dev`
 tags, so merging `develop` into `main` still releases.
 
 **The changelog** is written from pull requests, never by hand

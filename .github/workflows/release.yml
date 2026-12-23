@@ -28,10 +28,10 @@
 # failed image build does not hold the release, and latest stays at the
 # previous release until the job is re-run.
 #
-# develop.yml makes builds of develop the same way, as pre-releases tagged
-# vX.Y.Z-dev.N. Those tags are not releases: this workflow looks only at
-# vMAJOR.MINOR.PATCH, so a merge that fast-forwards main onto a build of
-# develop is still released.
+# develop.yml makes builds of develop the same way, without the desktop apps,
+# as pre-releases tagged vX.Y.Z-dev.N. Those tags are not releases: this
+# workflow looks only at vMAJOR.MINOR.PATCH, so a merge that fast-forwards
+# main onto a build of develop is still released.
 #
 # Pushes made with the workflow token start no workflows, so the release
 # commit does not release itself again, and the fast-forward of develop

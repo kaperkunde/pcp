@@ -70,6 +70,21 @@ export function installHost(
   }
 }
 
+/**
+ * The desktop app's file on a release for this computer, by the names
+ * desktop/electron-builder.yml gives them; null where PCP builds no app.
+ */
+export function desktopInstaller(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): string | null {
+  return platform === "darwin"
+    ? `PCP-mac-${arch}.dmg`
+    : platform === "win32"
+      ? `PCP-windows-${arch}.exe`
+      : null
+}
+
 /** Why this PCP cannot install an update itself. */
 export type CannotInstall =
   "desktop_manual" | "container" | "source" | "installer_releases_only"
