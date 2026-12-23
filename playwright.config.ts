@@ -351,6 +351,15 @@ export default defineConfig(
         use: signedIn("log"),
       },
       {
+        // Reports about PCP: read whole before they leave, taken to a
+        // stand-in support page or sent to it with a key; an assistant's
+        // waits for the owner; and all of it switched off.
+        name: "support",
+        testMatch: /support\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("support"),
+      },
+      {
         // Touch ID with a stand-in for the Mac app. Signs every browser out,
         // so it comes after the projects that start signed in, and signs in
         // on its own.

@@ -276,6 +276,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `propose_settings_change` | Proposes changes to those settings, with a note on why; you always see each one before and after, may change the new values, and save them. Nothing changes until you do, and only if the settings are still as they were.                                                                                                                                                                                                                                                                                                                            |
 | `get_version`             | Says which version this PCP runs, its commit and build date, whether a newer one is out on your channel (from the last check, asking GitHub nothing), what changed, whether this PCP can install an update itself, and how the last install went.                                                                                                                                                                                                                                                                                                     |
 | `update_pcp`              | Asks you to install the newer version the last check found and restart; you see the version and its release notes, and answer Install and restart or Not now, every time; PCP checks again when you agree and installs nothing if a newer one came out since. Where this PCP cannot install it itself, or nothing newer is known, it says so with your steps and asks nothing.                                                                                                                                                                        |
+| `report_problem`          | Writes a report about PCP itself, a problem or an idea, for you to read on PCP's page; nothing is sent until you send it there, or you discard it. Called again with the same text it says what came of it. At most ten a day per token.                                                                                                                                                                                                                                                                                                              |
 | `read_result`             | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `register_server`         | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, OAuth, or signed requests; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                                                                                                                                                                           |
 | `propose_tool_groups`     | Proposes groups for the values of one argument of a tool (who a message goes to), or of several (a mail's `/to`, `/cc` and `/bcc`, each recipient in each list a value), with the two small programs that name them; you read it whole and save it in PCP, and give each group its level on a token's page. A call runs unasked only when every value is allowed. With `per_value`, a call whose values no group decides asks you, and you can answer for those values alone (Always allow for, or Block, those people), which makes a group of each. |
@@ -568,6 +569,34 @@ on your network; an assistant cannot ask for it), and never PCP's own
 address. It sends none of your secrets or cookies; it never sends an
 Authorization or Cookie header at all. The sites a token reached are on its
 page, not in the request log.
+
+## Reporting a problem with PCP
+
+**Support**, last in the menu, is where you report a problem with PCP or send
+an idea. PCP takes out what looks private (addresses, email addresses,
+secrets, your name) and shows you everything that is sent, to the letter,
+before anything leaves. You can still change the text, or discard it.
+
+PCP comes with no key for a support system, so you take a report there
+yourself: **Copy and open the support page** copies the text and opens the
+public page, where you paste it. That page says when it arrived. Under
+**Where reports go** you can:
+
+- set another support page, for your own version of PCP;
+- fill in the address and key of a [Kaido](https://github.com/kaperkunde/kaido)
+  you have a key for. PCP then sends a report itself once you press **Send**,
+  and says that it arrived. Kaido refuses reports without an email address
+  unless its app allows anonymous ones, and PCP sends none;
+- choose what happens with problems your AI agent runs into while it reviews
+  requests: **Off**, **Ask me** (they wait here and in the bell), or **Send**.
+  Sent by itself, a report holds only PCP's own words: what kind of problem,
+  the kind of request and server, and PCP's version. The same problem is
+  reported once, and at most five a day;
+- switch all of it off.
+
+An assistant can write a report for you too (`report_problem`): it waits in the
+bell until you send or discard it. PCP forgets a report after 90 days, and an
+export does not carry them.
 
 ## Web search, and PCP's own tools in programs
 

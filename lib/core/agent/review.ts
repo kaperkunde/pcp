@@ -18,6 +18,9 @@ import {
 import { appendRequestLog } from "../request-log"
 import { findTool } from "../tool-rows"
 import { toolTier } from "../tool-tiers"
+import { readSupportConfig } from "../support/config"
+import { agentTrouble } from "../support/reports"
+import { textsIn } from "../support/scrub"
 import { aiAgentProvider } from "../upstream"
 import {
   AgentError,
@@ -29,6 +32,7 @@ import {
   type ChatModel,
   type ChatTool,
 } from "./client"
+import { withTrouble, type NotedTrouble } from "./trouble"
 import { readAgentConfig, reviewsOn, type AiAgentConfig } from "./config"
 import {
   AGENT_MAX_ATTEMPTS,
@@ -735,6 +739,7 @@ async function reviewClaimed(
       folder: row.folderCiphertext !== null,
     }))
   let stored: StoredReview
+  const troubles: NotedTrouble[] = []
   const spent: Spent = {
     turns: 0,
     toolCalls: 0,
@@ -746,7 +751,8 @@ async function reviewClaimed(
     const model = options.model
       ? await options.model(config)
       : chatModel(await aiAgentProvider(ctx, config))
-    const toolbox =
+    const support = await readSupportConfig(ctx)
+    const tools =
       options.toolbox ??
       (await agentToolbox(ctx, feature.tools, {
         tokenId: row.tokenId,
@@ -754,6 +760,10 @@ async function reviewClaimed(
         publicUrl: options.publicUrl,
         executor: options.executor ?? defaultExecutor,
       }))
+    const toolbox =
+      support.on && support.agent !== "off"
+        ? withTrouble(tools, troubles)
+        : tools
 
     const fences = newFences()
     const call = view.kind === "call" && view.serverId !== null
@@ -791,6 +801,7 @@ async function reviewClaimed(
         requestId,
         error: error instanceof Error ? error.message : "unknown",
       })
+      troubles.push({ trouble: "internal_error", tool: null })
     }
   }
 
@@ -832,6 +843,8 @@ async function reviewClaimed(
     ...(stored.kind === "failed" ? { error: stored.reason } : {}),
   })
 
+  await noteTroubles(ctx, requestId, view, row, troubles, options.publicUrl)
+
   if (stored.kind === "stopped") {
     return readReview(ctx, requestId)
   }
@@ -865,6 +878,54 @@ async function reviewClaimed(
     startedAt: claimed.startedAt,
     finishedAt: new Date(),
   })
+}
+
+/**
+ * Keeps what got in the review's way for the owner (support/reports.ts):
+ * facts in PCP's words, the kind of request and server and never a name.
+ */
+async function noteTroubles(
+  ctx: VaultContext,
+  requestId: string,
+  view: PermissionView,
+  row: { tokenId: string; serverId: string | null },
+  troubles: NotedTrouble[],
+  publicUrl: string,
+): Promise<void> {
+  if (troubles.length === 0) {
+    return
+  }
+
+  let values: string[]
+
+  try {
+    values = textsIn(await readArgsOf(ctx, requestId))
+  } catch {
+    // Without them the agent's words cannot be checked: nothing is kept.
+    return
+  }
+
+  for (const { trouble, tool, details } of troubles) {
+    await agentTrouble(ctx, {
+      trouble,
+      facts: [
+        `Kind of request: ${view.kind}.`,
+        ...(view.serverKind ? [`Kind of server: ${view.serverKind}.`] : []),
+        ...(tool
+          ? [
+              tool.startsWith("pcp_")
+                ? `The tool that broke: ${tool}.`
+                : "The tool that broke is one of the owner's servers'.",
+            ]
+          : []),
+      ],
+      same: [trouble, view.kind, row.serverId, view.tool, tool],
+      details,
+      values,
+      tokenId: row.tokenId,
+      publicUrl,
+    })
+  }
 }
 
 /** Whether the request a review reads still waits for an answer. */

@@ -10,6 +10,7 @@ import { readEnvBindings } from "./services/definition"
 import { readDefinition } from "./wrappers/definition"
 import { readRepoState } from "./repos/store"
 import { readEmbeddingsConfig } from "./embeddings/config"
+import { readSupportConfig } from "./support/config"
 import { readWebSearchConfig } from "./websearch/config"
 import {
   byName,
@@ -92,6 +93,7 @@ export const SETTING_USES = {
     name: "Search embeddings",
     slug: "settings#search",
   },
+  support: { id: "setting:support", name: "Support", slug: "support" },
 } as const
 
 export type SettingWithSecret = keyof typeof SETTING_USES
@@ -110,11 +112,12 @@ function settingUse(setting: SettingWithSecret): SecretUse {
 async function settingSecrets(
   ctx: VaultContext,
 ): Promise<Array<[SettingWithSecret, string]>> {
-  const [agent, vision, search, embeddings] = await Promise.all([
+  const [agent, vision, search, embeddings, support] = await Promise.all([
     readAgentConfig(ctx),
     readVisionConfig(ctx),
     readWebSearchConfig(ctx),
     readEmbeddingsConfig(ctx),
+    readSupportConfig(ctx),
   ])
   const found: Array<[SettingWithSecret, string | null | undefined]> = [
     ["aiAgent", agent?.secretId],
@@ -124,6 +127,7 @@ async function settingSecrets(
       "embeddings",
       embeddings && "secretId" in embeddings ? embeddings.secretId : null,
     ],
+    ["support", support.direct?.secretId],
   ]
 
   return found.filter((each): each is [SettingWithSecret, string] =>

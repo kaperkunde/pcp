@@ -44,6 +44,7 @@ model Vault {
   webFetchRules        WebFetchRule[]
   toolResults          ToolResult[]
   callRecords          CallRecord[]
+  supportReports       SupportReport[]
   fileLinks            FileLink[]
   uploadLinks          UploadLink[]
   browserProfile       BrowserProfile?
@@ -1709,6 +1710,37 @@ model CallRecord {
   @@index([tokenId, serverId, toolName, startedAt])
   @@index([startedAt])
   @@map("call_record")
+}
+
+/// A problem with PCP or an idea for it (lib/core/support/), written by the
+/// owner, an assistant or the owner's AI agent. It waits here until the
+/// owner sends it or discards it. Not exported; removed by the cleanup.
+model SupportReport {
+  id         String    @id
+  vaultId    String    @map("vault_id")
+  vault      Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// owner | assistant | agent
+  source     String
+  /// The assistant's token, for its limits; no relation, so a report
+  /// outlives its token.
+  tokenId    String?   @map("token_id")
+  /// waiting | sending | sent | carried (the owner took it to the support
+  /// page) | discarded
+  status     String
+  /// What makes two reports the same one, as a keyed hash under the vault's
+  /// key: the same trouble is kept once.
+  contentKey String    @map("content_key")
+  /// The report as JSON, AES-256-GCM under the vault's data key with
+  /// "support_report:<id>" as associated data.
+  sealed     Bytes
+  createdAt  DateTime  @default(now()) @map("created_at")
+  /// When its status last changed.
+  changedAt  DateTime  @default(now()) @map("changed_at")
+
+  @@unique([vaultId, contentKey])
+  @@index([vaultId, status])
+  @@index([createdAt])
+  @@map("support_report")
 }
 
 /// A cached embedding of one text search ranks (a tool's name and

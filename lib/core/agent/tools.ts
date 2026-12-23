@@ -280,6 +280,8 @@ export async function agentToolbox(
   const chatTools: ChatTool[] = []
   const taken = new Set<string>([
     "submit_review",
+    // agent/trouble.ts, which adds it (its import would be a circle).
+    "pcp_report_trouble",
     ...CATALOGUE_TOOLS.map((tool) => tool.function.name),
   ])
 

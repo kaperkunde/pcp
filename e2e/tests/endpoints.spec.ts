@@ -290,6 +290,7 @@ const GATEWAY_TOOLS = [
   "delete_secret",
   "edit_secret",
   "get_version",
+  "report_problem",
   "request_secret",
   "rotate_secret",
   "update_pcp",

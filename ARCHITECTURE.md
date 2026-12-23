@@ -6665,6 +6665,35 @@ inner calls still ask as they would, and so does a browser site. It writes
 no level and settles no other request. Proposals of every kind get a
 recommendation only.
 
+## Reports about PCP
+
+A problem with PCP or an idea for it (`lib/core/support/`) is a
+`support_report` row: its text sealed under `support_report:<id>`, and a
+keyed hash of what makes it the same report, unique in the vault. It comes
+from the owner (the Support page), an assistant (`report_problem`) or the AI
+agent (`agent/trouble.ts`: a function a review may call, or PCP itself when a
+review fails inside it). `scrub.ts` takes out addresses, hosts, email
+addresses, credentials, ids and the owner's names, and for the agent's words
+the request's arguments; it is a heuristic, so the owner reads the whole
+outgoing text, and a send goes through only while its hash (`basis`) is the
+one they were shown.
+
+PCP ships no key. By default the owner's own browser takes the text to the
+public support page, and PCP sends nothing. With an address and a text secret
+of theirs (the vault's `support` setting, the secret a `setting` use), PCP
+posts it to that Kaido's intake API (`send.ts`, the header from
+`upstream.ts supportEndpoint`), with a random id as the reporter. Only then
+can the agent's reports be set to go by themselves, and those leave out
+everything the model wrote, since a request it read may have shaped it.
+
+`report_problem` is no permission request: it never leaves a standing answer
+and has nothing to run. It answers `needs_owner` (reason `report`) with the
+page's link, and called again with the same text says what came of it. The
+bell counts waiting reports as one notice. A trouble the agent names is kept
+once per kind, request kind, server and tool, a few a day; noting one never
+fails a review. Rows go after 90 days with the cleanup, are never exported,
+and are in `wipeVault`.
+
 ## Settings an assistant proposes
 
 An assistant reads and proposes a short, closed list of the owner's
@@ -6691,7 +6720,7 @@ through each area's own checks and writes (`checkAgentConnection`,
 (`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
 allows" and the owner's yes is the grant, as their pick on Settings is. A
 setting that sends a key is a use of it in `secretUses` (the AI agent,
-image understanding, web search, search's embeddings), so the Secrets page
+image understanding, web search, search's embeddings, Support), so the Secrets page
 names it, a deletion waits until the owner changes the setting, and the
 setting stays in the key's scope while it sends it; a provider at the address PCP
 names itself (a preset) may be proposed with it, and changing the provider

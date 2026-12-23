@@ -1,0 +1,187 @@
+import { z } from "zod"
+
+import type { VaultContext } from "../context"
+import { db } from "../db"
+import { invalid } from "../errors"
+import { newId } from "../ids"
+import { byName, SECRET_META_SELECT, secretName } from "../secret-meta"
+import { getSetting, setSetting } from "../settings"
+import { DEFAULT_SUPPORT_PAGE, SUPPORT_MAX_URL_CHARS } from "./limits"
+
+/**
+ * Where reports about PCP go, kept as the vault's setting SETTING_SUPPORT
+ * and the owner's alone to change. PCP ships no key: by default the owner
+ * takes a report to the public support page themselves. With an address and
+ * a key of the owner's own (a Kaido they run or have an app on), PCP can
+ * send it, and only then may the AI agent's reports go by themselves.
+ */
+
+export const SETTING_SUPPORT = "support"
+
+export const AGENT_REPORTS = ["off", "ask", "auto"] as const
+
+/** The AI agent's reports: none, once the owner agrees, or by themselves. */
+export type AgentReports = (typeof AGENT_REPORTS)[number]
+
+export type SupportConfig = {
+  on: boolean
+  /** The page the owner takes a report to. */
+  page: string
+  /** Sends a report from PCP: Kaido's address and the key, a text secret. */
+  direct: { url: string; secretId: string } | null
+  agent: AgentReports
+  /** Who this PCP is to the support system: random, says nothing else. */
+  reporter: string | null
+}
+
+export const DEFAULT_SUPPORT: SupportConfig = {
+  on: true,
+  page: DEFAULT_SUPPORT_PAGE,
+  direct: null,
+  agent: "ask",
+  reporter: null,
+}
+
+const Url = z.string().min(1).max(SUPPORT_MAX_URL_CHARS)
+
+const ConfigSchema = z.strictObject({
+  on: z.boolean(),
+  page: Url,
+  direct: z
+    .strictObject({ url: Url, secretId: z.string().min(1).max(100) })
+    .nullable(),
+  agent: z.enum(AGENT_REPORTS),
+  reporter: z.string().min(1).max(100).nullable(),
+})
+
+/**
+ * The vault's setting, or the defaults for none. A value that does not read
+ * (a hand-edited export) counts as switched off: it may have been.
+ */
+export async function readSupportConfig(
+  ctx: VaultContext,
+): Promise<SupportConfig> {
+  const raw = await getSetting(ctx, SETTING_SUPPORT)
+
+  if (!raw) {
+    return DEFAULT_SUPPORT
+  }
+
+  try {
+    const parsed = ConfigSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : { ...DEFAULT_SUPPORT, on: false }
+  } catch {
+    return { ...DEFAULT_SUPPORT, on: false }
+  }
+}
+
+/** An address the owner typed, as http(s) with nothing secret in it. */
+function checkUrl(input: string, what: string): string {
+  const trimmed = input.trim()
+  let url: URL
+
+  try {
+    url = new URL(trimmed)
+  } catch {
+    throw invalid(
+      `Enter ${what} as a full address, like https://support.example.com.`,
+    )
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw invalid("The address must start with http:// or https://.")
+  }
+
+  if (url.username || url.password || url.search || url.hash) {
+    throw invalid(
+      "Leave user names, passwords, query strings and fragments out of the address.",
+    )
+  }
+
+  if (trimmed.length > SUPPORT_MAX_URL_CHARS) {
+    throw invalid(`Keep the address under ${SUPPORT_MAX_URL_CHARS} characters.`)
+  }
+
+  return trimmed.replace(/\/+$/, "")
+}
+
+/** The setting as the owner filled it in, checked and written. */
+export async function saveSupportConfig(
+  ctx: VaultContext,
+  input: {
+    on: boolean
+    page: string
+    directUrl: string
+    secretId: string | null
+    agent: string
+  },
+): Promise<SupportConfig> {
+  const agent = AGENT_REPORTS.find((known) => known === input.agent)
+
+  if (!agent) {
+    throw invalid("Choose what happens with the AI agent's reports.")
+  }
+
+  const page = input.page.trim()
+    ? checkUrl(input.page, "the support page")
+    : DEFAULT_SUPPORT_PAGE
+  let direct: SupportConfig["direct"] = null
+
+  if (input.directUrl.trim() || input.secretId) {
+    if (!input.directUrl.trim() || !input.secretId) {
+      throw invalid(
+        "To send from PCP, fill in both the support system's address and its key.",
+      )
+    }
+
+    const secret = await db().secret.findFirst({
+      where: { id: input.secretId, vaultId: ctx.vaultId },
+      select: { kind: true },
+    })
+
+    if (secret?.kind !== "text") {
+      throw invalid("Choose the key from your secrets.")
+    }
+
+    direct = {
+      url: checkUrl(input.directUrl, "the support system"),
+      secretId: input.secretId,
+    }
+  }
+
+  if (agent === "auto" && !direct) {
+    throw invalid(
+      "Reports can only go by themselves when PCP can send them: fill in the support system's address and key too.",
+    )
+  }
+
+  const { reporter } = await readSupportConfig(ctx)
+  const config: SupportConfig = {
+    on: input.on,
+    page,
+    direct,
+    agent,
+    reporter: reporter ?? (direct ? `pcp-${newId()}` : null),
+  }
+
+  await setSetting(
+    ctx,
+    SETTING_SUPPORT,
+    JSON.stringify(ConfigSchema.parse(config)),
+  )
+  return config
+}
+
+/** The vault's text secrets, to choose the key from. */
+export async function supportSecretChoices(
+  ctx: VaultContext,
+): Promise<Array<{ id: string; name: string }>> {
+  const rows = await db().secret.findMany({
+    where: { vaultId: ctx.vaultId, kind: "text" },
+    select: SECRET_META_SELECT,
+  })
+
+  return rows
+    .map((row) => ({ id: row.id, name: secretName(ctx, row) }))
+    .sort(byName)
+}

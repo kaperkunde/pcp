@@ -379,6 +379,7 @@ export const OWNER_ONLY_SETTINGS: readonly string[] = [
   "a provider at an address someone types, a server or a service (search's embeddings, a SearXNG search, a custom image model)",
   "pacing: the owner's pace is the floor an assistant's own pace never goes below",
   "repeated calls' times per tool",
+  "where reports about PCP go, and whether they go by themselves",
 ]
 
 async function readState(ctx: VaultContext): Promise<State> {

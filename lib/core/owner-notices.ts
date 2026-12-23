@@ -3,6 +3,7 @@ import { findIdenticalDefinitions } from "./definitions"
 import { countOutdatedInstructions } from "./instructions"
 import { networkNotices } from "./network/runtime"
 import { repoNotices } from "./repos/notices"
+import { supportNotices } from "./support/reports"
 import { TOOL_TIER_LABELS } from "./constants"
 import { wrapperTiersBelowCalls } from "./tool-tiers"
 
@@ -24,6 +25,8 @@ export type OwnerNoticeKind =
   | "definitions"
   /** A wrapper's tool set to a lower tier than its calls now come to. */
   | "tiers"
+  /** Reports about PCP an assistant or the AI agent wrote, to send or not. */
+  | "support"
 
 export type OwnerNotice = {
   id: string
@@ -102,6 +105,7 @@ const SOURCES: NoticeSource[] = [
   repoNotices,
   definitionNotices,
   tierNotices,
+  supportNotices,
 ]
 
 /** Every notice for the owner now, the machine's first. */

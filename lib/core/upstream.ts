@@ -156,6 +156,7 @@ import {
   type AiAgentConfig,
 } from "./agent/config"
 import { AgentError, type ChatEndpoint } from "./agent/client"
+import { reportsUrl, SupportError, type SupportEndpoint } from "./support/send"
 import {
   VisionError,
   visionBaseUrl,
@@ -1867,6 +1868,40 @@ export async function aiAgentProvider(
       config.provider === "custom"
         ? { publicOnly: true, addressCheck: notOwn }
         : { publicOnly: true },
+  }
+}
+
+/**
+ * Where PCP sends a report about itself (Support → Where reports go): the
+ * owner's own Kaido address and the header made here from their text
+ * secret, which goes to support/send.ts requestReport and nowhere else. The
+ * address may be on their own network, never PCP's own.
+ */
+export async function supportEndpoint(
+  ctx: VaultContext,
+  direct: { url: string; secretId: string },
+): Promise<SupportEndpoint> {
+  let headers: Record<string, string>
+
+  try {
+    ;({ headers } = await bearerFromTextSecret(
+      ctx,
+      direct.secretId,
+      "The support system's key",
+    ))
+  } catch {
+    throw new SupportError(
+      "The support system's key is gone or cannot be sent. Choose it again under Where reports go.",
+    )
+  }
+
+  return {
+    url: reportsUrl(direct.url),
+    headers,
+    sendOptions: {
+      publicOnly: true,
+      addressCheck: (address, port) => !isOwnAddress(address, port),
+    },
   }
 }
 

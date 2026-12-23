@@ -13,6 +13,7 @@ import { prunePermissionRequests, pruneReusableAnswers } from "../permissions"
 import { pruneRequestLog } from "../request-log"
 import { pruneLocalStores } from "../storage/cleanup"
 import { pruneLinkCopies } from "../store-links"
+import { pruneSupportReports } from "../support/reports"
 import { pruneExpiredSessions } from "../sessions"
 import { pruneToolResults } from "../tool-results"
 import { pruneUploadLinks } from "../upload-links"
@@ -61,11 +62,13 @@ const PARTS: Part[] = [
     key: "requests",
     label: "old permission requests",
     // With the answers kept a little while for a call made again, and the
-    // calls the duplicate guard remembers (calls/guard.ts).
+    // calls the duplicate guard remembers (calls/guard.ts), and reports
+    // about PCP (support/reports.ts).
     run: async (_, now) =>
       (await prunePermissionRequests(now)) +
       (await pruneReusableAnswers(now)) +
-      (await pruneCallRecords(now)),
+      (await pruneCallRecords(now)) +
+      (await pruneSupportReports(now)),
   },
   {
     key: "results",
