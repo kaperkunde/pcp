@@ -7,6 +7,7 @@ import {
   AGENT_APPROVALS_WINDOW_MS,
   AGENT_INLINE_WAIT_MS,
 } from "./agent/limits"
+import { stopReview } from "./agent/stop"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
@@ -5905,16 +5906,22 @@ async function decideMemory(
   return text(outcome.text, failed)
 }
 
-/** Marks an open request as running: the answer that gets it wins. */
 /**
  * Takes a waiting request for one answer: pending to running, once, however
  * many answers race for it (the owner's, a settled one's, the AI agent's).
+ * The answer that gets it stops the AI agent's review of it.
  */
-function claim(id: string, via: "web" | "agent" = "web") {
-  return db().permissionRequest.updateMany({
+async function claim(id: string, via: "web" | "agent" = "web") {
+  const claimed = await db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
   })
+
+  if (claimed.count === 1) {
+    stopReview(id)
+  }
+
+  return claimed
 }
 
 /** Closes a request without running it. */
@@ -5940,6 +5947,7 @@ async function finishUnrun(
     return outcomeFromRow(ctx, row.id, publicUrl)
   }
 
+  stopReview(row.id)
   return text(message)
 }
 

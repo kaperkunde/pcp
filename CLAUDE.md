@@ -1411,6 +1411,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   stored as `needs_you` with `deferred`, never an approval, its reason on
   the request's page; approve is the word itself, never a loose reading.
   Its numbers (`stats`, never its words) are kept and logged.
+  A review whose request no longer waits stops (`agent/stop.ts stopReview`,
+  called by whatever ends a request, once its write is done; the review
+  reads the request again before each turn and tool call), kept as
+  `stopped`, never as failed. A new way a request ends calls it.
   "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`

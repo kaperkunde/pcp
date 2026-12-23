@@ -1,5 +1,6 @@
 import type { Prisma } from "@/lib/generated/prisma/client"
 
+import { stopReview } from "./agent/stop"
 import { db } from "./db"
 
 /**
@@ -22,10 +23,15 @@ export async function closePendingRequests(
   status: ClosedStatus,
   now = new Date(),
 ): Promise<number> {
-  const { count } = await db().permissionRequest.updateMany({
+  const closed = await db().permissionRequest.updateManyAndReturn({
     where: { ...where, status: "pending", expiresAt: { gt: now } },
     data: { status, decidedAt: now },
+    select: { id: true },
   })
 
-  return count
+  for (const { id } of closed) {
+    stopReview(id)
+  }
+
+  return closed.length
 }

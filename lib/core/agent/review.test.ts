@@ -19,6 +19,7 @@ import {
   decidePermission,
   getPermissionView,
   prunePermissionRequests,
+  withdrawPermission,
   withPermission,
   type PermissionExecutor,
 } from "../permissions"
@@ -1083,9 +1084,11 @@ describe("the cleanup", () => {
 
 /** A model of the test's own, for runs a fake server cannot pace. */
 function modelOf(
-  answer: (messages: unknown[]) => Promise<ChatAnswer>,
+  answer: (messages: unknown[], signal: AbortSignal) => Promise<ChatAnswer>,
 ): () => Promise<ChatModel> {
-  return async () => ({ complete: (messages) => answer(messages) })
+  return async () => ({
+    complete: (messages, _tools, signal) => answer(messages, signal),
+  })
 }
 
 function submitting(recommendation: "approve" | "needs_you"): ChatAnswer {
@@ -1276,6 +1279,151 @@ describe("the limits on reviews", () => {
     expect(started).toBe(AGENT_REVIEWS_AT_ONCE)
     expect(first.every((shown) => shown?.status === "done")).toBe(true)
     expect(last?.failure).toContain("limit")
+  })
+})
+
+describe("a request that stops waiting mid-review", () => {
+  /** A model whose turn lasts until its signal gives it up. */
+  const hangs = () => {
+    let begun!: () => void
+    const started = new Promise<void>((resolve) => (begun = resolve))
+    let turns = 0
+    const model = modelOf(
+      (_messages, signal) =>
+        new Promise<ChatAnswer>((_resolve, reject) => {
+          turns++
+          begun()
+          signal.addEventListener("abort", () => reject(new Error("aborted")))
+        }),
+    )
+    return { model, started, turns: () => turns }
+  }
+
+  it("gives up the model call once the owner answers, and is kept as stopped, never as failed", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+    const { model, started, turns } = hangs()
+    const run = reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      model,
+    })
+
+    await started
+    await decidePermission(
+      ctx,
+      id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      executor,
+    )
+    const shown = await run
+
+    expect(turns()).toBe(1)
+    expect(shown).toMatchObject({
+      status: "stopped",
+      failure: null,
+      review: null,
+      stopped: expect.stringContaining("answered"),
+      stats: { turns: 1, ended: "stopped" },
+    })
+    expect(await readReview(ctx, id)).toEqual(shown)
+    expect(calls).toHaveLength(1)
+    expect((await rowOf(id)).status).toBe("executed")
+  })
+
+  it("stops when the owner declines and when the assistant withdraws", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+
+    for (const [ref, end, said] of [
+      [
+        "declined",
+        (id: string) =>
+          decidePermission(
+            ctx,
+            id,
+            "decline",
+            { publicUrl: PUBLIC_URL },
+            executor,
+          ),
+        "answered",
+      ],
+      ["withdrawn", (id: string) => withdrawPermission(scope, id), "ended"],
+    ] as const) {
+      const id = await ask(scope, { ref })
+      const { model, started } = hangs()
+      const run = reviewRequest(ctx, id, {
+        publicUrl: PUBLIC_URL,
+        executor,
+        model,
+      })
+
+      await started
+      await end(id)
+      expect((await run)?.stopped).toContain(said)
+      expect((await rowOf(id)).status).toBe(ref)
+    }
+  })
+
+  it("starts no tool call or turn after it, also when another process took the answer", async () => {
+    await agentOn([{ serverId, tool: "get_ref" }])
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+
+    const model = modelOf(async () => {
+      // As another process answers: the row alone, no signal here.
+      await db().permissionRequest.update({
+        where: { id },
+        data: { status: "declined", decidedAt: new Date() },
+      })
+      return {
+        content: null,
+        toolCalls: [
+          {
+            id: "call_1",
+            type: "function" as const,
+            function: {
+              name: "github__get_ref",
+              arguments: JSON.stringify({ ref: "main" }),
+            },
+          },
+        ],
+      }
+    })
+    const shown = await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      model,
+    })
+
+    expect(shown).toMatchObject({
+      status: "stopped",
+      stats: { turns: 1, toolCalls: 0 },
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it("does not start for a request already answered", async () => {
+    await agentOn()
+    const scope = await token()
+    const { executor } = stub()
+    const id = await ask(scope)
+
+    await decidePermission(
+      ctx,
+      id,
+      "decline",
+      { publicUrl: PUBLIC_URL },
+      executor,
+    )
+    expect(await review(id, executor)).toBeNull()
+    expect(await readReview(ctx, id)).toBeNull()
+    expect(fake.requests).toHaveLength(0)
   })
 })
 

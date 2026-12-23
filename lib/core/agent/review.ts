@@ -6,7 +6,7 @@ import { db } from "../db"
 import { maskKeptText } from "../kept-masks"
 import { openRequestTool } from "../level-names"
 import { agentCovers } from "../permission-cover"
-import { isOpen } from "../permission-rules"
+import { ANSWERED_STATUSES, isOpen } from "../permission-rules"
 import {
   approveByAgent,
   defaultExecutor,
@@ -43,6 +43,7 @@ import {
   AGENT_REVIEWS_WINDOW_MS,
   AGENT_STALE_MARGIN_MS,
 } from "./limits"
+import { stoppable } from "./stop"
 import { cleanText, HIDDEN } from "./text"
 import { readToolInstructions, toolReviewOn } from "./tool-rules"
 import { agentToolbox, type AgentToolbox, type ToolAsk } from "./tools"
@@ -78,7 +79,8 @@ export type Recommendation = "approve" | "decline" | "needs_you"
 export type Deferral = "agent" | "unreadable" | "steps"
 
 /** How a review ended, for its numbers (#263). */
-export type ReviewEnd = Recommendation | "deferred" | Deferral | AgentFailure
+export type ReviewEnd =
+  Recommendation | "deferred" | "stopped" | Deferral | AgentFailure
 
 /**
  * What one review spent (#263): numbers only, never the request, the
@@ -136,10 +138,15 @@ type StoredReview =
       status?: number
       stats?: ReviewStats
     }
+  /** Its request stopped waiting before it was done: not a failure. */
+  | { kind: "stopped"; stats?: ReviewStats }
+
+/** The review's request no longer waits, so its answer is of no use. */
+class ReviewStopped extends Error {}
 
 /** What the owner's page shows of a request's review. */
 export type ReviewShown = {
-  status: "running" | "done" | "failed"
+  status: "running" | "done" | "failed" | "stopped"
   /** It read an older version of the request than the one waiting now. */
   stale: boolean
   startedAt: Date
@@ -165,6 +172,8 @@ export type ReviewShown = {
   stats: ReviewStats | null
   /** Why it failed, in PCP's words. */
   failure: string | null
+  /** Why it stopped before it was done, in PCP's words; not a failure. */
+  stopped: string | null
 }
 
 function aad(requestId: string): string {
@@ -500,7 +509,7 @@ async function finishReview(
       startedAt: claimed.startedAt,
     },
     data: {
-      status: stored.kind === "review" ? "done" : "failed",
+      status: stored.kind === "review" ? "done" : stored.kind,
       sealed: asBytes(
         encryptString(ctx.dek, JSON.stringify(stored), aad(requestId)),
       ),
@@ -751,27 +760,33 @@ async function reviewClaimed(
     const instructions = call
       ? await readToolInstructions(ctx, view.serverId!, view.tool)
       : null
-    stored = await converse(
-      model,
-      toolbox,
-      systemPrompt(agentApproves, fences, { call, instructions }, feature),
-      await requestText(ctx, view),
-      feature,
-      fences,
-      call,
-      spent,
+    const request = await requestText(ctx, view)
+    stored = await stoppable(requestId, (stop) =>
+      converse(
+        model,
+        toolbox,
+        systemPrompt(agentApproves, fences, { call, instructions }, feature),
+        request,
+        feature,
+        fences,
+        { stop, waits: () => stillWaits(ctx, requestId) },
+        call,
+        spent,
+      ),
     )
   } catch (error) {
     stored =
-      error instanceof AgentError
-        ? {
-            kind: "failed",
-            reason: error.reason,
-            ...(error.status !== undefined ? { status: error.status } : {}),
-          }
-        : { kind: "failed", reason: "unreachable" }
+      error instanceof ReviewStopped
+        ? { kind: "stopped" }
+        : error instanceof AgentError
+          ? {
+              kind: "failed",
+              reason: error.reason,
+              ...(error.status !== undefined ? { status: error.status } : {}),
+            }
+          : { kind: "failed", reason: "unreachable" }
 
-    if (!(error instanceof AgentError)) {
+    if (!(error instanceof AgentError || error instanceof ReviewStopped)) {
       console.error("[agent] a review failed inside PCP", {
         requestId,
         error: error instanceof Error ? error.message : "unknown",
@@ -785,9 +800,11 @@ async function reviewClaimed(
     ended:
       stored.kind === "failed"
         ? stored.reason
-        : stored.deferred === "agent"
-          ? "deferred"
-          : (stored.deferred ?? stored.recommendation),
+        : stored.kind === "stopped"
+          ? "stopped"
+          : stored.deferred === "agent"
+            ? "deferred"
+            : (stored.deferred ?? stored.recommendation),
   }
   stored = { ...stored, stats }
 
@@ -810,10 +827,14 @@ async function reviewClaimed(
     tokenId: row.tokenId,
     tool: "ai_agent",
     request: requestId,
-    ok: stored.kind === "review",
+    ok: stored.kind !== "failed",
     ms: Date.now() - started,
     ...(stored.kind === "failed" ? { error: stored.reason } : {}),
   })
+
+  if (stored.kind === "stopped") {
+    return readReview(ctx, requestId)
+  }
 
   if (
     stored.kind === "review" &&
@@ -846,6 +867,19 @@ async function reviewClaimed(
   })
 }
 
+/** Whether the request a review reads still waits for an answer. */
+async function stillWaits(
+  ctx: VaultContext,
+  requestId: string,
+): Promise<boolean> {
+  const row = await db().permissionRequest.findFirst({
+    where: { id: requestId, vaultId: ctx.vaultId },
+    select: { status: true, expiresAt: true },
+  })
+
+  return row !== null && isOpen(row)
+}
+
 /** What a review spent so far, filled in as it goes (#263). */
 type Spent = Omit<ReviewStats, "ms" | "ended">
 
@@ -859,7 +893,10 @@ type Reviewed = Extract<StoredReview, { kind: "review" }>
  * slow model is asked to finish before the deadline cuts it off (#263). An
  * answer PCP cannot read is asked for once more, then left to the owner;
  * so is a review that ran out of turns. Only the provider failing ends one
- * as failed.
+ * as failed. Once its request no longer waits it stops (ReviewStopped):
+ * the model call under way is given up, and no turn or tool call starts. A
+ * tool call under way is left to end, so that a server's gate never counts
+ * the stop against the server.
  */
 async function converse(
   model: ChatModel,
@@ -868,6 +905,7 @@ async function converse(
   request: string,
   feature: AiAgentConfig["features"]["reviewRequests"],
   fences: Fences,
+  asked: { stop: AbortSignal; waits: () => Promise<boolean> },
   call = false,
   spent: Spent = {
     turns: 0,
@@ -945,7 +983,15 @@ async function converse(
     return true
   }
 
+  const checkWaits = async () => {
+    if (asked.stop.aborted || !(await asked.waits())) {
+      throw new ReviewStopped()
+    }
+  }
+
   for (let step = 0; step < feature.maxSteps; step++) {
+    await checkWaits()
+
     if (signal.aborted) {
       throw new AgentError("timeout")
     }
@@ -967,9 +1013,13 @@ async function converse(
         final
           ? [submitReview, DEFER_TOOL]
           : [...toolbox.chatTools, submitReview, DEFER_TOOL],
-        signal,
+        AbortSignal.any([signal, asked.stop]),
       )
     } catch (error) {
+      if (asked.stop.aborted) {
+        throw new ReviewStopped()
+      }
+
       // An answer whose shape PCP cannot read is the model's, not the
       // provider failing: asked for once more, then left to the owner.
       if (
@@ -1066,6 +1116,7 @@ async function converse(
         continue
       }
 
+      await checkWaits()
       spent.toolCalls++
       const result = await toolbox.call(
         call.function.name,
@@ -1188,9 +1239,17 @@ function readSubmit(
   }
 }
 
+/** Why a review stopped, from how its request ended. */
+function stoppedText(requestStatus: string): string {
+  return (ANSWERED_STATUSES as readonly string[]).includes(requestStatus)
+    ? "The request was answered before the review was done, so it stopped."
+    : "The request ended before the review was done, so it stopped."
+}
+
 function shownOf(
   stored: StoredReview | null,
-  base: Omit<ReviewShown, "review" | "failure" | "stats">,
+  base: Omit<ReviewShown, "review" | "failure" | "stats" | "stopped">,
+  stopped: string | null = null,
 ): ReviewShown {
   return {
     ...base,
@@ -1215,6 +1274,7 @@ function shownOf(
       stored?.kind === "failed"
         ? agentFailureText(stored.reason, stored.status)
         : null,
+    stopped,
   }
 }
 
@@ -1228,7 +1288,9 @@ export async function readReview(
 ): Promise<ReviewShown | null> {
   const row = await db().permissionReview.findFirst({
     where: { requestId, vaultId: ctx.vaultId },
-    include: { request: { select: { argsHash: true } } },
+    include: {
+      request: { select: { argsHash: true, status: true, expiresAt: true } },
+    },
   })
 
   if (!row) {
@@ -1247,10 +1309,20 @@ export async function readReview(
     }
   }
 
-  return shownOf(stored, {
-    status: row.status as ReviewShown["status"],
-    stale: row.revision !== row.request.argsHash,
-    startedAt: row.startedAt,
-    finishedAt: row.finishedAt,
-  })
+  // One still marked running once its request no longer waits is stopping,
+  // or was cut off with PCP: the page has nothing left to wait for.
+  const stopped =
+    row.status === "stopped" ||
+    (row.status === "running" && !isOpen(row.request))
+
+  return shownOf(
+    stored,
+    {
+      status: stopped ? "stopped" : (row.status as ReviewShown["status"]),
+      stale: row.revision !== row.request.argsHash,
+      startedAt: row.startedAt,
+      finishedAt: row.finishedAt,
+    },
+    stopped ? stoppedText(row.request.status) : null,
+  )
 }
