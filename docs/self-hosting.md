@@ -370,7 +370,8 @@ an installer from this version or later) moves the container to the image's
 `develop` tag. Or say so to the installer (`PCP_CHANNEL=develop`), or to
 compose (`PCP_TAG=develop docker compose pull`, then `up -d` with the same
 `PCP_TAG`). Picking **Stable** again offers the next release when it is out;
-it is always later than the builds before it.
+it is always later than the builds before it. These builds are container
+images only: the Mac and Windows apps come with releases.
 
 **Backing up.** **Settings → Export** writes everything PCP holds to one
 file, locked with an export password you choose. **Settings → Restore** (or

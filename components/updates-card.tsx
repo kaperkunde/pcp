@@ -124,7 +124,10 @@ export function UpdatesCard({
       <CheckNowButton />
       <List className="bg-field">
         <UpdateCheckSwitch check={overview.check} />
-        <UpdateChannelRow channel={overview.channel} />
+        <UpdateChannelRow
+          channel={overview.channel}
+          desktop={host === "desktop"}
+        />
       </List>
       <HowToUpdate
         host={host}
@@ -338,7 +341,14 @@ function UpdateCheckSwitch({ check }: { check: boolean }) {
  * Stable or develop. Like the switch, it shows what PCP holds and moves when
  * the page has the new value.
  */
-function UpdateChannelRow({ channel }: { channel: UpdateChannel }) {
+function UpdateChannelRow({
+  channel,
+  desktop,
+}: {
+  channel: UpdateChannel
+  /** In the desktop app, which is built for releases only (develop.yml). */
+  desktop: boolean
+}) {
   const [state, action] = useActionState<UpdatesResult, FormData>(
     setUpdateChannelAction,
     { status: "idle" },
@@ -364,6 +374,9 @@ function UpdateChannelRow({ channel }: { channel: UpdateChannel }) {
           <span className="text-xs leading-relaxed text-muted-foreground">
             Stable has the releases. Develop has every change as soon as it is
             built, ahead of the releases, and may break now and then.
+            {desktop
+              ? " The Mac and Windows apps are built for releases only, so this app is offered those."
+              : null}
           </span>
         </span>
         <SegmentedControl<UpdateChannel>

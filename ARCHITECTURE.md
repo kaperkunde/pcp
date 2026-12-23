@@ -4895,8 +4895,8 @@ is the same address without its `/latest`.
 **Channels.** Every push to `main` is a release, `vMAJOR.MINOR.PATCH`; every
 push to `develop` that passes CI is a build of develop, a GitHub pre-release
 `vMAJOR.MINOR.PATCH-dev.N` (`.github/workflows/develop.yml`: the release it
-leads to, then the run number), with the same apps and images (the image tag
-`develop` rather than `latest`). A build orders after the release before it
+leads to, then the run number), with the same images (the image tag
+`develop` rather than `latest`) and no desktop apps, which only releases have. A build orders after the release before it
 and before the one it leads to (`updates/semver.ts`). The owner picks a
 channel under Settings → Updates (`update.config`'s `channel`; by default
 the one the running PCP came from): **Stable** reads the latest release
@@ -4939,7 +4939,7 @@ anything else is a checkout (`git pull` and a build). A develop build ahead
 of the last release counts as up to date.
 
 **The desktop app installs it itself,** when it can (a build of develop
-from that build's own pre-release, whose files `releases/latest` never
+that has the app from that build's own pre-release, whose files `releases/latest` never
 points at). The page cannot reach
 the wrapper (no IPC), so **Install and restart** records the owner's request
 in `update.status`, and `/api/health` repeats it, in the app only and for

@@ -117,8 +117,9 @@ jobs:
   desktop-changes:
     # Whether a pull request touches the desktop app, the one thing that needs
     # a macOS runner here: those are scarce, and every other change would wait
-    # on one for nothing. A push to develop never runs the keychain job: its
-    # Mac app builds (build-desktop.yml) compile the same module anyway.
+    # on one for nothing. A push to develop never runs the keychain job: the
+    # pull request did, and a release's Mac apps (build-desktop.yml) compile
+    # the same module again.
     name: desktop changes
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
