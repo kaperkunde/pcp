@@ -703,6 +703,15 @@ export const BLOCKED_FETCH_RULE =
 export const HARD_PAGE_RULE =
   "If a page's text or links cannot be read with a fetch, or a download or button is not there, open it in the PCP browser (navigate, then snapshot or find: links show their /url) before you tell the owner it cannot be done."
 
+/**
+ * Said by create_wrapper and update_wrapper: each proposal is an approval,
+ * so a program is made to work before it is proposed. run_<tier> hands a
+ * program no args and refuses a wrapper's secrets, hence what it says of
+ * both.
+ */
+export const TRY_PROGRAM_RULE =
+  "Every proposal is one more approval for the owner, so try each new or changed program before you propose it, not after: run the whole program as you will propose it, not only the step you changed (a part alone can hide a timing or ordering bug), with run_read (run_write or run_destructive where its calls need that tier), after a first line that sets args (const args = { … }) to real arguments, and fix it there until it works. A run acts for real: use the program's dry_run or the like where it has one, and never send, buy or delete just to test. Say in your reply what you could not try, such as a call that needs a secret only the wrapper may send."
+
 /** The rule behind the gateway's tools, in one sentence. */
 export const CORE_RULE =
   "Look a tool up with search's ref before running it and pass its call_handle; check before retrying anything that may have happened."
@@ -8876,7 +8885,8 @@ export function buildGatewayServer(
       title: "Propose a wrapper",
       description: [
         `Propose a wrapper: a new server whose tools are short JavaScript programs over the owner's other tools, so that a messy or long-winded server gets a few clean tools of your design (fewer arguments, defaults filled in, several calls made one, an answer cut to what matters, a secret put where an API wants it in its arguments). Up to ${MAX_WRAPPER_TOOLS} tools, each with a name, a description, an input schema, a program and the tools it calls; and up to ${MAX_SECRET_BINDINGS} places a secret goes.`,
-        "Each tool's program runs like run_read's, with its arguments as args, and calls only the tools listed in its calls. With call_levels \"approved\" (the default) those calls were approved with the wrapper, so a token needs a level only for the wrapper's tool and the tools it replaces can stay hidden; with \"token\" they follow the calling token's own levels. You can only name tools you may use yourself. Give a tool an output_schema to fix the shape of its answer. Try the program with run_read (or run_write, run_destructive) first, where you can.",
+        "Each tool's program runs like run_read's, with its arguments as args, and calls only the tools listed in its calls. With call_levels \"approved\" (the default) those calls were approved with the wrapper, so a token needs a level only for the wrapper's tool and the tools it replaces can stay hidden; with \"token\" they follow the calling token's own levels. You can only name tools you may use yourself. Give a tool an output_schema to fix the shape of its answer.",
+        TRY_PROGRAM_RULE,
         ...(browserServer
           ? [
               `A tool that calls ${browserServer.slug}'s tools is a browser flow: a site task you did once, made one call. Wrap each step in pcp.step(name, fn), target elements by role and name, never by ref, open a tab of its own, take an argument for every value typed or chosen, check first whether it is done already (return {already: true}) and confirm the result after acting, and call hand_over and stop on a CAPTCHA, a sign-in or an unexpected page. It runs for up to ${FLOW_RUN_TIMEOUT_MS / 1000} seconds.`,
@@ -9019,7 +9029,7 @@ export function buildGatewayServer(
     register({
       name: "update_wrapper",
       title: "Propose a change to a wrapper",
-      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), a tool's program changed by program_edits (exact replacements, so a small fix to a big program is a short call, and one call can fix every tool), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
+      description: `Propose a wrapper change: its name, its description, tools added or replaced whole (by name), a tool's program changed by program_edits (exact replacements, so a small fix to a big program is a short call, and one call can fix every tool), tools removed, where secrets go (the whole list, replacing it), or whose levels its calls follow (call_levels). Read it with get_wrapper first. ${TRY_PROGRAM_RULE} The owner is shown every new or changed program in full, before and after, and decides on PCP's page; nothing changes until they do, and then only if the wrapper is as it was when they were asked. tool_access, beside a change, proposes this token's levels and the tiers of its tools, saved with the owner's approval as they leave them. In calls of their own: note proposes the owner's note on it, and detach a definition of its own for one that shares its programs with other wrappers. ${OWNER_LINK_RULE} ${CHECK_PERMISSION_NEXT}`,
       input: z.object({
         wrapper: z
           .string()

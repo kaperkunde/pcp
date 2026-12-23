@@ -14,6 +14,7 @@ import {
   MIRRORED_LEAD,
   ownToolsOf,
   STANDING_LEAD,
+  TRY_PROGRAM_RULE,
   type GatewayScope,
 } from "../gateway"
 import { db } from "../db"
@@ -384,6 +385,15 @@ describe("PCP's own tools", () => {
     expect(
       everyTool.find((tool) => tool.name === "web_fetch")!.description,
     ).toContain("before you say you cannot")
+  })
+
+  it("tell an assistant to try a wrapper's whole program before it proposes it", () => {
+    for (const name of ["create_wrapper", "update_wrapper"]) {
+      expect(
+        everyTool.find((tool) => tool.name === name)!.description,
+        name,
+      ).toContain(TRY_PROGRAM_RULE)
+    }
   })
 
   it("has every tool a program may call (program-tools.ts) as one of its own, at the tier the list says", async () => {
