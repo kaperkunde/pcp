@@ -8,6 +8,7 @@ import { readDuplicateCalls, setDuplicateCallDefault } from "./calls/config"
 import { readVisionConfig, writeVisionConfig } from "./capabilities/vision"
 import type { VaultContext } from "./context"
 import { db } from "./db"
+import { saveDdnsConfig } from "./network/ddns"
 import {
   readEmbeddingsConfig,
   writeEmbeddingsConfig,
@@ -529,6 +530,57 @@ describe("get_settings", () => {
     ).toMatchObject({ value: null, proposable: false })
     expect(value.owner_only.join(" ")).toContain("persistent profile")
     expect(textOf(read)).not.toContain("sk-agent-0123456789")
+  })
+})
+
+describe("dynamic DNS, the owner's alone", () => {
+  it("is found by search, read with its page, and never proposed", async () => {
+    await connect({ manageEndpoints: true })
+    const search = async () =>
+      textOf(
+        await client.callTool({
+          name: "search",
+          arguments: { query: "DDNS" },
+        }),
+      )
+    const page = "/settings#ddns"
+
+    expect(await search()).toMatch(/can set up: Dynamic DNS/)
+    expect(await search()).toContain(page)
+
+    await saveDdnsConfig({
+      provider: "porkbun",
+      zone: "example.com",
+      record: "home",
+      apiKey: "pk1_hidden",
+      secretApiKey: "sk1_hidden",
+    })
+
+    // Set up: search leads to the tool that reads it.
+    expect(await search()).not.toMatch(/can set up: Dynamic DNS/)
+    expect(await search()).toContain("get_settings")
+
+    const read = await client.callTool(entryCall("get_settings", {}))
+    const { dynamic_dns } = read.structuredContent as {
+      dynamic_dns: Record<string, string>
+    }
+
+    expect(dynamic_dns).toMatchObject({
+      state: "waiting",
+      service: "Porkbun",
+      name: "home.example.com",
+    })
+    expect(dynamic_dns.page).toContain(page)
+    expect(JSON.stringify(read)).not.toMatch(/pk1_hidden|sk1_hidden/)
+
+    const refused = await client.callTool(
+      entryCall("propose_settings_change", {
+        changes: { dynamic_dns: "off" },
+        note: "Turn it off.",
+      }),
+    )
+    expect(refused.isError).toBe(true)
+    expect(await db().permissionRequest.count()).toBe(0)
   })
 })
 

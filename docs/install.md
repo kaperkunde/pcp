@@ -101,7 +101,7 @@ require an `https` redirect URL, and the session cookie is only marked
 `Secure` over TLS. Either way works:
 
 - **PCP's own HTTPS.** In the step after setup, or later under Settings, turn
-  on **Dynamic DNS** (DuckDNS, No-IP, Dynu, Cloudflare or any update URL) to
+  on **Dynamic DNS** (DuckDNS, No-IP, Dynu, Cloudflare, Porkbun or any update URL) to
   keep a name pointed at a home connection, and **HTTPS** to get and renew a
   Let's Encrypt certificate. Start PCP with the ports it needs and forward 80
   and 443 on your router:

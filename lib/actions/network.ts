@@ -71,6 +71,8 @@ export async function saveDdnsAction(
       username: field(formData, "username"),
       password: field(formData, "password"),
       apiToken: field(formData, "apiToken"),
+      apiKey: field(formData, "apiKey"),
+      secretApiKey: field(formData, "secretApiKey"),
       zone: field(formData, "zone"),
       record: field(formData, "record"),
       url: field(formData, "url"),

@@ -4741,7 +4741,8 @@ from a timer with no request and no `VaultContext`. So it is **stored
 unencrypted**: a dynamic DNS service's token or password, and the pcp.gg
 connection key, have to be readable while nobody is signed in, and reading the vault without a credential is
 exactly what PCP refuses to allow. The owner is told so where they type it.
-Such a credential can only move a DNS name. Nothing from the vault (a secret,
+Such a credential should only be able to move a DNS name (a registrar's key,
+as Porkbun's, may do more: the form says to limit it). Nothing from the vault (a secret,
 a token) is ever copied into a host setting, and the page never sends a saved
 credential back to the browser. Only a signed-in owner's Server Action
 (`lib/actions/network.ts`) changes them.
@@ -4753,7 +4754,7 @@ Server Actions (which call `reconcileNetwork()` after a save) are bundled
 apart. Each reconcile reads the host settings and makes the process match.
 
 **Dynamic DNS** (`ddns.ts`): DuckDNS, dyndns2 (No-IP, Dynu, any server),
-Cloudflare (finds the zone and A record, creates the record if needed) or a
+Cloudflare and Porkbun (find the A record, create it if needed) or a
 custom URL template (`{ip}`, `{hostname}`, a login in the URL is sent as Basic
 auth). The public IPv4 address is looked up every five minutes from plain-text
 services (`PCP_PUBLIC_IP_URL` overrides them). An update is sent when it
@@ -4761,7 +4762,10 @@ changed, once a day regardless, and right after a save. Failures back off
 from 5 to 60 minutes. A refused login (`badauth`, `KO`, 401/403) stops
 updates until the owner saves again, as dyndns2 services require. If the
 lookup fails, services that see the caller's address themselves still get an
-update, at most hourly.
+update, at most hourly. An assistant only reads how it goes, in `get_settings`
+(`ddnsForAssistant`: the name, the address, an error, never a credential);
+search names it with the link to its row in Settings (the catalogue's
+`dynamic_dns`), where the owner turns it on and types the login in.
 
 **HTTPS** (`tls.ts`, `edge.ts`, `proxy.ts`): `acme-client` gets a Let's
 Encrypt certificate (`PCP_ACME_DIRECTORY` overrides the directory) for a

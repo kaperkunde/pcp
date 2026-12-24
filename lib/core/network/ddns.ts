@@ -1,6 +1,7 @@
 import { isIP } from "node:net"
 
 import {
+  DDNS_PROVIDER_LABELS,
   DDNS_PROVIDERS,
   type DdnsProvider,
   readDuckDnsPaste,
@@ -17,7 +18,7 @@ import { PCP_VERSION } from "../version"
  * The credential the service wants is a host setting, stored unencrypted:
  * the update has to run while nobody is signed in, and nothing may read the
  * vault without a credential (ARCHITECTURE.md, "Reaching PCP"). The owner is
- * told so where they type it. It can only move the name.
+ * told so where they type it. It should only be able to move the name.
  *
  * The cadence follows what dyndns2 services ask of clients: look the
  * address up often, send an update only when it changed (or once a day, so
@@ -37,6 +38,13 @@ export type DdnsConfig =
       password: string
     }
   | { provider: "cloudflare"; apiToken: string; zone: string; record: string }
+  | {
+      provider: "porkbun"
+      apiKey: string
+      secretApiKey: string
+      zone: string
+      record: string
+    }
   | { provider: "custom"; url: string; hostname: string }
 
 export type DdnsStatus = {
@@ -106,9 +114,31 @@ export type DdnsInput = {
   username?: string
   password?: string
   apiToken?: string
+  apiKey?: string
+  secretApiKey?: string
   zone?: string
   record?: string
   url?: string
+}
+
+/** The domain and the full name in it, from "pcp", "@" or the whole name. */
+function zoneAndRecord(input: DdnsInput): { zone: string; record: string } {
+  const zone = normalizeHostname(input.zone ?? "", "domain")
+  const record = (input.record ?? "").trim().toLowerCase()
+
+  if (record === "" || record === "@") {
+    return { zone, record: zone }
+  }
+
+  return {
+    zone,
+    record: normalizeHostname(
+      record.endsWith(`.${zone}`) || record === zone
+        ? record
+        : `${record}.${zone}`,
+      "name",
+    ),
+  }
 }
 
 /**
@@ -205,17 +235,7 @@ export function parseDdnsInput(
     }
 
     case "cloudflare": {
-      const zone = normalizeHostname(input.zone ?? "", "domain")
-      const rawRecord = (input.record ?? "").trim().toLowerCase()
-      const record =
-        rawRecord === "" || rawRecord === "@"
-          ? zone
-          : normalizeHostname(
-              rawRecord.endsWith(`.${zone}`) || rawRecord === zone
-                ? rawRecord
-                : `${rawRecord}.${zone}`,
-              "name",
-            )
+      const { zone, record } = zoneAndRecord(input)
       const apiToken = kept(input.apiToken, "apiToken")
 
       if (!apiToken) {
@@ -225,6 +245,20 @@ export function parseDdnsInput(
       }
 
       return { provider, apiToken, zone, record }
+    }
+
+    case "porkbun": {
+      const { zone, record } = zoneAndRecord(input)
+      const apiKey = kept(input.apiKey, "apiKey")
+      const secretApiKey = kept(input.secretApiKey, "secretApiKey")
+
+      if (!apiKey || !secretApiKey) {
+        throw invalid(
+          "Paste both Porkbun keys: the API key and the secret key.",
+        )
+      }
+
+      return { provider, apiKey, secretApiKey, zone, record }
     }
 
     case "custom": {
@@ -277,6 +311,7 @@ export function ddnsHostname(config: DdnsConfig | null): string | null {
     case "dyndns2":
       return config.hostname
     case "cloudflare":
+    case "porkbun":
       return config.record
     case "custom":
       return config.hostname || null
@@ -293,6 +328,7 @@ export function detectsAddressItself(config: DdnsConfig): boolean {
     case "dyndns2":
       return true
     case "cloudflare":
+    case "porkbun":
       return false
     case "custom":
       return !config.url.includes("{ip}")
@@ -501,6 +537,9 @@ export async function sendDdnsUpdate(
       case "cloudflare":
         return await updateCloudflare(config, ip, fetchFn)
 
+      case "porkbun":
+        return await updatePorkbun(config, ip, fetchFn)
+
       case "custom": {
         const { url, headers } = customRequest(config, ip)
         const response = await request(fetchFn, url, { headers })
@@ -643,6 +682,101 @@ async function updateCloudflare(
           proxied: false,
         }),
       })
+
+  if ("ok" in written) return written
+
+  return { ok: true, ip }
+}
+
+const PORKBUN_API = "https://api.porkbun.com/api/json/v3"
+
+/** Porkbun's refusals that stay until the owner changes something. */
+const PORKBUN_HARD = new Set([
+  "INVALID_API_KEYS_001",
+  "API_KEY_REQUIRED",
+  "API_ACCESS_DISABLED",
+  "INVALID_DOMAIN",
+])
+
+type PorkbunAnswer = {
+  status?: string
+  code?: string
+  message?: string
+  records?: { id: string; content: string }[]
+}
+
+async function updatePorkbun(
+  config: Extract<DdnsConfig, { provider: "porkbun" }>,
+  ip: string | null,
+  fetchFn: Fetch,
+): Promise<UpdateResult> {
+  if (!ip) {
+    return {
+      ok: false,
+      hard: false,
+      message:
+        "PCP could not find this network's public address to give Porkbun. It will try again.",
+    }
+  }
+
+  const call = async (
+    path: string,
+    body: Record<string, string> = {},
+  ): Promise<PorkbunAnswer | UpdateResult> => {
+    const response = await request(fetchFn, `${PORKBUN_API}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        apikey: config.apiKey,
+        secretapikey: config.secretApiKey,
+        ...body,
+      }),
+    })
+    const answer = (await response
+      .json()
+      .catch(() => null)) as PorkbunAnswer | null
+
+    if (response.ok && answer?.status === "SUCCESS") {
+      return answer
+    }
+
+    const said = answer?.message
+      ? clip(String(answer.message))
+      : `HTTP ${response.status}`
+
+    return refusedLogin(response.status) || PORKBUN_HARD.has(answer?.code ?? "")
+      ? {
+          ok: false,
+          hard: true,
+          message: `Porkbun refused the update (${said}). Check both keys, and that API access is on for ${config.zone} at Porkbun.`,
+        }
+      : { ok: false, hard: false, message: `Porkbun answered: ${said}.` }
+  }
+
+  // Porkbun takes the part before the domain, empty for the domain itself.
+  const name =
+    config.record === config.zone
+      ? ""
+      : config.record.slice(0, -(config.zone.length + 1))
+  const found = await call(
+    `/dns/retrieveByNameType/${config.zone}/A${name ? `/${name}` : ""}`,
+  )
+
+  if ("ok" in found) return found
+
+  const record = found.records?.[0]
+
+  if (record?.content === ip) {
+    return { ok: true, ip }
+  }
+
+  // What an edit leaves out (the TTL, notes) stays as it is.
+  const written = await call(
+    record
+      ? `/dns/edit/${config.zone}/${encodeURIComponent(record.id)}`
+      : `/dns/create/${config.zone}`,
+    { name, type: "A", content: ip },
+  )
 
   if ("ok" in written) return written
 
@@ -800,6 +934,7 @@ export function ddnsView(config: DdnsConfig | null): DdnsView | null {
         username: config.username,
       }
     case "cloudflare":
+    case "porkbun":
       return {
         provider: config.provider,
         name,
@@ -823,4 +958,81 @@ export function ddnsView(config: DdnsConfig | null): DdnsView | null {
       }
     }
   }
+}
+
+/** Dynamic DNS as an assistant reads it (get_settings). */
+export type DdnsForAssistant = {
+  state: "off" | "waiting" | "working" | "not_updated" | "stopped"
+  service?: string
+  name?: string
+  /** The address the service was last told. */
+  address?: string
+  last_updated_at?: string
+  last_checked_at?: string
+  error?: string
+}
+
+/**
+ * Whether dynamic DNS is on and how it goes, for an assistant to read. Only
+ * the owner changes it: these are the machine's settings, and the login is
+ * stored unencrypted. No credential is in it, nor a user name or an update
+ * address; an error quotes the service, so a credential it echoes is out.
+ */
+export async function ddnsForAssistant(): Promise<DdnsForAssistant> {
+  const [config, status] = await Promise.all([getDdnsConfig(), getDdnsStatus()])
+
+  if (!config) {
+    return { state: "off" }
+  }
+
+  const name = ddnsHostname(config)
+  const error = status.stopped ?? status.lastError
+
+  return {
+    state: status.stopped
+      ? "stopped"
+      : status.lastError
+        ? "not_updated"
+        : status.lastUpdatedAt
+          ? "working"
+          : "waiting",
+    service: DDNS_PROVIDER_LABELS[config.provider].label,
+    ...(name ? { name } : {}),
+    ...(status.lastIp ? { address: status.lastIp } : {}),
+    ...(status.lastUpdatedAt ? { last_updated_at: status.lastUpdatedAt } : {}),
+    ...(status.lastCheckedAt ? { last_checked_at: status.lastCheckedAt } : {}),
+    ...(error ? { error: withoutCredentials(config, error) } : {}),
+  }
+}
+
+/** The same in a line. */
+export function ddnsLine(ddns: DdnsForAssistant): string {
+  if (ddns.state === "off") {
+    return "off."
+  }
+
+  const how = {
+    waiting: "waiting for its first update",
+    working: "working",
+    not_updated: "not updated, PCP tries again",
+    stopped: "stopped until the owner saves it again",
+  }[ddns.state]
+
+  return `${ddns.name ?? "a name"} at ${ddns.service}, ${how}${ddns.address ? `, last sent ${ddns.address}` : ""}.${ddns.error ? ` ${ddns.error}` : ""}`
+}
+
+const CREDENTIAL_FIELDS = [
+  "token",
+  "password",
+  "apiToken",
+  "apiKey",
+  "secretApiKey",
+  "url",
+]
+
+function withoutCredentials(config: DdnsConfig, text: string): string {
+  return Object.entries(config)
+    .filter(([key, value]) => CREDENTIAL_FIELDS.includes(key) && value)
+    .flatMap(([, value]) => [value, encodeURIComponent(value)])
+    .reduce((shown, value) => shown.replaceAll(value, "[hidden]"), text)
 }

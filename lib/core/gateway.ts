@@ -359,9 +359,11 @@ import {
 import {
   CATALOGUE,
   canSetUpLine,
+  catalogueEntry,
   catalogueNamed,
 } from "./capabilities/catalogue"
 import { setUpEntries, signinServices } from "./capabilities/catalogue-state"
+import { ddnsForAssistant, ddnsLine } from "./network/ddns"
 import {
   MAX_ANSWER_CHARS as MAX_CAPABILITY_ANSWER_CHARS,
   MAX_EDIT_IMAGES,
@@ -6003,7 +6005,7 @@ export function buildGatewayServer(
   register({
     name: "get_settings",
     title: "Read the owner's settings",
-    description: `Get PCP's settings an assistant may propose changes to: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, and the default time repeated calls are held back. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
+    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, and the default time repeated calls are held back. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
     input: z.object({}),
     output: z.object({
       settings: z.array(
@@ -6022,6 +6024,16 @@ export function buildGatewayServer(
           unit: z.string().optional(),
         }),
       ),
+      dynamic_dns: z.object({
+        state: z.enum(["off", "waiting", "working", "not_updated", "stopped"]),
+        service: z.string().optional(),
+        name: z.string().optional(),
+        address: z.string().optional(),
+        last_updated_at: z.string().optional(),
+        last_checked_at: z.string().optional(),
+        error: z.string().optional(),
+        page: z.string(),
+      }),
       owner_only: z.array(z.string()),
     }),
     annotations: READS,
@@ -6029,7 +6041,13 @@ export function buildGatewayServer(
       const settings = await readSettingsForAssistant(scope.ctx, {
         secretNames: scope.manageEndpoints,
       })
-      const value = { settings, owner_only: [...OWNER_ONLY_SETTINGS] }
+      const ddns = await ddnsForAssistant()
+      const page = `${scope.publicUrl.replace(/\/+$/, "")}${catalogueEntry("dynamic_dns").page}`
+      const value = {
+        settings,
+        dynamic_dns: { ...ddns, page },
+        owner_only: [...OWNER_ONLY_SETTINGS],
+      }
 
       return ok(value, {
         text: `${settings
@@ -6039,7 +6057,7 @@ export function buildGatewayServer(
           )
           .join(
             "\n",
-          )}\nOnly the owner changes: ${OWNER_ONLY_SETTINGS.join("; ")}.\n${JSON.stringify(value)}`,
+          )}\nDynamic DNS: ${ddnsLine(ddns)} The owner changes it on ${markdownLink("Open dynamic DNS in PCP", page)}.\nOnly the owner changes: ${OWNER_ONLY_SETTINGS.join("; ")}.\n${JSON.stringify(value)}`,
       })
     },
   })
