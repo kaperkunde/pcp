@@ -974,6 +974,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   bytes agree, text (HTML and SVG too) as plain text, the rest as a
   download, sandboxed and nosniff. Nothing else serves a kept result over
   HTTP.
+- Notifications between assistants (`lib/core/notifications.ts`:
+  `create_notification`, `wait_for_notification`, `notify`) are in memory
+  only, bounded per token, never stored, logged or exported. The id is the
+  credential, within its vault; it is triggered once and its message stays
+  for its day, so a wait can be made again. A message is another assistant's
+  note, never framed as the owner's, and reaches no one without the id.
 - The request log (`lib/core/request-log.ts`) is a token's calls by name:
   tool, server, upstream tool, time, outcome, the permission request an
   ask made, whether it was a repeat the assistant confirmed (`rerun`, never

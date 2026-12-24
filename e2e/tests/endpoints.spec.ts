@@ -290,6 +290,10 @@ const GATEWAY_TOOLS = [
   "delete_secret",
   "edit_secret",
   "get_version",
+  // A push from one assistant to another.
+  "create_notification",
+  "notify",
+  "wait_for_notification",
   "report_problem",
   "request_secret",
   "rotate_secret",
