@@ -3683,10 +3683,12 @@ then throws `OwnerNeeded` for a `secret_request`: the owner types the value
 (or the seed) on PCP's page, or turns on Generate, ticks the origins asked
 for and may add more, and saves it with the requesting token's allowance at
 each (one use, an hour, or always); the assistant hears the name. The page
-is marked up for password managers: a text secret's login name
-(`autocomplete="username"`, filled in from `username`) and its value
-(`autocomplete="new-password"`) sit in a form of their own, so a password a
-manager suggests is saved with the right login, and the sites are checkboxes
+keeps PCP's own sign-in out of it: a text secret's login name (filled in
+from `username`) and its value sit in a form of their own, both
+`autocomplete="off"` with the password managers' ignore hints, and the value
+is a text field whose dots CSS draws (`components/secret-input.tsx`), since
+Safari fills PCP's saved password into any `type="password"` field and offers
+to save what was typed there; the sites are checkboxes
 and a box outside it (`autocomplete="off"`, `data-1p-ignore`,
 `data-lpignore`), so autofill has nothing of theirs to write over; the
 origins are parsed again before anything is saved. Generate

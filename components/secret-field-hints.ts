@@ -4,9 +4,10 @@
  * own login password: the value is not a sign-in to PCP. These are the
  * attributes every such field takes (#222).
  *
- * `new-password` says "this is a new password" to Chromium and Safari, which
- * fill no saved one there; the `data-*` hints are the managers' own switches
- * (1Password, LastPass, Bitwarden, Dashlane and others).
+ * They are not enough for Safari on a password field, so a one-line value is
+ * a `SecretInput`, which is none; the others are textareas. The `data-*`
+ * hints are the managers' own switches (1Password, LastPass, Bitwarden,
+ * Dashlane and others).
  */
 export const secretFieldHints = {
   autoComplete: "new-password",

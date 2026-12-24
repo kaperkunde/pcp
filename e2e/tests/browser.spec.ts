@@ -625,7 +625,10 @@ test("a secret for the browser: its login name, a password PCP makes, and its si
   // Allow submits, with no hint a browser or password manager would fill
   // PCP's own login password into it (#222).
   const password = page.getByLabel(`Value of the secret "${name}"`)
-  await expect(password).toHaveAttribute("autocomplete", "new-password")
+  // Safari acts on any password field, so it is a text field drawn as dots.
+  await expect(password).toHaveAttribute("type", "text")
+  await expect(password).toHaveCSS("-webkit-text-security", "disc")
+  await expect(password).toHaveAttribute("autocomplete", "off")
   await expect(password).toHaveAttribute("data-1p-ignore", "true")
   await expect(password).toHaveAttribute("data-lpignore", "true")
   await expect(password).toHaveAttribute("data-bwignore", "true")
