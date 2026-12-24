@@ -62,6 +62,9 @@ const OWN_TOOLS = [
   "change_sign_in",
   "get_settings",
   "propose_settings_change",
+  "create_notification",
+  "wait_for_notification",
+  "notify",
   "get_version",
   "update_pcp",
   "report_problem",
@@ -292,6 +295,7 @@ describe("PCP's own tools", () => {
         "check_upload",
         "connect_account",
         "convert_document",
+        "create_notification",
         "create_upload_link",
         "create_wrapper",
         "delete_secret",
@@ -306,6 +310,7 @@ describe("PCP's own tools", () => {
         "get_version",
         "get_wrapper",
         "list_secrets",
+        "notify",
         "propose_server_limits",
         "propose_settings_change",
         "change_sign_in",
@@ -321,6 +326,7 @@ describe("PCP's own tools", () => {
         "update_pcp",
         "report_problem",
         "update_wrapper",
+        "wait_for_notification",
         "web_search",
       ].sort(),
     )
@@ -425,7 +431,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Wait|Send) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -451,6 +457,9 @@ describe("PCP's own tools", () => {
       change_sign_in: /^Change a server's sign-in/,
       get_settings: /^Get PCP's settings/,
       propose_settings_change: /^Propose settings changes/,
+      create_notification: /^Make a notification ID/,
+      wait_for_notification: /^Wait for a notification/,
+      notify: /^Send a notification to/,
       get_version: /^Get PCP's version/,
       update_pcp: /^Update PCP to the newes/,
       report_problem: /^Report a problem with PCP/,
@@ -1082,6 +1091,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
 
     expect(declared("never")).toEqual(
       [
+        "create_notification",
         ...STORAGE_TOOL_NAMES,
         "read_image",
         "describe_image",

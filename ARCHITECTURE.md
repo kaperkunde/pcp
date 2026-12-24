@@ -5440,6 +5440,20 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
+- `create_notification()`, `wait_for_notification(id, timeout_seconds?)` and
+  `notify(id, message)` (`lib/core/notifications.ts`) let one conversation
+  wait for a push from another. Nothing wakes an assistant from outside its
+  conversation, but a held call's answer does where the app runs calls in the
+  background. The id (`notify_` and 12 digits of a UUID) is the credential,
+  within its vault: any of the vault's tokens that has it may wait on it or
+  trigger it, with no option on the token and no ask, since the message goes
+  only to who holds the id, bounded, free of hidden characters and framed as
+  another assistant's note. It is triggered once and keeps its message for
+  its day, so an answer lost to an app's own time limit is had by waiting
+  again. A wait is 45 seconds by default (some apps give up after a minute)
+  and an hour at most, with `notifications/progress` where the client asked
+  for it; a token revoked meanwhile is told nothing. All of it is in memory
+  only, bounded per token, and forgotten by a restart.
 - `read_result(id, offset?, length?, find?)` reads a slice of an answer
   PCP shortened and kept whole, or of a kept value; a file that is not text
   is described, not shown (below).
