@@ -24,10 +24,12 @@ import {
   type PcpggConfig,
   pcpggDomain,
   pcpggKeyHint,
+  PCPGG_RESTART_AFTER_MS,
   pcpggNames,
   pcpggRelayUrl,
   savePcpggSaved,
 } from "./pcpgg"
+import { pcpggWatch } from "./pcpgg-watch"
 import {
   clearTlsConfig,
   acmeIssuer,
@@ -62,6 +64,8 @@ import {
 type PcpggLink = {
   key: string
   connector: Connector | null
+  /** Counts the time out of reach, where PCP can restart itself. */
+  watch: ReturnType<typeof pcpggWatch> | null
   status: ConnectorStatus
   /** Since when it has not been online, for the header's bell. */
   offlineSince: number | null
@@ -76,6 +80,8 @@ type Runtime = {
   challenges: ChallengeStore
   edge: Edge | null
   pcpgg: PcpggLink | null
+  /** Ends this process to be started again; null where nothing would. */
+  restart: (() => void) | null
   ddnsTimer: NodeJS.Timeout | null
   tlsTimer: NodeJS.Timeout | null
   /** Rounds of each kind run one at a time. */
@@ -95,6 +101,7 @@ function runtime(): Runtime {
     challenges: challengeStore(),
     edge: null,
     pcpgg: null,
+    restart: null,
     ddnsTimer: null,
     tlsTimer: null,
     ddnsChain: Promise.resolve(),
@@ -126,6 +133,20 @@ export async function startNetwork(): Promise<void> {
   }
 
   state.started = true
+
+  // A key pcp.gg turned down is tried once more at every start: the refusal
+  // may have been pcp.gg's own trouble or a name that is back, and the owner
+  // may be away from the box and unable to save the settings there. Refused
+  // again, it is marked again and stays so until the next start.
+  const saved = await getPcpggSaved().catch(() => null)
+
+  if (saved?.rejected) {
+    const { rejected: _rejected, rejectedAt: _rejectedAt, ...kept } = saved
+    await savePcpggSaved(kept).catch((error) =>
+      console.error("[network] could not clear the refused key", error),
+    )
+  }
+
   await reconcileNetwork().catch((error) =>
     console.error("[network] could not start", error),
   )
@@ -243,6 +264,7 @@ async function syncConnector(config: PcpggConfig | null): Promise<void> {
   }
 
   state.pcpgg = null
+  current?.watch?.stop()
 
   if (current?.connector) {
     // The relay answers a close at once; a lost connection is not waited on.
@@ -259,6 +281,7 @@ async function syncConnector(config: PcpggConfig | null): Promise<void> {
   const link: PcpggLink = {
     key: config.key,
     connector: null,
+    watch: state.restart ? pcpggWatch(giveUpOnPcpgg) : null,
     status: { state: "connecting", hostnames: [] },
     offlineSince: Date.now(),
     following: Promise.resolve(),
@@ -271,6 +294,7 @@ async function syncConnector(config: PcpggConfig | null): Promise<void> {
     https: () => edgeTarget("https"),
     http: () => edgeTarget("http"),
     client: `pcp/${PCP_VERSION}`,
+    WebSocket: link.watch?.WebSocket,
     onStatus: (reported) => {
       // Only the relay's own names, well formed, go any further.
       const status = {
@@ -283,6 +307,8 @@ async function syncConnector(config: PcpggConfig | null): Promise<void> {
           `[pcp.gg] left out names from the relay that are not names under ${pcpggDomain(relayUrl) ?? "its domain"}`,
         )
       }
+
+      link.watch?.status(status.state)
 
       const wasOnline = link.status.state === "online"
       link.status = status
@@ -299,6 +325,13 @@ async function syncConnector(config: PcpggConfig | null): Promise<void> {
     },
     log: (message) => console.log(`[pcp.gg] ${message}`),
   })
+}
+
+function giveUpOnPcpgg(): void {
+  console.error(
+    `[pcp.gg] Could not reach pcp.gg for ${PCPGG_RESTART_AFTER_MS / 60_000} minutes; restarting PCP to get a fresh network.`,
+  )
+  runtime().restart?.()
 }
 
 /** Where the connector sends a stream: the edge's listener, while it is open. */
@@ -374,6 +407,14 @@ export async function networkIdle(): Promise<void> {
   await Promise.all([state.ddnsChain, state.tlsChain])
 }
 
+/**
+ * How this process is ended to be started again when pcp.gg stays out of
+ * reach; set before startNetwork, and only where something starts it again.
+ */
+export function setNetworkRestart(restart: (() => void) | null): void {
+  runtime().restart = restart
+}
+
 /** Puts a stand-in for Let's Encrypt in place (for tests). */
 export function setNetworkIssuer(issuer: Issuer = acmeIssuer): void {
   runtime().issuer = issuer
@@ -431,6 +472,7 @@ function tlsRound(force: boolean): Promise<void> {
       expectedIp: (await getDdnsStatus()).lastIp,
       challenges: state.challenges,
       issue: state.issuer,
+      edge: state.edge?.status,
       onIssuing: async (issuing) => {
         if (await unchanged()) await saveTlsStatus(issuing)
       },

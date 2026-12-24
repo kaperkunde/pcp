@@ -6,6 +6,7 @@ import { invalid } from "@/lib/core/errors"
 import { saveOwnerGrouping } from "@/lib/core/tool-groups/admin"
 import {
   MAX_GROUPS_PER_TOOL,
+  MAX_GROUP_ARGUMENTS,
   MAX_GROUP_VALUE_CHARS,
   MAX_VALUE_GROUPS_PER_GROUPING,
   MAX_VALUES_PER_GROUP,
@@ -67,7 +68,10 @@ function payloadFrom(formData: FormData) {
   const body = parsed as Record<string, unknown>
 
   return {
-    argument: text(body.argument, "The argument"),
+    // One JSON Pointer, or several (#246).
+    argument: Array.isArray(body.arguments)
+      ? strings(body.arguments, "The arguments", MAX_GROUP_ARGUMENTS)
+      : text(body.argument, "The argument"),
     canonical: text(body.canonical, "The canonical program"),
     label: text(body.label, "The label program"),
     calls: strings(body.calls ?? [], "The calls", 50),

@@ -268,6 +268,36 @@ describe("the cache", () => {
     ).toBeNull()
   })
 
+  it("embeds again what has another length than the provider's vectors now", async () => {
+    const { provider, calls } = fakeProvider()
+    const items = itemsToEmbed(ITEMS, {
+      tools: true,
+      skills: false,
+      memories: false,
+    })
+    await semanticScores(ctx, provider, items, "upload a file")
+
+    // The same address and model name, serving longer vectors.
+    const longer: EmbeddingProvider = {
+      ...provider,
+      embed: async (...args) =>
+        (await provider.embed(...args)).map((vector) =>
+          Float32Array.from([...vector, 0.5]),
+        ),
+    }
+    calls.length = 0
+    const first = await semanticScores(ctx, longer, items, "upload a file")
+    expect(first?.size).toBe(0)
+    expect(await db().embeddingVector.count()).toBe(0)
+
+    const second = await semanticScores(ctx, longer, items, "upload a file")
+    expect(second?.size).toBe(items.length)
+    expect(calls.filter((call) => call.input === "document")).toHaveLength(1)
+
+    await semanticScores(ctx, longer, items, "upload a file")
+    expect(calls.filter((call) => call.input === "document")).toHaveLength(1)
+  })
+
   it("is removed by the cleanup once unused, and with a new provider", async () => {
     const { provider } = fakeProvider()
     await semanticScores(ctx, provider, items, "file")
@@ -369,7 +399,12 @@ describe("blending with keywords", () => {
 
 describe("the provider", () => {
   let server: http.Server
-  let received: Array<{ url: string; auth?: string; body: unknown }>
+  let received: Array<{
+    url: string
+    auth?: string
+    tokenUser?: string | string[]
+    body: unknown
+  }>
   let base: string
   let answer: (body: { input: string[] }) => unknown
 
@@ -386,6 +421,7 @@ describe("the provider", () => {
         received.push({
           url: request.url ?? "",
           auth: request.headers.authorization,
+          tokenUser: request.headers["x-token-user"],
           body,
         })
         response.setHeader("Content-Type", "application/json")
@@ -466,6 +502,43 @@ describe("the provider", () => {
       inputType: true,
     })
     await writeEmbeddingsConfig(ctx, null)
+  })
+
+  it("names the user a Token Center charges beside its app key", async () => {
+    const secret = await createSecret(ctx, { name: "center", value: "tk_1" })
+    const plain: EmbeddingsConfig = {
+      provider: "openai",
+      url: `${base}/v1`,
+      model: "voyage-4-lite",
+      secretId: secret.id,
+      embed: { tools: true, skills: false, memories: false },
+    }
+    const config = await checkEmbeddingsConfig(ctx, {
+      ...plain,
+      tokenUser: " owner-1 ",
+    })
+    expect(config).toEqual({ ...plain, tokenUser: "owner-1" })
+    await writeEmbeddingsConfig(ctx, config)
+    expect(await readEmbeddingsConfig(ctx)).toEqual(config)
+
+    const provider = await embeddingProvider(ctx, config)
+    await provider.embed(["a"], "query", AbortSignal.timeout(5_000))
+    const without = await embeddingProvider(ctx, plain)
+    await without.embed(["a"], "query", AbortSignal.timeout(5_000))
+    expect(received).toMatchObject([
+      { auth: "Bearer tk_1", tokenUser: "owner-1" },
+      { auth: "Bearer tk_1", tokenUser: undefined },
+    ])
+
+    // Empty is none, and a value no header can carry is refused.
+    expect(
+      await checkEmbeddingsConfig(ctx, { ...plain, tokenUser: " " }),
+    ).toEqual(plain)
+    for (const tokenUser of ["a b", "a\r\nx: y", "é", "x".repeat(201)]) {
+      await expect(
+        checkEmbeddingsConfig(ctx, { ...plain, tokenUser }),
+      ).rejects.toThrow("Token Center user")
+    }
   })
 
   it("takes an API endpoint's address and credential", async () => {

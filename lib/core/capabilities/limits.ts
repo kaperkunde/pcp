@@ -58,3 +58,28 @@ export const MAX_GENERATED_IMAGE_BYTES = 25 * 1024 * 1024
 
 /** generate_image tries at most this many providers, best first. */
 export const MAX_IMAGE_PROVIDERS = 2
+
+/** describe_image's question, in characters. */
+export const MAX_QUESTION_CHARS = 4_000
+
+/** describe_image tries at most this many providers, best first. */
+export const MAX_DESCRIBE_PROVIDERS = 2
+
+/** What describe_image asks a provider where the assistant gave no question. */
+export const DEFAULT_QUESTION =
+  "Describe this image in detail: what it shows, any text in it, and anything notable."
+
+/** The largest picture describe_image sends to the owner's vision model. */
+export const MAX_VISION_IMAGE_BYTES = 12 * 1024 * 1024
+
+/** The largest answer read back from the vision model. */
+export const MAX_VISION_RESPONSE_BYTES = 512 * 1024
+
+/** The most tokens the vision model may answer with. */
+export const VISION_MAX_OUTPUT_TOKENS = 1_500
+
+/** One request to the vision model may take this long. */
+export const VISION_TIMEOUT_MS = 120_000
+
+/** The test on the setting's page waits this long for its one answer. */
+export const VISION_TEST_TIMEOUT_MS = 30_000

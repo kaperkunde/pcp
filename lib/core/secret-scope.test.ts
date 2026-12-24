@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
+import { writeAgentConfig } from "./agent/config"
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import { admitSecretUse, bindOrigin, grantSecretUse } from "./browser-secrets"
 import { createBrowserServer } from "./browser/server"
@@ -23,10 +24,12 @@ import {
   generatedSecretName,
   writeManagedSecret,
 } from "./secrets"
+import { SETTING_USES } from "./secret-uses"
 import { serverCreateData } from "./server-meta"
 import { createServer } from "./servers"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { writeWebSearchConfig } from "./websearch/config"
 
 // A secret's scope (#162): where it may be used, worked out for secrets
 // from before from their uses, checked in the one resolver for every
@@ -517,5 +520,94 @@ describe("filling in a scope from before", () => {
       (await db().secret.findFirstOrThrow({ where: { kind: "generated" } }))
         .scopeAnywhere,
     ).toBe(false)
+  })
+})
+
+describe("a setting as a consumer of a secret (#264)", () => {
+  const webSearch = { id: SETTING_USES.webSearch.id, name: "Web search" }
+
+  it("is in scope while it sends the secret, and otherwise only where the secret is allowed anywhere", async () => {
+    const sent = await createSecret(ctx, { name: "Sent", value: "a" })
+    const spare = await createSecret(ctx, { name: "Spare", value: "b" })
+    await writeWebSearchConfig(ctx, { provider: "brave", secretId: sent.id })
+
+    expect(await scopeCovers(ctx, sent.id, webSearch.id)).toBe(true)
+    expect(
+      await resolveSecretRef(ctx, "Sent", {
+        kind: "setting",
+        consumer: webSearch,
+      }),
+    ).toMatchObject({ name: "Sent", inScope: true })
+
+    // Another secret is refused for it, naming change_secret_scope; a
+    // proposal hears it is outside, which its page shows.
+    expect(
+      await refusal(
+        resolveSecretRef(ctx, "Spare", {
+          kind: "setting",
+          consumer: webSearch,
+        }),
+      ),
+    ).toMatch(/has not allowed the secret "Spare" for Web search/)
+    expect(
+      await resolveSecretRef(ctx, "Spare", {
+        kind: "setting",
+        consumer: webSearch,
+        scope: "ask",
+      }),
+    ).toMatchObject({ inScope: false })
+
+    await setSecretAnywhere(ctx, spare.id, true)
+    expect(await scopeCovers(ctx, spare.id, webSearch.id)).toBe(true)
+
+    // The Secrets page lists the setting among what may use it, in use.
+    expect((await readSecretScopes(ctx, [sent.id])).get(sent.id)).toEqual({
+      anywhere: false,
+      consumers: [
+        {
+          id: webSearch.id,
+          name: "Web search",
+          slug: "settings#web-search",
+          kind: "setting",
+          wrapper: false,
+          inUse: true,
+          granted: false,
+        },
+      ],
+    })
+    // Once the setting sends another key, the first is out of its scope.
+    await writeWebSearchConfig(ctx, { provider: "brave", secretId: spare.id })
+    expect(await scopeCovers(ctx, sent.id, webSearch.id)).toBe(false)
+  })
+
+  it("keeps a secret from before that only a setting sends to that setting, with no row", async () => {
+    const sent = await createSecret(ctx, { name: "Sent", value: "a" })
+    const other = await headerServer("Other")
+    await writeAgentConfig(ctx, {
+      provider: "openai",
+      model: "gpt-5-mini",
+      secretId: sent.id,
+      features: {
+        reviewRequests: {
+          on: false,
+          tools: [],
+          maxSteps: 6,
+          timeoutMs: 60_000,
+        },
+      },
+    })
+    await fromBefore(sent.id)
+
+    await ensureSecretScopes(ctx)
+
+    expect(await isAnywhere(ctx, sent.id)).toBe(false)
+    expect(await db().secretScope.count()).toBe(0)
+    expect(await scopeCovers(ctx, sent.id, SETTING_USES.aiAgent.id)).toBe(true)
+    expect(await scopeCovers(ctx, sent.id, other.id)).toBe(false)
+    expect(
+      await refusal(
+        removeFromSecretScope(ctx, sent.id, SETTING_USES.aiAgent.id),
+      ),
+    ).toMatch(/AI agent uses this secret now/)
   })
 })

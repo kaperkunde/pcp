@@ -146,6 +146,23 @@ describe("reading the develop channel's list", () => {
     )
   })
 
+  it("passes over a version without the desktop app's file, for the app only", () => {
+    const list = [
+      release({ tag_name: "v1.2.4-dev.8", assets: [] }),
+      release({
+        tag_name: "v1.2.4-dev.7",
+        assets: [{ name: "PCP-windows-x64.exe" }],
+      }),
+      release({ tag_name: "v1.2.3" }),
+    ]
+
+    expect(parseReleaseList(list).version).toBe("1.2.4-dev.8")
+    expect(parseReleaseList(list, "PCP-windows-x64.exe").version).toBe(
+      "1.2.4-dev.7",
+    )
+    expect(parseReleaseList(list, "PCP-mac-arm64.dmg").version).toBe("1.2.3")
+  })
+
   it("reads only as many as it asked for", () => {
     const many = Array.from({ length: 10 }, (_, i) =>
       release({ tag_name: `v1.0.0-dev.${i + 1}` }),

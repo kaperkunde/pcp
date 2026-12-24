@@ -110,6 +110,11 @@ export async function decidePermissionAction(
    * `proposedLimits`), checked in core before anything is written.
    */
   limits?: Record<string, unknown>,
+  /**
+   * Settings left beside the approval (PermissionView `settingsChange`),
+   * checked in core before anything is written.
+   */
+  settings?: Record<string, unknown>,
 ): Promise<DecidePermissionResult> {
   const ctx = await requireContext()
   const publicUrl = await publicUrlFor(ctx)
@@ -147,6 +152,10 @@ export async function decidePermissionAction(
           limits:
             limits && typeof limits === "object" && !Array.isArray(limits)
               ? limits
+              : undefined,
+          settings:
+            settings && typeof settings === "object" && !Array.isArray(settings)
+              ? settings
               : undefined,
           loginName:
             typeof browserSecret?.loginName === "string"

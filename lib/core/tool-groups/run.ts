@@ -55,6 +55,11 @@ export type ScriptRunner = (
   grouping: Pick<Grouping, "serverId" | "calls" | "canonical" | "label">,
   which: "canonical" | "label",
   value: string,
+  /**
+   * What is left of the time the runs for one call share (#246): a run gets
+   * the less of it and GROUP_SCRIPT_TIMEOUT_MS, and none once it is spent.
+   */
+  budget?: { timeoutMs: number },
 ) => Promise<string | null>
 
 const NO_KEEPING = {
@@ -68,9 +73,18 @@ const NO_KEEPING = {
 
 /** The runner for a request's scope (or none: the owner's page). */
 export function scriptRunner(env: ScriptEnv): ScriptRunner {
-  return async (grouping, which, value) => {
+  return async (grouping, which, value, budget) => {
+    const timeoutMs = Math.min(
+      GROUP_SCRIPT_TIMEOUT_MS,
+      budget?.timeoutMs ?? GROUP_SCRIPT_TIMEOUT_MS,
+    )
+
+    if (timeoutMs <= 0) {
+      return null
+    }
+
     try {
-      return await runScript(env, grouping, which, value)
+      return await runScript(env, grouping, which, value, timeoutMs)
     } catch (error) {
       console.error("[tool-groups] a program failed", {
         error: error instanceof Error ? error.message : "unknown",
@@ -85,6 +99,7 @@ async function runScript(
   grouping: Pick<Grouping, "serverId" | "calls" | "canonical" | "label">,
   which: "canonical" | "label",
   value: string,
+  timeoutMs: number,
 ): Promise<string | null> {
   const row = await db().mcpServer.findFirst({
     where: { id: grouping.serverId, vaultId: env.ctx.vaultId },
@@ -110,7 +125,7 @@ async function runScript(
     },
     {
       bare: true,
-      timeoutMs: GROUP_SCRIPT_TIMEOUT_MS,
+      timeoutMs,
       ...(env.signal ? { signal: env.signal } : {}),
       ...(env.codeExecutor ? { executor: env.codeExecutor } : {}),
       call: async ({ server: slug, tool, args, run: running }) => {

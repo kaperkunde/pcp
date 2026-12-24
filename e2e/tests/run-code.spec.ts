@@ -6,6 +6,7 @@ import {
   allowAllTools,
   connectAssistant,
   expectLevel,
+  openToken,
   setToolLevel,
   showServerSettings,
   showTools,
@@ -82,7 +83,7 @@ test("a token made to run code gets run_code and is told how", async ({
     .getByRole("switch", { name: /^Search the web/ })
   await expect(search).not.toBeChecked()
   const ownTools = page.getByRole("region", { name: "PCP's own tools" })
-  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  await ownTools.getByText(/^Can call \d+ of 13$/).click()
   const searchRow = ownTools.getByRole("listitem", { name: "Search the web" })
   await expect(searchRow).toContainText("Can't call")
   await expect(searchRow).toContainText("Turn on Search the web")
@@ -94,7 +95,7 @@ test("a token made to run code gets run_code and is told how", async ({
   ).toBeVisible()
   await page.reload()
   await expect(search).toBeChecked()
-  await ownTools.getByText(/^Can call \d+ of 12$/).click()
+  await ownTools.getByText(/^Can call \d+ of 13$/).click()
   await expect(searchRow).toContainText("Can call")
   await expect(searchRow).not.toContainText("Can't call")
 
@@ -206,4 +207,78 @@ test("a tool that asks the owner stops the program until they allow it", async (
   )
   expect(returned(ran)).toBe("Sent to Grace: Sum: 5")
   expect(callsOf("send_postcard")).toHaveLength(2)
+})
+
+test("a program that declares its calls asks the owner once for the run (#226)", async ({
+  page,
+  baseURL,
+}) => {
+  await openToken(page, TOKEN_NAME)
+  for (const tool of ["add_numbers", "send_postcard"]) {
+    await setToolLevel(page, SLUG, tool, "ask")
+  }
+  await page.reload()
+  await showTools(page, SLUG)
+  await expectLevel(page, `Access to ${SLUG}/send_postcard`, "ask")
+
+  const code = `
+    const a = Number(await pcp.call("${SLUG}", "add_numbers", { a: 1, b: 2 }))
+    const b = Number(await pcp.call("${SLUG}", "add_numbers", { a, b: 3 }))
+    return await pcp.call("${SLUG}", "send_postcard", { to: "Ada", message: "Sum: " + b })
+  `
+  const requires = [
+    { server: SLUG, tool: "add_numbers", times: 2 },
+    { server: SLUG, tool: "send_postcard", args: { to: "Ada" } },
+  ]
+  const send = async () =>
+    toolText(
+      await callTool(baseURL!, token, "run_destructive", { code, requires }),
+    )
+  const adds = callsOf("add_numbers").length
+  const cards = callsOf("send_postcard").length
+
+  // Nothing runs before the owner answers, and they answer once.
+  const asked = await send()
+  expect(asked).toContain("Nothing of the program ran")
+  const path = asked.match(/\/permissions\/[\w-]+/)?.[0]
+  expect(path, asked).toBeTruthy()
+  expect(asked.trimEnd()).toMatch(new RegExp(`\\]\\([^)]*${path!}\\)$`))
+  expect(callsOf("add_numbers")).toHaveLength(adds)
+
+  await page.goto(path!)
+  await expect(
+    page.getByText("Allow these calls for one run of a program?"),
+  ).toBeVisible()
+  const entries = page.getByTestId("run-entry")
+  await expect(entries).toHaveCount(2)
+  await expect(
+    entries.filter({ hasText: `${SLUG}/add_numbers` }),
+  ).toContainText("up to 2 calls")
+  const card = entries.filter({ hasText: `${SLUG}/send_postcard` })
+  await expect(card).toContainText("Destructive")
+  await expect(card).toContainText('"Ada"')
+  await expect(
+    page.getByText("pcp.call", { exact: false }).first(),
+  ).toBeVisible()
+  await expect(page.getByRole("button", { name: "Always allow" })).toHaveCount(
+    0,
+  )
+  await page.getByRole("button", { name: "Allow this run" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "The owner allowed this run",
+  )
+  expect(callsOf("send_postcard")).toHaveLength(cards)
+
+  // The same program and declaration runs through on that yes, once.
+  const ran = await send()
+  expect(ran, ran).toContain("It returned:")
+  expect(returned(ran)).toBe("Sent to Ada: Sum: 6")
+  expect(callsOf("add_numbers")).toHaveLength(adds + 2)
+  expect(callsOf("send_postcard")).toHaveLength(cards + 1)
+
+  // No level was written: the tools still ask.
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  await expectLevel(page, `Access to ${SLUG}/send_postcard`, "ask")
+  await expectLevel(page, `Access to ${SLUG}/add_numbers`, "ask")
 })

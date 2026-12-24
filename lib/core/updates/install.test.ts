@@ -6,6 +6,7 @@ import { scratchDatabase } from "../test-db"
 import { buildCommit, buildDate, PCP_BUILT_AT, PCP_COMMIT } from "../version"
 import { installSignalFile } from "./host-signal"
 import {
+  desktopInstaller,
   installHost,
   installNewest,
   installWay,
@@ -90,6 +91,15 @@ describe("installHost", () => {
     expect(
       installHost({ ...watching, PCP_DESKTOP: "1" }, true).hostUpdater,
     ).toBe(false)
+  })
+})
+
+describe("desktopInstaller", () => {
+  it("names the app's file for this computer, as the releases carry it", () => {
+    expect(desktopInstaller("darwin", "arm64")).toBe("PCP-mac-arm64.dmg")
+    expect(desktopInstaller("darwin", "x64")).toBe("PCP-mac-x64.dmg")
+    expect(desktopInstaller("win32", "x64")).toBe("PCP-windows-x64.exe")
+    expect(desktopInstaller("linux", "x64")).toBeNull()
   })
 })
 

@@ -6,6 +6,7 @@ import { ownToolReach } from "./own-tool-reach"
 import { PROGRAM_TOOL_NAMES } from "./program-tools"
 import { ensureOwnStore } from "./storage/roots"
 import { scratchDatabase } from "./test-db"
+import { writeVisionConfig } from "./capabilities/vision"
 import { setupVault } from "./vault"
 
 // The token page's list of PCP's own tools: whether the token can call
@@ -51,6 +52,7 @@ describe("PCP's own tools on a token's page", () => {
     for (const name of [
       "read_image",
       "convert_document",
+      "describe_image",
       "edit_pdf",
       "generate_image",
     ]) {
@@ -91,6 +93,29 @@ describe("PCP's own tools on a token's page", () => {
     expect(its.list_folder).toMatchObject({
       canCall: false,
       note: "No store among its servers",
+    })
+  })
+
+  it("can call describe_image through the image model the owner chose, with no tool of its own", async () => {
+    const { id } = await createApiToken(ctx, {
+      name: "Plain",
+      allowAllServers: true,
+    })
+
+    expect(byName(await ownToolReach(ctx, id)).describe_image).toMatchObject({
+      canCall: false,
+    })
+
+    await writeVisionConfig(ctx, {
+      provider: "custom",
+      url: "https://llm.example.com/v1",
+      model: "vision-test",
+      secretId: null,
+    })
+
+    expect(byName(await ownToolReach(ctx, id)).describe_image).toMatchObject({
+      canCall: true,
+      note: "With the model on Settings → Image understanding",
     })
   })
 })

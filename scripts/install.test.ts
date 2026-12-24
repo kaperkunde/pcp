@@ -37,7 +37,7 @@ const VERIFY = (image: string, env = "") =>
   `run --rm ${env}${COSIGN} verify --certificate-identity-regexp ${SIGNER} --certificate-oidc-issuer https://token.actions.githubusercontent.com ${image}`
 /** /tmp in memory, for what PCP's browser keeps there (#100). */
 const TMPFS = "/tmp:rw,nosuid,nodev,noexec,mode=1777,size=1g"
-const RUN = `run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
+const RUN = `run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
 
 /** The real programs the script needs besides the ones a host fakes. */
 const TOOLS = [
@@ -63,6 +63,7 @@ const UNIT = `# PCP. Written by install.sh; running the installer again rewrites
 # Logs: journalctl --user -u pcp -f
 [Unit]
 Description=PCP
+StartLimitIntervalSec=0
 
 [Container]
 Image=${PINNED}
@@ -70,10 +71,12 @@ ContainerName=pcp
 PublishPort=3000:3000
 Volume=pcp-data:/data
 Tmpfs=${TMPFS}
+Environment=PCP_INSTALLER=1
 Environment=PCP_HOST_UPDATER=2
 
 [Service]
 Restart=always
+RestartSec=10s
 
 [Install]
 WantedBy=default.target
@@ -513,7 +516,7 @@ describe("install.sh with Docker", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain("docker pull example.com/pcp:1.2.3")
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -v vault:/data example.com/pcp@${DIGEST}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -v vault:/data example.com/pcp@${DIGEST}`,
     )
     expect(result.calls).toContain(
       "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:8080/api/health",
@@ -535,13 +538,13 @@ describe("install.sh with Docker", () => {
     const again = machine.run()
     expect(again.status).toBe(0)
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
 
     const without = machine.run([], { PCP_HTTPS: "0" })
     expect(without.status).toBe(0)
     expect(without.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -551,7 +554,7 @@ describe("install.sh with Docker", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain("docker pull ghcr.io/kaperkunde/pcp:develop")
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain("develop's builds")
     expect(readFileSync(machine.conf, "utf8")).toContain(
@@ -724,7 +727,7 @@ describe("install.sh updating PCP by itself", () => {
     const result = machine.run([], { PCP_AUTO_UPDATE: "1" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(readFileSync(machine.updater, "utf8")).toBe(
       readFileSync(INSTALL_SH, "utf8"),
@@ -749,7 +752,7 @@ describe("install.sh updating PCP by itself", () => {
     const again = machine.run()
     expect(again.status).toBe(0)
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(existsSync(machine.timer)).toBe(true)
 
@@ -887,7 +890,7 @@ describe("install.sh update", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker pull -q ${IMAGE}`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain("PCP is updated")
     expect(result.stdout).not.toContain("Open it now")
@@ -990,7 +993,7 @@ describe("install.sh checking the image's signature", () => {
     })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${IMAGE}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${IMAGE}`,
     )
   })
 
@@ -1251,7 +1254,7 @@ describe("install.sh update with the installer in the image", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker ${READ} ${PINNED} /app/install.sh`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain(
       `PCP is updated by the installer from the image: ${develop}.`,
@@ -1345,7 +1348,7 @@ describe("install.sh as root", () => {
 
     const again = machine.run([], user(machine))
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -1355,7 +1358,7 @@ describe("install.sh as root", () => {
     mkdirSync(dirname(machine.conf), { recursive: true })
     writeFileSync(machine.conf, text)
   }
-  const HTTPS_RUN = `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
+  const HTTPS_RUN = `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
 
   it("carries the settings of an older install over from HOME, once", () => {
     const machine = host({ docker: "works", uid: 0 })
@@ -1383,7 +1386,7 @@ describe("install.sh as root", () => {
     const result = machine.run([], { ...user(machine), PCP_PORT: "7000" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:7000:3000 -p 80:8080 -p 443:8443 -e PCP_HOST_UPDATER=2 -v vault:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:7000:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v vault:/data ${PINNED}`,
     )
     expect(readFileSync(machine.sys.conf, "utf8")).toContain("PCP_PORT=7000\n")
   })
@@ -1634,7 +1637,7 @@ describe("install.sh installing when PCP asks", () => {
     const off = machine.run([], { PCP_UPDATE_BUTTON: "0" })
     expect(off.status).toBe(0)
     expect(off.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
     )
     expect(off.calls).toContain(
       "systemctl --user disable --now pcp-update-request.timer",
@@ -1658,7 +1661,7 @@ describe("install.sh installing when PCP asks", () => {
     const result = machine.run([], { PCP_VERSION: "1.2.3" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
     )
     expect(existsSync(machine.watchTimer)).toBe(false)
   })
@@ -1711,7 +1714,7 @@ describe("install.sh installing when PCP asks", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker pull -q ${develop}`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(readFileSync(machine.conf, "utf8")).toContain(
       "PCP_CHANNEL=develop\n",
@@ -1814,7 +1817,7 @@ describe("install.sh installing when PCP asks", () => {
 describe("install.sh passing on the host's time zone and language", () => {
   const BERLIN = { TZ: "Europe/Berlin", LANG: "de_DE.UTF-8" }
   const runLine = (...env: string[]) =>
-    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2${env
+    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${env
       .map((entry) => ` -e ${entry}`)
       .join("")} -v pcp-data:/data ${PINNED}`
   const put = (file: string, text: string) => {
@@ -1845,7 +1848,7 @@ describe("install.sh passing on the host's time zone and language", () => {
       PCP_AUTO_UPDATE: "1",
     })
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -e TZ=Europe/Berlin -e LANG=de_DE.UTF-8 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -e TZ=Europe/Berlin -e LANG=de_DE.UTF-8 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -1872,7 +1875,7 @@ describe("install.sh passing on the host's time zone and language", () => {
     const machine = host({ podman: "5.2.2" })
     expect(machine.run([], { ...BERLIN, PCP_AUTO_UPDATE: "1" }).status).toBe(0)
     expect(readFileSync(machine.unit, "utf8")).toContain(
-      "Environment=PCP_AUTO_UPDATE=1\nEnvironment=PCP_HOST_UPDATER=2\nEnvironment=TZ=Europe/Berlin\nEnvironment=LANG=de_DE.UTF-8\n\n[Service]",
+      "Environment=PCP_INSTALLER=1\nEnvironment=PCP_AUTO_UPDATE=1\nEnvironment=PCP_HOST_UPDATER=2\nEnvironment=TZ=Europe/Berlin\nEnvironment=LANG=de_DE.UTF-8\n\n[Service]",
     )
   })
 
@@ -2015,7 +2018,7 @@ describe("install.sh passing on the host's graphics card", () => {
   const OPEN = { mode: "crw-rw-rw-", gid: 105, group: "render" }
   const GROUP_ONLY = { mode: "crw-rw----+", gid: 105, group: "render" }
   const runLine = (...gpu: string[]) =>
-    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_HOST_UPDATER=2${gpu
+    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${gpu
       .map((entry) => ` ${entry}`)
       .join("")} -v pcp-data:/data ${PINNED}`
   const note = (stderr: string) =>

@@ -1,4 +1,6 @@
+import { readAgentConfig } from "./agent/config"
 import { openOrigin, siteLabel } from "./browser-secrets"
+import { readVisionConfig } from "./capabilities/vision"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { openWrapperSpec, WRAPPER_SPEC_SELECT } from "./spec-rows"
@@ -7,6 +9,9 @@ import { openSecretDetails, type SecretKind } from "./secrets"
 import { readEnvBindings } from "./services/definition"
 import { readDefinition } from "./wrappers/definition"
 import { readRepoState } from "./repos/store"
+import { readEmbeddingsConfig } from "./embeddings/config"
+import { readSupportConfig } from "./support/config"
+import { readWebSearchConfig } from "./websearch/config"
 import {
   byName,
   openSecretMeta,
@@ -17,8 +22,9 @@ import {
 /**
  * What uses each secret, the one reading of it (#162): the owner's Secrets
  * page (secrets.ts listSecrets), list_secrets (listSecretNames), what a
- * register request says a reused secret is already used by, and what
- * deleteSecret refuses under. Never a value: nothing here selects a value's
+ * register request says a reused secret is already used by, what
+ * deleteSecret and a secret_change deletion refuse under, whose alerts a new
+ * value clears, and the scope (secret-scope.ts). Never a value: nothing here selects a value's
  * ciphertext or decrypts one.
  */
 
@@ -42,6 +48,8 @@ export type SecretUseVia =
   | "repo"
   /** The vault's Google sign-in: its client's secret. */
   | "google_account"
+  /** A provider's API key in the owner's settings (#264): see SETTING_USES. */
+  | "setting"
 
 /**
  * Something that uses a secret: a server that sends it, a wrapper with a
@@ -59,6 +67,81 @@ export type SecretUse = {
   via: SecretUseVia
   /** Not a server: the vault's Google sign-in, which has no server row. */
   account?: true
+}
+
+/**
+ * The owner's settings that send a secret, as uses of it (via "setting")
+ * and as the consumer its scope names (`resolveSecretRef` with use
+ * "setting"): no server row, so a setting is in a secret's scope only by
+ * using it now or by the secret being anywhere, and the owner's own pick on
+ * Settings, or their yes to a settings_change, is the grant.
+ */
+export const SETTING_USES = {
+  aiAgent: { id: "setting:aiAgent", name: "AI agent", slug: "settings/agent" },
+  imageVision: {
+    id: "setting:imageVision",
+    name: "Image understanding",
+    slug: "plugins/describe_image",
+  },
+  webSearch: {
+    id: "setting:webSearch",
+    name: "Web search",
+    slug: "settings#web-search",
+  },
+  embeddings: {
+    id: "setting:embeddings",
+    name: "Search embeddings",
+    slug: "settings#search",
+  },
+  support: { id: "setting:support", name: "Support", slug: "support" },
+} as const
+
+export type SettingWithSecret = keyof typeof SETTING_USES
+
+function settingUse(setting: SettingWithSecret): SecretUse {
+  const { id, name, slug } = SETTING_USES[setting]
+
+  return { id, name, slug, kind: "setting", via: "setting" }
+}
+
+/**
+ * The secret each of the owner's settings sends now, by setting: read
+ * through each area's own reader, so a value that does not read sends
+ * nothing.
+ */
+async function settingSecrets(
+  ctx: VaultContext,
+): Promise<Array<[SettingWithSecret, string]>> {
+  const [agent, vision, search, embeddings, support] = await Promise.all([
+    readAgentConfig(ctx),
+    readVisionConfig(ctx),
+    readWebSearchConfig(ctx),
+    readEmbeddingsConfig(ctx),
+    readSupportConfig(ctx),
+  ])
+  const found: Array<[SettingWithSecret, string | null | undefined]> = [
+    ["aiAgent", agent?.secretId],
+    ["imageVision", vision?.secretId],
+    ["webSearch", search?.secretId],
+    [
+      "embeddings",
+      embeddings && "secretId" in embeddings ? embeddings.secretId : null,
+    ],
+    ["support", support.direct?.secretId],
+  ]
+
+  return found.filter((each): each is [SettingWithSecret, string] =>
+    Boolean(each[1]),
+  )
+}
+
+/**
+ * Whether a use is a server row (a server, endpoint, account, service or
+ * wrapper): what a scope's rows and a server's alerts name. Not a linked
+ * repository, the Google sign-in or a setting.
+ */
+export function isServerUse(use: SecretUse): boolean {
+  return use.via !== "repo" && use.via !== "setting" && !use.account
 }
 
 /** Everything that uses one secret, and the sites the browser types it at. */
@@ -102,7 +185,8 @@ function googleUse(id: string, via: SecretUseVia): SecretUse {
  * one or keeps its OAuth tokens or client secret in it (mail and calendar
  * accounts included), every service whose variable takes it, every
  * wrapper whose definition has a place for it, every linked repository
- * that signs in with it; and the sites the browser types it at. All of the
+ * that signs in with it, every setting of the owner's that sends it as a
+ * provider's key (SETTING_USES); and the sites the browser types it at. All of the
  * vault's secrets when `ids` is left out.
  */
 export async function secretUses(
@@ -146,7 +230,8 @@ export async function secretUses(
   )
   const add = (secretId: string, use: SecretUse) => {
     const found = uses.get(secretId)
-    const key = `${use.via === "repo" ? "repo" : use.via === "google_account" ? "account" : "server"}:${use.id}`
+    // A setting's id is its own ("setting:…"), apart from any server's.
+    const key = `${use.via === "repo" ? "repo" : use.via === "google_account" ? "account" : use.via === "setting" ? "setting" : "server"}:${use.id}`
 
     if (found && !found.has(key)) {
       found.set(key, use)
@@ -238,6 +323,10 @@ export async function secretUses(
         add(secretId, server(wrapper, "wrapper_binding"))
       }
     }
+  }
+
+  for (const [setting, secretId] of await settingSecrets(ctx)) {
+    add(secretId, settingUse(setting))
   }
 
   const services = await db().serviceSpec.findMany({

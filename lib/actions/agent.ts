@@ -304,6 +304,7 @@ export async function grantReviewToolsAction(
               ...state.review,
               status: "running" as const,
               failure: null,
+              stopped: null,
               review: null,
             }
           : null,
@@ -359,6 +360,7 @@ export async function saveReviewRuleAction(
                 ...state.review,
                 status: "running" as const,
                 failure: null,
+                stopped: null,
                 review: null,
               },
             }
@@ -437,9 +439,11 @@ export async function setRequestToolReviewAction(
                 stale: false,
                 startedAt: new Date(),
                 finishedAt: null,
+                stats: null,
               }),
               status: "running" as const,
               failure: null,
+              stopped: null,
               review: null,
             },
           }

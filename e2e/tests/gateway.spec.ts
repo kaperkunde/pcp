@@ -125,6 +125,7 @@ test("issues an API token and describes the servers behind it", async ({
       "convert_document",
       "edit_pdf",
       "generate_image",
+      "describe_image",
       // PCP's own store, and the others by store (#90).
       "list_folder",
       "find_files",
@@ -145,12 +146,20 @@ test("issues an API token and describes the servers behind it", async ({
       "propose_server_limits",
       // A server's sign-in, proposed (#249).
       "change_sign_in",
+      // The owner's settings, read and proposed (#264).
+      "get_settings",
+      "propose_settings_change",
       // PCP's version and update, the owner's secrets, a service's sign-in.
       "change_secret_scope",
       "connect_account",
       "delete_secret",
       "edit_secret",
       "get_version",
+      // A push from one assistant to another.
+      "create_notification",
+      "notify",
+      "wait_for_notification",
+      "report_problem",
       "request_secret",
       "rotate_secret",
       "update_pcp",
@@ -163,6 +172,29 @@ test("issues an API token and describes the servers behind it", async ({
   // Tools ask the owner first by default (permissions.spec.ts covers that);
   // this spec is about the gateway, so let the token run them.
   await allowAllTools(page, TOKEN_NAME, SLUG)
+})
+
+test("holds a wait for a notification open until another call sends it", async ({
+  baseURL,
+}) => {
+  const made = await callTool(baseURL!, token, "create_notification", {})
+  const id = toolText(made).match(/notify_[0-9a-f]{12}/)![0]
+
+  let answered = false
+  const waiting = callTool(baseURL!, token, "wait_for_notification", {
+    id,
+    timeout_seconds: 60,
+  }).finally(() => (answered = true))
+
+  // Sent once the wait is on its way, long before it would give up.
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  expect(answered).toBe(false)
+  const sent = await callTool(baseURL!, token, "notify", {
+    id,
+    message: "The build is done.",
+  })
+  expect(toolText(sent)).toContain("the call waiting on it has the message")
+  expect(toolText(await waiting)).toContain("The build is done.")
 })
 
 test("finds, describes and calls an upstream tool with the secret added by PCP", async ({
@@ -441,11 +473,18 @@ test("a group of values decides the level of a call for a token", async ({
   await showServerTools(page)
   const row = page.locator("#tool-send_postcard")
   await row.getByRole("button", { name: "Groups by argument" }).click()
+  // Every recipient counts: the one it goes to and each it is copied to.
+  await row
+    .getByLabel("Arguments of send_postcard to group by")
+    .fill("/to\n/cc")
   await row.getByRole("button", { name: "Add a group" }).click()
   await row.getByLabel("Name of group 1").fill("Family")
   await row.getByLabel("Values to add to group 1").fill("  MOM ")
   await row.getByRole("button", { name: "Save groups" }).click()
   await expect(row.getByText("Groups saved.")).toBeVisible()
+  await expect(row.getByTestId("grouping-arguments")).toHaveText(
+    "by /to and /cc",
+  )
 
   await openToken(page, TOKEN_NAME)
   await showTools(page, SLUG)
@@ -455,23 +494,32 @@ test("a group of values decides the level of a call for a token", async ({
     "allowed",
   )
 
-  const postcard = (to: string) =>
+  const postcard = (to: string, cc?: string[]) =>
     callTool(baseURL!, token, "execute_destructive", {
       server: SLUG,
       tool: "send_postcard",
-      arguments: { to, message: "Hi" },
+      arguments: { to, message: "Hi", ...(cc ? { cc } : {}) },
     })
   const before = upstream.calls.length
 
-  // A member of the allowed group goes through unasked, as it was typed.
+  // A member of the allowed group goes through unasked, as it was typed,
+  // also with copies only to members.
   const sent = await postcard("mom")
   expect(sent.body.result?.isError ?? false, toolText(sent)).toBe(false)
   expect(upstream.calls.length).toBe(before + 1)
+  const copied = await postcard("mom", ["MOM "])
+  expect(copied.body.result?.isError ?? false, toolText(copied)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 2)
+
+  // A copy to anyone else follows the tool's own level.
+  const stranger = await postcard("mom", ["mom", "a stranger"])
+  expect(toolText(stranger)).toContain("Not done yet")
+  expect(upstream.calls.length).toBe(before + 2)
 
   // Anyone else follows the tool's own level.
   const other = await postcard("a stranger")
   expect(toolText(other)).toContain("Not done yet")
-  expect(upstream.calls.length).toBe(before + 1)
+  expect(upstream.calls.length).toBe(before + 2)
 
   // Assistants are told only that the level depends on the arguments.
   const described = await callTool(baseURL!, token, "describe", {
@@ -499,11 +547,11 @@ test("one group per value lets the owner answer for each recipient", async ({
   await row.getByRole("button", { name: "Save groups" }).click()
   await expect(row.getByText("Groups saved.")).toBeVisible()
 
-  const postcard = (to: string) =>
+  const postcard = (to: string, cc?: string[]) =>
     callTool(baseURL!, token, "execute_destructive", {
       server: SLUG,
       tool: "send_postcard",
-      arguments: { to, message: "Hi" },
+      arguments: { to, message: "Hi", ...(cc ? { cc } : {}) },
     })
   const before = upstream.calls.length
 
@@ -528,6 +576,21 @@ test("one group per value lets the owner answer for each recipient", async ({
   expect(upstream.calls.length).toBe(before + 2)
   expect(toolText(await postcard("carol"))).toContain("Not done yet")
   expect(upstream.calls.length).toBe(before + 2)
+
+  // Two people no group decides are asked about together, and one answer
+  // makes a group for each.
+  const pair = await postcard("Dan", ["bob", "Erin"])
+  expect(toolText(pair)).toContain("Not done yet")
+  const pairId = toolText(pair).match(/\/permissions\/([\w-]+)/)?.[1]
+  await page.goto(`/permissions/${pairId}`)
+  await page
+    .getByRole("button", { name: "Always allow for dan and erin" })
+    .click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(upstream.calls.length).toBe(before + 3)
+  const both = await postcard("erin", ["DAN", "bob"])
+  expect(both.body.result?.isError ?? false, toolText(both)).toBe(false)
+  expect(upstream.calls.length).toBe(before + 4)
 
   // The answer made a group of its own on the server's page.
   await page.goto(serverPath)

@@ -27,6 +27,10 @@ import {
 import type { SecretSite } from "@/lib/core/browser-secrets"
 import type { SecretScopeState } from "@/lib/core/secret-scope"
 import type { SecretSummary } from "@/lib/core/secrets"
+import {
+  loginNameHints,
+  secretFieldHints,
+} from "@/components/secret-field-hints"
 
 /** A token's allowance to have the secret typed at a site. */
 export type SecretAllowanceItem = {
@@ -411,8 +415,7 @@ function SecretRow({
                     name="loginName"
                     defaultValue={secret.loginName ?? ""}
                     maxLength={200}
-                    autoComplete="off"
-                    spellCheck={false}
+                    {...loginNameHints}
                   />
                 </Field>
                 <Field
@@ -460,8 +463,7 @@ function SecretRow({
                 <Textarea
                   id={`secret-${secret.id}-value`}
                   name="value"
-                  autoComplete="off"
-                  spellCheck={false}
+                  {...secretFieldHints}
                   className="min-h-14 font-mono"
                 />
               </Field>

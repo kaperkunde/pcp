@@ -7,9 +7,18 @@ import {
   AGENT_APPROVALS_WINDOW_MS,
   AGENT_INLINE_WAIT_MS,
 } from "./agent/limits"
+import { stopReview } from "./agent/stop"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { openArgs, sealArgs } from "./sealed-args"
+import {
+  approvedRunText,
+  describeRunAsk,
+  runShown,
+  type RunAsk,
+  type RunShown,
+} from "./code/declared"
+import { RUN_APPROVAL_MS } from "./code/limits"
 import type { PermissionRequest, Prisma } from "@/lib/generated/prisma/client"
 
 import {
@@ -53,7 +62,10 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { asBytes, decryptString, encryptString } from "./crypto"
-import { MAX_VALUE_GROUPS_PER_GROUPING } from "./tool-groups/limits"
+import {
+  MAX_GROUP_CALL_VALUES,
+  MAX_VALUE_GROUPS_PER_GROUPING,
+} from "./tool-groups/limits"
 import {
   readGrouping,
   valueAnswer,
@@ -80,6 +92,14 @@ import {
   type LimitsShown,
 } from "./gate/proposals"
 import { writeServerLimits } from "./gate/store"
+import {
+  checkChosenSettings,
+  describeSettingsAsk,
+  saveSettingsChange,
+  settingsChangeShown,
+  type SettingsChangeAsk,
+  type SettingsChangeShown,
+} from "./settings-changes"
 import {
   applySignInChange,
   describeSignInChangeAsk,
@@ -207,7 +227,16 @@ import {
   resultNotices,
   resultOpener,
   type OpenedResult,
+  type TrackedOpener,
 } from "./tool-results"
+import {
+  folderAskLines,
+  folderAskName,
+  passOf,
+  writeFolderAsk,
+  type FolderAsk,
+  type FolderPass,
+} from "./storage/folder-levels"
 import {
   fileLine,
   requestFiles,
@@ -393,7 +422,10 @@ import {
 export type GroupAsk = {
   /** The groups whose level asks, by id and name; none when unreadable. */
   groups: Array<{ id: string; name: string }>
-  /** The canonical id of the argument's value; null when unreadable. */
+  /**
+   * The canonical id every value of the call made, when they made one;
+   * null when unreadable, or when the values made several ids (#246).
+   */
   canonical: string | null
   /**
    * The value could not be read for grouping (a handle, a placeholder, a
@@ -403,14 +435,42 @@ export type GroupAsk = {
   unreadable?: boolean
   /** The name shown for it; null when none could be made. */
   label: string | null
-  /** The grouped argument's JSON Pointer. */
+  /** The grouped argument's JSON Pointer (the first, when several). */
   argument: string
+  /** Every grouped argument's JSON Pointer, when there are several (#246). */
+  arguments?: string[]
   /**
-   * A per-value grouping's value that no group decided (`groups` empty): the
-   * owner may answer for it alone ("always_value", "block_value"), which
-   * makes or finds its group in that grouping (rows.ts writeValueGroup).
+   * The values the ask is about, each with the name shown for it (#246):
+   * those in the groups that ask, or under a per-value grouping those no
+   * group decided. A request from before has `canonical` and `label` only.
+   */
+  values?: Array<{ canonical: string; label: string | null }>
+  /**
+   * Values no group decided whose tool's level asks too, beside the groups
+   * that ask (`mixed`): no answer for a group or a value settles the call,
+   * so it is answered for this call only (#246).
+   */
+  undecided?: Array<{ canonical: string; label: string | null }>
+  mixed?: boolean
+  /**
+   * A per-value grouping's values that no group decided (`groups` empty):
+   * the owner may answer for them alone ("always_value", "block_value"),
+   * which makes or finds each one's group in that grouping (rows.ts
+   * writeValueGroup).
    */
   perValue?: { groupingId: string }
+}
+
+/** The values a group's ask is about, also for a request from before #246. */
+export function askValues(
+  group: GroupAsk,
+): Array<{ canonical: string; label: string | null }> {
+  return (
+    group.values ??
+    (group.canonical !== null
+      ? [{ canonical: group.canonical, label: group.label }]
+      : [])
+  )
 }
 
 /** What the gateway knows about the request it is serving. */
@@ -525,6 +585,13 @@ export type PermissionAsk =
        * levels for the token, never the tool's.
        */
       group?: GroupAsk
+      /**
+       * The call asks because of store folders' levels (#238,
+       * storage/folder-levels.ts): a path it names, or a kept file it hands
+       * on that came from one. Allow once is for this call alone; "Always
+       * allow" and "Block" write those folders' levels for the token.
+       */
+      folder?: FolderAsk
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -548,8 +615,15 @@ export type PermissionAsk =
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
   | { kind: "sign_in_change"; input: SignInChangeAsk }
+  | { kind: "settings_change"; input: SettingsChangeAsk }
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
+  /**
+   * One run of a run_<tier> program whose declaration (`requires`, #226)
+   * names calls that would ask: the owner answers once for all of them,
+   * for that run only (code/declared.ts).
+   */
+  | { kind: "run"; input: RunAsk }
 
 /** The requests about a secret the browser types (browser-secrets.ts). */
 function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
@@ -628,6 +702,11 @@ export type PermissionView = {
   wrapper: WrapperShown | null
   /** A tool's groups an assistant proposed (#232), in full beside what is there now. */
   toolGroups: ToolGroupsShown | null
+  /**
+   * A run's declared calls that ask (#226, code/declared.ts), each in full,
+   * for the page to list; null for other requests and once answered.
+   */
+  run: RunShown | null
   /** A repository change's final files, diffs, flags and review, in full. */
   repo: RepoShown | null
   /** The browser tab a request is about, for the page to show it live. */
@@ -750,6 +829,12 @@ export type PermissionView = {
    * filled in and editable beside the approval; null when none, or answered.
    */
   proposedLimits: LimitsShown | null
+  /**
+   * Settings the assistant proposed (#264, settings-changes.ts), filled in
+   * and editable beside the approval; null for other requests and once
+   * answered.
+   */
+  settingsChange: SettingsChangeShown | null
 }
 
 type Row = PermissionRequest & {
@@ -816,12 +901,24 @@ export async function runCall(
     executor = defaultExecutor,
     deadline = callDeadline(),
     handles,
-    tracked = passOnlyTracker(resultOpener(ctx, tokenId)),
+    folderPass,
+    opener = resultOpener(ctx, tokenId, folderPass ? { pass: folderPass } : {}),
+    tracked = passOnlyTracker(opener),
     restore = [],
   }: {
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
+    /**
+     * The store folders and kept files the owner allowed once for this
+     * call, as its request named them (#238).
+     */
+    folderPass?: FolderPass
+    /**
+     * The opener its handles are put in with, which says where what it
+     * opened came from: what the call keeps carries that on (#238).
+     */
+    opener?: TrackedOpener
     /** The owner allowed this very call, its arguments shown to them. */
     ownerAllowed?: boolean
     /**
@@ -859,7 +956,7 @@ export async function runCall(
   // as it came (`tracked`).
 
   try {
-    const kept = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId, opener.origins)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     // The values the owner allowed back in, opened here (result-handles.ts),
@@ -875,6 +972,7 @@ export async function runCall(
       keepBytes: keepers.bytes,
       open: tracked.open,
       deadline,
+      ...(folderPass ? { folderPass } : {}),
     })
     // A service that signs in, signed out: its sign-in link instead of the
     // bare error (services/signin.ts), its status read the same way. What
@@ -1052,9 +1150,12 @@ export async function runCodeCall(
     secrets,
     run,
     executor = defaultExecutor,
+    folderPass,
   }: {
     publicUrl: string
     tokenId: string
+    /** The store folders and kept files the owner allowed (#238). */
+    folderPass?: FolderPass
     /** The most characters of JSON the program is handed. */
     max: number
     /** A wrapper's call: where the owner allowed its secrets to go. */
@@ -1074,10 +1175,15 @@ export async function runCodeCall(
 
   // As in runCall: the value of a pass-only handle the call was given is
   // out of what the program sees, after keep made its handles (#158).
-  const tracked = passOnlyTracker(resultOpener(ctx, tokenId))
+  const opener = resultOpener(
+    ctx,
+    tokenId,
+    folderPass ? { pass: folderPass } : {},
+  )
+  const tracked = passOnlyTracker(opener)
 
   try {
-    const kept = resultKeepers(ctx, tokenId)
+    const kept = resultKeepers(ctx, tokenId, opener.origins)
     const keepers = { text: tracked.keeper(kept.text)!, bytes: kept.bytes }
     const context = { serverId: server.id, toolName }
     const answer = await executor.callTool(ctx, server, toolName, args, {
@@ -1086,6 +1192,7 @@ export async function runCodeCall(
       keep: keepers.text,
       keepBytes: keepers.bytes,
       open: tracked.open,
+      ...(folderPass ? { folderPass } : {}),
       ...(secrets ? { secrets } : {}),
       ...(run
         ? {
@@ -1187,7 +1294,7 @@ function describeAsk(ask: PermissionAsk): {
       // The same call asking for other fields, or to decode or keep other
       // paths, is another request.
       return {
-        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}`,
+        target: `${ask.server.id}/${ask.tool.name}${ask.fields ? `\n${canonicalJson(ask.fields)}` : ""}${ask.decode ? `\ndecode ${canonicalJson(ask.decode)}` : ""}${ask.keep ? `\nkeep ${canonicalJson(ask.keep)}` : ""}${ask.restoreKept ? "\nrestore kept" : ""}${ask.group ? `\ngroups ${ask.group.groups.map((group) => group.id).join(",")}` : ""}${ask.group?.perValue ? "\nper value" : ""}${ask.folder ? `\nfolders ${ask.folder.places.map((place) => `${place.storeId}:${place.folder}:${place.result ?? ""}`).join(",")}` : ""}`,
         args: ask.args,
       }
     case "register":
@@ -1301,6 +1408,12 @@ function describeAsk(ask: PermissionAsk): {
         target: `sign_in:${ask.input.serverId}:${ask.input.basis}\n${JSON.stringify(ask.input.after)}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "settings_change":
+      return {
+        // The settings as they were: asked again once they changed, a new request.
+        target: `settings:${ask.input.basis}\n${JSON.stringify(ask.input.changes.map((change) => [change.key, change.after]))}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "tool_groups_change":
       return {
         target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
@@ -1309,6 +1422,13 @@ function describeAsk(ask: PermissionAsk): {
     case "pcp_update":
       return {
         target: `pcp_update:${ask.input.to}`,
+        args: ask.input as Record<string, unknown>,
+      }
+    case "run":
+      // The whole run is its identity: the program, its language and entry,
+      // the declaration and what of it asks.
+      return {
+        target: `run:${ask.input.entry}:${ask.input.language}`,
         args: ask.input as Record<string, unknown>,
       }
     case "exit_use":
@@ -1366,10 +1486,14 @@ function toolNameOf(ask: PermissionAsk): string {
       return "propose_server_limits"
     case "sign_in_change":
       return "change_sign_in"
+    case "settings_change":
+      return "propose_settings_change"
     case "tool_groups_change":
       return "propose_tool_groups"
     case "pcp_update":
       return "update_pcp"
+    case "run":
+      return ask.input.entry
     // A skill is changed through the memory tool, as a memory is.
     case "skill_change":
     default:
@@ -1384,6 +1508,54 @@ function sealGroupAsk(
 ): Uint8Array<ArrayBuffer> {
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(group), `${aad(id)}:group`),
+  )
+}
+
+function sealFolderAsk(
+  ctx: VaultContext,
+  id: string,
+  folder: FolderAsk,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
+  )
+}
+
+/** The store folders a call's request asks because of (#238), or null. */
+export function readFolderAsk(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "folderCiphertext">,
+): FolderAsk | null {
+  return row.folderCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.folderCiphertext),
+          `${aad(row.id)}:folder`,
+        ),
+      ) as FolderAsk)
+    : null
+}
+
+/**
+ * The answers to a call that asks because of store folders (#238): Allow
+ * once, or for those folders (never the tool): Always allow, Block; never
+ * "Allow for".
+ */
+function folderDecisions(ask: FolderAsk): Array<{
+  value: PermissionDecision
+  label: string
+}> {
+  const names = folderAskName(ask)
+
+  return decisionsFor("call").flatMap((decision) =>
+    decision.value === "allow_for"
+      ? []
+      : decision.value === "always"
+        ? [{ ...decision, label: `Always allow ${names}` }]
+        : decision.value === "block"
+          ? [{ ...decision, label: `Block ${names}` }]
+          : [decision],
   )
 }
 
@@ -1438,20 +1610,45 @@ async function valueAnswerOf(
   row: Pick<Row, "serverId" | "toolName">,
   group: GroupAsk | null,
 ): Promise<{ offer: boolean; full: boolean } | null> {
-  if (!group?.perValue || group.canonical === null || !row.serverId) {
+  const values = group ? askValues(group) : []
+
+  if (!group?.perValue || values.length === 0 || !row.serverId) {
     return null
   }
 
   return valueAnswer(
     await readGrouping(ctx, row.serverId, row.toolName),
     group.perValue.groupingId,
-    group.canonical,
+    values.map((value) => value.canonical),
   )
 }
 
-/** The name a per-value answer's buttons give the value. */
+/** One value as a line names it: its label and id, or its id. */
+function valueShown(value: { canonical: string; label: string | null }) {
+  return value.label ? `${value.label} (${value.canonical})` : value.canonical
+}
+
+/** Several things in a sentence: "a", "a and b", "a, b and c". */
+function listed(items: string[]): string {
+  return items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+}
+
+/**
+ * The name a per-value answer's buttons give the values: each by its
+ * name while that is short, else how many there are (the lines above
+ * the buttons name every one).
+ */
 function valueName(group: GroupAsk): string {
-  const name = group.label ?? group.canonical ?? "this value"
+  const values = askValues(group)
+  const names = listed(values.map((value) => value.label ?? value.canonical))
+
+  if (values.length > 1) {
+    return names.length > 60 ? `these ${values.length}` : names
+  }
+
+  const name = names || "this value"
 
   return name.length > 60 ? `${name.slice(0, 59)}…` : name
 }
@@ -1489,7 +1686,7 @@ function groupDecisions(
   const names = groupNames(group)
 
   return decisionsFor("call").flatMap((decision) =>
-    group.unreadable
+    group.unreadable || group.mixed
       ? decision.value === "allow_once" || decision.value === "decline"
         ? [decision]
         : []
@@ -1868,6 +2065,12 @@ async function summarizeRow(
     return { ...asked, lines: [...asked.lines, asker] }
   }
 
+  if (row.kind === "settings_change") {
+    const asked = describeSettingsAsk(args as SettingsChangeAsk)
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
   if (row.kind === "sign_in_change") {
     const asked = await describeSignInChangeAsk(
       ctx,
@@ -1891,6 +2094,12 @@ async function summarizeRow(
 
   if (row.kind === "pcp_update") {
     const asked = describePcpUpdateAsk(args as PcpUpdateAsk)
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "run") {
+    const asked = describeRunAsk(args as RunAsk)
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -2214,10 +2423,12 @@ async function summarizeRow(
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
   const groupAsk = readGroupAsk(ctx, row)
-  const shownGroups = groupLines(
-    groupAsk,
-    await valueAnswerOf(ctx, row, groupAsk),
-  )
+  const shownGroups = [
+    ...groupLines(groupAsk, await valueAnswerOf(ctx, row, groupAsk)),
+    // The folders it reaches or files it hands on that ask (#238): the
+    // owner's to read, never the assistant's (which folders have levels).
+    ...folderAskLines(readFolderAsk(ctx, row)),
+  ]
 
   return {
     title: row.restoreKept
@@ -2273,35 +2484,57 @@ function groupLines(
     return []
   }
 
-  const argument = group.argument.split("/").at(-1) || "value"
+  const pointers = group.arguments ?? [group.argument]
+  const names = pointers.map((pointer) => pointer.split("/").at(-1) || "value")
+  const argument = names.length === 1 ? names[0]! : listed(names)
+  const values = askValues(group)
+  const several = values.length > 1
+  const shown = listed(values.map(valueShown))
+  // "The to is bob", or "Among the to and cc, bob is" / "bob and eve are".
+  const among = (rest: string) =>
+    several || pointers.length > 1
+      ? `Among the ${argument}, ${shown} ${several ? "are" : "is"} ${rest}`
+      : `The ${argument} is ${shown}, ${rest}`
 
-  if (group.perValue && group.canonical !== null) {
-    const who = group.label
-      ? `${group.label} (${group.canonical})`
-      : group.canonical
+  if (group.unreadable || values.length === 0) {
+    return [
+      `The ${argument} could not be read for grouping (a kept or secret value, a value that is not text or a number, more than ${MAX_GROUP_CALL_VALUES} values, or a program that failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+    ]
+  }
+
+  if (group.perValue) {
+    const answers = several
+      ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for each of these ${values.length} values alone (a group for each), for this token, from now on; the other answers are for the tool.`
+      : `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${pointers.length > 1 ? "value" : argument} alone, for this token, from now on; the other answers are for the tool.`
 
     return [
-      `The ${argument} is ${who}, which no group of this tool decides yet, so the tool's own level asks you.`,
+      several || pointers.length > 1
+        ? among(
+            "in no group of this tool yet, so the tool's own level asks you.",
+          )
+        : `The ${argument} is ${shown}, which no group of this tool decides yet, so the tool's own level asks you.`,
       value?.offer
-        ? `Always allow for ${valueName(group)} and Block ${valueName(group)} answer for this ${argument} alone, for this token, from now on; the other answers are for the tool.`
+        ? answers
         : value?.full
-          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per ${argument}, the most it keeps, so this answer cannot make another: remove some on the server's page, or answer for the tool.`
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value, the most it keeps, or would with these, so this answer cannot make them: remove some on the server's page, or answer for the tool.`
           : `This tool's groups changed since the assistant asked, so only answers for the tool are offered.`,
     ]
   }
 
-  if (group.unreadable || group.canonical === null) {
+  const count = group.groups.length
+  const inGroups = among(
+    `in the ${count === 1 ? "group" : "groups"} ${groupNames(group)}, which ${count === 1 ? "asks" : "ask"} you first.`,
+  )
+
+  if (group.mixed) {
     return [
-      `The ${argument} could not be read for grouping (it is a kept or secret value, or the program that names its group failed), so the strictest level of this tool's groups applies. Allow once answers for this call only.`,
+      inGroups,
+      `${listed((group.undecided ?? []).map(valueShown))} ${(group.undecided ?? []).length === 1 ? "is" : "are"} in no group, so the tool's own level asks you too. Allow once answers for this call only.`,
     ]
   }
 
-  const who = group.label
-    ? `${group.label} (${group.canonical})`
-    : group.canonical
-
   return [
-    `The ${argument} is ${who}, in the ${group.groups.length === 1 ? "group" : "groups"} ${groupNames(group)}, which ${group.groups.length === 1 ? "asks" : "ask"} you first. Always allow and Block apply to ${group.groups.length === 1 ? "that group" : "those groups"}, not to the tool.`,
+    `${inGroups} Always allow and Block apply to ${count === 1 ? "that group" : "those groups"}, not to the tool.`,
   ]
 }
 
@@ -2429,6 +2662,10 @@ async function toView(
     wrapper,
     toolGroups,
     repo,
+    run:
+      kind === "run" && status === "pending"
+        ? runShown(readArgs(ctx, row) as RunAsk)
+        : null,
     browserTabId: browserTabOf(ctx, row),
     shareHref:
       kind === "repo_share"
@@ -2446,56 +2683,59 @@ async function toView(
     outcomeIsError: row.resultIsError,
     decisions: row.restoreKept
       ? restoreKeptDecisions()
-      : kind === "call" && readGroupAsk(ctx, row)
-        ? groupDecisions(
-            readGroupAsk(ctx, row)!,
-            await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
-          )
-        : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
-          ? decisionsFor(kind).map((decision) =>
-              decision.value === "allow_once"
-                ? { ...decision, label: "Update it" }
-                : decision,
+      : kind === "call" && readFolderAsk(ctx, row)
+        ? folderDecisions(readFolderAsk(ctx, row)!)
+        : kind === "call" && readGroupAsk(ctx, row)
+          ? groupDecisions(
+              readGroupAsk(ctx, row)!,
+              await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
             )
-          : kind === "secret_use" &&
-              (readArgs(ctx, row) as SecretUseAsk).outOfScope
-            ? // Outside its scope (#162): this use, or the site for good.
-              decisionsFor(kind)
-                .filter((decision) => decision.value !== "allow_for")
-                .map((decision) =>
-                  decision.value === "allow_once"
-                    ? { ...decision, label: "Once" }
-                    : decision.value === "always"
-                      ? { ...decision, label: "Always at this site" }
-                      : decision,
-                )
-            : kind === "secret_change"
-              ? decisionsFor(kind).map((decision) =>
-                  decision.value === "allow_once"
-                    ? {
-                        ...decision,
-                        label:
-                          SECRET_CHANGE_YES[
-                            (readArgs(ctx, row) as SecretChangeAsk).action
-                          ],
-                      }
-                    : decision,
-                )
-              : kind === "secret_request" &&
-                  (readArgs(ctx, row) as SecretRequestAsk).origins.length === 0
-                ? // No sites, so no uses to choose: it is saved, or not.
-                  decisionsFor(kind)
-                    .filter(
-                      (decision) =>
-                        decision.value === "allow_once" ||
-                        decision.value === "decline",
-                    )
-                    .map((decision) =>
-                      decision.value === "allow_once"
-                        ? { ...decision, label: "Save it" }
+          : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+            ? decisionsFor(kind).map((decision) =>
+                decision.value === "allow_once"
+                  ? { ...decision, label: "Update it" }
+                  : decision,
+              )
+            : kind === "secret_use" &&
+                (readArgs(ctx, row) as SecretUseAsk).outOfScope
+              ? // Outside its scope (#162): this use, or the site for good.
+                decisionsFor(kind)
+                  .filter((decision) => decision.value !== "allow_for")
+                  .map((decision) =>
+                    decision.value === "allow_once"
+                      ? { ...decision, label: "Once" }
+                      : decision.value === "always"
+                        ? { ...decision, label: "Always at this site" }
                         : decision,
-                    )
-                : decisionsFor(kind),
+                  )
+              : kind === "secret_change"
+                ? decisionsFor(kind).map((decision) =>
+                    decision.value === "allow_once"
+                      ? {
+                          ...decision,
+                          label:
+                            SECRET_CHANGE_YES[
+                              (readArgs(ctx, row) as SecretChangeAsk).action
+                            ],
+                        }
+                      : decision,
+                  )
+                : kind === "secret_request" &&
+                    (readArgs(ctx, row) as SecretRequestAsk).origins.length ===
+                      0
+                  ? // No sites, so no uses to choose: it is saved, or not.
+                    decisionsFor(kind)
+                      .filter(
+                        (decision) =>
+                          decision.value === "allow_once" ||
+                          decision.value === "decline",
+                      )
+                      .map((decision) =>
+                        decision.value === "allow_once"
+                          ? { ...decision, label: "Save it" }
+                          : decision,
+                      )
+                  : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -2542,6 +2782,13 @@ async function toView(
     proposedLimits:
       limitsProposal && status === "pending"
         ? limitsShown(limitsProposal.gateClass, limitsProposal.limits)
+        : null,
+    settingsChange:
+      kind === "settings_change" && status === "pending"
+        ? await settingsChangeShown(
+            ctx,
+            readArgs(ctx, row) as SettingsChangeAsk,
+          )
         : null,
   }
 }
@@ -2828,6 +3075,11 @@ function outcomeOf(view: PermissionView): CallToolResult {
     return text(view.outcome!, view.status === "failed")
   }
 
+  // A run's yes runs nothing itself: its outcome says how the run gets it.
+  if (view.kind === "run" && view.status === "executed" && view.outcome) {
+    return text(view.outcome)
+  }
+
   switch (view.status) {
     case "executed":
       return text(`The owner allowed it and it ran.\n${view.outcome ?? ""}`)
@@ -3030,6 +3282,9 @@ export async function withPermission(
         ...(ask.kind === "call" && ask.group
           ? { groupCiphertext: sealGroupAsk(scope.ctx, id, ask.group) }
           : {}),
+        ...(ask.kind === "call" && ask.folder
+          ? { folderCiphertext: sealFolderAsk(scope.ctx, id, ask.folder) }
+          : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
@@ -3113,6 +3368,7 @@ async function agentReview(
       ask.kind === "call" &&
       !ask.restoreKept &&
       !ask.group &&
+      !ask.folder &&
       effectiveLevel(
         await loadToolAccess(scope.ctx, scope.tokenId),
         ask.server.id,
@@ -3240,6 +3496,46 @@ async function reuseExecuted(
     text: readResult(ctx, found) ?? "",
     outcome: readResultJson(ctx, found),
   }
+}
+
+/**
+ * The owner's yes to a run (#226): whether one is waiting for this very run
+ * (the token's, the same program, entry, language and declaration, the
+ * same calls asking), and if so takes it, so it covers this run and no
+ * other. Its id, or null when there is none to take. The owner's own
+ * answer only: nothing else answers a `run` request (permission-cover.ts
+ * never settles one, and the AI agent only reviews it).
+ */
+export async function claimApprovedRun(
+  { ctx, tokenId }: PermissionScope,
+  ask: RunAsk,
+  now = new Date(),
+): Promise<string | null> {
+  const { target, args } = describeAsk({ kind: "run", input: ask })
+  const found = await db().permissionRequest.findFirst({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      kind: "run",
+      argsHash: requestHash(ctx.dek, "run", target, args),
+      status: "executed",
+      reuseUntil: { gt: now },
+    },
+    orderBy: { decidedAt: "desc" },
+    select: { id: true },
+  })
+
+  if (!found) {
+    return null
+  }
+
+  // One run takes it, however many race for it.
+  const { count } = await db().permissionRequest.updateMany({
+    where: { id: found.id, reuseUntil: { gt: now } },
+    data: { reuseUntil: null },
+  })
+
+  return count === 1 ? found.id : null
 }
 
 function readResultJson(
@@ -3410,6 +3706,7 @@ export async function decidePermission(
     allowPrivate,
     access,
     limits,
+    settings,
     settled,
   }: {
     publicUrl: string
@@ -3464,6 +3761,12 @@ export async function decidePermission(
      */
     limits?: unknown
     /**
+     * Settings the owner left on the page, from the assistant's proposal
+     * (settings-changes.ts): a settings_change. Checked before anything is
+     * written.
+     */
+    settings?: unknown
+    /**
      * Filled in with the other waiting requests this answer settled, when
      * it leaves a standing rule that covers them (#211), for the owner's
      * page to name.
@@ -3504,11 +3807,11 @@ export async function decidePermission(
     kind === "exit_use" ||
     kind === "script_use" ||
     isSecretKind(kind)
-  // A PCP update is this install alone: an answer that would stand for
-  // later ones (always, allow_for, block) is refused below, never read as
-  // a yes or a no.
+  // A PCP update is this install alone, and a run's yes that run alone
+  // (#226): an answer that would stand for later ones (always, allow_for,
+  // block) is refused below, never read as a yes or a no.
   const choice: PermissionDecision =
-    !settles && kind !== "pcp_update"
+    !settles && kind !== "pcp_update" && kind !== "run"
       ? decision === "always" || decision === "allow_for"
         ? "allow_once"
         : decision === "block"
@@ -3520,7 +3823,9 @@ export async function decidePermission(
   // "Allow for", and "Always allow" and "Block" are theirs (#232). One that
   // asks about a value of a per-value grouping keeps the tool's answers,
   // and may be answered for the value alone.
-  const groupAsk = kind === "call" ? readGroupAsk(ctx, row) : null
+  const folderAsk = kind === "call" ? readFolderAsk(ctx, row) : null
+  // A folder's ask is answered for its folders, before any group's.
+  const groupAsk = kind === "call" && !folderAsk ? readGroupAsk(ctx, row) : null
   const groupAnswers = groupAsk !== null && !groupAsk.perValue
   const forValue = choice === "always_value" || choice === "block_value"
 
@@ -3529,7 +3834,8 @@ export async function decidePermission(
       ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
       : decisionsFor(kind).some((offered) => offered.value === choice)) ||
     (groupAnswers && choice === "allow_for") ||
-    (groupAsk?.unreadable === true &&
+    (folderAsk !== null && choice === "allow_for") ||
+    ((groupAsk?.unreadable === true || groupAsk?.mixed === true) &&
       choice !== "allow_once" &&
       choice !== "decline") ||
     // Kept values are put back for this one call, never for a while or
@@ -3609,7 +3915,7 @@ export async function decidePermission(
 
   // An answer for one value of a per-value grouping (#232): its group's
   // level for the token, made for it if need be; never the tool's.
-  if (forValue && groupAsk?.perValue && groupAsk.canonical !== null) {
+  if (forValue && groupAsk?.perValue && askValues(groupAsk).length > 0) {
     try {
       await writeValueGroup(
         ctx,
@@ -3618,8 +3924,7 @@ export async function decidePermission(
           serverId: row.serverId ?? "",
           tool: row.toolName,
           groupingId: groupAsk.perValue.groupingId,
-          canonical: groupAsk.canonical,
-          label: groupAsk.label,
+          values: askValues(groupAsk),
         },
         choice === "block_value" ? "blocked" : "allowed",
       )
@@ -3657,6 +3962,8 @@ export async function decidePermission(
   if (choice === "block" || choice === "decline") {
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
+    } else if (choice === "block" && folderAsk) {
+      await writeFolderAsk(ctx, row.tokenId, folderAsk, "blocked")
     } else if (choice === "block" && groupAnswers && groupAsk) {
       await writeGroupAsk(ctx, row.tokenId, groupAsk, "blocked")
     } else if (choice === "block" && row.serverId) {
@@ -3684,11 +3991,13 @@ export async function decidePermission(
       ctx,
       row,
       publicUrl,
-      choice === "block"
-        ? `The owner blocked ${host ?? toolLabel(row)} for this token, so nothing ran.`
-        : kind === "access"
-          ? "The owner said no, so no tool's level changed."
-          : "The owner said no, so nothing ran.",
+      choice === "block" && folderAsk
+        ? "The owner blocked this for this token, so nothing ran."
+        : choice === "block"
+          ? `The owner blocked ${host ?? toolLabel(row)} for this token, so nothing ran.`
+          : kind === "access"
+            ? "The owner said no, so no tool's level changed."
+            : "The owner said no, so nothing ran.",
     )
   }
 
@@ -3892,6 +4201,24 @@ export async function decidePermission(
     }
   }
 
+  // The settings the owner left beside the approval, checked the same way.
+  let chosenSettings: ReturnType<typeof checkChosenSettings> | null = null
+
+  if (kind === "settings_change" && settings !== undefined) {
+    try {
+      chosenSettings = checkChosenSettings(
+        readArgs(ctx, row) as SettingsChangeAsk,
+        settings,
+      )
+    } catch (error) {
+      if (isPcpError(error)) {
+        return text(error.message, true)
+      }
+
+      throw error
+    }
+  }
+
   // A secret's answer is about the secret, never the browser tool's level;
   // an exit's was written above.
   if (isSecretKind(kind) || kind === "exit_use" || kind === "script_use") {
@@ -3899,6 +4226,8 @@ export async function decidePermission(
     // below.
   } else if (choice === "always" && host) {
     await writeSiteAccess(ctx, row.tokenId, host, "allowed")
+  } else if (choice === "always" && folderAsk) {
+    await writeFolderAsk(ctx, row.tokenId, folderAsk, "allowed")
   } else if (choice === "always" && groupAnswers && groupAsk) {
     await writeGroupAsk(ctx, row.tokenId, groupAsk, "allowed")
   } else if (choice === "always" && row.serverId) {
@@ -3935,242 +4264,265 @@ export async function decidePermission(
 
   try {
     result =
-      kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered)
-        : kind === "endpoint_change"
-          ? text(
-              await applyEndpointChange(
-                ctx,
-                readArgs(ctx, row) as EndpointChangeAsk,
-              ),
-            )
-          : kind === "skill_change"
+      kind === "run"
+        ? // Nothing runs here: the run that sends the same program again
+          // takes this yes, once (claimApprovedRun).
+          text(approvedRunText(readArgs(ctx, row) as RunAsk))
+        : kind === "call"
+          ? await executeCall(ctx, row, publicUrl, executor, answered)
+          : kind === "endpoint_change"
             ? text(
-                await applySkillChange(
+                await applyEndpointChange(
                   ctx,
-                  row.tokenId,
-                  readArgs(ctx, row) as SkillChangeAsk,
+                  readArgs(ctx, row) as EndpointChangeAsk,
                 ),
               )
-            : kind === "wrapper_change"
+            : kind === "skill_change"
               ? text(
-                  await applyWrapperChange(
+                  await applySkillChange(
                     ctx,
-                    readArgs(ctx, row) as WrapperChangeAsk,
-                    {
-                      tokenId: row.tokenId,
-                      ...(typedValue ? { secretValue: typedValue } : {}),
-                      access: chosenAccess,
-                      made,
-                    },
+                    row.tokenId,
+                    readArgs(ctx, row) as SkillChangeAsk,
                   ),
                 )
-              : kind === "repo_change"
+              : kind === "wrapper_change"
                 ? text(
-                    await applyRepoChange(
+                    await applyWrapperChange(
                       ctx,
-                      row.tokenId,
-                      readArgs(ctx, row) as RepoChangeAsk,
-                      alsoAllow,
+                      readArgs(ctx, row) as WrapperChangeAsk,
+                      {
+                        tokenId: row.tokenId,
+                        ...(typedValue ? { secretValue: typedValue } : {}),
+                        access: chosenAccess,
+                        made,
+                      },
                     ),
                   )
-                : kind === "note_change"
+                : kind === "repo_change"
                   ? text(
-                      await applyNoteChange(
+                      await applyRepoChange(
                         ctx,
-                        readArgs(ctx, row) as NoteChangeAsk,
+                        row.tokenId,
+                        readArgs(ctx, row) as RepoChangeAsk,
+                        alsoAllow,
                       ),
                     )
-                  : kind === "service_change" &&
-                      isServiceUpdate(readArgs(ctx, row))
+                  : kind === "note_change"
                     ? text(
-                        await applyServiceUpdate(
+                        await applyNoteChange(
                           ctx,
-                          readArgs(ctx, row) as ServiceUpdateAsk,
-                          {
-                            update: (updateCtx, id, change) =>
-                              (executor.updateService ?? updateService)(
-                                updateCtx,
-                                id,
-                                { publicUrl },
-                                change,
-                              ),
-                          },
+                          readArgs(ctx, row) as NoteChangeAsk,
                         ),
                       )
-                    : kind === "service_change"
+                    : kind === "service_change" &&
+                        isServiceUpdate(readArgs(ctx, row))
                       ? text(
-                          await applyServiceChange(
+                          await applyServiceUpdate(
                             ctx,
-                            readArgs(ctx, row) as ServiceChangeAsk,
+                            readArgs(ctx, row) as ServiceUpdateAsk,
                             {
-                              tokenId: row.tokenId,
-                              ...(typedValue
-                                ? { secretValue: typedValue }
-                                : {}),
-                              access: chosenAccess,
-                              made,
-                              launch: (launchCtx, input) =>
-                                (executor.launchService ?? launchService)(
-                                  launchCtx,
-                                  input,
+                              update: (updateCtx, id, change) =>
+                                (executor.updateService ?? updateService)(
+                                  updateCtx,
+                                  id,
                                   { publicUrl },
+                                  change,
                                 ),
                             },
                           ),
                         )
-                      : kind === "fetch"
-                        ? await executeFetch(ctx, row, publicUrl, executor)
-                        : kind === "browse"
-                          ? await executeBrowse(ctx, row, publicUrl, executor)
-                          : kind === "browser_handover"
-                            ? await executeHandover(ctx, row)
-                            : kind === "tab_pace"
-                              ? executeTabPace(ctx, row)
-                              : kind === "limits_change"
-                                ? text(
-                                    await saveProposedLimits(
-                                      ctx,
-                                      readArgs(ctx, row) as LimitsChangeAsk,
-                                      chosenLimits,
-                                    ),
-                                  )
-                                : kind === "sign_in_change"
+                      : kind === "service_change"
+                        ? text(
+                            await applyServiceChange(
+                              ctx,
+                              readArgs(ctx, row) as ServiceChangeAsk,
+                              {
+                                tokenId: row.tokenId,
+                                ...(typedValue
+                                  ? { secretValue: typedValue }
+                                  : {}),
+                                access: chosenAccess,
+                                made,
+                                launch: (launchCtx, input) =>
+                                  (executor.launchService ?? launchService)(
+                                    launchCtx,
+                                    input,
+                                    { publicUrl },
+                                  ),
+                              },
+                            ),
+                          )
+                        : kind === "fetch"
+                          ? await executeFetch(ctx, row, publicUrl, executor)
+                          : kind === "browse"
+                            ? await executeBrowse(ctx, row, publicUrl, executor)
+                            : kind === "browser_handover"
+                              ? await executeHandover(ctx, row)
+                              : kind === "tab_pace"
+                                ? executeTabPace(ctx, row)
+                                : kind === "limits_change"
                                   ? text(
-                                      await applySignInChange(
+                                      await saveProposedLimits(
                                         ctx,
-                                        readArgs(ctx, row) as SignInChangeAsk,
-                                        {
-                                          ...(typedValue
-                                            ? { secretValue: typedValue }
-                                            : {}),
-                                          syncTools: (server) =>
-                                            executor.syncTools(ctx, server, {
-                                              publicUrl,
-                                            }),
-                                        },
+                                        readArgs(ctx, row) as LimitsChangeAsk,
+                                        chosenLimits,
                                       ),
                                     )
-                                  : kind === "tool_groups_change"
+                                  : kind === "settings_change"
                                     ? text(
-                                        await applyToolGroupsChange(
+                                        await saveSettingsChange(
                                           ctx,
                                           readArgs(
                                             ctx,
                                             row,
-                                          ) as ToolGroupsChangeAsk,
-                                          {
-                                            ctx,
-                                            publicUrl,
-                                            executor,
-                                          },
+                                          ) as SettingsChangeAsk,
+                                          chosenSettings,
                                         ),
                                       )
-                                    : kind === "secret_use"
-                                      ? await executeSecretUse(
-                                          ctx,
-                                          row,
-                                          secretLevel(choice),
-                                          publicUrl,
-                                          executor,
-                                        )
-                                      : kind === "script_use"
-                                        ? await executeScriptUse(
+                                    : kind === "sign_in_change"
+                                      ? text(
+                                          await applySignInChange(
                                             ctx,
-                                            row,
-                                            choice,
-                                            publicUrl,
-                                            executor,
-                                            sites?.keep,
-                                          )
-                                        : kind === "exit_use"
-                                          ? await executeExitUse(
+                                            readArgs(
                                               ctx,
                                               row,
+                                            ) as SignInChangeAsk,
+                                            {
+                                              ...(typedValue
+                                                ? { secretValue: typedValue }
+                                                : {}),
+                                              syncTools: (server) =>
+                                                executor.syncTools(
+                                                  ctx,
+                                                  server,
+                                                  {
+                                                    publicUrl,
+                                                  },
+                                                ),
+                                            },
+                                          ),
+                                        )
+                                      : kind === "tool_groups_change"
+                                        ? text(
+                                            await applyToolGroupsChange(
+                                              ctx,
+                                              readArgs(
+                                                ctx,
+                                                row,
+                                              ) as ToolGroupsChangeAsk,
+                                              {
+                                                ctx,
+                                                publicUrl,
+                                                executor,
+                                              },
+                                            ),
+                                          )
+                                        : kind === "secret_use"
+                                          ? await executeSecretUse(
+                                              ctx,
+                                              row,
+                                              secretLevel(choice),
                                               publicUrl,
                                               executor,
                                             )
-                                          : kind === "secret_request"
-                                            ? text(
-                                                await applySecretRequest(
-                                                  ctx,
-                                                  row.tokenId,
-                                                  readArgs(
-                                                    ctx,
-                                                    row,
-                                                  ) as SecretRequestAsk,
-                                                  {
-                                                    value: typedValue,
-                                                    origins,
-                                                    level: secretLevel(choice),
-                                                    loginName,
-                                                    generated:
-                                                      typedValue !==
-                                                        secretValue &&
-                                                      !fromResult,
-                                                    fromResult,
-                                                  },
-                                                ),
+                                          : kind === "script_use"
+                                            ? await executeScriptUse(
+                                                ctx,
+                                                row,
+                                                choice,
+                                                publicUrl,
+                                                executor,
+                                                sites?.keep,
                                               )
-                                            : kind === "secret_sites_change"
-                                              ? text(
-                                                  await applySecretSitesChange(
-                                                    ctx,
-                                                    readArgs(
-                                                      ctx,
-                                                      row,
-                                                    ) as SecretSitesChangeAsk,
-                                                    sites ?? {},
-                                                  ),
+                                            : kind === "exit_use"
+                                              ? await executeExitUse(
+                                                  ctx,
+                                                  row,
+                                                  publicUrl,
+                                                  executor,
                                                 )
-                                              : kind === "secret_change"
+                                              : kind === "secret_request"
                                                 ? text(
-                                                    await applySecretChange(
+                                                    await applySecretRequest(
                                                       ctx,
+                                                      row.tokenId,
                                                       readArgs(
                                                         ctx,
                                                         row,
-                                                      ) as SecretChangeAsk,
+                                                      ) as SecretRequestAsk,
                                                       {
-                                                        keep: sites?.keep,
                                                         value: typedValue,
-                                                        generate,
+                                                        origins,
+                                                        level:
+                                                          secretLevel(choice),
+                                                        loginName,
+                                                        generated:
+                                                          typedValue !==
+                                                            secretValue &&
+                                                          !fromResult,
                                                         fromResult,
-                                                      },
-                                                      {
-                                                        remakeServices:
-                                                          executor.remakeServices ??
-                                                          ((
-                                                            remakeCtx,
-                                                            secretId,
-                                                          ) =>
-                                                            restartServicesUsingSecret(
-                                                              remakeCtx,
-                                                              secretId,
-                                                              { publicUrl },
-                                                            )),
                                                       },
                                                     ),
                                                   )
-                                                : kind === "pcp_update"
+                                                : kind === "secret_sites_change"
                                                   ? text(
-                                                      await applyPcpUpdate(
+                                                      await applySecretSitesChange(
+                                                        ctx,
                                                         readArgs(
                                                           ctx,
                                                           row,
-                                                        ) as PcpUpdateAsk,
+                                                        ) as SecretSitesChangeAsk,
+                                                        sites ?? {},
                                                       ),
                                                     )
-                                                  : await executeRegister(
-                                                      ctx,
-                                                      row,
-                                                      publicUrl,
-                                                      executor,
-                                                      typedValue,
-                                                      allowPrivate === true,
-                                                      chosenAccess,
-                                                      chosenLimits,
-                                                    )
+                                                  : kind === "secret_change"
+                                                    ? text(
+                                                        await applySecretChange(
+                                                          ctx,
+                                                          readArgs(
+                                                            ctx,
+                                                            row,
+                                                          ) as SecretChangeAsk,
+                                                          {
+                                                            keep: sites?.keep,
+                                                            value: typedValue,
+                                                            generate,
+                                                            fromResult,
+                                                          },
+                                                          {
+                                                            remakeServices:
+                                                              executor.remakeServices ??
+                                                              ((
+                                                                remakeCtx,
+                                                                secretId,
+                                                              ) =>
+                                                                restartServicesUsingSecret(
+                                                                  remakeCtx,
+                                                                  secretId,
+                                                                  { publicUrl },
+                                                                )),
+                                                          },
+                                                        ),
+                                                      )
+                                                    : kind === "pcp_update"
+                                                      ? text(
+                                                          await applyPcpUpdate(
+                                                            readArgs(
+                                                              ctx,
+                                                              row,
+                                                            ) as PcpUpdateAsk,
+                                                          ),
+                                                        )
+                                                      : await executeRegister(
+                                                          ctx,
+                                                          row,
+                                                          publicUrl,
+                                                          executor,
+                                                          typedValue,
+                                                          allowPrivate === true,
+                                                          chosenAccess,
+                                                          chosenLimits,
+                                                        )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -4491,6 +4843,7 @@ export async function approveByAgent(
       restoreKept: row.restoreKept,
       args: readArgs(ctx, row),
       grouped: row.groupCiphertext !== null,
+      folder: row.folderCiphertext !== null,
     }))
   ) {
     return false
@@ -4599,6 +4952,8 @@ async function recordRun(
   // Allowed once and through: the same token's identical call is answered
   // with this run for a while (reuseExecuted), a program's with its value.
   const reusable = kind === "call" && choice === "allow_once" && !failed
+  // A run's yes waits for the run it is for, which takes it once.
+  const approvedRun = kind === "run" && choice === "allow_once" && !failed
   const json = reusable
     ? await programAnswer(ctx, row, answered.answer, answered.tracked)
     : null
@@ -4620,6 +4975,9 @@ async function recordRun(
             )
           : encryptString(ctx.dek, stored, `${aad(row.id)}:result`),
       ),
+      ...(approvedRun
+        ? { reuseUntil: new Date(Date.now() + RUN_APPROVAL_MS) }
+        : {}),
       ...(reusable
         ? {
             reuseUntil: new Date(Date.now() + REUSE_EXECUTED_MS),
@@ -4671,6 +5029,12 @@ async function executeCall(
     )
   }
 
+  // The store folders and kept files the owner was shown and allowed once
+  // (#238): only their own answer, never one that settled it or the agent's.
+  const folderAsk = readFolderAsk(ctx, row)
+  const folderPass =
+    folderAsk && ownerAllowed && !settled ? passOf(folderAsk) : undefined
+
   // A wrapper's tool runs its program for the token, the calls it would
   // ask about included: the owner allowed this call with its arguments.
   // Imported here: the runner calls back into this file.
@@ -4687,6 +5051,7 @@ async function executeCall(
         // duplicate guard watches its Write and Destructive calls.
         approved: ownerAllowed,
         ...(settled ? { settled: true } : {}),
+        ...(folderPass ? { folderPass } : {}),
       })
     : executor
 
@@ -4711,6 +5076,12 @@ async function executeCall(
     }
   }
 
+  const opener = resultOpener(
+    ctx,
+    row.tokenId,
+    folderPass ? { pass: folderPass } : {},
+  )
+
   return runCall(ctx, row.server, row.toolName, args, {
     publicUrl,
     tokenId: row.tokenId,
@@ -4720,10 +5091,9 @@ async function executeCall(
     ownerAllowed,
     executor: noting(wrapped, answered),
     handles: answered.handles,
+    ...(folderPass ? { folderPass, opener } : { opener }),
     // Shared with programAnswer, which shapes the same answer again.
-    tracked: (answered.tracked = passOnlyTracker(
-      resultOpener(ctx, row.tokenId),
-    )),
+    tracked: (answered.tracked = passOnlyTracker(opener)),
     restore,
   })
 }
@@ -5536,16 +5906,22 @@ async function decideMemory(
   return text(outcome.text, failed)
 }
 
-/** Marks an open request as running: the answer that gets it wins. */
 /**
  * Takes a waiting request for one answer: pending to running, once, however
  * many answers race for it (the owner's, a settled one's, the AI agent's).
+ * The answer that gets it stops the AI agent's review of it.
  */
-function claim(id: string, via: "web" | "agent" = "web") {
-  return db().permissionRequest.updateMany({
+async function claim(id: string, via: "web" | "agent" = "web") {
+  const claimed = await db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
   })
+
+  if (claimed.count === 1) {
+    stopReview(id)
+  }
+
+  return claimed
 }
 
 /** Closes a request without running it. */
@@ -5571,6 +5947,7 @@ async function finishUnrun(
     return outcomeFromRow(ctx, row.id, publicUrl)
   }
 
+  stopReview(row.id)
   return text(message)
 }
 
@@ -5608,7 +5985,10 @@ export async function openRequestFile(
     return null
   }
 
-  return openResult(ctx, { tokenId: row.tokenId, id: input.resultId }, now)
+  // The owner's own page: no folder's level stands between them and it.
+  return openResult(ctx, { tokenId: row.tokenId, id: input.resultId }, now, {
+    as: "owner",
+  })
 }
 
 /** A hand-over waiting for the owner, as its tab shows it in the tabs view. */

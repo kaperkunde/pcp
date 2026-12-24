@@ -8,7 +8,8 @@ import type { OwnerSecretKind } from "./secrets"
  * The one way a field that takes a secret by name finds it (#162): a
  * server's header or basic login, an OAuth client's secret, a service's
  * variable, a wrapper's place, what the browser types, a mail or calendar
- * account's sign-in, the Google sign-in's client, a linked repository's document. Each names its
+ * account's sign-in, the Google sign-in's client, a linked repository's
+ * document, a provider's key in the owner's settings. Each names its
  * consumer (`use`), and the use decides which of the vault's secrets it may
  * name:
  *
@@ -46,6 +47,7 @@ export const SECRET_REF_USES = [
   "caldav",
   "google_account",
   "signing",
+  "setting",
 ] as const
 
 export type SecretRefUseKind = (typeof SECRET_REF_USES)[number]
@@ -87,6 +89,14 @@ export type SecretRefUse = SecretRefConsumer &
      * a token or a token secret.
      */
     | { kind: "signing" }
+    /**
+     * A provider's API key in the owner's settings (web search, image
+     * understanding; #264), its consumer the setting (secret-uses.ts
+     * SETTING_USES): in scope while the setting sends it or the secret is
+     * anywhere, the owner's pick on Settings or their yes to a
+     * settings_change being the grant.
+     */
+    | { kind: "setting" }
   )
 
 export type ResolvedSecret = {
@@ -115,6 +125,7 @@ export function secretKindsFor(use: SecretRefUse): readonly OwnerSecretKind[] {
     case "caldav":
     case "google_account":
     case "signing":
+    case "setting":
       return ["text"]
   }
 }

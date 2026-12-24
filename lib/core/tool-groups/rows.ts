@@ -19,6 +19,7 @@ import {
 
 import {
   MAX_GROUP_ARGUMENT_CHARS,
+  MAX_GROUP_ARGUMENTS,
   MAX_GROUP_CALLS,
   MAX_GROUP_LABEL_CHARS,
   MAX_GROUP_NAME_CHARS,
@@ -30,10 +31,11 @@ import {
 } from "./limits"
 
 /**
- * A tool's groups (#232): one argument of the tool, two programs, and groups
- * of the canonical values that argument can have, each group with a level
- * of its own (the owner's, per token or for all tokens). Kept per server
- * instance and tool, sealed, never in a linked repository.
+ * A tool's groups (#232): one argument of the tool or several (#246), two
+ * programs, and groups of the canonical values those arguments can have (a
+ * list's items each one), each group with a level of its own (the owner's,
+ * per token or for all tokens). Kept per server instance and tool, sealed,
+ * never in a linked repository.
  *
  * What a call's level comes to is decide.ts; this file is the rows: reading
  * and writing a grouping and its groups' levels.
@@ -62,9 +64,12 @@ export type Grouping = {
   serverId: string
   /** The tool the groups are for. */
   tool: string
-  /** A JSON Pointer into the call's arguments. */
-  argument: string
-  /** The program that turns the argument's value into its canonical id. */
+  /**
+   * JSON Pointers into the call's arguments, one or several (#246): every
+   * value at each counts, a list's items one by one (decide.ts).
+   */
+  arguments: string[]
+  /** The program that turns one value into its canonical id. */
   canonical: string
   /** The program that turns a canonical id into a name to show. */
   label: string
@@ -80,7 +85,8 @@ export type Grouping = {
 
 /** A grouping as the owner or an assistant gives it, before it is checked. */
 export type GroupingInput = {
-  argument: string
+  /** One JSON Pointer, or several (#246). */
+  argument: string | string[]
   canonical: string
   label: string
   calls: string[]
@@ -96,7 +102,10 @@ export type GroupingInput = {
 
 type Sealed = {
   tool: string
+  /** The first argument, as a grouping from before #246 has its only one. */
   argument: string
+  /** The others, only when there are any (#246). */
+  more?: string[]
   canonical: string
   label: string
   calls: string[]
@@ -133,7 +142,7 @@ function open(
     id: row.id,
     serverId: row.serverId,
     tool: head.tool,
-    argument: head.argument,
+    arguments: [head.argument, ...(head.more ?? [])],
     canonical: head.canonical,
     label: head.label,
     calls: head.calls,
@@ -221,7 +230,11 @@ export function groupingBasis(
     "pcp tool grouping basis",
     JSON.stringify({
       tool: grouping.tool,
-      argument: grouping.argument,
+      // A grouping by one argument hashes as it did before #246.
+      argument: grouping.arguments[0],
+      ...(grouping.arguments.length > 1
+        ? { more: grouping.arguments.slice(1) }
+        : {}),
       canonical: grouping.canonical,
       label: grouping.label,
       calls: grouping.calls,
@@ -281,18 +294,29 @@ export function cleanLabel(text: unknown): string | null {
   return one === "" ? null : one
 }
 
+/** One pointer or several, as a list (#246). */
+export function pointersOf(argument: string | readonly string[]): string[] {
+  return typeof argument === "string" ? [argument] : [...argument]
+}
+
+/** A grouping as checked: its arguments a list of distinct pointers. */
+export type CheckedGrouping = Omit<GroupingInput, "argument"> & {
+  arguments: string[]
+}
+
 /**
- * The input checked and cleaned, for the tool of this server: the argument
- * one of its inputSchema's (when it says), two programs that compile and
- * show on screen, calls that are tools of the same server, groups with
- * names and exact values. Throws what is wrong, for the asker to fix.
+ * The input checked and cleaned, for the tool of this server: each argument
+ * one of its inputSchema's (when it says), text, a number or a list of them
+ * (#246); two programs that compile and show on screen, calls that are
+ * tools of the same server, groups with names and exact values. Throws what
+ * is wrong, for the asker to fix.
  */
 export async function checkGroupingInput(
   ctx: VaultContext,
   serverId: string,
   tool: string,
   input: GroupingInput,
-): Promise<GroupingInput> {
+): Promise<CheckedGrouping> {
   const server = await db().mcpServer.findFirst({
     where: { id: serverId, vaultId: ctx.vaultId },
     select: { id: true, kind: true },
@@ -313,21 +337,38 @@ export async function checkGroupingInput(
     throw notFound("That tool")
   }
 
-  const argument = String(input.argument ?? "")
+  const given = Array.isArray(input.argument)
+    ? input.argument
+    : [input.argument ?? ""]
 
-  if (
-    !argument.startsWith("/") ||
-    argument === "/" ||
-    argument.length > MAX_GROUP_ARGUMENT_CHARS
-  ) {
+  if (given.length === 0) {
     throw invalid(
-      `The argument is named by a JSON Pointer like "/recipient" or "/owner".`,
+      `Name the argument by a JSON Pointer like "/recipient", or several like "/to", "/cc" and "/bcc".`,
     )
   }
 
-  shown(argument, "The argument")
-  const tokens = parsePointer(argument)
-  checkArgumentInSchema(row.inputSchema, tokens, tool)
+  if (given.length > MAX_GROUP_ARGUMENTS) {
+    throw invalid(
+      `A grouping is decided by ${MAX_GROUP_ARGUMENTS} arguments at most.`,
+    )
+  }
+
+  const pointers = [...new Set(given.map(String))]
+
+  for (const argument of pointers) {
+    if (
+      !argument.startsWith("/") ||
+      argument === "/" ||
+      argument.length > MAX_GROUP_ARGUMENT_CHARS
+    ) {
+      throw invalid(
+        `An argument is named by a JSON Pointer like "/recipient" or "/owner".`,
+      )
+    }
+
+    shown(argument, "The argument")
+    checkArgumentInSchema(row.inputSchema, parsePointer(argument), tool)
+  }
 
   const programs = {
     canonical: input.canonical,
@@ -443,7 +484,7 @@ export async function checkGroupingInput(
   })
 
   return {
-    argument,
+    arguments: pointers,
     canonical: input.canonical,
     label: input.label,
     calls,
@@ -489,18 +530,21 @@ function checkArgumentInSchema(
     )
   }
 
-  // Exact values only: the argument is text or a number, never a list (a
-  // pointer into one would decide by its first item alone) or an object.
+  const where = tokens.map((each) => `/${each}`).join("")
+  const notExact = () =>
+    invalid(
+      `${tool}'s argument ${where} is not text, a number or a list of them, so its values cannot be grouped exactly.`,
+    )
+
+  // Exact values only: on the way, objects only (a pointer into a list
+  // would decide by one item alone, and let the others through unasked).
   let node: unknown = schema
 
   for (const token of tokens) {
-    const type = (node as { type?: unknown } | null)?.type
-    const kinds = Array.isArray(type) ? type : type === undefined ? [] : [type]
+    const kinds = typesOf(node)
 
     if (kinds.length > 0 && kinds.some((kind) => kind !== "object")) {
-      throw invalid(
-        `${tool}'s argument ${tokens.map((each) => `/${each}`).join("")} is not text or a number, so its values cannot be grouped exactly.`,
-      )
+      throw notExact()
     }
 
     const next = (node as { properties?: Record<string, unknown> } | null)
@@ -512,31 +556,76 @@ function checkArgumentInSchema(
     }
   }
 
-  const type = (node as { type?: unknown } | null)?.type
-  const kinds = Array.isArray(type) ? type : type === undefined ? [] : [type]
-
-  if (
-    kinds.length > 0 &&
-    !kinds.every((kind) =>
-      ["string", "number", "integer", "null"].includes(String(kind)),
-    )
-  ) {
-    throw invalid(
-      `${tool}'s argument ${tokens.map((each) => `/${each}`).join("")} is not text or a number, so its values cannot be grouped exactly.`,
-    )
+  if (!exactValues(node)) {
+    throw notExact()
   }
+}
+
+/** The types a schema's own `type` names; none when it names none. */
+function typesOf(node: unknown): string[] {
+  const type = (node as { type?: unknown } | null)?.type
+
+  return Array.isArray(type)
+    ? type.map(String)
+    : type === undefined
+      ? []
+      : [String(type)]
+}
+
+/**
+ * Whether a schema allows only exact values: text or a number, or a list
+ * of them (#246), whose every item counts; where it says, through each of
+ * its `anyOf` and `oneOf` choices too. A schema that does not say passes,
+ * and what a call sends is read the same way (decide.ts readValues).
+ */
+function exactValues(node: unknown, items = false): boolean {
+  if (node === null || typeof node !== "object") {
+    return true
+  }
+
+  const scalar = ["string", "number", "integer", ...(items ? [] : ["null"])]
+  const { anyOf, oneOf, prefixItems } = node as {
+    anyOf?: unknown
+    oneOf?: unknown
+    prefixItems?: unknown
+  }
+  const own = typesOf(node).every((kind) => {
+    if (scalar.includes(kind)) {
+      return true
+    }
+
+    const listed = (node as { items?: unknown }).items
+
+    return (
+      kind === "array" &&
+      !items &&
+      prefixItems === undefined &&
+      !Array.isArray(listed) &&
+      exactValues(listed, true)
+    )
+  })
+
+  return (
+    own &&
+    [anyOf, oneOf].every(
+      (choices) =>
+        !Array.isArray(choices) ||
+        choices.every((choice) => exactValues(choice, items)),
+    )
+  )
 }
 
 /** The grouping's head as it is sealed: `perValue` only when true. */
 function sealedHead(
   tool: string,
-  head: Pick<Grouping, "argument" | "canonical" | "label" | "calls"> & {
+  head: Pick<Grouping, "arguments" | "canonical" | "label" | "calls"> & {
     perValue?: boolean
   },
 ): Sealed {
   return {
     tool,
-    argument: head.argument,
+    argument: head.arguments[0]!,
+    ...(head.arguments.length > 1 ? { more: head.arguments.slice(1) } : {}),
     canonical: head.canonical,
     label: head.label,
     calls: head.calls,
@@ -822,25 +911,32 @@ export function valueGroupCount(grouping: Grouping): number {
 }
 
 /**
- * Whether an ask about one value of a per-value grouping may be answered
- * for that value alone: the grouping is still the one asked about and
- * still per value, and a group holds just that value or one more may be
- * made. `full` when only the bound is in the way.
+ * Whether an ask about values of a per-value grouping (one, or several
+ * #246) may be answered for those values alone: the grouping is still the
+ * one asked about and still per value, and for each value a group holds
+ * just that value or one more may be made, for all of them together.
+ * `full` when only the bound is in the way.
  */
 export function valueAnswer(
   grouping: Grouping | null,
   groupingId: string,
-  canonical: string,
+  canonicals: readonly string[],
 ): { offer: boolean; full: boolean } {
-  if (!grouping || grouping.id !== groupingId || !grouping.perValue) {
+  if (
+    !grouping ||
+    grouping.id !== groupingId ||
+    !grouping.perValue ||
+    canonicals.length === 0
+  ) {
     return { offer: false, full: false }
   }
 
-  if (groupOfValue(grouping, canonical)) {
-    return { offer: true, full: false }
-  }
-
-  const full = valueGroupCount(grouping) >= MAX_VALUE_GROUPS_PER_GROUPING
+  const fresh = new Set(
+    canonicals.filter((canonical) => !groupOfValue(grouping, canonical)),
+  ).size
+  const full =
+    fresh > 0 &&
+    valueGroupCount(grouping) + fresh > MAX_VALUE_GROUPS_PER_GROUPING
 
   return { offer: !full, full }
 }
@@ -873,13 +969,14 @@ function valueGroupName(
 }
 
 /**
- * The owner's answer for one value of a per-value grouping (#232): the
- * token's own level on the group that holds just that value, made for it
- * when none does (named by its label, holding exactly that canonical id,
- * marked as made one per value), never the tool's level or another
- * group's. Refused, writing nothing, when the grouping changed since the
- * ask (another id, or no longer per value) or a new group would pass
- * MAX_VALUE_GROUPS_PER_GROUPING. Returns the group's id.
+ * The owner's answer for values of a per-value grouping (#232; several, as
+ * a mail's recipients, #246): the token's own level on the group that holds
+ * just each value, made for it when none does (named by its label, holding
+ * exactly that canonical id, marked as made one per value), never the
+ * tool's level or another group's. Every value or none, in one transaction:
+ * refused, writing nothing, when the grouping changed since the ask
+ * (another id, or no longer per value) or the new groups would pass
+ * MAX_VALUE_GROUPS_PER_GROUPING. Returns the groups' ids.
  */
 export async function writeValueGroup(
   ctx: VaultContext,
@@ -888,13 +985,14 @@ export async function writeValueGroup(
     serverId: string
     tool: string
     groupingId: string
-    canonical: string
-    label: string | null
+    values: ReadonlyArray<{ canonical: string; label: string | null }>
   },
   access: ToolAccess,
-): Promise<string> {
-  const canonical = checkGroupValue(ask.canonical)
-  const label = cleanLabel(ask.label)
+): Promise<string[]> {
+  const values = ask.values.map((value) => ({
+    canonical: checkGroupValue(value.canonical),
+    label: cleanLabel(value.label),
+  }))
 
   return db().$transaction(async (tx) => {
     const row = await tx.toolGrouping.findFirst({
@@ -906,46 +1004,57 @@ export async function writeValueGroup(
       include: { groups: true },
     })
     const grouping = row ? open(ctx, row) : null
-    const answer = valueAnswer(grouping, ask.groupingId, canonical)
+    const answer = valueAnswer(
+      grouping,
+      ask.groupingId,
+      values.map((value) => value.canonical),
+    )
 
     if (!answer.offer || !grouping) {
       throw invalid(
         answer.full
-          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value, so no group was made. Remove some on the server's page, or answer for the tool.`
+          ? `This tool already keeps ${MAX_VALUE_GROUPS_PER_GROUPING} groups made one per value, or would with these, so no group was made. Remove some on the server's page, or answer for the tool.`
           : "The tool's groups changed since this was asked, so no group was made.",
       )
     }
 
-    let groupId = groupOfValue(grouping, canonical)?.id
+    const names = new Set(grouping.groups.map((group) => group.name))
+    let position = Math.max(-1, ...(row?.groups ?? []).map((g) => g.position))
+    const ids: string[] = []
 
-    if (!groupId) {
-      groupId = newId()
-      await tx.toolGroup.create({
-        data: {
-          id: groupId,
-          groupingId: grouping.id,
-          position:
-            Math.max(-1, ...(row?.groups ?? []).map((g) => g.position)) + 1,
-          sealed: sealJson(ctx.dek, groupAad(groupId), {
-            name: valueGroupName(
-              label,
-              canonical,
-              new Set(grouping.groups.map((group) => group.name)),
-            ),
-            values: [{ id: canonical, label }],
-            valueGroup: true,
-          } satisfies SealedGroup),
-        },
+    for (const { canonical, label } of values) {
+      let groupId =
+        groupOfValue(grouping, canonical)?.id ??
+        ids.find((_, index) => values[index]!.canonical === canonical)
+
+      if (!groupId) {
+        groupId = newId()
+        const name = valueGroupName(label, canonical, names)
+        names.add(name)
+        position += 1
+        await tx.toolGroup.create({
+          data: {
+            id: groupId,
+            groupingId: grouping.id,
+            position,
+            sealed: sealJson(ctx.dek, groupAad(groupId), {
+              name,
+              values: [{ id: canonical, label }],
+              valueGroup: true,
+            } satisfies SealedGroup),
+          },
+        })
+      }
+
+      ids.push(groupId)
+      await tx.apiTokenToolGroupAccess.upsert({
+        where: { tokenId_groupId: { tokenId, groupId } },
+        create: { tokenId, groupId, access },
+        update: { access },
       })
     }
 
-    await tx.apiTokenToolGroupAccess.upsert({
-      where: { tokenId_groupId: { tokenId, groupId } },
-      create: { tokenId, groupId, access },
-      update: { access },
-    })
-
-    return groupId
+    return ids
   })
 }
 

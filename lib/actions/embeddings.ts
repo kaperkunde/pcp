@@ -54,6 +54,7 @@ function readConfig(formData: FormData): EmbeddingsConfig {
         url: field(formData, "url"),
         model,
         secretId: secretId || null,
+        tokenUser: field(formData, "tokenUser"),
         inputType,
         embed,
       }

@@ -10,6 +10,8 @@ import {
   clearProfile,
   fitProfile,
   loadProfile,
+  newContextFromProfile,
+  restorableState,
   profileSummary,
   saveProfile,
   sitesOf,
@@ -147,5 +149,144 @@ describe("the browser's profile", () => {
         origins: [{ origin: "https://example.com", localStorage: [] }],
       }),
     ).toBe(2)
+  })
+})
+
+// A store with out-of-line keys and no key generator whose records were
+// saved without their keys (Playwright drops a falsy key, 0 or "") cannot
+// be restored, and Chromium refused the whole context for it.
+describe("a state with IndexedDB that cannot be restored", () => {
+  const store = (records: object[], extra = {}) => ({
+    name: "s",
+    autoIncrement: false,
+    indexes: [],
+    records,
+    ...extra,
+  })
+  const broken = {
+    name: "broken",
+    version: 1,
+    stores: [store([{ value: "a" }, { key: 1, value: "b" }])],
+  }
+  const fine = {
+    name: "fine",
+    version: 1,
+    stores: [
+      store([{ key: 1, value: "a" }]),
+      store([{ value: "x" }], { keyPath: "id" }),
+      store([{ value: "y" }], { autoIncrement: true }),
+    ],
+  }
+  const names = (s: StorageState) =>
+    (s.origins[0] as { indexedDB?: { name: string }[] }).indexedDB?.map(
+      (d) => d.name,
+    )
+  const state = {
+    cookies: [cookie("example.com")],
+    origins: [
+      {
+        origin: "https://shop.example",
+        localStorage: [{ name: "token", value: "secret-value" }],
+        indexedDB: [broken, fine],
+      },
+    ],
+  } as unknown as StorageState
+
+  it("drops the database that cannot be restored, keeping the rest", () => {
+    const sites: string[] = []
+    const clean = restorableState(state, (site) => sites.push(site))
+
+    expect(clean.cookies).toEqual(state.cookies)
+    expect(clean.origins[0]!.localStorage).toEqual(
+      state.origins[0]!.localStorage,
+    )
+    expect(names(clean)).toEqual(["fine"])
+    // Names the site only.
+    expect(sites).toEqual(["shop.example"])
+    expect(JSON.stringify(sites)).not.toContain("secret-value")
+  })
+
+  it("leaves a state with nothing wrong as it is", () => {
+    const ok = { cookies: [], origins: [state.origins[0]!] } as StorageState
+    ok.origins[0] = { ...ok.origins[0]!, indexedDB: [fine] } as never
+    expect(restorableState(ok, () => {})).toBe(ok)
+  })
+
+  it("starts the context, cookies kept, though the state held it", async () => {
+    const seen: (StorageState | undefined)[] = []
+    const context = await newContextFromProfile(
+      state,
+      async (given) => {
+        seen.push(given)
+        // Chromium refuses any database a store cannot restore.
+        const bad = given?.origins.some((o) =>
+          (o as { indexedDB?: { name: string }[] }).indexedDB?.some(
+            (d) => d.name === "broken",
+          ),
+        )
+        if (bad)
+          throw new Error("browser.newContext: Error setting storage state")
+        return "context"
+      },
+      () => {},
+    )
+
+    expect(context).toBe("context")
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.cookies).toEqual(state.cookies)
+  })
+
+  it("retries without IndexedDB, then without the state", async () => {
+    const seen: (StorageState | undefined)[] = []
+    const warnings: string[] = []
+    await newContextFromProfile(
+      state,
+      async (given) => {
+        seen.push(given)
+        if (
+          given?.origins.some(
+            (o) => (o as { indexedDB?: unknown[] }).indexedDB?.length,
+          )
+        )
+          throw new Error("Error setting storage state")
+        return "context"
+      },
+      (message) => warnings.push(message),
+    )
+
+    expect(seen).toHaveLength(2)
+    expect(seen[1]!.cookies).toEqual(state.cookies)
+    expect(seen[1]!.origins[0]!.localStorage).toBeDefined()
+    expect(warnings.join()).toContain("shop.example")
+    expect(warnings.join()).not.toContain("secret-value")
+
+    const last: (StorageState | undefined)[] = []
+    await newContextFromProfile(
+      state,
+      async (given) => {
+        last.push(given)
+        if (given) throw new Error("Error setting storage state")
+        return "context"
+      },
+      () => {},
+    )
+    expect(last.at(-1)).toBeUndefined()
+
+    await expect(
+      newContextFromProfile(state, async () => {
+        throw new Error("browser closed")
+      }),
+    ).rejects.toThrow("browser closed")
+  })
+
+  it("never saves a database that cannot be restored", async () => {
+    const context = {
+      storageState: async () => state,
+    } as unknown as BrowserContext
+    await saveProfile(ctx, context)
+    const loaded = await loadProfile(ctx)
+
+    expect(loaded!.cookies).toHaveLength(1)
+    expect(names(loaded!)).toEqual(["fine"])
   })
 })

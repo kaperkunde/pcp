@@ -441,6 +441,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Change the sign-in",
     decline: "Not now",
   },
+  // Settings an assistant proposed (#264), saved as the owner left them:
+  // this change alone, never a standing yes.
+  settings_change: {
+    allow_once: "Save the settings",
+    decline: "Not now",
+  },
   // A tool's groups an assistant proposed (#232), saved as shown. No level
   // is set by it.
   tool_groups_change: {
@@ -451,6 +457,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
   // only, never a standing yes, whatever the levels.
   pcp_update: {
     allow_once: "Install and restart",
+    decline: "Not now",
+  },
+  // One run of a program whose declaration names calls that ask (#226):
+  // that run only, never a level or a standing yes.
+  run: {
+    allow_once: "Allow this run",
     decline: "Not now",
   },
   // A secret the owner types in for the browser, and how its uses go: the

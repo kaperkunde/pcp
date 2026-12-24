@@ -19,7 +19,8 @@ import {
 } from "./fetch/rules"
 import { loadGatewayServers, type GatewayServer } from "./gateway-servers"
 import { collectHandleIds } from "./result-handles"
-import { decideLevel } from "./tool-groups/decide"
+import { decideCallFolders } from "./storage/folder-levels"
+import { decideLevel, readValues } from "./tool-groups/decide"
 import { scriptRunner, type ScriptRunner } from "./tool-groups/run"
 import { needsConnecting } from "./upstream"
 import { fetchHostOf, loadFetchRules } from "./web-fetch"
@@ -154,15 +155,39 @@ export function coverage(
           (entry) => entry.name === request.toolName,
         )
 
-        if (!tool) {
+        if (!server || !tool) {
+          return false
+        }
+
+        const args = (request.args ?? {}) as Record<string, unknown>
+
+        // The store folders it reaches or hands files on from (#238), as
+        // the gateway reads them: a folder that still asks keeps it waiting.
+        if (
+          (
+            await decideCallFolders(
+              ctx,
+              tokenId,
+              { id: server.id, name: server.name, kind: server.kind },
+              tool.name,
+              args,
+            )
+          ).access !== "allowed"
+        ) {
           return false
         }
 
         // A tool with groups is read as a call of it would be (#232): the
         // canonical id the request made is reused, else its program runs.
+        // Reused only for a call with one value as the grouping reads it
+        // now (#246): never for another value, as one a grouping by more
+        // arguments since would read beside it.
         const stored = request.canonical ?? null
+        const read = tool.grouping
+          ? readValues(args, tool.grouping.arguments)
+          : null
         const run: ScriptRunner =
-          stored !== null
+          stored !== null && read !== null && new Set(read).size === 1
             ? async (_grouping, which) =>
                 which === "canonical" ? stored : null
             : scripts(tokenId)
@@ -171,7 +196,7 @@ export function coverage(
           (
             await decideLevel({
               grouping: tool.grouping,
-              args: (request.args ?? {}) as Record<string, unknown>,
+              args,
               base: tool.access,
               run,
             })
@@ -278,12 +303,17 @@ async function loadServers(
  */
 export async function agentCovers(
   ctx: VaultContext,
-  request: CoverableRequest & { grouped: boolean },
+  request: CoverableRequest & {
+    grouped: boolean
+    /** It asked because of store folders (#238): the owner's alone. */
+    folder?: boolean
+  },
 ): Promise<boolean> {
   if (
     request.kind !== "call" ||
     request.restoreKept ||
     request.grouped ||
+    request.folder === true ||
     !request.serverId ||
     collectHandleIds(request.args ?? {}).length > 0
   ) {
@@ -302,6 +332,16 @@ export async function agentCovers(
     tool.agent === true &&
     tool.access === "ask" &&
     tool.grouping === undefined &&
-    (await toolReviewOn(ctx, server.id, tool.name))
+    (await toolReviewOn(ctx, server.id, tool.name)) &&
+    // Nor a call a store folder's level asks about now (#238).
+    (
+      await decideCallFolders(
+        ctx,
+        request.tokenId,
+        { id: server.id, name: server.name, kind: server.kind },
+        tool.name,
+        (request.args ?? {}) as Record<string, unknown>,
+      )
+    ).access === "allowed"
   )
 }

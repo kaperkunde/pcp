@@ -66,9 +66,7 @@ function Groups({
         <p className="text-sm text-muted-foreground">{empty}</p>
       ) : (
         <>
-          <p className="text-sm">
-            Decided by the argument <code>{groups.argument}</code>.
-          </p>
+          <Arguments argument={groups.argument} />
           <p className="text-sm">
             {groups.perValue
               ? "Asks about each value separately: you can answer for one value alone, which makes a group of it."
@@ -113,6 +111,29 @@ function Groups({
         </>
       )}
     </section>
+  )
+}
+
+/**
+ * The arguments a grouping is decided by: one, or several (#246), each
+ * shown, with what a list means for a call.
+ */
+function Arguments({ argument }: { argument: string | string[] }) {
+  const pointers = typeof argument === "string" ? [argument] : argument
+
+  return (
+    <p className="text-sm" data-testid="grouping-arguments">
+      {pointers.length === 1 ? "Decided by the argument " : "Decided by the "}
+      {pointers.map((pointer, index) => (
+        <span key={pointer}>
+          {index === 0 ? null : index === pointers.length - 1 ? " and " : ", "}
+          <code>{pointer}</code>
+        </span>
+      ))}
+      {pointers.length === 1 ? "" : " arguments, every value in each"}. A
+      list&apos;s items each count as a value, and a call takes the strictest
+      level among all its values.
+    </p>
   )
 }
 

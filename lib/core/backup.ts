@@ -273,6 +273,7 @@ async function readVault(vaultId: string): Promise<ExportPayloadJson> {
           vaultToolGroupAccess: (
             await tx.vaultToolGroupAccess.findMany(byVault)
           ).map(rowJson),
+          folderLevels: (await tx.folderLevel.findMany(byVault)).map(rowJson),
           settings: settings.map(rowJson),
           browserProfiles: (await tx.browserProfile.findMany(byVault)).map(
             rowJson,
@@ -678,6 +679,9 @@ async function writeExport(
         await inChunks(tables.vaultToolGroupAccess, (data) =>
           tx.vaultToolGroupAccess.createMany({ data }),
         )
+        await inChunks(tables.folderLevels, (data) =>
+          tx.folderLevel.createMany({ data }),
+        )
         await inChunks(tables.webFetchRules, (data) =>
           tx.webFetchRule.createMany({ data }),
         )
@@ -758,10 +762,15 @@ export async function wipeVault(
   await tx.toolResult.deleteMany(byVault)
   // Nor are the calls the duplicate guard remembers, half an hour's worth.
   await tx.callRecord.deleteMany(byVault)
+  // Nor are reports about PCP, kept for a while only.
+  await tx.supportReport.deleteMany(byVault)
   // Nor are the links that move them to and from an assistant's computer,
   // or the pages the owner uploads them from.
   await tx.fileLink.deleteMany(byVault)
   await tx.uploadLink.deleteMany(byVault)
+  // Nor are published pages, whose files are not in the export; the cleanup
+  // removes the files.
+  await tx.hostedPage.deleteMany(byVault)
   // Nor are search's cached embeddings, which a search makes again.
   await tx.embeddingVector.deleteMany(byVault)
   // Nor are tools and sites allowed for a while: an answer to a request,
@@ -785,6 +794,7 @@ export async function wipeVault(
   await tx.vaultToolAccess.deleteMany(byVault)
   await tx.apiTokenToolAccess.deleteMany(byToken)
   await tx.vaultToolGroupAccess.deleteMany(byVault)
+  await tx.folderLevel.deleteMany(byVault)
   await tx.apiTokenToolGroupAccess.deleteMany(byToken)
   await tx.toolGroup.deleteMany({ where: { grouping: { vaultId } } })
   await tx.toolGrouping.deleteMany(byVault)

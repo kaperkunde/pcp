@@ -13,10 +13,21 @@ export const AGENT_DEFAULT_STEPS = 6
 export const AGENT_MIN_STEPS = 1
 export const AGENT_MAX_STEPS = 12
 
-/** The longest one review may take, all its turns and tool calls together. */
-export const AGENT_DEFAULT_TIMEOUT_MS = 60 * SECOND
+/**
+ * The longest one review may take, all its turns and tool calls together
+ * (one deadline for the whole review, not per turn). A slow reasoning model
+ * may think for half a minute or more on each of several turns, so the
+ * default allows six of those; the owner sets it up to the maximum.
+ */
+export const AGENT_DEFAULT_TIMEOUT_MS = 300 * SECOND
 export const AGENT_MIN_TIMEOUT_MS = 10 * SECOND
-export const AGENT_MAX_TIMEOUT_MS = 120 * SECOND
+export const AGENT_MAX_TIMEOUT_MS = 900 * SECOND
+
+/**
+ * The default before it was raised: settings saved with the form's first
+ * value hold exactly this, never a choice, and read as the current default.
+ */
+export const AGENT_LEGACY_DEFAULT_TIMEOUT_MS = 60 * SECOND
 
 /**
  * How long a review that is still marked running counts as under way past
@@ -72,8 +83,12 @@ export const AGENT_MAX_SUMMARY_CHARS = 1_200
 export const AGENT_MAX_REASONS = 8
 export const AGENT_MAX_REASON_CHARS = 400
 
-/** The model's output, per turn. */
-export const AGENT_MAX_OUTPUT_TOKENS = 2_000
+/**
+ * The model's output, per turn. A reasoning model counts its thinking in
+ * it: at 2,000 a slow one could spend it all before its review and send
+ * one cut off mid-word, which PCP could not read (#263).
+ */
+export const AGENT_MAX_OUTPUT_TOKENS = 8_000
 
 /** The address and the model as the owner may type them. */
 export const AGENT_MAX_URL_CHARS = 500

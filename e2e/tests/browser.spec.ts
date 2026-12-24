@@ -468,6 +468,54 @@ test("the live view: Take over and Hand back switch back and forth without a rel
   await expect(live.getByRole("button", { name: /^Close/ })).toBeEnabled()
 })
 
+test("the live view: full screen fits the picture to the screen, keeps overlay buttons, and Escape leaves", async ({
+  page,
+  baseURL,
+}) => {
+  const opened = toolText(
+    await browse(baseURL!, "tabs", {
+      action: "open",
+      url: `${upstream.browserUrl}/form`,
+    }),
+  )
+  const tab =
+    opened.match(/Opened a new tab: ([^\s.]+)[ .]/)?.[1] ?? tabOf(opened)
+
+  await page.goto(`/browser?tab=${tab}`)
+  const live = page.getByRole("region", { name: "Live tab" })
+  const stage = page.getByTestId("browser-stage")
+  const frame = page.getByTestId("browser-frame")
+  await expect(frame).toBeVisible()
+  await clickHydrated(live.getByRole("button", { name: "Take over" }))
+  await expect(live.getByRole("button", { name: "Hand back" })).toBeVisible()
+
+  await page.setViewportSize({ width: 700, height: 600 })
+  await clickHydrated(page.getByTestId("browser-fullscreen-button"))
+  await expect(stage).toHaveAttribute("data-full", "true")
+
+  // The picture is as large as the screen allows, with its proportions.
+  const box = (await frame.boundingBox())!
+  expect(box.width).toBeLessThanOrEqual(700)
+  expect(box.height).toBeLessThanOrEqual(600)
+  expect(Math.abs(box.width / box.height - 1.6)).toBeLessThan(0.02)
+  expect(box.width).toBeGreaterThan(650)
+
+  for (const id of ["keyboard", "paste", "leave"]) {
+    await expect(page.getByTestId(`browser-fullscreen-${id}`)).toBeVisible()
+  }
+
+  // Escape always gets out.
+  await frame.focus()
+  await page.keyboard.press("Escape")
+  await expect(stage).toHaveAttribute("data-full", "false")
+
+  // And so does the button.
+  await clickHydrated(page.getByTestId("browser-fullscreen-button"))
+  await expect(stage).toHaveAttribute("data-full", "true")
+  await page.getByTestId("browser-fullscreen-leave").click()
+  await expect(stage).toHaveAttribute("data-full", "false")
+})
+
 test("the live view: a stream that dropped for a while comes back, and the buttons with it", async ({
   page,
   baseURL,
@@ -550,7 +598,8 @@ test("a secret for the browser: its login name, a password PCP makes, and its si
   await page.goto(`/permissions/${id}`)
   const login = page.getByLabel("Login name")
   await expect(login).toHaveValue("ada@example.com")
-  await expect(login).toHaveAttribute("autocomplete", "username")
+  await expect(login).toHaveAttribute("autocomplete", "off")
+  await expect(login).toHaveAttribute("data-1p-ignore", "true")
   await expect(login).toHaveAttribute("autocapitalize", "off")
   const generate = page.getByRole("switch", {
     name: /Have PCP make a new password/,
@@ -572,20 +621,18 @@ test("a secret for the browser: its login name, a password PCP makes, and its si
     "true",
   )
   await clickHydrated(generate)
-  // Not generating: the password follows the login name in one real form,
-  // under the plain pair of hints (Safari puts a "new-password" into the
-  // login name), and Allow submits that form.
+  // Not generating: the value follows the login name in one form that
+  // Allow submits, with no hint a browser or password manager would fill
+  // PCP's own login password into it (#222).
   const password = page.getByLabel(`Value of the secret "${name}"`)
-  await expect(password).toHaveAttribute("autocomplete", "current-password")
-  await expect(password).toHaveAttribute("name", "password")
+  await expect(password).toHaveAttribute("autocomplete", "new-password")
+  await expect(password).toHaveAttribute("data-1p-ignore", "true")
+  await expect(password).toHaveAttribute("data-lpignore", "true")
+  await expect(password).toHaveAttribute("data-bwignore", "true")
+  await expect(password).toHaveAttribute("data-form-type", "other")
   const form = page.locator("form", { has: login })
+  await expect(form).toHaveAttribute("autocomplete", "off")
   await expect(form.locator("input:not([type=checkbox])")).toHaveCount(2)
-  await expect(
-    form.locator("input:not([type=checkbox])").nth(0),
-  ).toHaveAttribute("name", "username")
-  await expect(
-    form.locator("input:not([type=checkbox])").nth(1),
-  ).toHaveAttribute("name", "password")
   await expect(
     page.getByRole("button", { name: "Save, allow one use" }),
   ).toHaveAttribute("type", "submit")

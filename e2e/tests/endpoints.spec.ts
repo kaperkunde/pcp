@@ -260,6 +260,7 @@ const GATEWAY_TOOLS = [
   "convert_document",
   "edit_pdf",
   "generate_image",
+  "describe_image",
   // PCP's own store, and the others by store (#90).
   "list_folder",
   "find_files",
@@ -278,6 +279,9 @@ const GATEWAY_TOOLS = [
   // A server's limits, read and proposed (#143).
   "get_server_limits",
   "propose_server_limits",
+  // The owner's settings, read and proposed (#264).
+  "get_settings",
+  "propose_settings_change",
   // A server's sign-in, proposed (#249).
   "change_sign_in",
   // PCP's version and update, the owner's secrets, a service's sign-in.
@@ -286,6 +290,11 @@ const GATEWAY_TOOLS = [
   "delete_secret",
   "edit_secret",
   "get_version",
+  // A push from one assistant to another.
+  "create_notification",
+  "notify",
+  "wait_for_notification",
+  "report_problem",
   "request_secret",
   "rotate_secret",
   "update_pcp",

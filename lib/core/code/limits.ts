@@ -60,6 +60,27 @@ export const RUN_CPU_MS = 15_000
 export const RUN_STACK_BYTES = 1024 * 1024
 /** Tool calls one run may make. */
 export const MAX_CALLS_PER_RUN = 100
+/**
+ * Entries one run's declaration (run_<tier>'s `requires`, code/declared.ts)
+ * names at most: few enough that the owner's page shows each in full.
+ */
+export const MAX_DECLARED_ENTRIES = 20
+/**
+ * Calls one declaration names at most, every entry's `times` together: the
+ * most one approval of a run lets through without asking again.
+ */
+export const MAX_DECLARED_CALLS = 50
+/**
+ * One entry's fixed arguments as JSON, in characters: short enough for the
+ * owner to read whole on the request's page.
+ */
+export const MAX_DECLARED_ARGS_CHARS = 2_000
+/**
+ * How long the owner's yes to a declaration waits for the run it is for:
+ * the same program with the same declaration, sent again through the same
+ * entry by the same token. The first such run uses it; none after.
+ */
+export const RUN_APPROVAL_MS = 30 * 60_000
 /** Tool calls of one run under way at the same time; the rest wait. */
 export const MAX_PARALLEL_CALLS = 5
 /** Values one run may keep as results (pcp.keep). */

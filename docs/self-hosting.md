@@ -158,6 +158,13 @@ name, and paste the connection key from your pcp.gg dashboard under
 name and gets its own HTTPS certificate for it. Nothing changes on your
 router, and the rest of this section does not apply.
 
+Where the Linux installer runs PCP, and PCP cannot reach pcp.gg for ten
+minutes in a row, it restarts its container to get a fresh network (a
+container started before the computer's network was up can stay cut off).
+While your internet is down it does this about every ten minutes. An install
+made before this learns it with its next update, or when you run the
+installer again. A refused connection key never restarts it.
+
 To do it with your own name and router instead, three things to line up: a **name** that points at your home
 connection, your **router** sending the traffic to the computer running PCP,
 and **HTTPS**. Do them in this order.
@@ -183,7 +190,7 @@ PCP says something like "yourname.duckdns.org now points at
 DuckDNS when it changes.
 
 Other services work too: **No-IP, Dynu and others** (any service that uses the
-common "dyndns2" update protocol), **Cloudflare** (if you own a domain there),
+common "dyndns2" update protocol), **Cloudflare** or **Porkbun** (if you own a domain there),
 or **Another service** with an update URL. No-IP's free names have to be
 confirmed by email once a month, or No-IP removes them.
 
@@ -363,7 +370,8 @@ an installer from this version or later) moves the container to the image's
 `develop` tag. Or say so to the installer (`PCP_CHANNEL=develop`), or to
 compose (`PCP_TAG=develop docker compose pull`, then `up -d` with the same
 `PCP_TAG`). Picking **Stable** again offers the next release when it is out;
-it is always later than the builds before it.
+it is always later than the builds before it. These builds are container
+images only: the Mac and Windows apps come with releases.
 
 **Backing up.** **Settings → Export** writes everything PCP holds to one
 file, locked with an export password you choose. **Settings → Restore** (or

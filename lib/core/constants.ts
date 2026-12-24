@@ -235,8 +235,10 @@ export type PermissionKind =
   | "tab_pace"
   | "limits_change"
   | "sign_in_change"
+  | "settings_change"
   | "tool_groups_change"
   | "pcp_update"
+  | "run"
   | "wrapper_change"
   | "skill_change"
   | "repo_change"
@@ -359,6 +361,7 @@ export const DDNS_PROVIDERS = [
   "duckdns",
   "dyndns2",
   "cloudflare",
+  "porkbun",
   "custom",
 ] as const
 
@@ -379,6 +382,10 @@ export const DDNS_PROVIDER_LABELS: Record<
   cloudflare: {
     label: "Cloudflare",
     hint: "A domain you own on Cloudflare, with an API token that may edit its DNS.",
+  },
+  porkbun: {
+    label: "Porkbun",
+    hint: "A domain you own at Porkbun, with an API key.",
   },
   custom: {
     label: "Another service (an update URL)",
@@ -552,6 +559,12 @@ export const PROGRAM_TOOLS: readonly ProgramTool[] = [
     name: "convert_document",
     tier: "write",
     label: "Convert documents",
+    group: "documents",
+  },
+  {
+    name: "describe_image",
+    tier: "write",
+    label: "Describe images",
     group: "documents",
   },
   { name: "edit_pdf", tier: "write", label: "Edit PDFs", group: "documents" },

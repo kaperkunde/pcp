@@ -21,6 +21,16 @@ import { MAX_PROFILE_BYTES } from "./limits"
 
 export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>
 
+/** Playwright's IndexedDB dump, which its types leave out of the state. */
+type IdbStore = {
+  keyPath?: string
+  keyPathArray?: string[]
+  autoIncrement?: boolean
+  records: { key?: unknown; keyEncoded?: unknown }[]
+}
+type IdbDatabase = { name: string; stores: IdbStore[] }
+type Origin = StorageState["origins"][number] & { indexedDB?: IdbDatabase[] }
+
 export type ProfileSummary = {
   sites: number
   cookies: number
@@ -55,6 +65,112 @@ export async function loadProfile(
     console.error("[browser] the saved profile could not be read", error)
     return null
   }
+}
+
+function hostOf(origin: string): string {
+  try {
+    return new URL(origin).hostname
+  } catch {
+    return "an unnamed site"
+  }
+}
+
+/**
+ * Whether Chromium can add this database's records back. A store with
+ * out-of-line keys and no key generator needs every record's key, and
+ * Playwright's storage script saves none for a key that is falsy (0, ""):
+ * it keeps neither `key` nor `keyEncoded`, and the restore then throws
+ * "Failed to execute 'add' on 'IDBObjectStore'", which fails the whole
+ * context. A state holding one cannot start the browser at all.
+ */
+function restorable(database: IdbDatabase): boolean {
+  return database.stores.every(
+    (store) =>
+      store.keyPath !== undefined ||
+      store.keyPathArray !== undefined ||
+      store.autoIncrement ||
+      store.records.every(
+        (record) => record.key !== undefined || record.keyEncoded !== undefined,
+      ),
+  )
+}
+
+/**
+ * The state without the IndexedDB databases that cannot be restored, whole
+ * (a store missing from a database its site versioned would break the site
+ * worse than no database). Cookies, local storage and every other database
+ * stay, so sign-ins survive. Names only the sites it changed, never a value.
+ */
+export function restorableState(
+  state: StorageState,
+  warn: (site: string) => void = (site) =>
+    console.warn(
+      `[browser] left out IndexedDB data of ${site} that cannot be restored`,
+    ),
+): StorageState {
+  let changed = false
+  const origins = (state.origins as Origin[]).map((origin) => {
+    const kept = origin.indexedDB?.filter(restorable)
+
+    if (!origin.indexedDB || kept?.length === origin.indexedDB.length) {
+      return origin
+    }
+
+    changed = true
+    warn(hostOf(origin.origin))
+    return { ...origin, indexedDB: kept }
+  })
+
+  return changed ? { ...state, origins } : state
+}
+
+/** The state with no IndexedDB at all: cookies and local storage only. */
+export function withoutIndexedDb(state: StorageState): StorageState {
+  return {
+    ...state,
+    origins: (state.origins as Origin[]).map(
+      ({ indexedDB: _dropped, ...origin }) => origin,
+    ),
+  }
+}
+
+/**
+ * Starts a context from the saved state. The state is made restorable
+ * first; if Chromium still refuses it, again without IndexedDB, then
+ * without anything saved, so a saved state can never block the browser.
+ */
+export async function newContextFromProfile<T>(
+  state: StorageState | null,
+  make: (state: StorageState | undefined) => Promise<T>,
+  warn: (message: string) => void = (message) =>
+    console.warn(`[browser] ${message}`),
+): Promise<T> {
+  if (!state) return make(undefined)
+
+  const clean = restorableState(state)
+
+  try {
+    return await make(clean)
+  } catch (error) {
+    if (!/storage state/i.test(String(error))) throw error
+  }
+
+  const sites = (clean.origins as Origin[])
+    .filter((origin) => origin.indexedDB?.length)
+    .map((origin) => hostOf(origin.origin))
+
+  warn(
+    `the saved sign-ins did not restore; retrying without IndexedDB (${[...new Set(sites)].join(", ") || "no site"})`,
+  )
+
+  try {
+    return await make(withoutIndexedDb(clean))
+  } catch (error) {
+    if (!/storage state/i.test(String(error))) throw error
+  }
+
+  warn("the saved sign-ins did not restore; starting signed out")
+  return make(undefined)
 }
 
 /** The sites a state holds something for: cookie domains and origins. */
@@ -114,7 +230,8 @@ export async function saveProfile(
   context: BrowserContext,
   { unless }: { unless?: string | null } = {},
 ): Promise<string | null> {
-  const whole = await context.storageState({ indexedDB: true })
+  // Never keep IndexedDB that could not be restored (restorableState).
+  const whole = restorableState(await context.storageState({ indexedDB: true }))
   const { json, state, partial } = await fitProfile(whole, () =>
     context.storageState(),
   )

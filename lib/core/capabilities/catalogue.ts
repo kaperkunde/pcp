@@ -37,6 +37,7 @@ export const CATALOGUE_IDS = [
   "ssh",
   "google",
   "whisper",
+  "dynamic_dns",
 ] as const
 
 export type CatalogueId = (typeof CATALOGUE_IDS)[number]
@@ -84,7 +85,7 @@ export type CatalogueEntry = {
    * Set up only by the owner's choice on a settings page, never by a
    * service that merely runs (search by meaning: Settings → Search).
    */
-  setting?: "embeddings" | "web_search"
+  setting?: "embeddings" | "web_search" | "dynamic_dns"
   /** Only the owner sets it up: an assistant never proposes it. */
   ownerOnly?: boolean
   /** The capability it provides, whose own search line says it first. */
@@ -455,6 +456,27 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
       "speaches",
       "whisper",
     ],
+  },
+  {
+    id: "dynamic_dns",
+    title: "Dynamic DNS",
+    does: "Keeps a DNS name (its A record) pointed at the public IP address of the network PCP runs on: PCP checks every five minutes and updates the name when the address changes.",
+    takes:
+      "A name at DuckDNS, No-IP, Dynu, Cloudflare, Porkbun or a service with an update URL, and that service's key or login, typed in on Settings → Network → Dynamic DNS (a secret or connection PCP already holds is not used: updates run while the owner is signed out, when the vault is closed).",
+    queryWords: [
+      "ddns",
+      "dyndns",
+      "duckdns",
+      "dynamic dns",
+      "dns public ip",
+      "dns home ip",
+    ],
+    kind: "builtin",
+    page: "/settings#ddns",
+    label: "Set up dynamic DNS in PCP",
+    how: "Only the owner sets it up or changes it: tell them the service, domain and name to fill in, never ask for the key in the conversation, and hand them the link; get_settings then says whether the name is updated.",
+    setting: "dynamic_dns",
+    ownerOnly: true,
   },
 ]
 

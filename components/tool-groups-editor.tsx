@@ -14,7 +14,8 @@ import type { ServerActionResult } from "@/lib/actions/servers"
 
 /** A tool's groups as the page shows them (lib/core/tool-groups/rows.ts). */
 export type ShownGrouping = {
-  argument: string
+  /** One JSON Pointer or several (#246), every value in each counting. */
+  arguments: string[]
   canonical: string
   label: string
   calls: string[]
@@ -40,8 +41,17 @@ type Draft = {
 const STARTER_CANONICAL = "return args.trim().toLowerCase()"
 const STARTER_LABEL = "return args"
 
+/** Pointers in a sentence: "/to", "/to and /cc", "/to, /cc and /bcc". */
+function pointerList(pointers: string[]): string {
+  return pointers.length <= 1
+    ? (pointers[0] ?? "")
+    : `${pointers.slice(0, -1).join(", ")} and ${pointers.at(-1)}`
+}
+
 /**
- * One tool's groups (#232): the argument they are decided by, the two small
+ * One tool's groups (#232): the arguments they are decided by (one, or
+ * several such as a mail's /to, /cc and /bcc, a list's items each a value,
+ * #246), the two small
  * programs that make a value a canonical id and an id a name, the Read tools
  * those programs may call, and the groups with their values. A group's level
  * is set per token, on the token's page.
@@ -60,8 +70,10 @@ export function ToolGroupsEditor({
   readTools: string[]
 }) {
   const [open, setOpen] = useState(false)
-  const [argument, setArgument] = useState(
-    grouping?.argument ?? (argumentNames[0] ? `/${argumentNames[0]}` : ""),
+  const [pointers, setPointers] = useState(
+    (
+      grouping?.arguments ?? (argumentNames[0] ? [`/${argumentNames[0]}`] : [])
+    ).join("\n"),
   )
   const [canonical, setCanonical] = useState(
     grouping?.canonical ?? STARTER_CANONICAL,
@@ -86,10 +98,11 @@ export function ToolGroupsEditor({
     removeToolGroupsAction,
     { status: "idle" },
   )
-  const listId = `arguments-${serverId}-${tool}`.replace(/[^\w-]/g, "_")
-
   const payload = JSON.stringify({
-    argument,
+    arguments: pointers
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== ""),
     canonical,
     label,
     calls,
@@ -125,14 +138,25 @@ export function ToolGroupsEditor({
             ? `Groups (${grouping.groups.length})`
             : "Groups by argument"}
         </Button>
+        {grouping ? (
+          <span
+            className="ml-2 text-xs text-muted-foreground"
+            data-testid="grouping-arguments"
+          >
+            by {pointerList(grouping.arguments)}
+          </span>
+        ) : null}
       </div>
       {open ? (
         <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Group the values of one argument, such as who a message goes to, and
-            give each group its own level on a token&apos;s page. A call whose
-            value is in no group with a level keeps the tool&apos;s level.
-            Assistants are told only that the level depends on the arguments.
+            Group the values of one argument or several, such as who a message
+            goes to in /to, /cc and /bcc, and give each group its own level on a
+            token&apos;s page. A list&apos;s items each count as a value, and a
+            call takes the strictest level among all its values: it runs unasked
+            only when every value is allowed. A value in no group with a level
+            keeps the tool&apos;s level. Assistants are told only that the level
+            depends on the arguments.
           </p>
           {grouping?.perValue ? (
             <p className="text-xs leading-relaxed" data-testid="per-value-mode">
@@ -146,22 +170,30 @@ export function ToolGroupsEditor({
             <input type="hidden" name="tool" value={tool} />
             <input type="hidden" name="payload" value={payload} />
             <label className="flex flex-col gap-1 text-xs">
-              Argument (a JSON Pointer, such as /recipient)
-              <Input
-                value={argument}
-                list={listId}
-                onChange={(event) => setArgument(event.target.value)}
-                aria-label={`Argument of ${tool} to group by`}
+              Arguments: a JSON Pointer per line, such as /recipient, or /to,
+              /cc and /bcc on three lines
+              <Textarea
+                value={pointers}
+                rows={Math.max(2, pointers.split("\n").length)}
+                onChange={(event) => setPointers(event.target.value)}
+                className="font-mono"
+                aria-label={`Arguments of ${tool} to group by`}
               />
-              <datalist id={listId}>
-                {argumentNames.map((name) => (
-                  <option key={name} value={`/${name}`} />
-                ))}
-              </datalist>
+              {argumentNames.length > 0 ? (
+                <span className="text-muted-foreground">
+                  Its arguments:{" "}
+                  {argumentNames.map((name, index) => (
+                    <span key={name}>
+                      {index > 0 ? ", " : null}
+                      <code>/{name}</code>
+                    </span>
+                  ))}
+                </span>
+              ) : null}
             </label>
             <label className="flex flex-col gap-1 text-xs">
-              Canonical program: makes the argument&apos;s value (as{" "}
-              <code>args</code>) the id the groups hold
+              Canonical program: makes one value (as <code>args</code>; a
+              list&apos;s items one at a time) the id the groups hold
               <Textarea
                 value={canonical}
                 onChange={(event) => setCanonical(event.target.value)}

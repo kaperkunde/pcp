@@ -1,7 +1,9 @@
 # A build of develop for every push to it: the checks of a pull request
-# (ci.yml) first, and once they pass, the desktop apps and the container
-# images, as a release from main has them (build-desktop.yml,
-# build-images.yml), published as a GitHub pre-release.
+# (ci.yml) first, and once they pass, the container images, as a release
+# from main has them (build-images.yml), published as a GitHub pre-release.
+# The desktop apps are built for releases only (release.yml): GitHub is often
+# short of Mac runners. A desktop app on the develop channel passes over a
+# version without its file (lib/core/updates/release.ts).
 #
 # The version is the release develop leads to with the run number after it,
 # vX.Y.Z-dev.N (scripts/version.mjs dev): later than the release before,
@@ -28,8 +30,8 @@
 # in the registry until someone removes them there.
 #
 # One build at a time: a push while one runs waits for it, and a newer push
-# replaces one that is still waiting. A failed app or image build does not
-# hold the pre-release back, as in release.yml.
+# replaces one that is still waiting. A failed image build does not hold the
+# pre-release back, as in release.yml.
 
 name: develop
 
@@ -137,19 +139,9 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" --prerelease --draft
           fi
 
-  # Both builds below carry the tag's commit and the time they were built
-  # (PCP_COMMIT, PCP_BUILT_AT: build-desktop.yml's Build step and
-  # build-images.yml's build arguments), from the tag they check out.
-  desktop:
-    name: desktop apps
-    needs: release
-    uses: ./.github/workflows/build-desktop.yml
-    with:
-      version: ${{ needs.release.outputs.version }}
-    secrets: inherit
-    permissions:
-      contents: write
-
+  # The images carry the tag's commit and the time they were built
+  # (PCP_COMMIT, PCP_BUILT_AT: build-images.yml's build arguments), from the
+  # tag it checks out.
   image:
     name: container images
     needs: release
@@ -167,7 +159,7 @@ jobs:
 
   publish:
     name: publish
-    needs: [release, desktop, image]
+    needs: [release, image]
     if: always() && needs.release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -179,14 +171,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.release.outputs.version }}
-          APPS: ${{ needs.desktop.result }}
           IMAGE: ${{ needs.image.result }}
           DIGEST: ${{ needs.image.outputs.digest }}
           SANDBOX_DIGEST: ${{ needs.image.outputs.sandbox-digest }}
         run: |
-          if [ "$APPS" != "success" ]; then
-            echo "::warning::A desktop app build did not succeed; v$VERSION is published without it. Re-run the failed job to attach it."
-          fi
           if [ "$IMAGE" != "success" ]; then
             echo "::warning::The container images did not build; v$VERSION is published without them and ghcr.io/$GH_REPO:develop stays at the build before. Re-run the failed job."
           fi

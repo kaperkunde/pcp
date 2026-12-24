@@ -1,15 +1,14 @@
 # The desktop apps (desktop/) for one tagged version, built on macOS and
 # Windows runners and attached to that version's GitHub Release, which the
-# caller has drafted: release.yml for a release from main, develop.yml for a
-# build of develop. The installers keep stable names (PCP-mac-arm64.dmg,
-# PCP-mac-x64.dmg, PCP-windows-x64.exe), so releases/latest/download/<name>
-# always points at the latest release's. Beside each go the files the app's
+# caller has drafted: release.yml, for a release from main. Builds of develop
+# have no apps (develop.yml). The installers keep stable names
+# (PCP-mac-arm64.dmg, PCP-mac-x64.dmg, PCP-windows-x64.exe), so
+# releases/latest/download/<name> always points at the latest release's. Beside each go the files the app's
 # own updater reads (desktop/main.mjs): the update file for its architecture,
 # latest-<arch>[-mac].yml, and on macOS the zip it installs from.
 #
-# The version is written into the checkout's package.json before the build: a
-# release's tag already carries it, a build of develop's does not (its commit
-# keeps the release it follows).
+# The version is written into the checkout's package.json before the build,
+# which a release's tag already carries.
 
 name: build desktop apps
 
@@ -17,7 +16,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH-dev.N; tagged vVERSION.
+        description: MAJOR.MINOR.PATCH; tagged vVERSION.
         required: true
         type: string
 

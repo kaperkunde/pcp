@@ -35,6 +35,7 @@ import type {
   Vault,
   VaultToolAccess,
   VaultToolGroupAccess,
+  FolderLevel,
   ApiTokenToolGroupAccess,
   WebFetchRule,
   WrapperSpec,
@@ -286,6 +287,20 @@ const VaultToolGroupAccessRow = z.strictObject({
   updatedAt: date,
 })
 
+// A store folder's level (#238), added in 0.9: absent from older files.
+const FolderLevelRow = z.strictObject({
+  id,
+  vaultId: id,
+  serverId: id,
+  tokenId: id.nullable(),
+  tokenKey: str,
+  // The folder's path as a keyed hash; the path itself is in sealed.
+  pathKey: str,
+  sealed: bytes,
+  access: str,
+  updatedAt: date,
+})
+
 const WebFetchRuleRow = z.strictObject({
   id,
   vaultId: id,
@@ -336,6 +351,9 @@ const PermissionRequestRow = z.strictObject({
   // Added with a tool's groups (#232): absent from older files, whose calls
   // then came of the tool's own level.
   groupCiphertext: bytesOrNull.default(null),
+  // Added with folder levels (#238): absent from older files, whose calls
+  // asked because of no folder.
+  folderCiphertext: bytesOrNull.default(null),
   createdAt: date,
   expiresAt: date,
   decidedAt: dateOrNull,
@@ -902,6 +920,7 @@ export const PayloadSchema = z.strictObject({
     toolGroups: z.array(ToolGroupRow).default([]),
     apiTokenToolGroupAccess: z.array(ApiTokenToolGroupAccessRow).default([]),
     vaultToolGroupAccess: z.array(VaultToolGroupAccessRow).default([]),
+    folderLevels: z.array(FolderLevelRow).default([]),
     settings: z.array(SettingRow),
     browserProfiles: z.array(BrowserProfileRow).default([]),
   }),
@@ -1085,6 +1104,7 @@ export function checkReferences(payload: ExportPayload): void {
   ownedBy(tables.agentToolRules, "agent's instructions")
   ownedBy(tables.toolGroupings, "tool's grouping")
   ownedBy(tables.vaultToolGroupAccess, "group level")
+  ownedBy(tables.folderLevels, "folder level")
 
   if (tables.browserProfiles.length > 1) {
     throw problem("it holds more than one browser profile")
@@ -1140,6 +1160,11 @@ export function checkReferences(payload: ExportPayload): void {
 
   for (const level of tables.vaultToolGroupAccess) {
     pointsAt(level.groupId, groups, "a group")
+  }
+
+  for (const level of tables.folderLevels) {
+    pointsAt(level.serverId, servers, "a store")
+    pointsAt(level.tokenId, tokens, "a token")
   }
 
   for (const rule of tables.webFetchRules) {
@@ -1441,6 +1466,7 @@ export const FORMAT_COVERS_SCHEMA: {
     VaultToolGroupAccess,
     z.output<typeof VaultToolGroupAccessRow>
   >
+  folderLevel: Covers<FolderLevel, z.output<typeof FolderLevelRow>>
   setting: Covers<Setting, z.output<typeof SettingRow>>
   browserProfile: Covers<BrowserProfile, z.output<typeof BrowserProfileRow>>
   hostSetting: Covers<HostSetting, z.output<typeof HostSettingRow>>
@@ -1479,6 +1505,7 @@ export const FORMAT_COVERS_SCHEMA: {
   toolGroup: true,
   apiTokenToolGroupAccess: true,
   vaultToolGroupAccess: true,
+  folderLevel: true,
   setting: true,
   browserProfile: true,
   hostSetting: true,

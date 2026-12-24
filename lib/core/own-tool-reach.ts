@@ -1,4 +1,5 @@
 import { requireToken } from "./api-tokens"
+import { readVisionConfig } from "./capabilities/vision"
 import { capabilityProviders } from "./capabilities/candidates"
 import { CAPABILITIES } from "./capabilities/list"
 import type { VaultContext } from "./context"
@@ -36,6 +37,7 @@ export type OwnToolReach = {
 const NO_PROVIDER: Record<string, string> = {
   read_image: "No image reader among its servers",
   convert_document: "No document converter among its servers",
+  describe_image: "No image describer among its servers",
   edit_pdf: "No PDF editor among its servers",
   generate_image: "No image provider among its servers",
 }
@@ -73,6 +75,8 @@ export async function ownToolReach(
     )
   }
 
+  const vision = await readVisionConfig(ctx)
+
   return PROGRAM_TOOLS.map((tool) => {
     const base = { name: tool.name, label: tool.label, group: tool.group }
 
@@ -95,6 +99,14 @@ export async function ownToolReach(
     }
 
     const through = providers.get(tool.name)
+
+    if (tool.name === "describe_image" && vision) {
+      return {
+        ...base,
+        canCall: true,
+        note: "With the model on Settings → Image understanding",
+      }
+    }
 
     if (through) {
       return through.length > 0

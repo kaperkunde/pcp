@@ -847,6 +847,9 @@ install_container() {
   if [ "$PCP_HTTPS" = 1 ]; then
     set -- "$@" -p 80:8080 -p 443:8443
   fi
+  # Tells PCP that it is restarted when it ends: it ends itself to get a
+  # fresh network when pcp.gg stays out of reach.
+  set -- "$@" -e PCP_INSTALLER=1
   # Tells PCP's Settings page that it is updated by itself.
   if [ "$PCP_AUTO_UPDATE" = 1 ]; then
     set -- "$@" -e PCP_AUTO_UPDATE=1
@@ -885,7 +888,12 @@ write_unit() {
   {
     printf '# PCP. Written by install.sh; running the installer again rewrites it.\n'
     printf '# Logs: %s\n' "$JOURNAL"
-    printf '[Unit]\nDescription=PCP\n\n'
+    printf '[Unit]\nDescription=PCP\n'
+    # Never give up restarting: a few quick failures at boot (the network
+    # not up yet, so rootless Podman's pasta fails) would otherwise trip the
+    # start limit and leave PCP down for good. A user unit cannot wait for
+    # network-online.target (it is a system unit), so it retries instead.
+    printf 'StartLimitIntervalSec=0\n\n'
     printf '[Container]\nImage=%s\nContainerName=%s\n' "$IMAGE_REF" "$CONTAINER"
     printf 'PublishPort=%s%s:3000\n' "$(http_bind)" "$PCP_PORT"
     if [ "$PCP_HTTPS" = 1 ]; then
@@ -903,6 +911,9 @@ write_unit() {
     # pull and start whatever the tag names, with no signature checked, and
     # it cannot follow an image pinned by its digest. The daily update is
     # this installer's own timer, as without Quadlet.
+    # PCP ends itself to get a fresh network when pcp.gg stays out of reach,
+    # and Restart=always below brings it back.
+    printf 'Environment=PCP_INSTALLER=1\n'
     if [ "$PCP_AUTO_UPDATE" = 1 ]; then
       printf 'Environment=PCP_AUTO_UPDATE=1\n'
     fi
@@ -922,7 +933,7 @@ write_unit() {
       printf 'GroupAdd=%s\n' "$GPU_GROUP"
     fi
     printf '\n'
-    printf '[Service]\nRestart=always\n\n'
+    printf '[Service]\nRestart=always\nRestartSec=10s\n\n'
     printf '[Install]\nWantedBy=%s\n' "$WANTED_BY"
   } >"$UNIT"
 }

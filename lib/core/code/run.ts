@@ -277,6 +277,14 @@ export type RunCodeOptions = RunOptions & {
   progressMs?: number
   /** Told now and then while the call is held: progress notifications. */
   progress?: (progress: RunProgress) => void
+  /**
+   * Called once the program may run (not a duplicate of a run going on or
+   * just ended), before it starts: an answer in its place means it does
+   * not run at all (a declaration the owner has to answer first, #226).
+   */
+  before?: () => Promise<CallToolResult | null>
+  /** Lines every answer of the run ends its text with (#226's counts). */
+  lines?: () => string[]
 }
 
 export type RunProgress = { runId: string; elapsedMs: number; calls: number }
@@ -309,6 +317,8 @@ export async function runCode(
     answerMs = RUN_ANSWER_MS,
     progressMs = RUN_PROGRESS_MS,
     progress,
+    before,
+    lines = () => [],
     ...options
   }: RunCodeOptions,
 ): Promise<CallToolResult> {
@@ -342,6 +352,13 @@ export async function runCode(
     }
   }
 
+  // Nothing has run, and no run is remembered, when this answers instead.
+  const instead = before ? await before() : null
+
+  if (instead) {
+    return instead
+  }
+
   const limits = await loadResourceLimits()
   const record = rememberRun({
     id: newRunId(),
@@ -368,7 +385,7 @@ export async function runCode(
           return run
         }
 
-        const answer = await answerFor(scope, run, input, limits)
+        const answer = await answerFor(scope, run, input, limits, lines())
         record.state = run.state
         record.reason = run.reason
         record.endedAt = Date.now()
@@ -522,6 +539,7 @@ async function answerFor(
   run: Extract<ProgramRun, { result: RunResult }>,
   input: { returns?: boolean },
   limits: ResourceLimits,
+  declared: string[] = [],
 ): Promise<CallToolResult> {
   const { result, stop, calls, took, id, trace, reason, state } = run
   const did = `${seconds(took)}, ${plural(calls, "call")}`
@@ -535,6 +553,7 @@ async function answerFor(
         head,
         ...(output ? [`It printed:\n${output}`] : []),
         ...effectLines(trace),
+        ...declared,
         isConnectResult(stop.result)
           ? "On the owner's next message, whatever it says, call check_server as below; once it is connected, run the program again."
           : `If the owner allows it once, that one call runs right then: don't run the program again for it — on the owner's next message, whatever it says, call check_permission with the id below for its answer (an identical call within ${REUSE_EXECUTED_MS / 60_000} minutes also gets that answer instead of a new ask). For the program to make the call itself, they choose Always allow or Allow for; once they have, run the program again.`,
@@ -552,6 +571,8 @@ async function answerFor(
     return text(
       [
         `The program finished in ${did} (${id}).`,
+        // Before what it printed and returned, which stays the answer's end.
+        ...declared,
         ...(output ? [`It printed:\n${output}`] : []),
         ...(result.returned !== null
           ? [
@@ -571,6 +592,7 @@ async function answerFor(
       result.kind === "error" ? result.message : "It was stopped.",
       ...(output ? [`It printed:\n${output}`] : []),
       ...effectLines(trace),
+      ...declared,
     ].join("\n\n"),
     true,
   )
@@ -667,10 +689,12 @@ export async function checkRun(
   const failed = record.state === "failed"
 
   if (record.outcomeId) {
-    const opened = await openResult(scope.ctx, {
-      tokenId: scope.tokenId,
-      id: record.outcomeId,
-    })
+    const opened = await openResult(
+      scope.ctx,
+      { tokenId: scope.tokenId, id: record.outcomeId },
+      new Date(),
+      { as: "read" },
+    )
 
     if (opened) {
       return text(
@@ -1117,7 +1141,9 @@ export async function runProgram(
       return refuse(`A run reads at most ${MAX_READS_PER_RUN} kept results.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1325,7 +1351,9 @@ export async function runProgram(
       return refuse(`A run keeps at most ${MAX_KEEPS_PER_RUN} values.`)
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())
@@ -1402,7 +1430,9 @@ export async function runProgram(
       )
     }
 
-    const opened = await openResult(scope.ctx, { tokenId, id })
+    const opened = await openResult(scope.ctx, { tokenId, id }, new Date(), {
+      as: "read",
+    })
 
     if (!opened) {
       return refuse(missingResultMessage())

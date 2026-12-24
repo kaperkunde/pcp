@@ -2,7 +2,12 @@ import type { VaultContext } from "./context"
 import { db } from "./db"
 import { notFound, PcpError } from "./errors"
 import { SERVER_META_SELECT, serverName, serverSlug } from "./server-meta"
-import { kindWords, secretUses, type SecretUse } from "./secret-uses"
+import {
+  isServerUse,
+  kindWords,
+  secretUses,
+  type SecretUse,
+} from "./secret-uses"
 import { isOwnerSecretKind } from "./secrets"
 
 /**
@@ -63,7 +68,10 @@ export type SecretScopeState = {
 
 const SERVER = { ...SERVER_META_SELECT, kind: true } as const
 
-/** The uses a scope holds: servers, services and wrappers, never a repository. */
+/**
+ * The uses a scope holds: servers, services and wrappers, the Google
+ * sign-in and the owner's settings (SETTING_USES), never a repository.
+ */
 function scopedUses(uses: readonly SecretUse[]): SecretUse[] {
   return uses.filter((use) => use.via !== "repo")
 }
@@ -93,9 +101,10 @@ export async function ensureSecretScopes(ctx: VaultContext): Promise<void> {
 
   for (const { id, kind } of pending) {
     const uses = scopedUses(usage.get(id)?.uses ?? [])
-    // Rows name servers: the Google sign-in is in scope by using the secret.
+    // Rows name servers: the Google sign-in and a setting are in scope by
+    // using the secret.
     const serverIds = [
-      ...new Set(uses.filter((use) => !use.account).map((use) => use.id)),
+      ...new Set(uses.filter(isServerUse).map((use) => use.id)),
     ]
     // PCP's own secrets are for what they were made for, never anywhere.
     const anywhere = uses.length === 0 && isOwnerSecretKind(kind)

@@ -57,6 +57,7 @@ import {
   type StorageConnect,
   type StoreMode,
 } from "./storage/roots"
+import type { FolderPass } from "./storage/folder-levels"
 import { remoteFs } from "./storage/sftp"
 import {
   makeExitDialer,
@@ -155,6 +156,12 @@ import {
   type AiAgentConfig,
 } from "./agent/config"
 import { AgentError, type ChatEndpoint } from "./agent/client"
+import { reportsUrl, SupportError, type SupportEndpoint } from "./support/send"
+import {
+  VisionError,
+  visionBaseUrl,
+  type VisionConfig,
+} from "./capabilities/vision"
 import { EMBED_PACE_WAIT_MS } from "./embeddings/limits"
 import {
   requestEmbeddings,
@@ -212,6 +219,7 @@ import {
   unansweredRequest,
 } from "./google/approval"
 import { googleEndpoints, googleFetch } from "./google/endpoints"
+import { insufficientScope, missingPermission } from "./google/permission"
 import { withListDefaults } from "./google/wire"
 import {
   RECONNECT_MESSAGE,
@@ -1736,18 +1744,23 @@ export async function embeddingProvider(
         sendOptions: { publicOnly: true },
       }
       break
-    case "openai":
+    case "openai": {
+      const { headers, redact } = config.secretId
+        ? await bearerFromTextSecret(ctx, config.secretId)
+        : { headers: {}, redact: [] }
       request = {
         url: embeddingsUrl(config.url),
         style: "openai",
         inputType: config.inputType,
         model: config.model,
-        ...(config.secretId
-          ? await bearerFromTextSecret(ctx, config.secretId)
-          : { headers: {}, redact: [] }),
+        headers: config.tokenUser
+          ? { ...headers, "x-token-user": config.tokenUser }
+          : headers,
+        redact,
         sendOptions: { publicOnly: true, addressCheck: notOwn },
       }
       break
+    }
     case "endpoint": {
       const server = await findServer(ctx, {
         id: config.serverId,
@@ -1849,6 +1862,79 @@ export async function aiAgentProvider(
 
   return {
     url: chatCompletionsUrl(agentBaseUrl(config)),
+    model: config.model,
+    headers: auth.headers,
+    sendOptions:
+      config.provider === "custom"
+        ? { publicOnly: true, addressCheck: notOwn }
+        : { publicOnly: true },
+  }
+}
+
+/**
+ * Where PCP sends a report about itself (Support → Where reports go): the
+ * owner's own Kaido address and the header made here from their text
+ * secret, which goes to support/send.ts requestReport and nowhere else. The
+ * address may be on their own network, never PCP's own.
+ */
+export async function supportEndpoint(
+  ctx: VaultContext,
+  direct: { url: string; secretId: string },
+): Promise<SupportEndpoint> {
+  let headers: Record<string, string>
+
+  try {
+    ;({ headers } = await bearerFromTextSecret(
+      ctx,
+      direct.secretId,
+      "The support system's key",
+    ))
+  } catch {
+    throw new SupportError(
+      "The support system's key is gone or cannot be sent. Choose it again under Where reports go.",
+    )
+  }
+
+  return {
+    url: reportsUrl(direct.url),
+    headers,
+    sendOptions: {
+      publicOnly: true,
+      addressCheck: (address, port) => !isOwnAddress(address, port),
+    },
+  }
+}
+
+/**
+ * describe_image's vision model (Settings → Image understanding): the
+ * chat-completions address, the model, and the header made here from its
+ * text secret, which goes to capabilities/vision.ts describeWithModel and
+ * nowhere else. A preset reaches its own public address only; an address the
+ * owner typed may be on their own network (a model they run), never PCP's
+ * own. A key that is gone or cannot be sent is a VisionError of its own,
+ * never the secret's words.
+ */
+export async function imageVisionProvider(
+  ctx: VaultContext,
+  config: VisionConfig,
+): Promise<ChatEndpoint> {
+  const notOwn = (address: string, port: number) => !isOwnAddress(address, port)
+  let auth: { headers: Record<string, string> } = { headers: {} }
+
+  if (config.secretId) {
+    try {
+      auth = await bearerFromTextSecret(
+        ctx,
+        config.secretId,
+        "The image model's API key",
+      )
+    } catch {
+      throw new VisionError("key_gone")
+    }
+  }
+
+  return {
+    url: chatCompletionsUrl(visionBaseUrl(config)),
     model: config.model,
     headers: auth.headers,
     sendOptions:
@@ -3029,6 +3115,11 @@ export type CallOptions = {
    */
   open?: ResultOpener
   /**
+   * The store folders the owner allowed once for this call (#238): a
+   * store's tool reaches them (storage/folder-levels.ts pathGuard).
+   */
+  folderPass?: FolderPass
+  /**
    * Where a wrapper's call may carry the owner's secrets
    * (lib/core/wrappers/placeholders.ts): each {"$secret": name} in the
    * arguments is replaced here, only at a place this names, and the values
@@ -3441,6 +3532,7 @@ async function dispatchKind(
     runId,
     pace,
     timeoutMs,
+    folderPass,
   }: CallOptions,
   placed: string[],
   /** A Google server's call again, with its token renewed first. */
@@ -3496,6 +3588,7 @@ async function dispatchKind(
       tokenId,
       keepBytes,
       open,
+      ...(folderPass ? { folderPass } : {}),
     })
   }
 
@@ -3615,6 +3708,22 @@ async function dispatchKind(
       )
     }
 
+    const unpermitted = result.isError
+      ? await googlePermissionError(
+          ctx,
+          server,
+          toolName,
+          publicUrl,
+          result.content.flatMap((part) =>
+            part.type === "text" ? [part.text] : [],
+          ),
+        )
+      : null
+
+    if (unpermitted) {
+      return unpermitted
+    }
+
     // A server that echoes what it was sent (a debugging tool, an error
     // quoting the request) must not hand its credential to the assistant.
     return scrubResult(result, await connection.secrets())
@@ -3668,6 +3777,23 @@ async function dispatchKind(
       )
     }
 
+    // A permission the owner has not given at Google: the server is fine.
+    const unpermitted = await googlePermissionError(
+      ctx,
+      server,
+      toolName,
+      publicUrl,
+      [
+        error instanceof Error ? error.message : "",
+        SdkHttpError.isInstance(error) ? String(error.data?.text ?? "") : "",
+        connection?.refusal()?.challenge ?? "",
+      ],
+    )
+
+    if (unpermitted) {
+      return unpermitted
+    }
+
     // The server answered, with a JSON-RPC error: it is up, and the call
     // got there and was turned down. A tool error in its words, never "could
     // not be reached", and nothing about the server's state changes.
@@ -3687,6 +3813,15 @@ async function dispatchKind(
           : error.code === -32601
             ? "not_found"
             : "upstream",
+      )
+    }
+
+    // The server is up and turned this one call down for its size: nothing
+    // about its state changes, and the assistant can send less.
+    if (SdkHttpError.isInstance(error) && error.data?.status === 413) {
+      return familyError(
+        `${server.name} refused ${toolName}: the call is larger than it takes (HTTP 413). Send less in its arguments; a picture can be made smaller with pcp.image.compress in a program.`,
+        "invalid_arguments",
       )
     }
 
@@ -3722,6 +3857,38 @@ async function dispatchKind(
   } finally {
     await connection?.close()
   }
+}
+
+/**
+ * The tool error for a Google call refused for want of a scope the owner has
+ * not granted, with the link to the Google page; null when `said` (what
+ * Google answered) is anything else, or nothing PCP asks for is lacking.
+ */
+async function googlePermissionError(
+  ctx: VaultContext,
+  server: OpenServer,
+  toolName: string,
+  publicUrl: string,
+  said: string[],
+): Promise<CallToolResult | null> {
+  const text = said.join("\n")
+
+  if (
+    server.authType !== "google" ||
+    !server.accountId ||
+    !insufficientScope(text)
+  ) {
+    return null
+  }
+
+  const { granted } = await requireGoogleAccountById(ctx, server.accountId)
+  const message = missingPermission(server, toolName, {
+    said: text,
+    granted,
+    publicUrl,
+  })
+
+  return message ? familyError(message, "forbidden") : null
 }
 
 /**

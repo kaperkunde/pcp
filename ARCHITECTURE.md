@@ -16,6 +16,7 @@ app/                 Routes and pages (Next.js App Router)
   api/servers/…      OAuth start (and the per-server callback older clients use)
   api/export/…       The export download (a file needs Content-Disposition)
   api/files/…        File links: an assistant's own computer downloads or sends one file; a store file's public link
+  pages/…            Web pages assistants published, open to anyone with the link, sandboxed
   api/health/…       The health check; in the desktop app, the version and an install request
   api/browser/…      A browser tab's live view: its pictures out, the owner's input in
   api/storage/…      A store's file for the Files pages: downloaded, or previewed in a range
@@ -2737,6 +2738,38 @@ three parts:
   that decodes to one, image, audio and file blocks) kept as handles on
   sight, so their bytes never enter the program. An OAuth server to connect
   or a browser site to allow stops the run the same way, with its link.
+- **A declaration** (#226, `code/declared.ts`) is the one approval for a
+  run that makes several calls the owner has not allowed: `requires` beside
+  the code, a list of `{server, tool, args?, times?}` (top-level arguments
+  fixed exactly, the rest free; `times` 1 by default; at most
+  `MAX_DECLARED_ENTRIES` entries, `MAX_DECLARED_CALLS` calls and
+  `MAX_DECLARED_ARGS_CHARS` of fixed values; never a handle, a `$secret` or a
+  placeholder, never a whole server). It is an argument of the entry rather
+  than `pcp.require` inside the program because it is checked by the entry's
+  one validator and planned before anything runs (a program cannot have
+  made calls before it asks), it is part of the run's identity (the
+  approval names the code and the list together, `describeAsk`'s hash), and
+  it works the same for the sandbox's bash and Python. The gateway plans it
+  in `runCode`'s `before` hook, ahead of the program: an unknown tool or
+  argument, a tool above the entry's tier (`tierRefusal`) or a blocked one
+  refuses the run; a grouped tool whose grouped argument is fixed is decided
+  by `decideLevel` as a call with it, and one left free by `unreadableLevel`
+  (the strictest group level above the tool's, as an argument PCP cannot
+  read); an entry whose level asks goes on the page. None asking, the run
+  goes on as before. Otherwise nothing runs and one `run` request
+  (`noteOwnerAsked`, link last) shows each asking entry whole (tool, tier,
+  count, fixed values and that the rest is free, Destructive flagged, the
+  group lines `ownerOnly`) and the program. Its only yes is **Allow this
+  run** (no Always allow, Allow for or Block; the AI agent and `settleCovered`
+  leave it alone): the request is marked executed with `reuseUntil`
+  `RUN_APPROVAL_MS` ahead, and the next run of the same code, language and
+  list through the same entry takes it once (`claimApprovedRun`), with a
+  `RunCoverage` that `forwardCall` consults only where the level came out
+  "ask": a matching call runs and counts, the narrowest entry first. A call
+  outside it or past its count asks as before, a block or the tier gate
+  still refuses first, `restoreKept` is never covered, the duplicate guard
+  and the request log see every call, and the answer says what of the
+  declaration was used. It writes no level and settles no other request.
 
 **Images and videos** (`code/media.ts`, the bridge's `media` operation) are
 there so an assistant looks at a small picture rather than a large one.
@@ -4148,9 +4181,10 @@ one, search is keywords alone, as above, and nothing below runs.
 **Providers.** Voyage AI (`VOYAGE_EMBEDDINGS_URL`, public addresses only,
 its API key one of the owner's text secrets), any OpenAI-compatible
 `/v1/embeddings` address the owner types (an optional text secret as the
-bearer; any address but PCP's own), or one of the owner's API endpoints, as
-a service registers one: text-embeddings-inference from PCP's common items,
-launched on an SSH server like any service. An endpoint is called at its own
+bearer; any address but PCP's own; for a Token Center, whose app key is that
+secret, also the user it charges, sent as `x-token-user`), or one of the
+owner's API endpoints, as a service registers one: text-embeddings-inference
+from PCP's common items, launched on an SSH server like any service. An endpoint is called at its own
 address with its own credential and its public-only rule. The choice is the
 vault's setting `embeddings` (`embeddings/config.ts`): the provider, the
 model, a secret and a server by id, never a value, and what it may embed.
@@ -4179,9 +4213,11 @@ the vault's provider), waiting `EMBED_PACE_WAIT_MS` at most for its turn.
 under the vault's key with `embedding_vector:<id>`, found by an HMAC (a key
 derived from the vault's key) of the provider, address and model and the
 text embedded. A changed text has another hash, so it is embedded again and
-the old row is no longer used; a row's `used_at` is written once a day at
-most, and the cleanup removes rows no search used for `EMBED_STALE_MS`. The
-cache is never exported, and a restore or a deleted vault wipes it.
+the old row is no longer used; one whose length is not the query vector's
+(the provider changed its model behind the same name) is removed by the
+search that finds it and embedded again by a later one; a row's `used_at` is
+written once a day at most, and the cleanup removes rows no search used for
+`EMBED_STALE_MS`. The cache is never exported, and a restore or a deleted vault wipes it.
 
 **A search.** Inside the search's request only, never on a timer: the
 query is embedded (`EMBED_QUERY_TIMEOUT_MS`) while the items' cached
@@ -4705,7 +4741,8 @@ from a timer with no request and no `VaultContext`. So it is **stored
 unencrypted**: a dynamic DNS service's token or password, and the pcp.gg
 connection key, have to be readable while nobody is signed in, and reading the vault without a credential is
 exactly what PCP refuses to allow. The owner is told so where they type it.
-Such a credential can only move a DNS name. Nothing from the vault (a secret,
+Such a credential should only be able to move a DNS name (a registrar's key,
+as Porkbun's, may do more: the form says to limit it). Nothing from the vault (a secret,
 a token) is ever copied into a host setting, and the page never sends a saved
 credential back to the browser. Only a signed-in owner's Server Action
 (`lib/actions/network.ts`) changes them.
@@ -4717,7 +4754,7 @@ Server Actions (which call `reconcileNetwork()` after a save) are bundled
 apart. Each reconcile reads the host settings and makes the process match.
 
 **Dynamic DNS** (`ddns.ts`): DuckDNS, dyndns2 (No-IP, Dynu, any server),
-Cloudflare (finds the zone and A record, creates the record if needed) or a
+Cloudflare and Porkbun (find the A record, create it if needed) or a
 custom URL template (`{ip}`, `{hostname}`, a login in the URL is sent as Basic
 auth). The public IPv4 address is looked up every five minutes from plain-text
 services (`PCP_PUBLIC_IP_URL` overrides them). An update is sent when it
@@ -4725,7 +4762,10 @@ changed, once a day regardless, and right after a save. Failures back off
 from 5 to 60 minutes. A refused login (`badauth`, `KO`, 401/403) stops
 updates until the owner saves again, as dyndns2 services require. If the
 lookup fails, services that see the caller's address themselves still get an
-update, at most hourly.
+update, at most hourly. An assistant only reads how it goes, in `get_settings`
+(`ddnsForAssistant`: the name, the address, an error, never a credential);
+search names it with the link to its row in Settings (the catalogue's
+`dynamic_dns`), where the owner turns it on and types the login in.
 
 **HTTPS** (`tls.ts`, `edge.ts`, `proxy.ts`): `acme-client` gets a Let's
 Encrypt certificate (`PCP_ACME_DIRECTORY` overrides the directory) for a
@@ -4806,6 +4846,14 @@ them; on port 80 pcp.gg passes on only Let's Encrypt's HTTP-01 challenge. The wi
 package's (`@kaperkunde/pcpgg-protocol`), protocol version 1; the tests run
 against its relay (`@kaperkunde/pcpgg-protocol/relay`).
 
+Where the Linux installer runs PCP (`PCP_INSTALLER`, which install.sh sets
+in the unit and on `docker run`, inside the image), `pcpgg-watch.ts` counts
+the time the connector has not reached pcp.gg; after
+`PCPGG_RESTART_AFTER_MS` `lib/server/restart.ts` sends the process its own
+SIGTERM and the runtime's restart policy starts it again, with a new network.
+An answer from pcp.gg (any of its close codes) is not a failure to reach it,
+and nothing is counted while pcp.gg is off or anywhere else PCP runs.
+
 `reconcileNetwork()` starts the connector while a key is saved and pcp.gg
 has not refused it, and stops it otherwise. pcp.gg's `ready` message names
 the hostnames; PCP keeps the first and, once online, turns HTTPS on for it
@@ -4852,13 +4900,15 @@ is the same address without its `/latest`.
 **Channels.** Every push to `main` is a release, `vMAJOR.MINOR.PATCH`; every
 push to `develop` that passes CI is a build of develop, a GitHub pre-release
 `vMAJOR.MINOR.PATCH-dev.N` (`.github/workflows/develop.yml`: the release it
-leads to, then the run number), with the same apps and images (the image tag
-`develop` rather than `latest`). A build orders after the release before it
+leads to, then the run number), with the same images (the image tag
+`develop` rather than `latest`) and no desktop apps, which only releases have. A build orders after the release before it
 and before the one it leads to (`updates/semver.ts`). The owner picks a
 channel under Settings → Updates (`update.config`'s `channel`; by default
 the one the running PCP came from): **Stable** reads the latest release
 only, and never takes a build for it; **Develop** takes the latest version
-among the newest releases, a build or a release. Changing it forgets what the
+among the newest releases, a build or a release; the desktop app passes over
+one that has no app for its computer attached (`desktopInstaller`), which it
+could not install. Changing it forgets what the
 last check found, between rounds, so an answer for the other channel is never
 written back, and asks again at once while the check is on.
 
@@ -4894,7 +4944,7 @@ anything else is a checkout (`git pull` and a build). A develop build ahead
 of the last release counts as up to date.
 
 **The desktop app installs it itself,** when it can (a build of develop
-from that build's own pre-release, whose files `releases/latest` never
+that has the app from that build's own pre-release, whose files `releases/latest` never
 points at). The page cannot reach
 the wrapper (no IPC), so **Install and restart** records the owner's request
 in `update.status`, and `/api/health` repeats it, in the app only and for
@@ -5395,6 +5445,20 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
+- `create_notification()`, `wait_for_notification(id, timeout_seconds?)` and
+  `notify(id, message)` (`lib/core/notifications.ts`) let one conversation
+  wait for a push from another. Nothing wakes an assistant from outside its
+  conversation, but a held call's answer does where the app runs calls in the
+  background. The id (`notify_` and 12 digits of a UUID) is the credential,
+  within its vault: any of the vault's tokens that has it may wait on it or
+  trigger it, with no option on the token and no ask, since the message goes
+  only to who holds the id, bounded, free of hidden characters and framed as
+  another assistant's note. It is triggered once and keeps its message for
+  its day, so an answer lost to an app's own time limit is had by waiting
+  again. A wait is 45 seconds by default (some apps give up after a minute)
+  and an hour at most, with `notifications/progress` where the client asked
+  for it; a token revoked meanwhile is told nothing. All of it is in memory
+  only, bounded per token, and forgotten by a restart.
 - `read_result(id, offset?, length?, find?)` reads a slice of an answer
   PCP shortened and kept whole, or of a kept value; a file that is not text
   is described, not shown (below).
@@ -5554,7 +5618,10 @@ cannot work are answered with every problem and the schema, and leave no
 permission request for the owner. A reference to another document is
 refused (PCP fetches none), a pattern that could take exponential time is
 left to the tool, OpenAPI's `nullable` is honoured, and a kept result's
-handle stands for a string. `run_code`'s `pcp.call` keeps naming a server
+handle stands for a string. A kept file's handle in an MCP server's path
+argument (`tools/path-arguments.ts`: by its name, unless it says it takes
+base64 or the handle says `as`) is refused the same way, naming `put_file`
+and `save_file`: it would arrive as the file's base64. `run_code`'s `pcp.call` keeps naming a server
 and a tool, decided by `resolveCall`, and its arguments are checked the
 same way before it runs or asks.
 
@@ -5851,6 +5918,42 @@ token; the cleanup's results part removes expired rows and then every copy
 no row names (`pruneLinkCopies`, by names and dates, older than ten
 minutes, and part files older than a day).
 
+**Published pages** (`lib/core/pages/`, `app/pages/[id]/`): the store tool
+`publish_page` puts an HTML file, a folder or a zip of one from a store at
+`/pages/<random UUID>`, for anyone with the link, with no sign-in. It is
+offered and refused as `share_file` is (**Move files by link**, the store
+tool's level, Ask unless the owner chose another) and counts every folder
+under the path for folder levels. The files are copied when published, at
+most 1000 and 100 MB (or the largest file), all pages together within the
+size of PCP's own store; hidden files (`.env`, `.git`), links and
+`__MACOSX` are left out and named in the answer. The zip is read by
+`pages/zip.ts`, as untrusted input.
+
+The UUID (122 random bits) is the credential. `hosted_page` keeps its hash
+and a manifest under a key derived from it (`hosted_page_manifest:<id>`),
+which holds each file's own key; the files are sealed in the store format in
+`<data>/pages/<row id>/`. The title and the link for the owner's list (the
+Files page, where they remove a page) are sealed under the vault key
+(`hosted_page:<id>`). A page stays until removed, or for `expires_in_days`;
+it stops when its token is revoked or loses the switch, not when the token
+merely expires. Visits are not in the request log, which is a token's calls.
+Pages are not exported, are wiped with the vault, and the cleanup's results
+part removes expired ones and folders no row names.
+
+A page's scripts are an assistant's, on PCP's own host, so they must never
+run as PCP. Every file is served with a `sandbox` CSP without
+`allow-same-origin`: its origin is opaque, whoever opens it and however, so
+it has no session, no storage and cannot read PCP's answers. Because that
+origin is "null", the files allow any origin to read them, and they alone
+carry no `X-Frame-Options` (`next.config.ts`). Browsers give such an origin
+no location (Safari always refuses), so `/pages/<id>` is a small page of
+PCP's own that frames it: `public/hosted-page/bridge.js`, put into each HTML
+file when published, stands in for `navigator.geolocation` and asks
+`public/hosted-page/shell.js` around it, where the browser asks the visitor
+as for any site. The browser remembers that answer for PCP's address, so for
+every page published there. The sandbox also means no cookies or
+localStorage, and no `Referer` to other sites.
+
 **Uploads into a store** (`lib/core/store-uploads.ts`, #90): `receive_file`
 and `create_upload_link` take `store` and `folder` (a folder alone means
 PCP's own store). The store must be one the token reaches whose `save_file`
@@ -5880,7 +5983,7 @@ Some work an assistant asks for by what it is, not by a tool's name: read
 the text in a picture or a scan, fill in or merge a PDF, turn a document
 into Markdown or a PDF's page into a picture. Each is a capability
 (`lib/core/capabilities/list.ts`, a typed list: `read_image`, `pdf_edit`,
-`convert_document`) and one of PCP's own tools that every token has
+`convert_document`, `generate_image`, `describe_image`) and one of PCP's own tools that every token has
 (`read_image`, `edit_pdf`, `convert_document`). The tool does no work
 itself: a provider does, one of the token's own tools.
 
@@ -5969,6 +6072,51 @@ the pictures again. The common item is an API endpoint
 (`endpoints/openai-images/` in the common repository: `CommonItem.kind`
 "endpoint", added with the owner's own key on the import page), not a
 service.
+
+`describe_image` says in text what a picture shows, or answers a question
+about it (`question`, up to `MAX_QUESTION_CHARS`), for an assistant that
+cannot look at pictures itself (a voice call shows them as blank
+placeholders). It is a capability of its own, not an extension of
+`read_image`: that one is OCR and compares several readers, which a vision
+model's answer cannot be; a description is one provider's words. A Write
+tool like the others (`GUARD_NEVER`: describing one picture twice is no
+harm, unlike generating). The file is checked by its first bytes (a PNG,
+JPEG, WebP or GIF; a PDF is pointed to `convert_document`'s `to: "png"`)
+before any provider runs. Its provider is the `describe` operation
+(`providers.ts`): a tool found by what its name or description says
+(describe, caption, analyse, ask about, an image, a photo) that takes a
+picture as a handle or base64 (never a path in its folder without the file
+step), and not one that makes, edits or reads the text of pictures
+(`NOT_DESCRIBING`). The question goes where the provider takes one
+(`prompt`, `question`, `query`, `instruction`), and `DEFAULT_QUESTION` where
+the assistant gave none, so a provider that requires a prompt is filled;
+a required `model` takes the schema's own default. At most
+`MAX_DESCRIBE_PROVIDERS` are tried best first; its text is read off
+`description`, `answer`, `caption`, `output_text`, `response`, `output`,
+`text` or a plain text answer (`readings.ts describedText`), a provider that
+answers an error or no text failing. The picture leaves PCP for that
+provider, which is the owner's choice and the owner's account, so the
+capability's page says so.
+
+The owner's own model is the first provider (`capabilities/vision.ts`,
+Settings → Image understanding and the capability's page): an
+OpenAI-compatible chat-completions API that takes pictures, kept as the
+vault's `imageVision` setting (a preset or a typed address, a model, a text
+secret by id; the same checks as the AI agent's connection, which it is not
+tied to). `upstream.ts imageVisionProvider` is the only place its key is
+read: a preset reaches its own public address only, a typed address may be on
+the owner's own network, never PCP's own. `describeWithModel` sends the
+kept picture (opened by `describe_image` itself, never a pass-only result,
+at most `MAX_VISION_IMAGE_BYTES`) as a data URL in one message, bounded in
+body, answer and time, and fails only with a fixed reason (`VisionError`),
+never the provider's words or the key. It is asked first; where it fails, a
+tool among the token's own that describes pictures (the `describe` operation)
+is tried, and with neither the answer is the owner's link. The saved setting
+is tried once with a one-pixel picture, so a model that takes no pictures is
+refused where it is chosen. The token's page counts it as a way to call
+`describe_image`, and search no longer says it is not installed. A common
+item (a service or endpoint) would be another way, not needed for it: an API
+endpoint cannot build the data URL from a handle.
 
 `view_image` (`lib/core/view-image.ts`) is PCP's own Read tool, not a
 capability: it calls no provider. It shows the assistant one of its kept
@@ -6161,6 +6309,28 @@ proposal is saved. An assistant only proposes a grouping
 only as shown), never a level; assistants are told only that the level
 depends on the arguments.
 
+A grouping can be decided by a list and by several arguments (#246), such as
+a mail's `/to`, `/cc` and `/bcc` (`MAX_GROUP_ARGUMENTS` pointers, sealed as
+the first `argument` and the `more`, so one from before reads and hashes as
+it did). Each item of a list is a value of its own; a missing or null
+argument and an empty list have none, and a call with no value at all keeps
+the tool's level. The canonical program runs once per distinct value, one at
+a time, all of a call's runs sharing one run's time
+(`GROUP_SCRIPT_TIMEOUT_MS`); each id takes the strictest level of its groups,
+or the tool's when none decides it, and the call the strictest of its ids':
+it runs unasked only when every value is allowed and is refused when any one
+is Blocked. One item PCP cannot read (a handle, a secret, a `[kept:]`
+placeholder, an object, a list in a list), one program that fails, or more
+than `MAX_GROUP_CALL_VALUES` values in all makes the whole call unreadable,
+never decided by the values it could read. A per-value ask is about every
+value no group decides at once: its page names each, and "Always allow for"
+and "Block" write the token's level on a group of its own for each of them,
+in one transaction, or nothing when they would pass the bound. Where a group
+that asks and values no group decides both make the call ask, no answer for a
+group or a value would settle it, so the request offers Allow once and
+Decline only. The owner's save and `propose_tool_groups` take text, a number
+or a list of them at each pointer, and refuse a pointer into a list.
+
 A tool can also have a level for **all tokens** (`vault_tool_access`, the
 "All tokens" box on a token's page), and a token's own level wins over it:
 the specific line beats the general one. So a token's own `ask` is stored
@@ -6326,6 +6496,14 @@ owner's app. A Google tool list without the revision's cache hints is read
 as having them absent (`google/wire.ts`); every other server keeps the 2025
 handshake and declares no client capability.
 
+A Google product's `scopes` are what its server needs to exist; `extra`
+scopes (`google/products.ts`: Gmail's filters) are asked for with them but
+only some tools need them, so a sign-in without them keeps its servers and
+the Google page shows the permission as waiting. A call Google refuses for
+want of a scope PCP asks for and was not granted is a `forbidden` tool error
+with the link to that page (`google/permission.ts`), and the server's status
+stays as it was.
+
 `propose_tool_access` lets an assistant suggest levels for its own token,
 many at once (`lib/core/access-requests.ts`): each change names a server,
 tool names or `*` patterns (none for the whole server) and a level, later
@@ -6480,6 +6658,30 @@ whole and editable beside it, and written by the owner's save only while
 each tool's rule is still that (`access-requests.ts checkAccessRules`).
 Proposed instructions are kept even where they match the owner's, so a
 proposal cannot test for the owner's text.
+A review may end without a recommendation (#263): `defer_to_owner`, offered
+on every turn with a one-sentence reason, ends it at once and wins over
+anything else asked in the same turn; PCP ends it the same way when an
+answer cannot be read once more (a reply cut at the output limit, text in
+place of a call, a shape it cannot parse) or the turns run out. Each is
+stored as `needs_you` with `deferred` (`agent`, `unreadable`, `steps`), so
+it never approves. The last turn offers only `submit_review` and
+`defer_to_owner` and comes early: after the agent asked the owner for a
+tool, or once the time left is under two of its slowest turns. Only the
+provider failing (HTTP, unreachable, a turn past the deadline) is kept as
+failed. `submit_review` is read loosely only where that cannot approve
+(a recommendation's case, reasons as one string, no summary for anything
+but approve); approve is the word itself. Each review keeps its numbers
+(`stats`: time, turns, tool calls, tokens, how it ended) sealed with it and
+logs only those, never the request or the model's words.
+A review stops once its request no longer waits (`agent/stop.ts`): what
+ends a request (the owner's answer, the assistant withdrawing it, its tab
+closing) aborts the model call under way in this process, without waiting
+for it, and every review reads whether its request still waits before each
+turn and tool call, which also covers another process and an expiry. A tool
+call under way ends on its own, so the stop never counts against a server
+at the gate. It is kept as `stopped`, never as failed, and still counts in
+the token's reviews an hour, since it spent the owner's credit: asking and
+withdrawing is no way past that limit.
 The request and each tool answer sit inside tags
 named with a random value of that review's, which the system prompt
 names; tag-like text inside is spelled out first, so untrusted text
@@ -6519,3 +6721,73 @@ given back). A wrapper's
 inner calls still ask as they would, and so does a browser site. It writes
 no level and settles no other request. Proposals of every kind get a
 recommendation only.
+
+## Reports about PCP
+
+A problem with PCP or an idea for it (`lib/core/support/`) is a
+`support_report` row: its text sealed under `support_report:<id>`, and a
+keyed hash of what makes it the same report, unique in the vault. It comes
+from the owner (the Support page), an assistant (`report_problem`) or the AI
+agent (`agent/trouble.ts`: a function a review may call, or PCP itself when a
+review fails inside it). `scrub.ts` takes out addresses, hosts, email
+addresses, credentials, ids and the owner's names, and for the agent's words
+the request's arguments; it is a heuristic, so the owner reads the whole
+outgoing text, and a send goes through only while its hash (`basis`) is the
+one they were shown.
+
+PCP ships no key. By default the owner's own browser takes the text to the
+public support page, and PCP sends nothing. With an address and a text secret
+of theirs (the vault's `support` setting, the secret a `setting` use), PCP
+posts it to that Kaido's intake API (`send.ts`, the header from
+`upstream.ts supportEndpoint`), with a random id as the reporter. Only then
+can the agent's reports be set to go by themselves, and those leave out
+everything the model wrote, since a request it read may have shaped it.
+
+`report_problem` is no permission request: it never leaves a standing answer
+and has nothing to run. It answers `needs_owner` (reason `report`) with the
+page's link, and called again with the same text says what came of it. The
+bell counts waiting reports as one notice. A trouble the agent names is kept
+once per kind, request kind, server and tool, a few a day; noting one never
+fails a review. Rows go after 90 days with the cleanup, are never exported,
+and are in `wipeVault`.
+
+## Settings an assistant proposes
+
+An assistant reads and proposes a short, closed list of the owner's
+settings (#264, `lib/core/settings-changes.ts`): the AI agent's model, steps
+and time limit; the image model's provider, model and key; web search's
+provider and key; search's embeddings model and what it embeds; the
+browser's time zone and language; and the default time the duplicate guard
+remembers a call. `get_settings` (Read) answers each with its value now in
+words, its bounds or choices, and whether it can be proposed yet (the AI
+agent's and the embeddings' only once the owner set them up), with a key by
+the secret's name only for a token that may list secrets (else "set").
+`propose_settings_change` (Write) is a `settings_change` request that
+always asks, whatever the token's levels, and that the AI agent never
+answers (`approveByAgent` takes calls only): each setting before and after
+in plain words, what it affects, the assistant's note on why, and a
+warning where a secret would be sent to a provider; the new values are
+filled in and editable beside the approval (`checkChosenSettings`), and the
+yes (Save the settings; Not now; never a standing answer) writes them
+through each area's own checks and writes (`checkAgentConnection`,
+`checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
+`setDuplicateCallDefault`) only while the settings shown are as they were
+(`basis`). A key is named by the secret's name and found through
+`resolveSecretRef` with the `setting` use and the setting as its consumer
+(`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
+allows" and the owner's yes is the grant, as their pick on Settings is. A
+setting that sends a key is a use of it in `secretUses` (the AI agent,
+image understanding, web search, search's embeddings, Support), so the Secrets page
+names it, a deletion waits until the owner changes the setting, and the
+setting stays in the key's scope while it sends it; a provider at the address PCP
+names itself (a preset) may be proposed with it, and changing the provider
+needs its own key, so no key goes to another provider. An address someone
+types, a server or a service is never proposed (search's embeddings
+connection, a SearXNG address, a custom image model), and neither is
+anything the owner alone changes (`OWNER_ONLY_SETTINGS`): the password,
+recovery key, Touch ID and sessions; secrets' values; credentials and
+public-only; the machine's settings; export, restore and deleting the
+vault; the persistent browser profile; every level and a token's options;
+the AI agent's connection, tools, instructions and on switch; pacing,
+which is the floor an assistant's own pace never goes below; and repeated
+calls' per-tool times.

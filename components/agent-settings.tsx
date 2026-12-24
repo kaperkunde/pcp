@@ -359,7 +359,7 @@ export function ReviewFeatureForm({
         <Field
           label="Time limit (seconds)"
           htmlFor="agent-seconds"
-          hint={`${bounds.minSeconds} to ${bounds.maxSeconds}.`}
+          hint={`How long one review may take in all, ${bounds.minSeconds} to ${bounds.maxSeconds}. Give a slow model more.`}
         >
           <Input
             id="agent-seconds"

@@ -32,6 +32,7 @@ import {
   type GoogleAccount,
 } from "./meta"
 import {
+  askedScopes,
   coveredProducts,
   GOOGLE_IDENTITY_SCOPES,
   GOOGLE_PRODUCTS,
@@ -75,7 +76,7 @@ export type GoogleSettingsInput = {
 
 export type GoogleSettingsResult = {
   account: GoogleAccount
-  /** Products chosen whose scopes Google has not granted yet. */
+  /** Google has not granted everything the chosen products ask for. */
   needsConsent: boolean
   /** The client changed, so the sign-in it made ended. */
   signedOut: boolean
@@ -206,13 +207,12 @@ export async function saveGoogleSettings(
 
     await applyProducts(ctx, account, { publicUrl })
 
-    const covered = coveredProducts(products, account.granted)
-
     return {
       account: (await loadGoogleAccount(ctx)) ?? account,
       needsConsent:
         products.length > 0 &&
-        (account.status !== "connected" || covered.length !== products.length),
+        (account.status !== "connected" ||
+          scopesOf(products).some((scope) => !account.granted.includes(scope))),
       signedOut,
     }
   } catch (error) {
@@ -568,8 +568,13 @@ export type GoogleProductView = {
   allows: string
   scopes: string[]
   chosen: boolean
-  /** Google granted every scope it asks for. */
+  /** Google granted every scope its server needs. */
   granted: boolean
+  /**
+   * What a permission Google has not granted yet would add to a product
+   * that works without it (`extra`), or null.
+   */
+  waiting: string | null
   server: {
     id: string
     enabled: boolean
@@ -622,6 +627,8 @@ export async function googleView(
     redirectUrl: googleRedirectUrl(publicUrl),
     clientSecretName: secret ? secretName(ctx, secret) : null,
     products: GOOGLE_PRODUCTS.map((product) => {
+      const has = (scope: string) => account?.granted.includes(scope) === true
+      const granted = product.scopes.every(has)
       const found = opened.find(
         (entry) => entry.url === googleEndpoints().mcp(product.id),
       )?.row
@@ -630,11 +637,13 @@ export async function googleView(
         id: product.id,
         name: product.name,
         allows: product.allows,
-        scopes: [...product.scopes],
+        scopes: askedScopes(product),
         chosen: account ? chosen.includes(product.id) : product.defaultOn,
-        granted: product.scopes.every((scope) =>
-          account?.granted.includes(scope),
-        ),
+        granted,
+        waiting:
+          granted && product.extra && !product.extra.scopes.every(has)
+            ? product.extra.purpose
+            : null,
         server: found
           ? {
               id: found.id,

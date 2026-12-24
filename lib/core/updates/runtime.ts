@@ -1,5 +1,6 @@
 import { isSetUp } from "../vault"
 import { runUpdateRound } from "./check"
+import { desktopInstaller, installHost } from "./install"
 import {
   type UpdateChannel,
   UPDATE_FIRST_TICK_MS,
@@ -87,6 +88,7 @@ async function round(force: boolean): Promise<UpdateStatus> {
     force,
     fetchFn: state.fetchFn,
     channel,
+    installer: installHost().kind === "desktop" ? desktopInstaller() : null,
   })
 
   if (next === status) {

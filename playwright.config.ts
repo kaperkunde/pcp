@@ -268,6 +268,14 @@ export default defineConfig(
         use: signedIn("definitions"),
       },
       {
+        // The pcp.gg panel through a failed connection: one state, the
+        // reason and Try again, with the key and the tick kept.
+        name: "pcpgg",
+        testMatch: /pcpgg\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("pcpgg"),
+      },
+      {
         // Linked repositories against a fake GitHub: linking one, adding a
         // skill from it after reading it whole, an update available that waits
         // for the owner, and pushing one of theirs after its review.
@@ -341,6 +349,15 @@ export default defineConfig(
         testMatch: /log\.spec\.ts/,
         dependencies: ["setup"],
         use: signedIn("log"),
+      },
+      {
+        // Reports about PCP: read whole before they leave, taken to a
+        // stand-in support page or sent to it with a key; an assistant's
+        // waits for the owner; and all of it switched off.
+        name: "support",
+        testMatch: /support\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("support"),
       },
       {
         // Touch ID with a stand-in for the Mac app. Signs every browser out,

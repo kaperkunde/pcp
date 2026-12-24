@@ -404,7 +404,8 @@ Not defended against:
 - With dynamic DNS on, the service's token or password is stored
   **unencrypted** in the database (the `host_setting` table), because PCP uses
   it while nobody is signed in. Someone who reads the data directory can move
-  your DNS name. With HTTPS on, the certificate's private key and the ACME
+  your DNS name (with Porkbun, do whatever its keys may: give them only the
+  read and DNS permissions). With HTTPS on, the certificate's private key and the ACME
   account key are files under `tls/` in the data directory (mode 0600). Treat
   backups of the data volume accordingly.
 - A pcp.gg connection key is stored the same way: **unencrypted** in the

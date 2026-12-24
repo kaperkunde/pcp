@@ -37,6 +37,7 @@ import {
 import { SshAuthError, SshHostKeyError } from "../ssh/client"
 import { validateLogin } from "../ssh/hosts"
 import { roomForLink } from "../file-links"
+import { publishPage } from "../pages/pages"
 import { shareRefusal, shareStoreFile } from "../store-links"
 import { handleOf, type BytesKeeper, type ResultOpener } from "../tool-results"
 import {
@@ -55,7 +56,20 @@ import {
 } from "./files"
 import { DEFAULT_FIND_RESULTS, MAX_GET_TEXT_CHARS } from "./limits"
 import { ensureLocalStoreDir, localFs } from "./local"
-import { globMatcher, normalizeRootPath, splitPath } from "./paths"
+import {
+  folderNames,
+  loadStoreLevels,
+  pathGuard,
+  type FolderPass,
+  type PathGuard,
+  type ResultOrigin,
+} from "./folder-levels"
+import {
+  globMatcher,
+  joinRelative,
+  normalizeRootPath,
+  splitPath,
+} from "./paths"
 import { storeRoom } from "./quota"
 import { FileTooLargeError, type RemoteFs } from "./sftp"
 import { isStorageWrite, storageTool, storageTools } from "./tools"
@@ -504,7 +518,14 @@ export async function openStoreFolder(
   ctx: VaultContext,
   loaded: LoadedStorage,
   connect: StorageConnect,
-  { converting = false }: { converting?: boolean } = {},
+  {
+    converting = false,
+    guard,
+  }: {
+    converting?: boolean
+    /** A token's folder levels (#238); none on the owner's own pages. */
+    guard?: PathGuard
+  } = {},
 ): Promise<{ folder: StorageFolder; fs: RemoteFs; end: () => void }> {
   const refusal = convertingRefusal(loaded)
 
@@ -517,8 +538,11 @@ export async function openStoreFolder(
   try {
     const path = await storePath(loaded)
     const folder = isEncryptedStore(loaded.root)
-      ? await openEncrypted(ctx, loaded, fs, path)
-      : await openFolder(fs, path, { umask: loaded.root.umask })
+      ? await openEncrypted(ctx, loaded, fs, path, guard)
+      : await openFolder(fs, path, {
+          umask: loaded.root.umask,
+          ...(guard ? { guard } : {}),
+        })
     return { folder, fs, end: () => fs.end() }
   } catch (error) {
     fs.end()
@@ -532,6 +556,7 @@ export async function openEncrypted(
   loaded: LoadedStorage,
   fs: RemoteFs,
   path: string,
+  guard?: PathGuard,
 ): Promise<StorageFolder> {
   // The folder itself is checked as a plain one is (there, a folder); its
   // real path is where the objects go.
@@ -547,6 +572,7 @@ export async function openEncrypted(
       room: () => storeRoom(loaded),
     },
     fs,
+    guard,
   )
 }
 
@@ -556,8 +582,14 @@ export async function withFolder<T>(
   loaded: LoadedStorage,
   connect: StorageConnect,
   run: (folder: StorageFolder) => Promise<T>,
+  guard?: PathGuard,
 ): Promise<T> {
-  const { folder, end } = await openStoreFolder(ctx, loaded, connect)
+  const { folder, end } = await openStoreFolder(
+    ctx,
+    loaded,
+    connect,
+    guard ? { guard } : {},
+  )
 
   try {
     return await run(folder)
@@ -671,13 +703,16 @@ export async function callStorageTool(
     tokenId,
     keepBytes,
     open,
+    folderPass,
   }: {
     connect: StorageConnect
     publicUrl: string
-    /** The token calling: share_file's link is its own. */
+    /** The token calling: share_file's link is its own, its levels apply. */
     tokenId?: string
     keepBytes?: BytesKeeper
     open?: ResultOpener
+    /** The folders the owner allowed once for this call (#238). */
+    folderPass?: FolderPass
   },
 ): Promise<CallToolResult> {
   const { server } = loaded
@@ -726,14 +761,16 @@ export async function callStorageTool(
     }
 
     // A link only for a token that moves files by link, with room for one.
-    if (toolName === "share_file") {
+    if (toolName === "share_file" || toolName === "publish_page") {
       const refused = await shareRefusal(ctx, tokenId)
 
       if (refused) {
         return familyError(refused, "forbidden", { notes })
       }
 
-      await roomForLink(ctx, tokenId!, new Date())
+      if (toolName === "share_file") {
+        await roomForLink(ctx, tokenId!, new Date())
+      }
     }
 
     // Read before anything connects: an unknown id writes nothing.
@@ -797,20 +834,48 @@ export async function callStorageTool(
   }
 
   try {
-    const value = await withFolder(ctx, loaded, connect, (folder) =>
-      toolName === "share_file"
-        ? shareFile(ctx, folder, loaded, a, {
-            tokenId: tokenId!,
-            publicUrl,
-            fileBytes,
-          })
-        : runTool(folder, loaded, toolName, a, {
-            matcher,
-            upload,
-            passOnly,
-            fileBytes,
-            keepBytes,
-          }),
+    // The token's folder levels, checked by the store on the real path each
+    // name comes to (#238): the gate asked about the paths as named, this
+    // holds whatever they lead to. Without a token, those for all tokens.
+    const guard = pathGuard(
+      server.id,
+      await loadStoreLevels(ctx, tokenId ?? null, server.id),
+      folderPass,
+    )
+    const value = await withFolder(
+      ctx,
+      loaded,
+      connect,
+      async (folder) => {
+        const answered =
+          toolName === "share_file"
+            ? await shareFile(ctx, folder, loaded, a, {
+                tokenId: tokenId!,
+                publicUrl,
+                fileBytes,
+              })
+            : toolName === "publish_page"
+              ? await publish(ctx, folder, a, { tokenId: tokenId!, publicUrl })
+              : await runTool(folder, loaded, toolName, a, {
+                  matcher,
+                  upload,
+                  passOnly,
+                  fileBytes,
+                  keepBytes,
+                  guard,
+                })
+        const skipped = guard.passedOver()
+
+        // A find says which folders it did not look in, without their files.
+        return toolName === "find_files" && skipped.length > 0
+          ? {
+              ...(answered as object),
+              not_searched: skipped,
+              note: `Not searched: ${skipped.join(", ")}. The owner is asked first about what is in ${skipped.length === 1 ? "that folder" : "those folders"}: find_files with path set to one asks them.`,
+            }
+          : answered
+      },
+      guard,
     )
 
     if (server.status !== "ok") {
@@ -897,6 +962,44 @@ async function shareFile(
   }
 }
 
+/** publish_page: a web page at a public link (lib/core/pages/). */
+async function publish(
+  ctx: VaultContext,
+  folder: StorageFolder,
+  a: Record<string, unknown>,
+  { tokenId, publicUrl }: { tokenId: string; publicUrl: string },
+): Promise<unknown> {
+  const page = await publishPage(ctx, {
+    tokenId,
+    publicUrl,
+    folder,
+    path: String(a.path),
+    title: typeof a.title === "string" ? a.title : undefined,
+    days: typeof a.expires_in_days === "number" ? a.expires_in_days : undefined,
+  })
+  const secure = page.url.startsWith("https://")
+
+  return {
+    url: page.url,
+    title: page.title,
+    files: page.files,
+    size: page.bytes,
+    ...(page.expiresAt ? { expiresAt: page.expiresAt.toISOString() } : {}),
+    ...(page.leftOut.length > 0
+      ? { notPublished: page.leftOut.slice(0, 20) }
+      : {}),
+    note: `Anyone holding the link can open the page${page.expiresAt ? " until it expires" : ""}. It is a copy: publish again for a changed one, which gets a link of its own. The owner removes a page on PCP's Files page.${
+      page.leftOut.length > 0
+        ? ` Hidden files and links are not published (${page.leftOut.length}).`
+        : ""
+    }${
+      secure
+        ? ""
+        : " PCP's address is not https, so browsers give the page no location except on the machine PCP runs on."
+    }`,
+  }
+}
+
 async function runTool(
   folder: StorageFolder,
   loaded: LoadedStorage,
@@ -908,12 +1011,14 @@ async function runTool(
     passOnly,
     fileBytes,
     keepBytes,
+    guard,
   }: {
     matcher: ((name: string) => boolean) | null
     upload: Buffer | null
     passOnly: boolean
     fileBytes: number
     keepBytes?: BytesKeeper
+    guard: PathGuard
   },
 ): Promise<unknown> {
   const path = typeof a.path === "string" ? a.path : ""
@@ -934,6 +1039,17 @@ async function runTool(
     case "get_file": {
       const read = await folder.read(path, fileBytes)
       const type = fileMediaType(read.name, read.bytes)
+      // Where it came from goes with the copy (#238): using it elsewhere
+      // meets that folder's level, and reading it out the owner's Allow
+      // once of this very call.
+      const at = folderNames(read.at)
+      const origin: ResultOrigin[] = [
+        {
+          s: loaded.server.id,
+          p: joinRelative(at),
+          ...(guard.passedAt(at) ? { r: true as const } : {}),
+        },
+      ]
 
       // Saved from a part keep named: a pass-only result again, never its
       // text (#158).
@@ -949,6 +1065,7 @@ async function runTool(
           serverId: loaded.server.id,
           toolName,
           passOnly: true,
+          origin,
         })
 
         return {
@@ -990,6 +1107,7 @@ async function runTool(
         name: read.name,
         serverId: loaded.server.id,
         toolName,
+        origin,
       })
 
       return {

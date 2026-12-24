@@ -22,8 +22,17 @@ export type FakeRequest = {
 }
 
 export type FakeAnswer =
-  | { content?: string | null; toolCalls?: Array<Omit<ToolCall, "type">> }
+  | {
+      content?: string | null
+      toolCalls?: Array<Omit<ToolCall, "type">>
+      /** As a provider says why it stopped: "length" when cut (#263). */
+      finishReason?: string
+      /** Tokens, as a provider counts them (#263). */
+      usage?: { prompt_tokens: number; completion_tokens: number }
+    }
   | { status: number; body?: string }
+  /** The choice's message as it is, however a provider shapes it (#263). */
+  | { message: unknown; finishReason?: string }
 
 /** An answer that calls one function. */
 export function callsTool(
@@ -82,14 +91,34 @@ export async function startFakeLlm(
         return
       }
 
+      if ("message" in answer) {
+        res.writeHead(200, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            id: "chatcmpl-fake",
+            object: "chat.completion",
+            choices: [
+              {
+                index: 0,
+                finish_reason: answer.finishReason ?? "stop",
+                message: answer.message,
+              },
+            ],
+          }),
+        )
+        return
+      }
+
       res.writeHead(200, { "Content-Type": "application/json" }).end(
         JSON.stringify({
           id: "chatcmpl-fake",
           object: "chat.completion",
+          ...(answer.usage ? { usage: answer.usage } : {}),
           choices: [
             {
               index: 0,
-              finish_reason: answer.toolCalls?.length ? "tool_calls" : "stop",
+              finish_reason:
+                answer.finishReason ??
+                (answer.toolCalls?.length ? "tool_calls" : "stop"),
               message: {
                 role: "assistant",
                 content: answer.content ?? null,

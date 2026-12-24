@@ -14,6 +14,7 @@ import {
   MIRRORED_LEAD,
   ownToolsOf,
   STANDING_LEAD,
+  TRY_PROGRAM_RULE,
   type GatewayScope,
 } from "../gateway"
 import { db } from "../db"
@@ -59,8 +60,14 @@ const OWN_TOOLS = [
   "get_server_limits",
   "propose_server_limits",
   "change_sign_in",
+  "get_settings",
+  "propose_settings_change",
+  "create_notification",
+  "wait_for_notification",
+  "notify",
   "get_version",
   "update_pcp",
+  "report_problem",
   "read_result",
   "share_result",
   "receive_file",
@@ -91,11 +98,13 @@ const OWN_TOOLS = [
   "convert_document",
   "edit_pdf",
   "generate_image",
+  "describe_image",
   // PCP's own store, and the others by store (#90).
   "list_folder",
   "find_files",
   "get_file",
   "share_file",
+  "publish_page",
   "save_file",
   "make_folder",
   "move",
@@ -136,6 +145,7 @@ const PROPOSALS = [
   "propose_tool_groups",
   "propose_server_limits",
   "change_sign_in",
+  "propose_settings_change",
   "request_secret",
   "edit_secret",
   "rotate_secret",
@@ -146,6 +156,7 @@ const PROPOSALS = [
   "delete_wrapper",
   "update_endpoint",
   "update_pcp",
+  "report_problem",
 ]
 
 let cleanup: () => Promise<void>
@@ -285,19 +296,24 @@ describe("PCP's own tools", () => {
         "check_upload",
         "connect_account",
         "convert_document",
+        "create_notification",
         "create_upload_link",
         "create_wrapper",
         "delete_secret",
         "delete_wrapper",
+        "describe_image",
         "edit_secret",
         "edit_pdf",
         "generate_image",
         "get_endpoint",
         "get_server_limits",
+        "get_settings",
         "get_version",
         "get_wrapper",
         "list_secrets",
+        "notify",
         "propose_server_limits",
+        "propose_settings_change",
         "change_sign_in",
         "propose_tool_access",
         "propose_tool_groups",
@@ -309,7 +325,9 @@ describe("PCP's own tools", () => {
         "share_result",
         "update_endpoint",
         "update_pcp",
+        "report_problem",
         "update_wrapper",
+        "wait_for_notification",
         "web_search",
       ].sort(),
     )
@@ -345,6 +363,7 @@ describe("PCP's own tools", () => {
       "propose_tool_access",
       "propose_tool_groups",
       "propose_server_limits",
+      "propose_settings_change",
       "change_sign_in",
       "request_secret",
       "edit_secret",
@@ -356,6 +375,7 @@ describe("PCP's own tools", () => {
       "update_wrapper",
       "delete_wrapper",
       "update_pcp",
+      "report_problem",
     ]) {
       expect(
         tools.find((tool) => tool.name === name)!.description,
@@ -376,6 +396,15 @@ describe("PCP's own tools", () => {
     expect(
       everyTool.find((tool) => tool.name === "web_fetch")!.description,
     ).toContain("before you say you cannot")
+  })
+
+  it("tell an assistant to try a wrapper's whole program before it proposes it", () => {
+    for (const name of ["create_wrapper", "update_wrapper"]) {
+      expect(
+        everyTool.find((tool) => tool.name === name)!.description,
+        name,
+      ).toContain(TRY_PROGRAM_RULE)
+    }
   })
 
   it("has every tool a program may call (program-tools.ts) as one of its own, at the tier the list says", async () => {
@@ -403,7 +432,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -427,8 +456,14 @@ describe("PCP's own tools", () => {
       get_server_limits: /^Get a server's limits/,
       propose_server_limits: /^Propose server limits/,
       change_sign_in: /^Change a server's sign-in/,
+      get_settings: /^Get PCP's settings/,
+      propose_settings_change: /^Propose settings changes/,
+      create_notification: /^Make a notification ID/,
+      wait_for_notification: /^Wait for a notification/,
+      notify: /^Send a notification to/,
       get_version: /^Get PCP's version/,
       update_pcp: /^Update PCP to the newes/,
+      report_problem: /^Report a problem with PCP/,
       check_run: /run/,
       read_result: /result/,
       share_result: /file/,
@@ -458,10 +493,12 @@ describe("PCP's own tools", () => {
       convert_document: /document/,
       edit_pdf: /PDF/,
       generate_image: /^Make an image from /,
+      describe_image: /^Describe an image/,
       list_folder: /^List files in a folder/,
       find_files: /^Find files by name/,
       get_file: /^Get a file as a handle/,
       share_file: /^Share a stored file/,
+      publish_page: /^Publish a web page/,
       save_file: /^Save a file to a store/,
       make_folder: /^Make a folder/,
       move: /^Move or rename/,
@@ -1056,13 +1093,17 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
 
     expect(declared("never")).toEqual(
       [
+        "create_notification",
         ...STORAGE_TOOL_NAMES,
         "read_image",
+        "describe_image",
         "view_image",
         "convert_document",
         "edit_pdf",
         // Its request is found again while it waits; a refusal is asked anew.
         "update_pcp",
+        // Called again on purpose: it says what came of the report.
+        "report_problem",
       ].sort(),
     )
     expect(declared("reads")).toEqual(["memory", "web_fetch"])

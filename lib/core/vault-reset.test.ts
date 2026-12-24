@@ -146,6 +146,18 @@ async function populate() {
     mediaType: "text/plain",
   })
   await receiveFile(ctx, { tokenId, publicUrl: "https://pcp.example" })
+  // A published page: its row only.
+  await db().hostedPage.create({
+    data: {
+      id: "page1",
+      vaultId,
+      tokenId,
+      secretHash: "h",
+      manifest: new Uint8Array([1]),
+      about: new Uint8Array([1]),
+      bytes: 1,
+    },
+  })
   await createUploadLink(ctx, {
     tokenId,
     publicUrl: "https://pcp.example",
@@ -245,6 +257,17 @@ async function populate() {
       status: "succeeded",
     },
   })
+  // A report about PCP that waits for the owner.
+  await db().supportReport.create({
+    data: {
+      id: "report1",
+      vaultId,
+      source: "owner",
+      status: "waiting",
+      contentKey: "k",
+      sealed: new Uint8Array([1]),
+    },
+  })
   // A permission request and the AI agent's review of it (#237).
   await db().permissionRequest.create({
     data: {
@@ -316,6 +339,7 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.secret_browser_origin).toBe(1)
     expect(before.api_token_secret_allowance).toBe(1)
     expect(before.call_record).toBe(1)
+    expect(before.support_report).toBe(1)
     expect(before.permission_review).toBe(1)
     expect(before.agent_tool_rule).toBe(1)
     expect(before.server_definition).toBe(1)

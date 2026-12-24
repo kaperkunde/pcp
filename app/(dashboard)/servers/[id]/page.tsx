@@ -85,7 +85,7 @@ function argumentNamesOf(inputSchema: string): string[] {
 function shownGrouping(grouping: Grouping | undefined) {
   return grouping
     ? {
-        argument: grouping.argument,
+        arguments: grouping.arguments,
         canonical: grouping.canonical,
         label: grouping.label,
         calls: grouping.calls,

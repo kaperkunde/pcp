@@ -342,7 +342,10 @@ async function keptMasks(
     let held = cache.get(row.id)
 
     if (!held || held.tokenId !== tokenId) {
-      const opened = await openResult(ctx, { tokenId, id: row.id }, now)
+      // PCP's own masks, never handed out (#238 levels do not apply).
+      const opened = await openResult(ctx, { tokenId, id: row.id }, now, {
+        as: "owner",
+      })
 
       held = {
         tokenId,

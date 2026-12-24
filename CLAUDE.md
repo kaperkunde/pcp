@@ -399,7 +399,8 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   `confirmShare` unchanged). A new way in gets a test against
   `fake-github.ts`.
 - Groups by argument (`lib/core/tool-groups/`, #232): a tool's level can depend
-  on one argument's value. A grouping (`tool_grouping`: a JSON Pointer, a
+  on its arguments' values. A grouping (`tool_grouping`: one JSON Pointer or
+  up to `MAX_GROUP_ARGUMENTS`, #246, a
   `canonical` and a `label` program, the Read tools of the same server they may
   call, sealed under `tool_grouping:<id>`) holds groups (`tool_group`) of exact
   canonical ids; a group's level is a token's own or all tokens', the token's
@@ -408,6 +409,14 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   wrapper's `innerCall`, `permission-cover.ts`): the strictest matched group,
   else the tool's level when no matched group has a level (a grouping none of
   whose groups has a level is inert, and a missing argument matches nothing).
+  Lists (#246): each item at a pointer is a value of its own, a missing or
+  null argument and an empty list have none (a call with none keeps the
+  tool's level), and the call takes the strictest of its values' levels,
+  each value the strictest of its groups or else the tool's; the canonical
+  program runs once per distinct value, one at a time, within one run's time
+  (`GROUP_SCRIPT_TIMEOUT_MS`), and one item it cannot read, one failed run or
+  more than `MAX_GROUP_CALL_VALUES` values makes the whole call unreadable
+  (below), never decided by the rest.
   A grouping may be per value (`perValue`, sealed with it; `per_value` on
   `propose_tool_groups`): never inert for want of levels, and a readable value
   no group with a level decides gets the tool's level with the decision
@@ -417,7 +426,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   tool's own answers as they are; either writes the token's own level on the
   group holding just that id, made for it if none does (`writeValueGroup` in
   `rows.ts`: named by its label, `valueGroup`), never the tool's, and Always
-  allow settles what it now covers. Such groups are ordinary on the
+  allow settles what it now covers. With several such values in one call the
+  ask is about all of them (`GroupAsk.values`, each named on the page), and
+  either answer writes a group for each in one transaction or nothing; where a
+  group that asks and values no group decides both make it ask (`mixed`), it
+  offers Allow once and Decline only. Such groups are ordinary on the
   owner's pages, counted apart from `MAX_GROUPS_PER_TOOL` up to
   `MAX_VALUE_GROUPS_PER_GROUPING` (at the bound the ask offers neither and
   says why), outside a proposal's `basis`, and kept when a proposal is saved.
@@ -427,8 +440,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   any group has a level stricter than the tool's own for the token, the call
   gets the strictest such level (Blocked refuses, Ask asks, and the request
   says the argument could not be read for grouping, offering Allow once and
-  Decline only), else the tool's own. The grouped argument is text or a
-  number (the owner's save and `propose_tool_groups` refuse any other), and
+  Decline only), else the tool's own. Each grouped argument is text, a
+  number or a list of them (the owner's save and `propose_tool_groups`
+  refuse any other, and a pointer into a list), and
   the canonical id is exactly what the program returned. The group lines of a
   request are `ownerOnly`: no text an assistant reads carries a group's name,
   label or id. A Block or Always allow on a group's ask writes only the groups
@@ -476,6 +490,43 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   cleared, never lifting a block set since. Add a test for each new field
   (`proposed-access.test.ts`, `register-server.test.ts`,
   `wrappers.test.ts`).
+- The owner's settings an assistant may propose (#264,
+  `lib/core/settings-changes.ts`) are one closed list (`SETTINGS_CHANGE_KEYS`:
+  the AI agent's model, steps and time limit, the image model, web search's
+  provider and key, search's embeddings model and what it embeds, the
+  browser's time zone and language, the repeated-calls default), read with
+  `get_settings` and proposed with `propose_settings_change`: a
+  `settings_change` request that always asks (never the AI agent's), shows
+  each before and after, is editable beside the approval
+  (`checkChosenSettings`) and writes through each area's own checks only
+  while its `basis` holds. A key is a secret's name through
+  `resolveSecretRef` (use `setting`, the setting its consumer:
+  `secret-uses.ts SETTING_USES`, "also allows" on the page when outside
+  the key's scope), for a preset provider only and named only by a token
+  that may list secrets; a new provider takes its own key. Every setting
+  that sends a key (the AI agent, image understanding, web search,
+  search's embeddings) is a use of it in `secretUses` (via `setting`, not
+  a server: no scope row, no alert), and a new one goes there too.
+  Everything in `OWNER_ONLY_SETTINGS` stays out: never add the password,
+  sessions, secrets' values, credentials or public-only, host settings,
+  export, restore or deleting the vault, the persistent profile, a level,
+  the agent's connection, tools or switch, pacing, or an address someone
+  types. Of the host settings `get_settings` reads one, dynamic DNS
+  (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
+  field gets a test in `settings-changes.test.ts`.
+- Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
+  for a support system. By default the owner carries a report to the public
+  page (`support/limits.ts DEFAULT_SUPPORT_PAGE`); PCP sends one only with an
+  address and text secret of the owner's (the vault's `support` setting, the
+  owner's alone; the header from `upstream.ts supportEndpoint`). Every text
+  goes through `scrub.ts`, and leaves only as the owner was shown it
+  (`basis`). `report_problem` (an assistant's) only writes one down and links
+  the page; called again with the same text it says what came of it. The AI
+  agent's (`agent/trouble.ts`) are PCP's own words and facts, never a name,
+  with the model's words apart in `details`: where the owner lets them go by
+  themselves, `details` never does. Same trouble once, a few a day, and a
+  review never fails or waits for one. A new field or way in gets a test in
+  `support/support.test.ts`.
 - Mail accounts (`lib/core/mail/`) never read a secret: `upstream.ts` hands
   in a `MailCredential` (the header, the login, or an OAuth bearer from
   `credential()`, renewed through `endpointToken` like an API endpoint's). Mail travels encrypted only (TLS, or STARTTLS that
@@ -603,7 +654,32 @@ storageConnect`), never in the background, and SFTP for nothing else;
   file browser) go through the same confinement, and a preview goes out
   only as `storage/browse.ts` decides: an image (never SVG), a PDF, a sound
   or a video as itself only when its first bytes agree, text as plain text,
-  anything else as a download. Limits go in
+  anything else as a download. A folder of a store can have a level
+  (#238, `storage/folder-levels.ts`, `folder_level`: per store, its path
+  sealed under `folder_level:<id>` and found by a keyed hash, a token's own
+  or for all tokens, the token's own winning; the nearest folder with one
+  decides, NFC, case and all), set only by the owner (the store's file
+  browser, the token's page, or their Always allow or Block on a request
+  that asked because of one); an assistant never sets, proposes or is
+  told of one. The stricter of it and the tool's level decides, in one
+  place (`decideCallFolders`, from `gateway.ts` callResolved and
+  forwardCall, a wrapper's `innerCall` and `permission-cover.ts`): a store
+  tool's paths (a move's both ends, a move or delete with everything under
+  them) and, for any tool, the kept files its arguments hand on, by their
+  sealed `tool_result.origin` (a store and path, stamped by `get_file` and
+  carried to what a call makes from them). Blocked refuses without saying
+  whether anything is there; ask is a `call` request whose sealed
+  `folder_ciphertext` names the store, folder and file to the owner only
+  (`ownerOnly`), answered Allow once (a `FolderPass` for that call alone,
+  only on the owner's own answer), Always allow or Block (the token's
+  folder level, never the tool's), never Allow for, never by the AI agent.
+  Underneath, the store checks the real path each name resolves to
+  (`pathGuard` in `files.ts` and `encrypted.ts`): a link never leads past
+  a level, a listing or find never shows a blocked folder, and a find does
+  not enter one that asks (`not_searched`); and `openResult` refuses a
+  kept file whose folder no longer allows the use (`as`: "use" for a
+  call's arguments, "read" for the readers, "owner" for the owner's own).
+  The owner's Files pages are not limited. Limits go in
   `storage/limits.ts`, and a new tool, argument or way a path is resolved
   gets a test against the test server's SFTP (`storage/storage.test.ts`)
   or a temporary data folder (`storage/stores.test.ts`); a change to the
@@ -636,6 +712,13 @@ storageConnect`), never in the background, and SFTP for nothing else;
   ask is an `exit_use` request showing the exit, its label and the request.
   The request log names the exit, never the site. Limits go in
   `exits/limits.ts`.
+- Published pages (`lib/core/pages/`, `app/pages/`) are an assistant's
+  scripts on PCP's own host: every file under `/pages/<id>/site/` goes out
+  with `PAGE_CSP`, a sandbox that never has `allow-same-origin`, and PCP's
+  page around it hands in only the visitor's location
+  (`public/hosted-page/`). Anything new a page may do is added there, never
+  by loosening the sandbox. The id is the credential, kept as a hash; hidden
+  files are never published; only the owner removes a page.
 - Services (`lib/core/services/`) run with the Docker or Podman the owner
   already has on an SSH server PCP holds, through the engine's command line
   over SSH `exec` only: PCP installs no engine, never touches a socket and
@@ -750,7 +833,10 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `convert_document` (also a PDF's page to a picture, `to: "png"`) and
   `generate_image` (Write, spends money: held by the duplicate guard, its
   `store`/`folder` saving through the store's own `save_file`; its common
-  item is an API endpoint, `CommonItem.kind`) are
+  item is an API endpoint, `CommonItem.kind`) and
+  `describe_image` (Write: a picture's description, or the answer to a
+  question about it, as text from a vision provider tried best first; no
+  common item yet, so its setup answer names none) are
   PCP's own tools for every token; `view_image` (`view-image.ts`) is PCP's
   own Read tool beside them, not a capability: it shows a kept picture
   itself and calls no provider. The work is a
@@ -890,6 +976,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   bytes agree, text (HTML and SVG too) as plain text, the rest as a
   download, sandboxed and nosniff. Nothing else serves a kept result over
   HTTP.
+- Notifications between assistants (`lib/core/notifications.ts`:
+  `create_notification`, `wait_for_notification`, `notify`) are in memory
+  only, bounded per token, never stored, logged or exported. The id is the
+  credential, within its vault; it is triggered once and its message stays
+  for its day, so a wait can be made again. A message is another assistant's
+  note, never framed as the owner's, and reaches no one without the id.
 - The request log (`lib/core/request-log.ts`) is a token's calls by name:
   tool, server, upstream tool, time, outcome, the permission request an
   ask made, whether it was a repeat the assistant confirmed (`rerun`, never
@@ -1204,7 +1296,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   new way in.
 - A secret's scope (`lib/core/secret-scope.ts`, #162) is where it may be
   used: `secret_scope` rows (servers, endpoints, mail and calendar
-  accounts, services, wrappers), whatever uses it now (always in scope
+  accounts, services, wrappers), whatever uses it now (the Google sign-in
+  and the owner's settings too, which have no row; always in scope
   while it does), its sites, or `scope_anywhere`. Only the owner's pages
   widen it: the Secrets page's Scope, their own pick of a secret on a
   server's page (the use is the grant), or their yes to a proposal whose
@@ -1340,6 +1433,16 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `propose_tool_access` that names `auto_review` or `instructions` (shown
   whole and editable, written only over the rule it was proposed against,
   `was`).
+  A review the agent cannot decide ends at once (#263, `defer_to_owner`,
+  offered every turn, winning over anything else in its turn), as does one
+  whose answer is unreadable after one reminder or that ran out of turns:
+  stored as `needs_you` with `deferred`, never an approval, its reason on
+  the request's page; approve is the word itself, never a loose reading.
+  Its numbers (`stats`, never its words) are kept and logged.
+  A review whose request no longer waits stops (`agent/stop.ts stopReview`,
+  called by whatever ends a request, once its write is done; the review
+  reads the request again before each turn and tool call), kept as
+  `stopped`, never as failed. A new way a request ends calls it.
   "Agent approves" (`agent` in `TOOL_LEVELS`)
   is a level for tool calls only, an ask everywhere but
   `approveByAgent` (`permissions.ts`): a call the agent recommends approving is claimed (`via`

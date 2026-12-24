@@ -30,7 +30,7 @@ function refresh() {
 
 /**
  * Saves the client and the chosen products. With `intent` "connect", or when
- * a chosen product still lacks Google's permission, the owner goes on to
+ * a chosen product still lacks a permission of Google's, the owner goes on to
  * Google's one consent page, and comes back to PCP's shared callback.
  */
 export async function saveGoogleAction(
@@ -66,7 +66,7 @@ export async function saveGoogleAction(
       message: saved.signedOut
         ? "Saved. You changed the client, so Google is signed out: connect it again."
         : saved.needsConsent
-          ? "Saved. Choose Connect to give PCP the permissions the new products need."
+          ? "Saved. Choose Connect to give PCP the permissions your products still lack."
           : "Saved.",
     }
   })

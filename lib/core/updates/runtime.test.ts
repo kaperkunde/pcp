@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { scratchDatabase } from "../test-db"
 import { PCP_VERSION } from "../version"
@@ -123,6 +123,33 @@ describe("the develop channel", () => {
       downloads:
         "https://github.com/kaperkunde/pcp/releases/download/v999.0.1-dev.4",
     })
+  })
+
+  it("offers the desktop app only a version that has its file", async () => {
+    const releases = [
+      { tag_name: "v999.0.1-dev.4", assets: [] },
+      { tag_name: "v999.0.0", assets: [{ name: "PCP-mac-arm64.dmg" }] },
+    ]
+    setUpdateFetch(
+      (async () =>
+        new Response(JSON.stringify(releases))) as unknown as typeof fetch,
+    )
+    await setUpdateChannel("develop")
+
+    vi.stubEnv("PCP_DESKTOP", "1")
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin")
+    vi.spyOn(process, "arch", "get").mockReturnValue("arm64")
+    try {
+      expect((await checkNow()).latest?.version).toBe("999.0.0")
+      expect((await updatesOverview()).downloads).toBe(
+        "https://github.com/kaperkunde/pcp/releases/latest/download",
+      )
+    } finally {
+      vi.restoreAllMocks()
+      vi.unstubAllEnvs()
+    }
+
+    expect((await checkNow()).latest?.version).toBe("999.0.1-dev.4")
   })
 
   it("forgets what the other channel found, and keeps an install the owner asked for", async () => {

@@ -41,12 +41,23 @@ import {
 } from "@/lib/core/constants"
 import type { ProposedAccessShown } from "@/lib/core/proposed-access"
 import type { LimitsShown } from "@/lib/core/gate/proposals"
+import type { SettingsChangeShown } from "@/lib/core/settings-changes"
+import {
+  initialSettingInputs,
+  SettingsChangeFields,
+  settingsFromInputs,
+  type SettingInputs,
+} from "@/components/settings-change-fields"
 import {
   initialLimitInputs,
   LimitsFields,
   limitsFromInputs,
   type LimitInputs,
 } from "@/components/limits-fields"
+import {
+  loginNameHints,
+  secretFieldHints,
+} from "@/components/secret-field-hints"
 
 /** The answers that carry out the request, rather than turn it down. */
 const AGREES: Decision[] = ["allow_once", "allow_for", "always", "always_value"]
@@ -140,6 +151,7 @@ export function PermissionDecision({
   revision,
   access = null,
   limits = null,
+  settings = null,
   sites = null,
   scopeChanges = null,
   alsoAllows = [],
@@ -177,6 +189,8 @@ export function PermissionDecision({
   access?: ProposedAccessShown | null
   /** A server's limits the assistant proposed, editable (lib/core/gate/). */
   limits?: LimitsShown | null
+  /** Settings the assistant proposed, editable (settings-changes.ts). */
+  settings?: SettingsChangeShown | null
   sites?: SecretSitesShown | null
   scopeChanges?: {
     secretName: string
@@ -242,6 +256,10 @@ export function PermissionDecision({
   )
   const [limitInputs, setLimitInputs] = useState<LimitInputs>(() =>
     limits ? initialLimitInputs(limits.fields) : {},
+  )
+
+  const [settingInputs, setSettingInputs] = useState<SettingInputs>(() =>
+    settings ? initialSettingInputs(settings) : {},
   )
 
   const credentialForm = `permission-${id}-credentials`
@@ -337,6 +355,9 @@ export function PermissionDecision({
             }
           : undefined,
         chosenLimits ? chosenLimits.limits : undefined,
+        settings && agrees
+          ? settingsFromInputs(settings, settingInputs)
+          : undefined,
       )
 
       return result.status === "ok"
@@ -448,12 +469,10 @@ export function PermissionDecision({
       <Input
         id={`permission-${id}-secret`}
         type="password"
-        // A browser password, right after the login name: what a password
-        // manager fills or saves as one sign-in. Safari takes "new-password"
-        // for a login name and puts the password there, so it is the plain
-        // pair; PCP's own Generate covers a new one.
-        name={credential ? "password" : undefined}
-        autoComplete={credential ? "current-password" : "off"}
+        // A third-party secret, never PCP's own login: a new password to
+        // the browser, ignored by password managers (#222).
+        name="secret-value"
+        {...secretFieldHints}
         value={secretValue}
         onChange={(event) => setSecretValue(event.target.value)}
         disabled={pending}
@@ -464,12 +483,16 @@ export function PermissionDecision({
   return (
     <div className="flex flex-col gap-5">
       {credential ? (
-        // The login name and the password together, for a password manager
-        // to save as one sign-in; the sites stay outside, out of its reach.
+        // The login name and the value together in one form so Allow submits
+        // both; no password manager is invited to fill or save it (#222).
         <form
           id={credentialForm}
           className="flex flex-col gap-5"
-          autoComplete="on"
+          autoComplete="off"
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+          data-form-type="other"
           // Enter in the login name, Length or Leave out is not Allow: the
           // sites below have not been looked at. Only the Allow button, or
           // Enter in the password field, answers.
@@ -502,11 +525,8 @@ export function PermissionDecision({
           >
             <Input
               id={`permission-${id}-username`}
-              name="username"
-              autoComplete="username"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
+              name="login-name"
+              {...loginNameHints}
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               disabled={pending}
@@ -755,6 +775,24 @@ export function PermissionDecision({
             fields={limits.fields}
             inputs={limitInputs}
             onChange={setLimitInputs}
+            disabled={pending}
+          />
+        </fieldset>
+      ) : null}
+      {settings ? (
+        <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
+          <legend className="mb-1 text-[15px] text-foreground">
+            New values
+          </legend>
+          <p className="m-0 text-xs text-muted-foreground">
+            Filled in as the assistant proposed; change any before you save.
+            Only these settings change. You can change them later on their own
+            pages.
+          </p>
+          <SettingsChangeFields
+            shown={settings}
+            inputs={settingInputs}
+            onChange={setSettingInputs}
             disabled={pending}
           />
         </fieldset>

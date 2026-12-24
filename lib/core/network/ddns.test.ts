@@ -7,6 +7,7 @@ import {
   DDNS_BLIND_INTERVAL_MS,
   DDNS_REFRESH_MS,
   type DdnsConfig,
+  ddnsForAssistant,
   ddnsHostname,
   ddnsView,
   getDdnsConfig,
@@ -221,6 +222,27 @@ describe("reading the form", () => {
     expect(
       parseDdnsInput({ ...input, record: "pcp.example.com" }, null),
     ).toMatchObject({ record: "pcp.example.com" })
+  })
+
+  it("takes both Porkbun keys, and keeps the saved ones", () => {
+    const input = { provider: "porkbun", zone: "Example.com", record: "pcp" }
+    const saved = parseDdnsInput(
+      { ...input, apiKey: "pk1_a", secretApiKey: "sk1_b" },
+      null,
+    )
+
+    expect(saved).toEqual({
+      provider: "porkbun",
+      apiKey: "pk1_a",
+      secretApiKey: "sk1_b",
+      zone: "example.com",
+      record: "pcp.example.com",
+    })
+    expect(parseDdnsInput(input, saved)).toEqual(saved)
+    expect(() => parseDdnsInput({ ...input, apiKey: "pk1_a" }, null)).toThrow(
+      /both Porkbun keys/,
+    )
+    expect(JSON.stringify(ddnsView(saved))).not.toMatch(/pk1_a|sk1_b/)
   })
 
   it("strips a scheme and path from a dyndns2 server", () => {
@@ -475,6 +497,102 @@ describe("what each service is sent", () => {
     ).toMatchObject({ ok: false, hard: true })
   })
 
+  describe("Porkbun", () => {
+    const api = "https://api.porkbun.com/api/json/v3/dns"
+    const config: DdnsConfig = {
+      provider: "porkbun",
+      apiKey: "pk1_a",
+      secretApiKey: "sk1_b",
+      zone: "example.com",
+      record: "pcp.example.com",
+    }
+    const found = (content?: string) => () =>
+      Response.json({
+        status: "SUCCESS",
+        records: content ? [{ id: "42", content }] : [],
+      })
+    const saved = () => Response.json({ status: "SUCCESS" })
+    const bodyOf = (call: { init?: RequestInit }) =>
+      JSON.parse(String(call.init?.body))
+
+    it("finds the record and changes only its address", async () => {
+      const { fetchFn, calls } = fakeFetch({
+        [`${api}/retrieveByNameType/example.com/A/pcp`]: found("198.51.100.1"),
+        [`${api}/edit/example.com/42`]: saved,
+      })
+
+      expect(await sendDdnsUpdate(config, "203.0.113.7", fetchFn)).toEqual({
+        ok: true,
+        ip: "203.0.113.7",
+      })
+      expect(calls).toHaveLength(2)
+      expect(calls[1].init?.method).toBe("POST")
+      expect(bodyOf(calls[1])).toEqual({
+        apikey: "pk1_a",
+        secretapikey: "sk1_b",
+        name: "pcp",
+        type: "A",
+        content: "203.0.113.7",
+      })
+    })
+
+    it("writes nothing when the record is right already", async () => {
+      const { fetchFn, calls } = fakeFetch({
+        [`${api}/retrieveByNameType/`]: found("203.0.113.7"),
+      })
+
+      expect(
+        await sendDdnsUpdate(config, "203.0.113.7", fetchFn),
+      ).toMatchObject({ ok: true })
+      expect(calls).toHaveLength(1)
+    })
+
+    it("makes the record for the domain itself when there is none", async () => {
+      const { fetchFn, calls } = fakeFetch({
+        [`${api}/retrieveByNameType/example.com/A`]: found(),
+        [`${api}/create/example.com`]: saved,
+      })
+
+      expect(
+        await sendDdnsUpdate(
+          { ...config, record: "example.com" },
+          "203.0.113.7",
+          fetchFn,
+        ),
+      ).toMatchObject({ ok: true })
+      expect(calls[0].url).toBe(`${api}/retrieveByNameType/example.com/A`)
+      expect(bodyOf(calls[1])).toMatchObject({ name: "", type: "A" })
+    })
+
+    it("stops for refused keys, and tries again for anything else", async () => {
+      const answer = (code: string, status: number) =>
+        fakeFetch({
+          [api]: () =>
+            Response.json(
+              { status: "ERROR", code, message: `said ${code}` },
+              { status },
+            ),
+        }).fetchFn
+
+      for (const code of ["INVALID_API_KEYS_001", "API_ACCESS_DISABLED"]) {
+        expect(
+          await sendDdnsUpdate(config, "203.0.113.7", answer(code, 400)),
+        ).toMatchObject({ ok: false, hard: true })
+      }
+
+      expect(
+        await sendDdnsUpdate(
+          config,
+          "203.0.113.7",
+          answer("RATE_LIMIT_EXCEEDED", 429),
+        ),
+      ).toMatchObject({ ok: false, hard: false })
+      expect(
+        await sendDdnsUpdate(config, null, answer("X", 400)),
+      ).toMatchObject({ ok: false, hard: false })
+    })
+  })
+
   it("a network failure is worth another try", async () => {
     const { fetchFn } = fakeFetch({})
     expect(await sendDdnsUpdate(duck, "203.0.113.7", fetchFn)).toMatchObject({
@@ -623,6 +741,34 @@ describe("stored settings", () => {
 
   afterEach(async () => {
     await cleanup()
+  })
+
+  it("tells an assistant how it goes, never a credential", async () => {
+    expect(await ddnsForAssistant()).toEqual({ state: "off" })
+
+    await saveDdnsConfig({
+      provider: "dyndns2",
+      server: "members.example.com",
+      hostname: "pcp.example.com",
+      username: "ada-login",
+      password: "saved-password",
+    })
+    expect(await ddnsForAssistant()).toMatchObject({ state: "waiting" })
+
+    await saveDdnsStatus({
+      lastIp: "203.0.113.7",
+      lastUpdatedAt: "2026-10-01T12:00:00.000Z",
+      lastError: "The service answered “bad saved-password”.",
+    })
+    const read = await ddnsForAssistant()
+
+    expect(read).toMatchObject({
+      state: "not_updated",
+      name: "pcp.example.com",
+      address: "203.0.113.7",
+      error: "The service answered “bad [hidden]”.",
+    })
+    expect(JSON.stringify(read)).not.toMatch(/saved-password|ada-login/)
   })
 
   it("a save starts the status over and lifts a stop", async () => {
