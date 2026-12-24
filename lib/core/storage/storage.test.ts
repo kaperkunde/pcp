@@ -166,12 +166,13 @@ describe("adding a storage folder", () => {
       "list_folder",
       "make_folder",
       "move",
+      "publish_page",
       "save_file",
       "share_file",
     ])
 
     const sync = await syncServerTools(ctx, await getServer(ctx, id), OWNER)
-    expect(sync).toEqual({ status: "ok", message: "", toolCount: 8 })
+    expect(sync).toEqual({ status: "ok", message: "", toolCount: 9 })
     // The check wrote and removed a part file, and left nothing.
     expect(fs.readdirSync(top)).toEqual([])
 
@@ -185,6 +186,7 @@ describe("adding a storage folder", () => {
       "find_files",
       "get_file",
       "list_folder",
+      "publish_page",
       "share_file",
     ])
     expect(

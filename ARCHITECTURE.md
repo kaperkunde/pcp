@@ -16,6 +16,7 @@ app/                 Routes and pages (Next.js App Router)
   api/servers/…      OAuth start (and the per-server callback older clients use)
   api/export/…       The export download (a file needs Content-Disposition)
   api/files/…        File links: an assistant's own computer downloads or sends one file; a store file's public link
+  pages/…            Web pages assistants published, open to anyone with the link, sandboxed
   api/health/…       The health check; in the desktop app, the version and an install request
   api/browser/…      A browser tab's live view: its pictures out, the owner's input in
   api/storage/…      A store's file for the Files pages: downloaded, or previewed in a range
@@ -5912,6 +5913,42 @@ the vault (the rows; the copies with them by the cleanup), gone with its
 token; the cleanup's results part removes expired rows and then every copy
 no row names (`pruneLinkCopies`, by names and dates, older than ten
 minutes, and part files older than a day).
+
+**Published pages** (`lib/core/pages/`, `app/pages/[id]/`): the store tool
+`publish_page` puts an HTML file, a folder or a zip of one from a store at
+`/pages/<random UUID>`, for anyone with the link, with no sign-in. It is
+offered and refused as `share_file` is (**Move files by link**, the store
+tool's level, Ask unless the owner chose another) and counts every folder
+under the path for folder levels. The files are copied when published, at
+most 1000 and 100 MB (or the largest file), all pages together within the
+size of PCP's own store; hidden files (`.env`, `.git`), links and
+`__MACOSX` are left out and named in the answer. The zip is read by
+`pages/zip.ts`, as untrusted input.
+
+The UUID (122 random bits) is the credential. `hosted_page` keeps its hash
+and a manifest under a key derived from it (`hosted_page_manifest:<id>`),
+which holds each file's own key; the files are sealed in the store format in
+`<data>/pages/<row id>/`. The title and the link for the owner's list (the
+Files page, where they remove a page) are sealed under the vault key
+(`hosted_page:<id>`). A page stays until removed, or for `expires_in_days`;
+it stops when its token is revoked or loses the switch, not when the token
+merely expires. Visits are not in the request log, which is a token's calls.
+Pages are not exported, are wiped with the vault, and the cleanup's results
+part removes expired ones and folders no row names.
+
+A page's scripts are an assistant's, on PCP's own host, so they must never
+run as PCP. Every file is served with a `sandbox` CSP without
+`allow-same-origin`: its origin is opaque, whoever opens it and however, so
+it has no session, no storage and cannot read PCP's answers. Because that
+origin is "null", the files allow any origin to read them, and they alone
+carry no `X-Frame-Options` (`next.config.ts`). Browsers give such an origin
+no location (Safari always refuses), so `/pages/<id>` is a small page of
+PCP's own that frames it: `public/hosted-page/bridge.js`, put into each HTML
+file when published, stands in for `navigator.geolocation` and asks
+`public/hosted-page/shell.js` around it, where the browser asks the visitor
+as for any site. The browser remembers that answer for PCP's address, so for
+every page published there. The sandbox also means no cookies or
+localStorage, and no `Referer` to other sites.
 
 **Uploads into a store** (`lib/core/store-uploads.ts`, #90): `receive_file`
 and `create_upload_link` take `store` and `folder` (a folder alone means

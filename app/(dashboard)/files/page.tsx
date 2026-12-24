@@ -3,8 +3,10 @@ import Link from "next/link"
 
 import { PageHeader } from "@kaperkunde/ui/page"
 import { Badge, StatusDot } from "@kaperkunde/ui/badge"
+import { HostedPagesCard } from "@/components/hosted-pages-card"
 import { IconTile } from "@/components/ui/icon-tile"
 import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
+import { listPages } from "@/lib/core/pages/pages"
 import { loadResourceLimits } from "@/lib/core/resources/state"
 import { bytesLabel } from "@/lib/core/storage/browse"
 import { storeUsage } from "@/lib/core/storage/quota"
@@ -32,16 +34,18 @@ type StoreRow = {
  * Every store, PCP's own first: where it is, whether PCP keeps it
  * encrypted, how full PCP's own is, and whether PCP reaches it. A row opens
  * its file browser (./[id]). Nothing here connects to an SSH server: a
- * storage folder's files are read when its browser opens.
+ * storage folder's files are read when its browser opens. Below them, the
+ * web pages assistants published from a store, while there are any.
  */
 export default async function FilesPage() {
   const ctx = await requireContext()
   // PCP's own store is always there, for a vault from before it too.
   await ensureOwnStore(ctx)
-  const [stores, limits, publicUrl] = await Promise.all([
+  const [stores, limits, publicUrl, pages] = await Promise.all([
     listStores(ctx),
     loadResourceLimits(),
     publicUrlFor(ctx),
+    listPages(ctx),
   ])
 
   const rows: StoreRow[] = await Promise.all(
@@ -101,6 +105,7 @@ export default async function FilesPage() {
           ))}
         </List>
       </ListSection>
+      {pages.length > 0 ? <HostedPagesCard pages={pages} /> : null}
     </>
   )
 }

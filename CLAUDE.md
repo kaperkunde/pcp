@@ -710,6 +710,13 @@ storageConnect`), never in the background, and SFTP for nothing else;
   ask is an `exit_use` request showing the exit, its label and the request.
   The request log names the exit, never the site. Limits go in
   `exits/limits.ts`.
+- Published pages (`lib/core/pages/`, `app/pages/`) are an assistant's
+  scripts on PCP's own host: every file under `/pages/<id>/site/` goes out
+  with `PAGE_CSP`, a sandbox that never has `allow-same-origin`, and PCP's
+  page around it hands in only the visitor's location
+  (`public/hosted-page/`). Anything new a page may do is added there, never
+  by loosening the sandbox. The id is the credential, kept as a hash; hidden
+  files are never published; only the owner removes a page.
 - Services (`lib/core/services/`) run with the Docker or Podman the owner
   already has on an SSH server PCP holds, through the engine's command line
   over SSH `exec` only: PCP installs no engine, never touches a socket and

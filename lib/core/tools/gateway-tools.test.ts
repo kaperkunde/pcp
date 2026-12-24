@@ -104,6 +104,7 @@ const OWN_TOOLS = [
   "find_files",
   "get_file",
   "share_file",
+  "publish_page",
   "save_file",
   "make_folder",
   "move",
@@ -431,7 +432,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Wait|Send) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -497,6 +498,7 @@ describe("PCP's own tools", () => {
       find_files: /^Find files by name/,
       get_file: /^Get a file as a handle/,
       share_file: /^Share a stored file/,
+      publish_page: /^Publish a web page/,
       save_file: /^Save a file to a store/,
       make_folder: /^Make a folder/,
       move: /^Move or rename/,

@@ -37,6 +37,7 @@ import {
 import { SshAuthError, SshHostKeyError } from "../ssh/client"
 import { validateLogin } from "../ssh/hosts"
 import { roomForLink } from "../file-links"
+import { publishPage } from "../pages/pages"
 import { shareRefusal, shareStoreFile } from "../store-links"
 import { handleOf, type BytesKeeper, type ResultOpener } from "../tool-results"
 import {
@@ -760,14 +761,16 @@ export async function callStorageTool(
     }
 
     // A link only for a token that moves files by link, with room for one.
-    if (toolName === "share_file") {
+    if (toolName === "share_file" || toolName === "publish_page") {
       const refused = await shareRefusal(ctx, tokenId)
 
       if (refused) {
         return familyError(refused, "forbidden", { notes })
       }
 
-      await roomForLink(ctx, tokenId!, new Date())
+      if (toolName === "share_file") {
+        await roomForLink(ctx, tokenId!, new Date())
+      }
     }
 
     // Read before anything connects: an unknown id writes nothing.
@@ -851,14 +854,16 @@ export async function callStorageTool(
                 publicUrl,
                 fileBytes,
               })
-            : await runTool(folder, loaded, toolName, a, {
-                matcher,
-                upload,
-                passOnly,
-                fileBytes,
-                keepBytes,
-                guard,
-              })
+            : toolName === "publish_page"
+              ? await publish(ctx, folder, a, { tokenId: tokenId!, publicUrl })
+              : await runTool(folder, loaded, toolName, a, {
+                  matcher,
+                  upload,
+                  passOnly,
+                  fileBytes,
+                  keepBytes,
+                  guard,
+                })
         const skipped = guard.passedOver()
 
         // A find says which folders it did not look in, without their files.
@@ -954,6 +959,44 @@ async function shareFile(
     note: link.copied
       ? "Anyone holding the link can download the file until it expires: give it only to whom it is for. PCP copied the file for the link, so later changes to it do not reach the link."
       : "Anyone holding the link can download the file until it expires: give it only to whom it is for. The link ends early if the file is changed or deleted.",
+  }
+}
+
+/** publish_page: a web page at a public link (lib/core/pages/). */
+async function publish(
+  ctx: VaultContext,
+  folder: StorageFolder,
+  a: Record<string, unknown>,
+  { tokenId, publicUrl }: { tokenId: string; publicUrl: string },
+): Promise<unknown> {
+  const page = await publishPage(ctx, {
+    tokenId,
+    publicUrl,
+    folder,
+    path: String(a.path),
+    title: typeof a.title === "string" ? a.title : undefined,
+    days: typeof a.expires_in_days === "number" ? a.expires_in_days : undefined,
+  })
+  const secure = page.url.startsWith("https://")
+
+  return {
+    url: page.url,
+    title: page.title,
+    files: page.files,
+    size: page.bytes,
+    ...(page.expiresAt ? { expiresAt: page.expiresAt.toISOString() } : {}),
+    ...(page.leftOut.length > 0
+      ? { notPublished: page.leftOut.slice(0, 20) }
+      : {}),
+    note: `Anyone holding the link can open the page${page.expiresAt ? " until it expires" : ""}. It is a copy: publish again for a changed one, which gets a link of its own. The owner removes a page on PCP's Files page.${
+      page.leftOut.length > 0
+        ? ` Hidden files and links are not published (${page.leftOut.length}).`
+        : ""
+    }${
+      secure
+        ? ""
+        : " PCP's address is not https, so browsers give the page no location except on the machine PCP runs on."
+    }`,
   }
 }
 

@@ -11,6 +11,7 @@ import { pruneUnusedClients } from "../oauth-server/clients"
 import { pruneOAuthCredentials } from "../oauth-server/tokens"
 import { prunePermissionRequests, pruneReusableAnswers } from "../permissions"
 import { pruneRequestLog } from "../request-log"
+import { prunePages } from "../pages/pages"
 import { pruneLocalStores } from "../storage/cleanup"
 import { pruneLinkCopies } from "../store-links"
 import { pruneSupportReports } from "../support/reports"
@@ -83,8 +84,10 @@ const PARTS: Part[] = [
         (await pruneUploadLinks(now))
       // The copies share_file made, once no link names them.
       const copies = await pruneLinkCopies(now)
-      freed.bytes += copies.freedBytes
-      return rows + copies.removed
+      // Published pages past their time, or whose token or vault went.
+      const pages = await prunePages(now)
+      freed.bytes += copies.freedBytes + pages.freedBytes
+      return rows + copies.removed + pages.removed
     },
   },
   {
