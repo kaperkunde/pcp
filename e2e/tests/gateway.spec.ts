@@ -155,6 +155,10 @@ test("issues an API token and describes the servers behind it", async ({
       "delete_secret",
       "edit_secret",
       "get_version",
+      // A push from one assistant to another.
+      "create_notification",
+      "notify",
+      "wait_for_notification",
       "report_problem",
       "request_secret",
       "rotate_secret",
@@ -168,6 +172,29 @@ test("issues an API token and describes the servers behind it", async ({
   // Tools ask the owner first by default (permissions.spec.ts covers that);
   // this spec is about the gateway, so let the token run them.
   await allowAllTools(page, TOKEN_NAME, SLUG)
+})
+
+test("holds a wait for a notification open until another call sends it", async ({
+  baseURL,
+}) => {
+  const made = await callTool(baseURL!, token, "create_notification", {})
+  const id = toolText(made).match(/notify_[0-9a-f]{12}/)![0]
+
+  let answered = false
+  const waiting = callTool(baseURL!, token, "wait_for_notification", {
+    id,
+    timeout_seconds: 60,
+  }).finally(() => (answered = true))
+
+  // Sent once the wait is on its way, long before it would give up.
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  expect(answered).toBe(false)
+  const sent = await callTool(baseURL!, token, "notify", {
+    id,
+    message: "The build is done.",
+  })
+  expect(toolText(sent)).toContain("the call waiting on it has the message")
+  expect(toolText(await waiting)).toContain("The build is done.")
 })
 
 test("finds, describes and calls an upstream tool with the secret added by PCP", async ({
