@@ -5257,6 +5257,8 @@ export function buildGatewayServer(
       'Get a file as a handle: one file of a store as a kept result\'s handle, {"$result": "<id>"}, to pass on whole to another tool (send_email\'s attachments, save_file, an API\'s file field) without reading it yourself; a text file\'s start comes back as text too. To see a picture yourself, pass the handle to view_image (a PDF\'s page: convert_document to "png" first).',
     share_file:
       "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour and a few downloads by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
+    publish_page:
+      "Publish a web page to share: host an HTML file, a folder with an index.html or a .zip of one from a store at a public link (a random address on the owner's PCP) that anyone holding it can open with no sign-in, until the owner removes it or it expires. Put the files in a store first (save_file, or receive_file with a store). Links between its files must be relative (app.js, not /app.js). Its scripts run, and can ask for the visitor's location; it has no cookies or localStorage, and sends no Referer, which some map tile servers require.",
     save_file:
       'Save a file to a store, to keep it for good: a kept result\'s handle (file, {"$result": "<id>"}: a mail attachment, a download, an upload) or text. It is written whole before it takes its name; a file already there is replaced only with overwrite: true.',
     make_folder:
@@ -5270,7 +5272,12 @@ export function buildGatewayServer(
 
   for (const name of STORAGE_TOOL_NAMES) {
     // A public link only for a token the owner lets move files by link.
-    if (name === "share_file" && !scope.shareFiles) continue
+    if (
+      (name === "share_file" || name === "publish_page") &&
+      !scope.shareFiles
+    ) {
+      continue
+    }
 
     const inner = STORAGE_INPUTS[name]
     const ownTier = ownTiers[name] ?? tierFromAnnotations(inner.annotations)

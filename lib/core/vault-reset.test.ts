@@ -146,6 +146,18 @@ async function populate() {
     mediaType: "text/plain",
   })
   await receiveFile(ctx, { tokenId, publicUrl: "https://pcp.example" })
+  // A published page: its row only.
+  await db().hostedPage.create({
+    data: {
+      id: "page1",
+      vaultId,
+      tokenId,
+      secretHash: "h",
+      manifest: new Uint8Array([1]),
+      about: new Uint8Array([1]),
+      bytes: 1,
+    },
+  })
   await createUploadLink(ctx, {
     tokenId,
     publicUrl: "https://pcp.example",

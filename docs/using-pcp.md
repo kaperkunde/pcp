@@ -327,6 +327,8 @@ entries the app lists; the rest are behind `execute`):
 | `receive_file`                             | **move files to and from its own computer by link** | A link its own computer sends one file to with curl, and the handle the file is then kept under.                                                                                                            |
 | `create_upload_link`                       | **move files to and from its own computer by link** | A link for you: a page where you upload files from your phone or computer (a photo, a scan, a file you dropped into the chat), for an hour, until you tap Done.                                             |
 | `check_upload`                             | **move files to and from its own computer by link** | Which files you uploaded to that page, each as a handle the assistant passes on (an attachment, an upload).                                                                                                 |
+| `share_file`                               | **move files to and from its own computer by link** | A public link to download one file of a store, for at most a week.                                                                                                                                          |
+| `publish_page`                             | **move files to and from its own computer by link** | Puts an HTML file, a folder or a zip of one at a public link on your PCP that anyone can open; the page can ask for a visitor's location. You remove it on the Files page.                                  |
 
 Every tool has a tier: **Read** (it only reads), **Write** (it changes
 things, but deletes nothing for good) or **Destructive** (it can change or

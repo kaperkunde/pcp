@@ -46,6 +46,7 @@ model Vault {
   callRecords          CallRecord[]
   supportReports       SupportReport[]
   fileLinks            FileLink[]
+  hostedPages HostedPage[]
   uploadLinks          UploadLink[]
   browserProfile       BrowserProfile?
   browserPersistent    BrowserPersistentProfile?
@@ -214,6 +215,7 @@ model ApiToken {
   toolResults        ToolResult[]
   callRecords        CallRecord[]
   fileLinks          FileLink[]
+  hostedPages HostedPage[]
   uploadLinks        UploadLink[]
   oauthCredentials   OAuthCredential[]
   toolAllowances     ApiTokenToolAllowance[]
@@ -1842,6 +1844,39 @@ model FileLink {
   @@index([expiresAt])
   @@index([uploadLinkId])
   @@map("file_link")
+}
+
+/// A web page an assistant published from a store (lib/core/pages/), which
+/// anyone with its link opens. The random id in the link is the credential:
+/// only its hash is here, and the files (in the data folder, pages/<id>/)
+/// open only with keys that id's own key opens, so the row alone reads
+/// nothing and serving a page needs no vault key.
+model HostedPage {
+  id         String    @id
+  vaultId    String    @map("vault_id")
+  vault      Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// The token that published it: the page stops when it is revoked or may
+  /// no longer make links, and goes with it.
+  tokenId    String    @map("token_id")
+  token      ApiToken  @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  /// SHA-256 of the id in the link, which a request is looked up by.
+  secretHash String    @unique @map("secret_hash")
+  /// The title, the first file and every file with its object and key:
+  /// AES-256-GCM under a key derived from the link's id, with
+  /// "hosted_page_manifest:<id>".
+  manifest   Bytes
+  /// For the owner's list: the title, the link's id and how many files;
+  /// AES-256-GCM under the vault's data key with "hosted_page:<id>".
+  about      Bytes
+  /// All its files' bytes, counted against what PCP's own store may hold.
+  bytes      Int
+  createdAt  DateTime  @default(now()) @map("created_at")
+  /// Null for a page that stays until the owner removes it.
+  expiresAt  DateTime? @map("expires_at")
+
+  @@index([vaultId])
+  @@index([expiresAt])
+  @@map("hosted_page")
 }
 
 /// A page the owner uploads files to (lib/core/upload-links.ts): an

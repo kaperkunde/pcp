@@ -129,9 +129,15 @@ const nextConfig: NextConfig = {
             value: "max-age=31536000; includeSubDomains",
           },
           { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         ],
+      },
+      {
+        // Not a published page's own files (app/pages/[id]/site/): PCP's
+        // page around them frames them, and they may frame each other. Their
+        // sandbox makes them no page of PCP's (lib/core/pages/pages.ts).
+        source: "/((?!pages/[^/]+/site/).*)",
+        headers: [{ key: "X-Frame-Options", value: "DENY" }],
       },
     ]
   },

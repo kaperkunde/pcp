@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import type { CatalogueTool } from "../catalogue"
+import { MAX_PAGE_DAYS, MAX_PAGE_TITLE_CHARS } from "../pages/limits"
 import { defineInnerTool, exactlyOne, type InnerTool } from "../tools/family"
 import {
   DEFAULT_FIND_RESULTS,
@@ -39,10 +40,11 @@ export const STORAGE_WRITE_TOOLS = [
 ] as const
 /**
  * Tools that change no file but make something of one: share_file's public
- * link (store-links.ts), offered on a read-only store too, and run only for
- * a token the owner lets move files by link.
+ * link (store-links.ts) and publish_page's web page (lib/core/pages/),
+ * offered on a read-only store too, and run only for a token the owner lets
+ * move files by link.
  */
-export const STORAGE_LINK_TOOLS = ["share_file"] as const
+export const STORAGE_LINK_TOOLS = ["share_file", "publish_page"] as const
 export type StorageToolName =
   | (typeof STORAGE_READ_TOOLS)[number]
   | (typeof STORAGE_WRITE_TOOLS)[number]
@@ -165,6 +167,40 @@ const shareFile = defineInnerTool({
   },
 })
 
+const publishPage = defineInnerTool({
+  name: "publish_page",
+  title: "Publish a web page",
+  description: "Publishes a web page at a public link.",
+  input: z.strictObject({
+    path: path(
+      "What to publish, relative to the top of this store: an .html file, a folder with an index.html, or a .zip of one.",
+    ),
+    title: z
+      .string()
+      .min(1)
+      .max(MAX_PAGE_TITLE_CHARS)
+      .optional()
+      .describe(
+        "The page's title, in the browser's tab; left out, the file's or folder's name.",
+      ),
+    expires_in_days: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_PAGE_DAYS)
+      .optional()
+      .describe(
+        "How many days the page stays; left out, until the owner removes it.",
+      ),
+  }),
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+})
+
 const saveFile = defineInnerTool({
   name: "save_file",
   title: "Save a file",
@@ -277,6 +313,7 @@ const TOOLS: Record<StorageToolName, InnerTool> = {
   find_files: findFiles,
   get_file: getFile,
   share_file: shareFile,
+  publish_page: publishPage,
   save_file: saveFile,
   make_folder: makeFolder,
   move,
@@ -312,6 +349,7 @@ export function storageTools({
     find_files: `Finds files and folders by name in ${where} (or a folder inside it) and every folder under it, with * and ? in the name. Answers with each match's path, size and when it changed. Symbolic links are not followed.`,
     get_file: `Gets one file from ${where} as a kept result's handle, {"$result": "<id>"}, to pass on whole to another tool (send_email's attachments, save_file on another folder, an API's file field) without reading it yourself; a text file's start comes back as text too. A file larger than PCP keeps is refused.`,
     share_file: `Shares one file of ${where}, by a public download link anyone holding it can use, for as long and as many downloads as asked (an hour and ${DEFAULT_STORE_LINK_DOWNLOADS} by default, at most a week): to send a file to someone, or open it on another device. The link holds the key to that one file and nothing else; a file of PCP's own store is read in place and the link ends when it is changed or deleted, one elsewhere is copied when shared. Only for a token the owner lets move files by link.`,
+    publish_page: `Publishes a web page from ${where} at a public link anyone holding it can open: an .html file, a folder with an index.html, or a .zip of one, copied as it is now. Only for a token the owner lets move files by link.`,
     save_file: `Saves a file in ${where}: a kept result's handle (file, {"$result": "<id>"}: a mail attachment\'s "result" handle, a scan, a converted document) or text. It is written whole before it takes its name, so a file is never half there. A file already there is replaced only with overwrite: true.${kept}`,
     make_folder: `Makes a folder in ${where}, with parents: true also the folders above it. A folder already there is left as it is.`,
     move: `Moves or renames a file or folder within ${where}: from and to are both full paths inside it. A file at to is replaced only with overwrite: true; a folder never.`,
@@ -333,6 +371,7 @@ export const STORAGE_INPUTS = {
   find_files: findFiles,
   get_file: getFile,
   share_file: shareFile,
+  publish_page: publishPage,
   save_file: saveFile,
   make_folder: makeFolder,
   move,

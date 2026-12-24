@@ -248,8 +248,8 @@ type Touched = { names: string[]; subtree: boolean }
 
 /**
  * The paths a store tool's call touches: its path, or both a move's ends;
- * a move and a delete with everything under the path, since a folder goes
- * whole. A path that does not read (`..`) is refused before it gets here.
+ * a move, a delete and a published page with everything under the path,
+ * since a folder goes whole. A path that does not read (`..`) is refused before it gets here.
  */
 export function storeCallPlaces(
   toolName: string,
@@ -265,6 +265,7 @@ export function storeCallPlaces(
         { names: names("to"), subtree: true },
       ]
     case "delete":
+    case "publish_page":
       return [{ names: names("path"), subtree: true }]
     default:
       return [{ names: names("path"), subtree: false }]

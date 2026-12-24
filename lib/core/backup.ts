@@ -768,6 +768,9 @@ export async function wipeVault(
   // or the pages the owner uploads them from.
   await tx.fileLink.deleteMany(byVault)
   await tx.uploadLink.deleteMany(byVault)
+  // Nor are published pages, whose files are not in the export; the cleanup
+  // removes the files.
+  await tx.hostedPage.deleteMany(byVault)
   // Nor are search's cached embeddings, which a search makes again.
   await tx.embeddingVector.deleteMany(byVault)
   // Nor are tools and sites allowed for a while: an answer to a request,
