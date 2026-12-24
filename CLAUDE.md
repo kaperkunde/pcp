@@ -511,7 +511,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   sessions, secrets' values, credentials or public-only, host settings,
   export, restore or deleting the vault, the persistent profile, a level,
   the agent's connection, tools or switch, pacing, or an address someone
-  types. A new field gets a test in `settings-changes.test.ts`.
+  types. Of the host settings `get_settings` reads one, dynamic DNS
+  (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
+  field gets a test in `settings-changes.test.ts`.
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
   for a support system. By default the owner carries a report to the public
   page (`support/limits.ts DEFAULT_SUPPORT_PAGE`); PCP sends one only with an

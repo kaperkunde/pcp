@@ -3,6 +3,7 @@ import type { VaultContext } from "../context"
 import { db } from "../db"
 import { readEmbeddingsConfig } from "../embeddings/config"
 import { readWebSearchConfig } from "../websearch/config"
+import { getDdnsConfig } from "../network/ddns"
 import { readServiceDefinition } from "../services/definition"
 import { openServiceSpec, SERVICE_SPEC_SELECT } from "../spec-rows"
 import { CATALOGUE, entriesOfImages, type CatalogueId } from "./catalogue"
@@ -20,7 +21,8 @@ import type { CapabilityId } from "./list"
  *   (catalogue.ts imageName, matched whole), however it was launched;
  * - an entry that provides a capability: also any provider of it among the
  *   token's tools (`hasProvider`), whoever's server it is;
- * - search by meaning: only a provider the owner chose on Settings → Search.
+ * - search by meaning: only a provider the owner chose on Settings → Search;
+ * - dynamic DNS: the machine's own setting, on or off.
  */
 export async function setUpEntries(
   ctx: VaultContext,
@@ -29,10 +31,11 @@ export async function setUpEntries(
 ): Promise<Set<CatalogueId>> {
   const ids = servers.map((server) => server.id)
   const kinds = new Set(servers.map((server) => server.kind))
-  const [images, embeddings, webSearch] = await Promise.all([
+  const [images, embeddings, webSearch, ddns] = await Promise.all([
     serviceImages(ctx, ids),
     readEmbeddingsConfig(ctx),
     readWebSearchConfig(ctx),
+    getDdnsConfig(),
   ])
   const done = new Set<CatalogueId>(
     entriesOfImages(images).map((entry) => entry.id),
@@ -84,6 +87,10 @@ export async function setUpEntries(
 
   if (webSearch) {
     done.add("web_search")
+  }
+
+  if (ddns) {
+    done.add("dynamic_dns")
   }
 
   if (done.has("browser") && !(await chromiumExecutable())) {

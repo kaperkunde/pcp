@@ -361,6 +361,7 @@ export const DDNS_PROVIDERS = [
   "duckdns",
   "dyndns2",
   "cloudflare",
+  "porkbun",
   "custom",
 ] as const
 
@@ -381,6 +382,10 @@ export const DDNS_PROVIDER_LABELS: Record<
   cloudflare: {
     label: "Cloudflare",
     hint: "A domain you own on Cloudflare, with an API token that may edit its DNS.",
+  },
+  porkbun: {
+    label: "Porkbun",
+    hint: "A domain you own at Porkbun, with an API key.",
   },
   custom: {
     label: "Another service (an update URL)",

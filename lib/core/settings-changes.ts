@@ -371,7 +371,7 @@ export const OWNER_ONLY_SETTINGS: readonly string[] = [
   "the password, the recovery key, Touch ID, sessions and sign-ins",
   "secrets' values (a key is proposed by the secret's name only)",
   "a server's credential and its public-only rule (private addresses)",
-  "the machine's settings: dynamic DNS, HTTPS, pcp.gg, the public address, updates, the cleanup and resources",
+  "the machine's settings: dynamic DNS (get_settings reads how it goes), HTTPS, pcp.gg, the public address, updates, the cleanup and resources",
   "export, restore and deleting the vault",
   "the browser's persistent profile and its sites, sign-in imports and installing Chromium",
   "tool, folder, group, site and exit levels and a token's own options (propose_tool_access and propose_tool_groups propose what they can)",

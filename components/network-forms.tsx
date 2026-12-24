@@ -431,34 +431,7 @@ export function DdnsCard({
 
         {provider === "cloudflare" ? (
           <>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field
-                label="Domain"
-                htmlFor="ddns-zone"
-                hint="The domain as Cloudflare lists it."
-              >
-                <Input
-                  id="ddns-zone"
-                  name="zone"
-                  defaultValue={saved ? ddns?.zone : ""}
-                  placeholder="example.com"
-                  required
-                />
-              </Field>
-              <Field
-                label="Name to update"
-                htmlFor="ddns-record"
-                hint="Made if it does not exist yet. @ for the domain itself."
-              >
-                <Input
-                  id="ddns-record"
-                  name="record"
-                  defaultValue={saved ? ddns?.record : ""}
-                  placeholder="pcp.example.com"
-                  required
-                />
-              </Field>
-            </div>
+            <DomainFields ddns={saved ? ddns : null} service="Cloudflare" />
             <Field
               label="API token"
               htmlFor="ddns-api-token"
@@ -473,6 +446,42 @@ export function DdnsCard({
                 required={!saved}
               />
             </Field>
+          </>
+        ) : null}
+
+        {provider === "porkbun" ? (
+          <>
+            <DomainFields ddns={saved ? ddns : null} service="Porkbun" />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="API key"
+                htmlFor="ddns-api-key"
+                hint="Make one at Porkbun under Account → API Access, and turn API access on for this domain."
+              >
+                <Input
+                  id="ddns-api-key"
+                  name="apiKey"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={saved ? KEEP : "pk1_…"}
+                  required={!saved}
+                />
+              </Field>
+              <Field
+                label="Secret key"
+                htmlFor="ddns-secret-api-key"
+                hint="Porkbun shows it once, with the API key."
+              >
+                <Input
+                  id="ddns-secret-api-key"
+                  name="secretApiKey"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={saved ? KEEP : "sk1_…"}
+                  required={!saved}
+                />
+              </Field>
+            </div>
           </>
         ) : null}
 
@@ -521,8 +530,10 @@ export function DdnsCard({
 
         <p className="text-xs text-muted-foreground">
           Unlike your secrets, this login is stored on your server unencrypted,
-          so PCP can use it while you are signed out. Someone who reads it can
-          change where your name points, and nothing else.
+          so PCP can use it while you are signed out.{" "}
+          {provider === "porkbun"
+            ? "Someone who reads it can do whatever the keys may at Porkbun, so give them only the read and DNS permissions there."
+            : "Someone who reads it can change where your name points, and nothing else."}
         </p>
         <FormError error={state.status === "error" ? state.error : null} />
         <FormNote message={state.status === "ok" ? state.message : null} />
@@ -646,6 +657,46 @@ function DuckDnsFields({ ddns }: { ddns: NetworkOverview["ddns"] | null }) {
         />
       </Field>
     </>
+  )
+}
+
+/** The domain and the name in it, for a service that edits its records. */
+function DomainFields({
+  ddns,
+  service,
+}: {
+  ddns: NetworkOverview["ddns"] | null
+  service: string
+}) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field
+        label="Domain"
+        htmlFor="ddns-zone"
+        hint={`The domain as ${service} lists it.`}
+      >
+        <Input
+          id="ddns-zone"
+          name="zone"
+          defaultValue={ddns?.zone ?? ""}
+          placeholder="example.com"
+          required
+        />
+      </Field>
+      <Field
+        label="Name to update"
+        htmlFor="ddns-record"
+        hint="Made if it does not exist yet. @ for the domain itself."
+      >
+        <Input
+          id="ddns-record"
+          name="record"
+          defaultValue={ddns?.record ?? ""}
+          placeholder="pcp.example.com"
+          required
+        />
+      </Field>
+    </div>
   )
 }
 

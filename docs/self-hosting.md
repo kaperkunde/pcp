@@ -190,7 +190,7 @@ PCP says something like "yourname.duckdns.org now points at
 DuckDNS when it changes.
 
 Other services work too: **No-IP, Dynu and others** (any service that uses the
-common "dyndns2" update protocol), **Cloudflare** (if you own a domain there),
+common "dyndns2" update protocol), **Cloudflare** or **Porkbun** (if you own a domain there),
 or **Another service** with an update URL. No-IP's free names have to be
 confirmed by email once a month, or No-IP removes them.
 
