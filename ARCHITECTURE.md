@@ -1156,7 +1156,8 @@ desktop app gains no native code, and Next keeps it out of the bundle
 (`serverExternalPackages`). PCP narrows it to modern algorithms (curve25519 or
 ECDH and SHA-2 group exchange, Ed25519, ECDSA and RSA-SHA2 host keys,
 ChaCha20-Poly1305, AES-GCM and AES-CTR with SHA-2 MACs); `ssh2` adds strict key
-exchange (the Terrapin countermeasure) to any offer.
+exchange (the Terrapin countermeasure) to any offer. The desktop app offers the
+AES ciphers only: Electron's crypto has no plain ChaCha20.
 
 - **PCP's own key.** Adding a server makes an Ed25519 key for it
   (`ssh/keys.ts`). The private half is a managed secret of kind `ssh_key`
