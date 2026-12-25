@@ -1,3 +1,4 @@
+import { getCiphers } from "node:crypto"
 import type { Duplex } from "node:stream"
 
 import {
@@ -71,7 +72,11 @@ const ALGORITHMS: ConnectConfig["algorithms"] = {
     "rsa-sha2-256",
   ],
   cipher: [
-    "chacha20-poly1305@openssh.com",
+    // Not in the desktop app: Electron's crypto (BoringSSL) has no plain
+    // ChaCha20, and ssh2 throws on a list that names a cipher it cannot use.
+    ...(getCiphers().includes("chacha20")
+      ? (["chacha20-poly1305@openssh.com"] as const)
+      : []),
     "aes256-gcm@openssh.com",
     "aes128-gcm@openssh.com",
     "aes256-ctr",
