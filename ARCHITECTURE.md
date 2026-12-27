@@ -447,7 +447,8 @@ and the many that copied it, HYXi's among them), AWS Signature Version 4, or
 OAuth 1.0a. An endpoint of `auth_type` `signed` holds three things apart:
 
 - **How it signs** (`signing/config.ts`): one of the built-in schemes, AWS
-  Signature V4 (`sigv4.ts`, checked against AWS's own test suite) and OAuth
+  Signature V4 (`sigv4.ts`, checked against AWS's own test suite; it signs
+  every `x-amz-*` header the request carries) and OAuth
   1.0a with HMAC-SHA1 (`oauth1.ts`, RFC 5849's vectors; no three-legged
   sign-in, the token is one the owner already holds), or a **recipe**: a
   closed JSON shape over a fixed vocabulary of parts (method, path, query,

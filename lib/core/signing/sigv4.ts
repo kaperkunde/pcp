@@ -190,7 +190,9 @@ export function amzDate(now: number): string {
 /**
  * The headers PCP adds to a request it sends to an AWS-style API: the
  * date, the payload's hash (S3), the session token when there is one, and
- * the Authorization header over the host, the content type and those.
+ * the Authorization header over the host, the content type, those and every
+ * other x-amz-* header the request carries (an operation's own arguments,
+ * such as x-amz-acl), which S3 refuses when it is not signed.
  */
 export function sigV4Headers(
   request: {
@@ -214,9 +216,15 @@ export function sigV4Headers(
     added["x-amz-security-token"] = keys.sessionToken
   }
 
+  const carried = Object.fromEntries(
+    Object.entries(request.headers)
+      .map(([name, value]) => [name.toLowerCase(), value] as const)
+      .filter(([name]) => name.startsWith("x-amz-")),
+  )
   const signed: Array<[string, string]> = [
     ["host", url.host],
-    ...Object.entries(added),
+    // PCP's own last: they replace one of the same name, as when it is sent.
+    ...Object.entries({ ...carried, ...added }),
     ...(request.headers["content-type"]
       ? [["content-type", request.headers["content-type"]] as [string, string]]
       : []),
