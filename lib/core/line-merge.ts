@@ -18,6 +18,11 @@ export type LineMerge = {
 
 /** The most lines a side may have; past it, the whole text is one conflict. */
 const MAX_LINES = 2_000
+/**
+ * The same for a diff, which compares two texts once: a skill's longest text
+ * (MAX_SKILL_BODY) in lines of 12 characters, in a table of 32 MB.
+ */
+const MAX_DIFF_LINES = 4_000
 
 function lines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n")
@@ -30,7 +35,8 @@ function lines(text: string): string[] {
 function commonLines(a: string[], b: string[]): Array<[number, number]> {
   const rows = a.length + 1
   const cols = b.length + 1
-  const table = new Uint32Array(rows * cols)
+  // 16 bits hold any count up to the bounds above.
+  const table = new Uint16Array(rows * cols)
 
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
@@ -143,14 +149,40 @@ export type DiffLine = { kind: "same" | "removed" | "added"; text: string }
 
 /**
  * The lines of `after` against `before`, in order: what both keep, what is
- * taken out, what is put in. Past MAX_LINES on a side, every line of the one
- * is taken out and every line of the other put in.
+ * taken out, what is put in. What both start and end with is set aside
+ * first, so a small change to a long text still shows as one; where what is
+ * left has more than MAX_DIFF_LINES on a side, every line of the one is taken out
+ * and every line of the other put in.
  */
 export function diffLines(before: string, after: string): DiffLine[] {
-  const old = before === "" ? [] : lines(before)
-  const now = after === "" ? [] : lines(after)
+  const allOld = before === "" ? [] : lines(before)
+  const allNow = after === "" ? [] : lines(after)
+  const shorter = Math.min(allOld.length, allNow.length)
+  let start = 0
+  let end = 0
 
-  if (old.length > MAX_LINES || now.length > MAX_LINES) {
+  while (start < shorter && allOld[start] === allNow[start]) {
+    start++
+  }
+
+  while (end < shorter - start && allOld.at(-1 - end) === allNow.at(-1 - end)) {
+    end++
+  }
+
+  const kept = (text: string): DiffLine => ({ kind: "same", text })
+
+  return [
+    ...allOld.slice(0, start).map(kept),
+    ...diffMiddle(
+      allOld.slice(start, allOld.length - end),
+      allNow.slice(start, allNow.length - end),
+    ),
+    ...allOld.slice(allOld.length - end).map(kept),
+  ]
+}
+
+function diffMiddle(old: string[], now: string[]): DiffLine[] {
+  if (old.length > MAX_DIFF_LINES || now.length > MAX_DIFF_LINES) {
     return [
       ...old.map((text) => ({ kind: "removed" as const, text })),
       ...now.map((text) => ({ kind: "added" as const, text })),

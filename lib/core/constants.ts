@@ -304,12 +304,12 @@ export const BROWSER_VIEWPORT = { width: 1280, height: 800 } as const
 /** How often the live view sends the owner's input, in milliseconds. */
 export const BROWSER_INPUT_EVERY_MS = 40
 
-/** The longest memory, in characters. */
-export const MAX_MEMORY_CHARS = 10_000
-
 /**
- * The longest shared memory: short enough that the owner reads all of it
- * when an assistant asks to share it.
+ * The longest shared memory, and the longest one read in every conversation.
+ * Shorter than a private one (MAX_MEMORY_CHARS) for a real bound: the owner
+ * may mark any of them to be read in every conversation, whose texts go into
+ * PCP's instructions, and those hold 8,000 characters of them together
+ * (gateway.ts MAX_ALWAYS_MEMORY_TEXT). A longer text to share is a skill.
  */
 export const MAX_SHARED_MEMORY_CHARS = 2_000
 
@@ -324,17 +324,31 @@ export const MAX_INSTRUCTIONS_CHARS = 4_000
 export const MAX_MEMORY_PATH = 200
 
 /**
- * Skills (lib/core/skills.ts): procedures the owner approved. The longest
- * name (a slug, as an Agent Skill's), description and body, how many
- * reference files one carries and how long each is, how many tools it
- * names, and how many skills a vault keeps. Short enough that the owner
- * reads a whole skill before agreeing to an assistant's change.
+ * Skills (lib/core/skills.ts): procedures the owner approved. A single
+ * skill written to the Agent Skills specification fits as it is; the owner
+ * is still shown all of it before an assistant's change.
  */
+/** The specification's own limits for a name (a slug) and a description. */
 export const MAX_SKILL_NAME = 64
-export const MAX_SKILL_DESCRIPTION = 300
-export const MAX_SKILL_BODY = 20_000
-export const MAX_SKILL_FILES = 10
-export const MAX_SKILL_FILE_CHARS = 20_000
+export const MAX_SKILL_DESCRIPTION = 1_024
+/**
+ * The specification sets no limit, and recommends under 500 lines and 5,000
+ * tokens: this is 500 lines of 100 characters, about 12,000 tokens, which an
+ * assistant's app still takes as one answer.
+ */
+export const MAX_SKILL_BODY = 50_000
+/** A reference file is read in one answer too, so it is as long as a body. */
+export const MAX_SKILL_FILE_CHARS = MAX_SKILL_BODY
+/**
+ * With its SKILL.md, within the files one item of a linked repository may
+ * have (repos/limits.ts MAX_ITEM_FILES).
+ */
+export const MAX_SKILL_FILES = 30
+/**
+ * A skill's text and its files' together: a search decrypts every skill of
+ * the vault, and an assistant writes its own without asking.
+ */
+export const MAX_SKILL_CHARS = 250_000
 export const MAX_SKILL_FILE_PATH = 100
 export const MAX_SKILL_TOOLS = 30
 export const MAX_SKILLS = 200
@@ -344,6 +358,9 @@ export const MAX_SKILLS = 200
  * vault.
  */
 export const MAX_OWN_SKILLS = 50
+
+/** The longest private memory, in characters: as much as one skill's text. */
+export const MAX_MEMORY_CHARS = MAX_SKILL_BODY
 
 /**
  * The owner's own note on a server or skill (lib/core/definitions.ts): one

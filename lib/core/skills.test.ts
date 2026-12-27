@@ -14,6 +14,7 @@ import {
   MAX_SKILL_FILE_CHARS,
   MAX_OWN_SKILLS,
   MAX_SKILL_FILES,
+  MAX_SKILL_TOOLS,
   MAX_SKILLS,
 } from "./constants"
 import type { VaultContext } from "./context"
@@ -48,6 +49,7 @@ import {
   listSharedSkills,
   listSkills,
   MAX_INSTRUCTION_SKILLS,
+  MAX_LISTED_DESCRIPTION,
   OWN_SKILL_FRAME,
   parseSkillMd,
   runSkillCommand,
@@ -178,6 +180,21 @@ async function ownerSkill() {
   return importSkill(ctx, POSTCARDS)
 }
 
+/** An assistant's session with that token. */
+async function connectAs(as: GatewayScope) {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+  await buildGatewayServer(as, await loadGatewayServers(as), {
+    skills: await instructionSkills(ctx, as.skillIds, as.tokenId),
+  }).connect(serverSide)
+  const client = new Client({ name: "test", version: "1.0.0" })
+  await client.connect(clientSide)
+  return {
+    client,
+    call: async (name: string, args: Record<string, unknown>) =>
+      textOf(await client.callTool(entryCall(name, args))),
+  }
+}
+
 describe("SKILL.md", () => {
   it("reads the frontmatter and the body", () => {
     expect(parseSkillMd(POSTCARDS)).toEqual({
@@ -265,10 +282,10 @@ describe("what a skill may hold", () => {
         ...base,
         description: "x".repeat(MAX_SKILL_DESCRIPTION + 1),
       }),
-    ).toThrow(/at most 300/)
+    ).toThrow(/at most 1,024/)
     expect(() =>
       checkSkill({ ...base, body: "x".repeat(MAX_SKILL_BODY + 1) }),
-    ).toThrow(/at most 20,000/)
+    ).toThrow(/at most 50,000/)
     expect(() => checkSkill({ ...base, tools: ["not a tool"] })).toThrow(
       /server\/tool/,
     )
@@ -287,13 +304,21 @@ describe("what a skill may hold", () => {
           file(`f${index}.md`),
         ),
       }),
-    ).toThrow(/at most 10 files/)
+    ).toThrow(/at most 30 files/)
     expect(() =>
       checkSkill({
         ...base,
         files: [file("big.md", "x".repeat(MAX_SKILL_FILE_CHARS + 1))],
       }),
-    ).toThrow(/at most 20,000/)
+    ).toThrow(/at most 50,000/)
+    expect(() =>
+      checkSkill({
+        ...base,
+        files: Array.from({ length: 5 }, (_, index) =>
+          file(`f${index}.md`, "x".repeat(MAX_SKILL_FILE_CHARS)),
+        ),
+      }),
+    ).toThrow(/at most 250,000 characters together/)
     expect(() => checkSkill({ ...base, files: [file("SKILL.md")] })).toThrow(
       /the skill itself/,
     )
@@ -303,6 +328,26 @@ describe("what a skill may hold", () => {
     expect(() =>
       checkSkill({ ...base, files: [file("a.md"), file("a.md")] }),
     ).toThrow(/two files/)
+  })
+
+  it("reads back a SKILL.md with the longest frontmatter it may have", () => {
+    const skill = checkSkill({
+      ...base,
+      description: '"'.repeat(MAX_SKILL_DESCRIPTION),
+      tools: Array.from(
+        { length: MAX_SKILL_TOOLS },
+        (_, index) => `server/${String(index).padStart(193, "t")}`,
+      ),
+      extra: { license: "x".repeat(3_900) },
+    })
+
+    expect(parseSkillMd(serializeSkillMd({ ...skill, version: 1 }))).toEqual(
+      expect.objectContaining({
+        description: skill.description,
+        tools: skill.tools,
+        extra: skill.extra,
+      }),
+    )
   })
 
   it("refuses characters that do not show on screen, and drops emoji selectors as they arrive", async () => {
@@ -986,6 +1031,81 @@ describe("the owner's note on a skill, as an assistant proposes it", () => {
   })
 })
 
+describe("a skill as long as the Agent Skills specification allows", () => {
+  const description = `Audit a codebase. ${"d".repeat(MAX_SKILL_DESCRIPTION - 24)} zebra`
+  const line = (index: number) => `${index}. `.padEnd(99, "s")
+  const body = Array.from({ length: 500 }, (_, i) => line(i + 1)).join("\n")
+  const md = `---\nname: improve\ndescription: ${description}\n---\n\n${body}\n`
+
+  it("is saved whole as an assistant's own, and listed by the start of its description", async () => {
+    expect(description).toHaveLength(MAX_SKILL_DESCRIPTION)
+
+    const session = await connectAs(scope)
+    expect(
+      await session.call("memory", {
+        command: "create",
+        path: "/skills/mine/improve/SKILL.md",
+        file_text: md,
+      }),
+    ).toContain("Saved /skills/mine/improve/SKILL.md, version 1")
+
+    const [saved] = await listSkills(ctx)
+    expect(saved).toMatchObject({ description, body })
+
+    // Listings carry its start; search ranks by all of it, its ref is whole.
+    const [listed] = await instructionSkills(ctx, null, scope.tokenId)
+    expect(listed!.description.length).toBeLessThanOrEqual(
+      "(Your own.) ".length + MAX_LISTED_DESCRIPTION,
+    )
+    expect(listed!.description).toMatch(/^\(Your own\.\) Audit .*…$/)
+    const list = said(
+      await runSkillCommand(skillScope(), { command: "view", path: "/skills" }),
+    )
+    expect(list).toContain("Audit a codebase.")
+    expect(list).not.toContain(description)
+    expect(await session.call("search", { query: "zebra" })).toContain(
+      "skill:mine/improve",
+    )
+    const read = await session.call("describe", { ref: "skill:mine/improve" })
+    expect(read).toContain(description)
+    expect(read).toContain(body)
+    await session.client.close()
+  })
+
+  it("is shown to the owner whole with what changed, and written as shown", async () => {
+    const { id } = await importSkill(ctx, md)
+    const ask = askOf(
+      await runSkillCommand(skillScope(), {
+        command: "str_replace",
+        path: "/skills/improve/SKILL.md",
+        old_str: line(400),
+        new_str: "400. Stop.",
+      }),
+    )
+    const { skill } = describeSkillAsk(ask)
+
+    expect(skill.text).toContain(description)
+    expect(skill.text).toContain(body.replace(line(400), "400. Stop."))
+    expect(skill.diff!.filter((item) => item.kind !== "same")).toEqual([
+      { kind: "removed", text: "version: 1" },
+      { kind: "added", text: "version: 2" },
+      { kind: "removed", text: line(400) },
+      { kind: "added", text: "400. Stop." },
+    ])
+
+    const request = await withPermission(
+      { ...scope, publicUrl: PUBLIC_URL },
+      ask,
+    )
+    expect(JSON.stringify(request)).toContain("/permissions/")
+    const row = await db().permissionRequest.findFirstOrThrow()
+    await decidePermission(ctx, row.id, "allow_once", web)
+    expect((await getSkill(ctx, id)).body).toBe(
+      body.replace(line(400), "400. Stop."),
+    )
+  })
+})
+
 describe("the skills paragraph of the instructions", () => {
   it("frames skills apart from memories and names each one", () => {
     const lines = skillInstructions([
@@ -1261,20 +1381,6 @@ description: "Keep a diary of the day's work."
       id,
       scope: { ...resolved, publicUrl: PUBLIC_URL } as GatewayScope,
       skills: { ctx, tokenId: id, skillIds: resolved.skillIds } as SkillScope,
-    }
-  }
-
-  async function connectAs(as: GatewayScope) {
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
-    await buildGatewayServer(as, await loadGatewayServers(as), {
-      skills: await instructionSkills(ctx, as.skillIds, as.tokenId),
-    }).connect(serverSide)
-    const client = new Client({ name: "test", version: "1.0.0" })
-    await client.connect(clientSide)
-    return {
-      client,
-      call: async (name: string, args: Record<string, unknown>) =>
-        textOf(await client.callTool(entryCall(name, args))),
     }
   }
 

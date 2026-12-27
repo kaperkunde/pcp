@@ -20,6 +20,7 @@ import {
   type SkillActionResult,
 } from "@/lib/actions/skills"
 import {
+  MAX_SKILL_CHARS,
   MAX_SKILL_FILE_CHARS,
   MAX_SKILL_FILE_PATH,
   MAX_SKILL_FILES,
@@ -72,7 +73,7 @@ export function SkillFiles({
   return (
     <ListSection
       title="Files"
-      description={`Reference text the skill points to, read by an assistant when a step needs it. Never run. At most ${MAX_SKILL_FILES}.`}
+      description={`Reference text the skill points to, read by an assistant when a step needs it. Never run. At most ${MAX_SKILL_FILES}, of ${MAX_SKILL_FILE_CHARS.toLocaleString("en")} characters each, and ${MAX_SKILL_CHARS.toLocaleString("en")} with the steps.`}
     >
       {files.map((file) => (
         <SkillFileForm key={file.path} skillId={skillId} file={file} />

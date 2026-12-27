@@ -2041,7 +2041,9 @@ another one reads:
   turned it off does not turn it back on. These steps are PCP's own text,
   the same for every token, so every text in the instructions is still one
   the owner read or PCP wrote.
-- **Bounded.** 500 memories per vault, 10,000 characters each, 60 writes and
+- **Bounded.** 500 memories per vault, 50,000 characters each (as much as a
+  skill's text; a shared one, or one read in every conversation, 2,000, since
+  those go into the instructions), 60 writes and
   share requests per token per ten minutes. Path and text are encrypted
   together, so uniqueness of paths is checked in code after decrypting the
   vault's memories, as `search.ts` scores every tool. A memory outlives the
@@ -2053,7 +2055,7 @@ A skill is a procedure the owner approved, for an assistant to follow when a
 task matches (`lib/core/skills.ts`). It is modelled on Anthropic's Agent
 Skills: a `SKILL.md` with YAML frontmatter (`name`, a slug; `description`,
 the line an assistant picks it by; `version`; `tools`, the `server/tool`
-names it uses) and Markdown steps, plus at most ten reference text files.
+names it uses) and Markdown steps, plus at most 30 reference text files.
 Nothing in a skill is ever run: a "script" among its files is text.
 
 A memory is a note an assistant weighs, written by assistants as they go;
@@ -2066,15 +2068,18 @@ the owner's or one they read:
   `assistant` once the owner agreed to an assistant's text). Shared names
   are unique per vault, an own skill's per token (below), by checking after
   decrypting, as memory paths are.
-  Limits are in `lib/core/constants.ts` (`MAX_SKILL_*`, `MAX_SKILLS`), and
-  text with characters that do not show on screen is refused, as for a
+  Limits are in `lib/core/constants.ts` (`MAX_SKILL_*`, `MAX_SKILLS`), set
+  so that a single skill valid under the Agent Skills specification fits as
+  it is: a description of 1,024 characters, the specification's own limit, a
+  body and each file of 50,000, and 250,000 for the body and files together.
+  Text with characters that do not show on screen is refused, as for a
   memory (`hiddenCharacter`). The frontmatter is read with `yaml` in its
   core schema, plain (`lib/core/strict-yaml.ts`: no anchors, aliases or
   tags of any kind). Keys other tools write (`license`, `allowed-tools`,
   `metadata`, `compatibility`, any other) are kept in the ciphertext as
   `extra` and written back out after PCP's own, so a skill imported from
   elsewhere goes back the way it came; they are checked like the rest
-  (nothing hidden, plain values, within the frontmatter's size) and shown
+  (nothing hidden, plain values, 4,000 characters together) and shown
   in the SKILL.md the owner reads. Nothing in PCP acts on them.
 - **Versions.** Every change, the owner's or an approved one, is the next
   version; the SKILL.md PCP serializes carries it.
@@ -2085,7 +2090,8 @@ the owner's or one they read:
   chooses it. A skill an assistant added through a request is added to its
   token's list when the token sees only some.
 - **Found and read.** The gateway's instructions frame skills apart from
-  memories and name each visible one with its description while they fit in
+  memories and name each visible one with its description (its first
+  `MAX_LISTED_DESCRIPTION` characters) while they fit in
   `SKILL_INSTRUCTIONS_CHARS`, past it by name alone, and past
   `MAX_INSTRUCTION_SKILLS` not at all ("search finds the rest"). `search`
   ranks them beside tools and memories; `search` with the ref `skill:<name>`

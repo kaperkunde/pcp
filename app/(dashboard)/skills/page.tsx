@@ -65,7 +65,9 @@ export default async function SkillsPage() {
                     skill.name
                   )
                 }
-                description={skill.description}
+                description={
+                  <span className="line-clamp-3">{skill.description}</span>
+                }
                 trailing={<RowValue>Version {skill.version}</RowValue>}
               />
             ))}

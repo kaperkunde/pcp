@@ -38,9 +38,9 @@ export function SkillFields({
       <Field
         label="When to use it"
         htmlFor={`${idPrefix}-description`}
-        hint="Assistants see this line in every conversation and pick the skill by it."
+        hint={`Assistants pick the skill by this, up to ${MAX_SKILL_DESCRIPTION.toLocaleString("en")} characters. Put what matters most first: a long one is cut short in the list they see in every conversation.`}
       >
-        <Input
+        <Textarea
           id={`${idPrefix}-description`}
           name="description"
           required
