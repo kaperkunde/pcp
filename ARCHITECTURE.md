@@ -1213,7 +1213,8 @@ browser's exit proxy, between requests) only an open connection is used, so
 nothing reconnects in the background. A server that refuses the channel
 ("administratively prohibited": `AllowTcpForwarding no`, or `restrict` /
 `no-port-forwarding` on PCP's key) is said to, in those words. A changed
-address, login, host key or PCP key closes the server's connection. The
+address, login, host key or PCP key closes the server's connection, and so
+does turning the server off or removing one of its exits. The
 long-lived connection sets TCP_NODELAY: its traffic is many small requests
 and answers (SFTP's, a proxy's handshake), and Nagle's algorithm held each
 for a delayed acknowledgement.
@@ -1940,7 +1941,10 @@ state, never saved, no downloads, its proxy a `proxy.ts` of its own whose
 exit's context has one). Its pages pass the same gate as any tab's. The
 proxy holds the exit's keyless side; each call on one of its tabs opens the
 exit again, which keeps the connection up and refuses an exit no longer
-allowed. Popups of its tabs are tabs of the same exit.
+allowed. Popups of its tabs are tabs of the same exit. Between calls, every
+connection first checks that the exit is still there and its SSH server and
+VPN service are on (`exits.ts assertExitOn`); turning one off or removing the
+exit also ends the connections already open.
 
 **The request log** names the exit a call went out through (`exit`), never
 the site.

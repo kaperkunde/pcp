@@ -75,7 +75,7 @@ import {
   type ExitDialer,
   type ExitTransport,
 } from "./exits/dial"
-import { deleteExit, getExit, type ExitView } from "./exits/exits"
+import { assertExitOn, deleteExit, getExit, type ExitView } from "./exits/exits"
 import type { ProxyAuth } from "./exits/handshake"
 import { browserExits } from "./exits/use"
 import { callSshTool, sshTarget, syncSshTools } from "./ssh/hosts"
@@ -2963,22 +2963,28 @@ export async function openExit(
   const transport = (key: SshIdentity | null): ExitTransport =>
     proxy
       ? proxiedTransport(
-          (signal) =>
-            openChannel(
+          async (signal) => {
+            await assertExitOn(exit.id, exit.name)
+            return openChannel(
               server.id,
               target,
               key,
               EXIT_PUBLISH_ADDRESS,
               proxy.port,
               { signal },
-            ),
+            )
+          },
           { protocol: proxy.protocol, auth: proxy.auth },
           own,
         )
       : {
           own,
-          open: (address, port, signal) =>
-            openChannel(server.id, target, key, address, port, { signal }),
+          open: async (address, port, signal) => {
+            await assertExitOn(exit.id, exit.name)
+            return openChannel(server.id, target, key, address, port, {
+              signal,
+            })
+          },
         }
 
   return {

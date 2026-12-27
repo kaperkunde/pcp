@@ -16,10 +16,20 @@ import {
   type PermissionScope,
 } from "../permissions"
 import { withLogNote } from "../request-log"
-import { createServer, deleteServer, getServer } from "../servers"
-import { closeAllSshConnections } from "../ssh/client"
+import { readSecretValue } from "../secrets"
+import {
+  createServer,
+  deleteServer,
+  getServer,
+  setServerEnabled,
+} from "../servers"
+import {
+  closeAllSshConnections,
+  ensureSshConnection,
+  sshConnectionAddress,
+} from "../ssh/client"
 import { startFakeSsh, type FakeSsh } from "../ssh/fake-server"
-import { createSshServer } from "../ssh/hosts"
+import { createSshServer, sshTarget } from "../ssh/hosts"
 import { scratchDatabase } from "../test-db"
 import { openExit, openExitForCall, syncServerTools } from "../upstream"
 import { setupVault } from "../vault"
@@ -40,6 +50,7 @@ import {
   updateExit,
   writeExitAccess,
 } from "./exits"
+import type { ExitDialer } from "./dial"
 import { checkExit, usableExitNames } from "./use"
 
 // Exits in the core: added by the owner on an SSH server, levels per token
@@ -329,6 +340,65 @@ describe("web_fetch through an exit", () => {
     })
 
     expect(note).toEqual({ exit: "us-vps" })
+  })
+})
+
+describe("an exit a tab holds between calls", () => {
+  const dial = (dialer: ExitDialer) =>
+    dialer.dial(SITE, 80, { allowPrivate: false })
+
+  async function held() {
+    const serverId = await sshServer()
+    const { id } = await createSshExit(ctx, { serverId, name: "us-vps" })
+    const { id: other } = await createSshExit(ctx, { serverId, name: "eu-vps" })
+    const open = async (exitId: string) =>
+      openExit(ctx, await getExit(ctx, exitId), { publicUrl: PUBLIC_URL })
+    const { background } = await open(id)
+    const channel = await dial(background)
+    const closed = new Promise<void>((resolve) =>
+      channel.once("close", () => resolve()),
+    )
+    channel.on("error", () => {})
+    channel.resume()
+    const target = sshTarget(await getServer(ctx, serverId))
+    const connected = () => sshConnectionAddress(serverId, target) !== null
+    expect(connected()).toBe(true)
+    return { serverId, id, other, open, background, closed, connected, target }
+  }
+
+  it("ends with its SSH server turned off, and works again once it is on", async () => {
+    const { serverId, id, open, background, closed, connected, target } =
+      await held()
+
+    await setServerEnabled(ctx, serverId, false)
+    expect(connected()).toBe(false)
+    await closed
+
+    // A store or service on the server may open the connection again: the
+    // exit stays closed.
+    const secretId = (await getServer(ctx, serverId)).authSecretId!
+    await ensureSshConnection(serverId, target, {
+      privateKey: await readSecretValue(ctx, secretId),
+    })
+    await expect(dial(background)).rejects.toThrow(/us-vps is closed/)
+    expect(fake.forwards).toHaveLength(1)
+
+    await setServerEnabled(ctx, serverId, true)
+    ;(await dial((await open(id)).background)).destroy()
+    expect(fake.forwards).toHaveLength(2)
+  })
+
+  it("ends when it is removed, while the server's other exits go on", async () => {
+    const { id, other, open, background, closed, connected } = await held()
+
+    await deleteExit(ctx, id)
+    expect(connected()).toBe(false)
+    await closed
+
+    const kept = await open(other)
+    await expect(dial(background)).rejects.toThrow(/us-vps is closed/)
+    ;(await dial(kept.background)).destroy()
+    expect(fake.forwards).toHaveLength(2)
   })
 })
 

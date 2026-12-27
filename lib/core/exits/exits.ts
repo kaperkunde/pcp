@@ -342,10 +342,28 @@ export async function deleteExit(ctx: VaultContext, id: string): Promise<void> {
   ])
   forgetExitAnswers(id)
 
-  // The connection closes once no other exit of the server is in use: the
-  // next call that needs one opens it again.
-  if ((await db().exit.count({ where: { serverId: exit.serverId } })) === 0) {
-    closeSshConnections(exit.serverId)
+  // What is open through it ends with it. The server's other exits share
+  // the connection: the next call that needs one opens it again.
+  closeSshConnections(exit.serverId)
+}
+
+/**
+ * Refuses an exit that was removed or turned off (its SSH server or its VPN
+ * service). Asked before every connection, not only when a call opens the
+ * exit: a browser tab keeps its dialer between calls, and the SSH
+ * connection it uses may be opened again for something else.
+ */
+export async function assertExitOn(id: string, name: string): Promise<void> {
+  const row = await db().exit.findUnique({
+    where: { id },
+    select: {
+      server: { select: { enabled: true } },
+      service: { select: { enabled: true } },
+    },
+  })
+
+  if (!row || !row.server.enabled || row.service?.enabled === false) {
+    throw new PcpError("state", `The exit ${name} is closed.`)
   }
 }
 
