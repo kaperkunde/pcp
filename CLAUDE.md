@@ -677,7 +677,9 @@ storageConnect`), never in the background, and SFTP for nothing else;
   only on the owner's own answer), Always allow or Block (the token's
   folder level, never the tool's), never Allow for, never by the AI agent.
   Underneath, the store checks the real path each name resolves to
-  (`pathGuard` in `files.ts` and `encrypted.ts`): a link never leads past
+  (`pathGuard` in `files.ts` and `encrypted.ts`), its names as the server
+  lists them (`storedNames`: a server may ignore case, and REALPATH may
+  answer the spelling it was given): a link never leads past
   a level, a listing or find never shows a blocked folder, and a find does
   not enter one that asks (`not_searched`); and `openResult` refuses a
   kept file whose folder no longer allows the use (`as`: "use" for a
