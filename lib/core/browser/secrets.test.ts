@@ -163,6 +163,12 @@ beforeEach(async () => {
       )
     }
 
+    if (request.url.startsWith("/filled")) {
+      return res.end(
+        `<!doctype html><title>Filled</title><label>First <input type="password" value="two  gaps "></label>${"<iframe srcdoc=''></iframe>".repeat(MAX_MASKED_FRAMES)}<iframe srcdoc="<label>City <input value=Utrecht></label><label>Last <input type=password value=filled-in></label>"></iframe>`,
+      )
+    }
+
     if (request.url.startsWith("/opener")) {
       return res.end(
         `<!doctype html><title>Opener</title><button onclick="window.open('/login')">Open</button>`,
@@ -509,6 +515,19 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
     expect((await call("screenshot", { tab })).isError).toBe(true)
     await call("navigate", { tab, url: `${site.origin}/elsewhere` })
     expect((await call("screenshot", { tab })).isError).toBeUndefined()
+  })
+
+  it("shows a password field the page filled in as [password], in any frame and however it is spaced", async () => {
+    const { tab } = await open("/filled")
+    let text = ""
+    for (let tries = 0; !/textbox "Last"/.test(text) && tries < 20; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      text = textOf(await call("snapshot", { tab }))
+    }
+
+    expect(text).toMatch(/textbox "First" .*: \[password\]/)
+    expect(text).toMatch(/textbox "Last" .*: \[password\]/)
+    expect(text).toMatch(/textbox "City" .*: Utrecht/)
   })
 
   it("takes no screenshot with the secret in a frame past those it reads, until the page moves on", async () => {

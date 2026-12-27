@@ -1,11 +1,10 @@
-import type { Locator, Page } from "patchright-core"
+import type { Frame, Locator, Page } from "patchright-core"
 
 import { heldValues } from "./held"
 import {
   ACTION_TIMEOUT_MS,
   MAX_ELEMENT_NAME_CHARS,
   MAX_FIND_MATCHES,
-  MAX_MASKED_FRAMES,
 } from "./limits"
 import { bounded } from "./queue"
 
@@ -24,58 +23,102 @@ export const REF_PATTERN = /^(f\d{1,4})?e\d{1,7}$/
 
 /**
  * The page's snapshot, with what its fields must not show masked
- * (`fieldMasks`): a field holding a secret PCP typed reads as
- * [secret: name], and a password field as [password]. Playwright's
- * snapshot writes every field's value as it is, a password's too.
+ * (`readFields`): a field holding a secret PCP typed reads as
+ * [secret: name], a password field as [password], and a field of a frame
+ * that could not be read as [not read]. Playwright's snapshot writes every
+ * field's value as it is, a password's too.
  */
 export async function snapshotTree(page: Page): Promise<string> {
+  // A frame may go while the snapshot is taken, which still shows it.
+  const before = page.frames()
   const tree = await page.ariaSnapshot({
     mode: "ai",
     timeout: ACTION_TIMEOUT_MS,
   })
+  const { masks, unread } = await readFields(page, before)
 
-  return maskFields(tree, await fieldMasks(page))
+  return maskFields(tree, masks, unread)
 }
 
 /** What stands for a password field's value in a snapshot. */
 export const PASSWORD_MASK = "[password]"
 
+/** What stands for the value of a field PCP could not tell the kind of. */
+export const UNREAD_MASK = "[not read]"
+
 export function secretMask(name: string): string {
   return `[secret: ${name}]`
+}
+
+/** The fields a snapshot may show whose frame was not read. */
+export type UnreadFields = {
+  /** The page's own document was not read, not just a frame inside it. */
+  main: boolean
+  /** The values of the ordinary fields that were read, which may show. */
+  plain: ReadonlySet<string>
 }
 
 /**
  * The values the page's fields must not show, each with what is shown
  * instead: those of fields holding a secret PCP typed (held.ts), then the
- * page's password fields', in every frame. Read for the answer being made
- * and forgotten with it.
+ * page's password fields', in every frame the page has or had `before`,
+ * however many (the snapshot shows them all). `unread` is null once every
+ * one was read. Read for the answer being made and forgotten with it.
  */
-export async function fieldMasks(page: Page): Promise<Map<string, string>> {
+export async function readFields(
+  page: Page,
+  before: Frame[] = [],
+): Promise<{ masks: Map<string, string>; unread: UnreadFields | null }> {
   const masks = new Map<string, string>()
 
   for (const { name, value } of (await heldValues(page)).values) {
     masks.set(value, secretMask(name))
   }
 
-  for (const frame of page.frames().slice(0, MAX_MASKED_FRAMES)) {
-    const values = await bounded(
-      frame
-        .locator("input[type=password i]")
-        .evaluateAll((fields) =>
-          fields.map((field) => (field as HTMLInputElement).value),
+  const main = page.mainFrame()
+  const plain = new Set<string>()
+  let unread = false
+  let mainUnread = false
+
+  // All at once, so frames that do not answer cost one timeout together.
+  await Promise.all(
+    [...new Set([...before, ...page.frames()])].map(async (frame) => {
+      const fields = await bounded(
+        frame.locator("input, textarea").evaluateAll((found) =>
+          found.map((field) => ({
+            value: (field as HTMLInputElement | HTMLTextAreaElement).value,
+            password: (field as HTMLInputElement).type === "password",
+          })),
         ),
-      ACTION_TIMEOUT_MS,
-      "password fields",
-    ).catch(() => [] as string[])
+        ACTION_TIMEOUT_MS,
+        "password fields",
+      ).catch(() => null)
 
-    for (const value of values) {
-      if (value && !masks.has(value)) {
-        masks.set(value, PASSWORD_MASK)
+      if (fields === null) {
+        unread = true
+        mainUnread ||= frame === main
+        return
       }
-    }
-  }
 
-  return masks
+      for (const { value, password } of fields) {
+        if (!password) {
+          plain.add(asWritten(value))
+        } else if (value && !masks.has(value)) {
+          masks.set(value, PASSWORD_MASK)
+        }
+      }
+    }),
+  )
+
+  return { masks, unread: unread ? { main: mainUnread, plain } : null }
+}
+
+/** A field's value as Playwright's snapshot writes it: its spaces tidied. */
+function asWritten(value: string): string {
+  return value
+    .replace(/[\u200b\u00ad]/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
 }
 
 /** The roles a field that holds a value has in a snapshot. */
@@ -86,18 +129,31 @@ const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"])
  * mask instead (`- textbox "Password" [ref=e3]: [password]`). Only a
  * field's own value is touched: the same text elsewhere on the page stays.
  * A field with more to say (a placeholder) writes its value as a child,
- * `- text: …` under it, which is masked the same way.
+ * `- text: …` under it, which is masked the same way. With `unread`, a
+ * field that may be in a frame that was not read (inside an iframe, or
+ * anywhere when the page's own document was not) shows its value only when
+ * an ordinary field that was read has it.
  */
 export function maskFields(
   tree: string,
   masks: ReadonlyMap<string, string>,
+  unread: UnreadFields | null = null,
 ): string {
-  if (masks.size === 0) {
+  if (masks.size === 0 && !unread) {
     return tree
+  }
+
+  const written = new Map<string, string>()
+
+  for (const [value, mask] of masks) {
+    const key = asWritten(value)
+    if (key && !written.has(key)) written.set(key, mask)
   }
 
   // The indent of the field whose children the lines are in; -1 for none.
   let field = -1
+  // The same for the outermost iframe the lines are in.
+  let iframe = -1
 
   return tree
     .split("\n")
@@ -118,6 +174,10 @@ export function maskFields(
         field = role && FIELD_ROLES.has(role) && value === null ? indent : -1
       }
 
+      if (iframe < 0 || indent <= iframe) {
+        iframe = role === "iframe" ? indent : -1
+      }
+
       if (
         value === null ||
         !role ||
@@ -126,7 +186,10 @@ export function maskFields(
         return line
       }
 
-      const mask = masks.get(scalar(value))
+      const shown = asWritten(scalar(value))
+      const unsure =
+        unread && (unread.main || iframe >= 0) && !unread.plain.has(shown)
+      const mask = written.get(shown) ?? (unsure ? UNREAD_MASK : undefined)
 
       return mask && entry.endsWith(value)
         ? `${match[1]}- ${entry.slice(0, entry.length - value.length)}${mask}`
