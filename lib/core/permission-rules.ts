@@ -184,6 +184,21 @@ export function isOpen(
 }
 
 /**
+ * Whether the token that made a request may still be used. A dead token's
+ * request can stay open but waits for nobody: no answer to it runs
+ * anything (owner-queue.ts `waitingRequestsWhere` is the same as a query).
+ */
+export function tokenIsLive(
+  token: { revokedAt: Date | null; expiresAt: Date | null },
+  now = new Date(),
+): boolean {
+  return (
+    token.revokedAt === null &&
+    (token.expiresAt === null || token.expiresAt.getTime() > now.getTime())
+  )
+}
+
+/**
  * Characters a person does not see on screen, as `hiddenCharacter` in
  * memories.ts counts them (its tests hold this to that): controls, format
  * characters (zero-width, direction overrides, tag characters), private-use

@@ -1,6 +1,7 @@
 import { afterAnswer } from "../after-answer"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { waitingRequestsWhere } from "../owner-queue"
 import { readAgentConfig, reviewsOn } from "./config"
 import {
   AGENT_CATCH_UP_BATCH,
@@ -85,11 +86,7 @@ export async function reviewWaiting(
       now - config.features.reviewRequests.timeoutMs - AGENT_STALE_MARGIN_MS,
     )
     const waiting = await db().permissionRequest.findMany({
-      where: {
-        vaultId: ctx.vaultId,
-        status: "pending",
-        expiresAt: { gt: new Date(now) },
-      },
+      where: waitingRequestsWhere(ctx, { now: new Date(now) }),
       select: {
         id: true,
         kind: true,

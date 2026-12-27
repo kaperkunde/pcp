@@ -182,6 +182,7 @@ import {
   visible,
   type PermissionStatus,
   type ShownText,
+  tokenIsLive,
 } from "./permission-rules"
 import type { CalendarRegistration, MailRegistration } from "./register-rules"
 import { summarize } from "./search"
@@ -1761,13 +1762,6 @@ function readOutcome(
 
     return { text: opened.text, handles: opened.handles }
   }
-}
-
-function tokenIsLive(token: Row["token"], now = new Date()): boolean {
-  return (
-    token.revokedAt === null &&
-    (token.expiresAt === null || token.expiresAt.getTime() > now.getTime())
-  )
 }
 
 type LoadedRow = Prisma.PermissionRequestGetPayload<{

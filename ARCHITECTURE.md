@@ -6938,7 +6938,9 @@ A review stops once its request no longer waits (`agent/stop.ts`): what
 ends a request (the owner's answer, the assistant withdrawing it, its tab
 closing) aborts the model call under way in this process, without waiting
 for it, and every review reads whether its request still waits before each
-turn and tool call, which also covers another process and an expiry. A tool
+turn and tool call, which also covers another process, an expiry and a
+token revoked or expired meanwhile (its requests wait for nobody, so none is
+reviewed, by the catch-up or its page either). A tool
 call under way ends on its own, so the stop never counts against a server
 at the gate. It is kept as `stopped`, never as failed, and still counts in
 the token's reviews an hour, since it spent the owner's credit: asking and
