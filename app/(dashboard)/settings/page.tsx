@@ -1,4 +1,4 @@
-import { Bot, FolderGit2, Link2, Wrench } from "lucide-react"
+import { AudioLines, Bot, FolderGit2, Link2, Wrench } from "lucide-react"
 import type { Metadata } from "next"
 
 import { ExportCard, RestoreCard } from "@/components/backup-cards"
@@ -37,6 +37,7 @@ import { resourcesOverview } from "@/lib/core/resources/state"
 import { getSetting, SETTING_PUBLIC_URL } from "@/lib/core/settings"
 import { updatesOverview } from "@/lib/core/updates/state"
 import { getVault } from "@/lib/core/vault"
+import { readVoiceProviders } from "@/lib/core/voice/config"
 import { PCP_VERSION } from "@/lib/core/version"
 import { desktopUpdater, isDesktopApp } from "@/lib/server/desktop"
 import {
@@ -73,6 +74,7 @@ export default async function SettingsPage({
     webSearch,
     repeatedCalls,
     agent,
+    voices,
   ] = await Promise.all([
     getSetting(ctx, SETTING_PUBLIC_URL),
     requestOrigin(),
@@ -89,6 +91,7 @@ export default async function SettingsPage({
     webSearchOverview(ctx),
     duplicateCallsOverview(ctx),
     readAgentConfig(ctx),
+    readVoiceProviders(ctx),
   ])
 
   return (
@@ -140,6 +143,16 @@ export default async function SettingsPage({
               agent
                 ? `${agent.model} · ${reviewsOn(agent) ? "reviews permission requests" : "no features on"}`
                 : "Your own model reviews permission requests, and can approve calls you leave to it"
+            }
+          />
+          <ListRow
+            href="/settings/voice"
+            icon={<IconTile icon={AudioLines} size="sm" />}
+            title="Voice"
+            description={
+              voices.length > 0
+                ? voices.map((voice) => voice.name).join(", ")
+                : "What the PCP Voice app on your phone speaks with"
             }
           />
         </List>

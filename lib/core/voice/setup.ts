@@ -202,7 +202,15 @@ export type VoiceOverview = {
     /** Which phone last got its key, and when (ISO). */
     handedOver: Array<{ phone: string; at: string }>
   }>
-  candidates: Array<{ id: string; name: string; baseUrl: string }>
+  /** API endpoints "Use for voice" would add; `secret` is what phones get. */
+  candidates: Array<{
+    id: string
+    name: string
+    baseUrl: string
+    secret: { id: string; name: string }
+    /** Chosen before, at another address or with another key. */
+    again: boolean
+  }>
   services: VoiceService[]
   /** The owner's phones that get voice keys. */
   phones: Array<{ id: string; name: string; shares: boolean }>
@@ -224,6 +232,9 @@ export async function voiceOverview(ctx: VaultContext): Promise<VoiceOverview> {
     ])
   const phones = tokens.filter((token) => token.voiceDevice)
   const phoneName = new Map(phones.map((token) => [token.id, token.name]))
+  const secretNames = new Map(
+    secrets.map((row) => [row.id, secretName(ctx, row)]),
+  )
   const chosenServices = new Set(
     known.map(({ provider }) => provider.serviceId),
   )
@@ -256,14 +267,18 @@ export async function voiceOverview(ctx: VaultContext): Promise<VoiceOverview> {
         })),
     })),
     candidates: candidatesAmong(endpoints, known).map(
-      ({ id, name, baseUrl }) => ({ id, name, baseUrl }),
+      ({ id, name, baseUrl, secretId }) => ({
+        id,
+        name,
+        baseUrl,
+        secret: { id: secretId, name: secretNames.get(secretId) ?? "" },
+        again: known.some(({ provider }) => provider.endpointId === id),
+      }),
     ),
     services: services.filter((one) => !chosenServices.has(one.id)),
     phones: phones
       .filter((token) => !token.revokedAt)
       .map(({ id, name, voiceKeys }) => ({ id, name, shares: voiceKeys })),
-    secrets: secrets
-      .map((row) => ({ id: row.id, name: secretName(ctx, row) }))
-      .sort(byName),
+    secrets: [...secretNames].map(([id, name]) => ({ id, name })).sort(byName),
   }
 }
