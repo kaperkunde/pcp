@@ -1912,10 +1912,10 @@ per exit for their TTL (10 seconds to 10 minutes, 512 entries).
 **From the exit's side** (`exits/check.ts`): never the exit's loopback or
 its own address (where PCP's connection went), whatever the levels say;
 never a link-local address (169.254.0.0/16, fe80::/10) or a cloud metadata
-service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16,
-in their IPv4-mapped and NAT64 spellings too) either, whatever the levels
-say: through an exit those are the exit machine's own, its cloud
-credentials among them; its private and other non-public ranges only for a
+service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16)
+either, whatever the levels say: through an exit those are the exit
+machine's own, its cloud credentials among them (each of these is known in
+its IPv4-mapped and NAT64 spellings too); its private and other non-public ranges only for a
 token whose `private` line allows private addresses; never PCP's own
 addresses; everything public passes. The one way to the exit's loopback is
 the port of a container PCP started, which never comes through `dial`.

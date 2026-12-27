@@ -43,23 +43,27 @@ export function pcpPorts(): number[] {
 /**
  * One spelling per address, so a set lookup cannot be dodged: an IPv6
  * address in its shortest form, and an IPv4-mapped one ("::ffff:192.0.2.2",
- * "::ffff:c000:202") as the IPv4 address it reaches.
+ * "::ffff:c000:202") or a NAT64 one (RFC 6052, "64:ff9b::c000:202") as the
+ * IPv4 address it reaches. Takes an address in lower case without brackets
+ * or a zone.
  */
-function canonicalAddress(bare: string): string {
+export function canonicalAddress(bare: string): string {
   if (isIP(bare) !== 6) {
     return bare
   }
 
-  // The URL parser writes IPv6 in its shortest form, the mapped tail in hex.
+  // The URL parser writes IPv6 in its shortest form, an IPv4 tail in hex.
   const short = new URL(`http://[${bare}]`).hostname.slice(1, -1)
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(short)
+  const wrapped = /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(
+    short,
+  )
 
-  if (!mapped) {
+  if (!wrapped) {
     return short
   }
 
-  const high = parseInt(mapped[1]!, 16)
-  const low = parseInt(mapped[2]!, 16)
+  const high = parseInt(wrapped[1]!, 16)
+  const low = parseInt(wrapped[2]!, 16)
 
   return [high >> 8, high & 255, low >> 8, low & 255].join(".")
 }
