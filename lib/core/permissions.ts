@@ -176,6 +176,7 @@ import {
   previewArgs,
   requestHash,
   REUSE_EXECUTED_MS,
+  RUNNING_CALL_WAIT_MS,
   REUSE_VALUE_MAX_CHARS,
   reusedNote,
   storedResultText,
@@ -3173,6 +3174,12 @@ export async function withPermission(
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
   if (ask.kind === "call") {
+    const running = await stillRunning(scope, argsHash)
+
+    if (running) {
+      return text(runningText(running), true)
+    }
+
     const reused = await reuseExecuted(scope, argsHash, now)
 
     if (reused) {
@@ -3434,11 +3441,14 @@ export async function askCodeCall(
 ): Promise<CodeCallOutcome> {
   const { target, args } = describeAsk(ask)
   const now = new Date()
-  const reused = await reuseExecuted(
-    scope,
-    requestHash(scope.ctx.dek, ask.kind, target, args),
-    now,
-  )
+  const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
+  const running = await stillRunning(scope, argsHash)
+
+  if (running) {
+    return { ok: false, error: runningText(running), code: "state" }
+  }
+
+  const reused = await reuseExecuted(scope, argsHash, now)
 
   if (reused) {
     // Too long to keep as a value: the text the assistant would read. As
@@ -3454,6 +3464,43 @@ export async function askCodeCall(
 
   return { owner: await withPermission(scope, ask) }
 }
+
+/**
+ * The request of this same call that the owner allowed and that is running
+ * now, waited for up to RUNNING_CALL_WAIT_MS: null once none runs, its id
+ * when it still does. Made again meanwhile (the owner's phone does, as soon
+ * as it hears of the yes) the call is not one to ask about anew.
+ */
+async function stillRunning(
+  { ctx, tokenId }: PermissionScope,
+  argsHash: string,
+): Promise<string | null> {
+  const until = Date.now() + RUNNING_CALL_WAIT_MS
+
+  for (;;) {
+    const found = await db().permissionRequest.findFirst({
+      where: {
+        vaultId: ctx.vaultId,
+        tokenId,
+        kind: "call",
+        argsHash,
+        status: "running",
+        // One from long ago is of a PCP that stopped under it.
+        decidedAt: { gt: new Date(Date.now() - REUSE_EXECUTED_MS) },
+      },
+      select: { id: true },
+    })
+
+    if (!found || Date.now() >= until) {
+      return found?.id ?? null
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
+const runningText = (id: string) =>
+  `The owner allowed this same call and it is running now, so PCP did not make it again. check_permission with id "${id}" gives its answer.`
 
 type Reused = {
   ranAt: Date

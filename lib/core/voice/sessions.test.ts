@@ -12,7 +12,7 @@ import { VoiceError } from "./errors"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { START_SESSION_TIMEOUT_MS } from "./limits"
-import { forgetVoiceLink, onOwnerAsked } from "./link"
+import { forgetVoiceLink, onOwnerAsked, onRequestEnded } from "./link"
 import {
   ACCESS_LABEL,
   answerPermissionPrompt,
@@ -283,6 +283,29 @@ describe("starting a session", () => {
       expect(made("start_session")).toHaveLength(1)
     },
   )
+
+  it("does not ask twice for a turn sent again while the owner's yes runs it", async () => {
+    await setToolAccess(ctx, phone.tokenId, serverId, "send_message", "ask")
+    fake.sendDelayMs = 700
+    const shown: string[] = []
+    const stop = onOwnerAsked(({ requestId }) => void shown.push(requestId))
+    const asked = await failure(sendTurn(phone.scope, "session_1", "hello"))
+    let again: Promise<void> | null = null
+    // What the phone does the moment it hears of the yes.
+    const heard = onRequestEnded(() => {
+      again = sendTurn(phone.scope, "session_1", "hello")
+    })
+    await decidePermission(ctx, requestOf(asked), "allow_once", {
+      publicUrl: "https://alice.pcp.gg",
+    })
+    await again
+    heard()
+    stop()
+
+    expect(again).not.toBeNull()
+    expect(shown).toEqual([requestOf(asked)])
+    expect(made("send_message")).toHaveLength(1)
+  })
 
   it("does not start another for a call whose first start PCP forgot", async () => {
     await startSession(phone.scope, start)

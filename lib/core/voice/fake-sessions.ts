@@ -20,8 +20,9 @@ export type FakeSessions = {
   failStart: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
-  /** How long list_sessions takes. */
+  /** How long list_sessions takes, and send_message. */
   listDelayMs: number
+  sendDelayMs: number
   close(): Promise<void>
 }
 
@@ -36,6 +37,7 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     failStart: false,
     onStart: null,
     listDelayMs: 0,
+    sendDelayMs: 0,
     close: async () => {},
   }
   let started = 0
@@ -61,9 +63,15 @@ export async function startFakeSessions(): Promise<FakeSessions> {
         },
         async (args) => {
           fake.calls.push({ tool: name, args })
-          if (name === "list_sessions" && fake.listDelayMs > 0) {
+          const delay =
+            name === "list_sessions"
+              ? fake.listDelayMs
+              : name === "send_message"
+                ? fake.sendDelayMs
+                : 0
+          if (delay > 0) {
             await new Promise((resolve) => {
-              setTimeout(resolve, fake.listDelayMs).unref()
+              setTimeout(resolve, delay).unref()
             })
           }
           return answer(run(args))

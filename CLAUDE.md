@@ -1505,7 +1505,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   deleted takes its conversations with it (`channel.ts endTokenChannels`),
   and its stream ends with the sign-in that opened it. What the owner's yes
   ran for the phone is never run again by its retry
-  (`permissions.ts answeredCall`). A device's tools are
+  (`permissions.ts answeredCall`), and an identical call made while that
+  run is under way waits for it, whoever makes it, never asking again
+  (`stillRunning`). A device's tools are
   PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
   which groups it offers and never a name, description or schema; they are
   an ordinary server's tools (kind `device`, levels start at ask, the
