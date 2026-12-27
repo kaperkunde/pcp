@@ -15,6 +15,12 @@ import { db } from "../db"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 import {
+  isKnownVoiceApp,
+  isVoiceSignIn,
+  VOICE_APP_REDIRECT_URI,
+} from "../voice/app-identity"
+import { signInPhone } from "../voice/fake-phone"
+import {
   approveAuthorization,
   checkAuthorizationRequest,
   consentQuery,
@@ -945,5 +951,191 @@ describe("client metadata documents", () => {
     const unnamed: Record<string, unknown> = { ...document }
     delete unnamed.client_name
     expect(checkClientMetadata(DOCUMENT_URL, unnamed).name).toBe("claude.ai")
+  })
+})
+
+describe("the owner's phone", () => {
+  /** A voice app's sign-in, as PCP's page checks it. */
+  async function voiceRequest(redirect = VOICE_APP_REDIRECT_URI) {
+    const { client_id: clientId } = await registerClient({
+      client_name: "PCP Voice",
+      redirect_uris: [redirect],
+      token_endpoint_auth_method: "none",
+    })
+    return checked(
+      params(clientId, pkce().challenge, {
+        redirect_uri: redirect,
+        scope: "voice offline_access",
+      }),
+    )
+  }
+
+  const flags = (id: string) =>
+    db().apiToken.findUniqueOrThrow({
+      where: { id },
+      select: { voiceDevice: true, voiceKeys: true, deviceServerId: true },
+    })
+
+  it("is known by the scope it asks for and the address it returns to, never its name", async () => {
+    expect(authorizationServerMetadata(PUBLIC_URL).scopes_supported).toContain(
+      "voice",
+    )
+    const app = await voiceRequest()
+    expect([isVoiceSignIn(app), isKnownVoiceApp(app)]).toEqual([true, true])
+
+    for (const redirect of [
+      "gg.pcp.voice:/oauth/callback/other",
+      "gg.pcp.voice.evil:/oauth/callback",
+      REDIRECT,
+    ]) {
+      const other = await voiceRequest(redirect)
+      expect([isVoiceSignIn(other), isKnownVoiceApp(other)]).toEqual([
+        true,
+        false,
+      ])
+    }
+
+    const assistant = await checked(
+      params(await publicClient("PCP Voice"), pkce().challenge, {
+        scope: "offline_access",
+      }),
+    )
+    expect(isVoiceSignIn(assistant)).toBe(false)
+  })
+
+  it("gets a token of its own, with the keys as the owner left the box and no assistant's option", async () => {
+    const request = await voiceRequest()
+    for (const keys of [true, false]) {
+      const { tokenId, redirect } = await approveAuthorization(
+        ctx,
+        request,
+        {
+          token: {
+            name: "Phone",
+            allowAllServers: true,
+            manageEndpoints: true,
+            keepMemories: true,
+            webFetch: true,
+            runCode: true,
+            manageWrappers: true,
+            shareFiles: true,
+            builtinTools: ["web_search"],
+          },
+        },
+        PUBLIC_URL,
+        { keys },
+      )
+      expect(redirect.startsWith(`${VOICE_APP_REDIRECT_URI}?`)).toBe(true)
+      expect(await getApiToken(ctx, tokenId)).toMatchObject({
+        voiceDevice: true,
+        voiceKeys: keys,
+        deviceServerId: null,
+        manageEndpoints: false,
+        keepMemories: false,
+        webFetch: false,
+        runCode: false,
+        manageWrappers: false,
+        shareFiles: false,
+        builtinTools: [],
+      })
+    }
+  })
+
+  it("is what no other sign-in makes, whatever its form says", async () => {
+    const request = await checked(
+      params(await publicClient(), pkce().challenge),
+    )
+    const { tokenId } = await approveAuthorization(
+      ctx,
+      request,
+      {
+        token: {
+          name: "Claude",
+          allowAllServers: true,
+          ...({ voiceDevice: true, voiceKeys: true } as object),
+        },
+      },
+      PUBLIC_URL,
+      { keys: true },
+    )
+    expect(await flags(tokenId)).toEqual({
+      voiceDevice: false,
+      voiceKeys: false,
+      deviceServerId: null,
+    })
+
+    // Signing in again with the box forged changes nothing either.
+    await approveAuthorization(ctx, request, { tokenId }, PUBLIC_URL, {
+      keys: true,
+    })
+    expect(await flags(tokenId)).toMatchObject({ voiceKeys: false })
+  })
+
+  it("signs in again to its own token, with the box as the owner left it then", async () => {
+    const request = await voiceRequest()
+    const { tokenId } = await approveAuthorization(
+      ctx,
+      request,
+      { token: { name: "Phone", allowAllServers: true } },
+      PUBLIC_URL,
+      { keys: true },
+    )
+    expect(await tokensForClient(ctx, request.client.id)).toMatchObject([
+      { id: tokenId, voiceDevice: true, voiceKeys: true },
+    ])
+
+    await approveAuthorization(ctx, request, { tokenId }, PUBLIC_URL, {
+      keys: true,
+    })
+    expect(await flags(tokenId)).toMatchObject({ voiceKeys: true })
+    await approveAuthorization(ctx, request, { tokenId }, PUBLIC_URL, {
+      keys: false,
+    })
+    expect(await flags(tokenId)).toMatchObject({
+      voiceDevice: true,
+      voiceKeys: false,
+    })
+  })
+
+  it("never takes over an assistant's token, nor an assistant a phone's", async () => {
+    const { client_id: clientId } = await registerClient({
+      client_name: "Both",
+      redirect_uris: [REDIRECT],
+      token_endpoint_auth_method: "none",
+    })
+    const assistant = await checked(params(clientId, pkce().challenge))
+    const voice = await checked(
+      params(clientId, pkce().challenge, { scope: "voice" }),
+    )
+    const token = { token: { name: "One", allowAllServers: true } }
+    const claude = await approveAuthorization(ctx, assistant, token, PUBLIC_URL)
+    const phone = await approveAuthorization(ctx, voice, token, PUBLIC_URL)
+
+    await expect(
+      approveAuthorization(
+        ctx,
+        voice,
+        { tokenId: claude.tokenId },
+        PUBLIC_URL,
+        { keys: true },
+      ),
+    ).rejects.toThrow(/an assistant's, not a phone's/)
+    await expect(
+      approveAuthorization(
+        ctx,
+        assistant,
+        { tokenId: phone.tokenId },
+        PUBLIC_URL,
+      ),
+    ).rejects.toThrow(/your phone's, not an assistant's/)
+    expect(await flags(claude.tokenId)).toMatchObject({ voiceKeys: false })
+  })
+
+  it("is told until when its access token works", async () => {
+    const phone = await signInPhone(ctx, { keys: true })
+    const left = phone.scope.expiresAt.getTime() - Date.now()
+    expect(left).toBeGreaterThan(3_590_000)
+    expect(left).toBeLessThanOrEqual(3_600_000)
+    expect(phone.scope).toMatchObject({ shareKeys: true, tokenName: "Phone" })
   })
 })
