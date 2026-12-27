@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { AGENT_MAX_TOOL_RULES } from "./agent/limits"
 import {
   cleanInstructions,
@@ -828,16 +830,40 @@ export async function checkAccessRules(
   return [...checked.values()]
 }
 
+/**
+ * Writes all the owner saved of a proposal in one transaction: a write that
+ * is refused leaves none of it saved.
+ */
+export async function writeSavedAccess(
+  ctx: VaultContext,
+  tokenId: string,
+  saved: { levels: AccessLevel[]; tiers: AccessTier[]; rules: ChosenRule[] },
+): Promise<void> {
+  await db().$transaction(
+    async (tx) => {
+      await writeAccessLevels(ctx, tokenId, saved.levels, tx)
+      await writeAccessTiers(ctx, saved.tiers, tx)
+      await writeAccessRules(ctx, saved.rules, tx)
+    },
+    // A proposal can name every tool of a large catalogue.
+    { timeout: 60_000 },
+  )
+}
+
 /** Writes the owner's rules for their AI agent (#254). */
-export async function writeAccessRules(
+async function writeAccessRules(
   ctx: VaultContext,
   rules: ChosenRule[],
+  tx: Prisma.TransactionClient,
 ): Promise<void> {
   for (const rule of rules) {
-    await writeToolRule(ctx, rule.serverId, rule.tool, {
-      review: rule.review,
-      instructions: rule.instructions,
-    })
+    await writeToolRule(
+      ctx,
+      rule.serverId,
+      rule.tool,
+      { review: rule.review, instructions: rule.instructions },
+      tx,
+    )
   }
 }
 
@@ -950,25 +976,27 @@ export async function checkAccessTiers(
 export async function writeAccessTiers(
   ctx: VaultContext,
   tiers: AccessTier[],
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
   for (const entry of tiers) {
     const tier = entry.tier === "default" ? null : entry.tier
 
     if (entry.serverId === null) {
-      await setOwnToolTier(ctx, entry.tool, tier)
+      await setOwnToolTier(ctx, entry.tool, tier, tx)
     } else {
-      await setToolTier(ctx, entry.serverId, entry.tool, tier)
+      await setToolTier(ctx, entry.serverId, entry.tool, tier, tx)
     }
   }
 }
 
-/** Writes levels for one token in one transaction. */
+/** Writes levels for one token in one transaction (`tx`, or its own). */
 export async function writeAccessLevels(
   ctx: VaultContext,
   tokenId: string,
   levels: AccessLevel[],
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  await requireLiveToken(ctx, tokenId, tx)
 
   const byServer = new Map<string, string[]>()
 
@@ -983,7 +1011,7 @@ export async function writeAccessLevels(
   // else it is the absence of a row (lib/core/tool-access.ts).
   const overridden = new Set(
     (
-      await db().vaultToolAccess.findMany({
+      await (tx ?? db()).vaultToolAccess.findMany({
         where: {
           vaultId: ctx.vaultId,
           serverId: { in: [...byServer.keys()] },
@@ -1006,9 +1034,9 @@ export async function writeAccessLevels(
       overridden.has(accessKey(level.serverId, level.tool)),
   )
 
-  await db().$transaction([
-    ...[...byServer.entries()].map(([serverId, names]) =>
-      db().apiTokenToolAccess.deleteMany({
+  const write = async (tx: Prisma.TransactionClient) => {
+    for (const [serverId, names] of byServer) {
+      await tx.apiTokenToolAccess.deleteMany({
         where: {
           tokenId,
           serverId,
@@ -1016,31 +1044,32 @@ export async function writeAccessLevels(
             in: names.flatMap((name) => levelNameKeys(ctx, serverId, name)),
           },
         },
-      }),
-    ),
-    ...(stored.length > 0
-      ? [
-          db().apiTokenToolAccess.createMany({
-            data: stored.map((level) => {
-              const { key, sealed } = sealedLevelName(
-                ctx,
-                "api_token_tool_access",
-                `${tokenId}:${level.serverId}`,
-                level.serverId,
-                level.tool,
-              )
-              return {
-                tokenId,
-                serverId: level.serverId,
-                toolName: key,
-                sealed,
-                access: level.access,
-              }
-            }),
-          }),
-        ]
-      : []),
-  ])
+      })
+    }
+
+    if (stored.length > 0) {
+      await tx.apiTokenToolAccess.createMany({
+        data: stored.map((level) => {
+          const { key, sealed } = sealedLevelName(
+            ctx,
+            "api_token_tool_access",
+            `${tokenId}:${level.serverId}`,
+            level.serverId,
+            level.tool,
+          )
+          return {
+            tokenId,
+            serverId: level.serverId,
+            toolName: key,
+            sealed,
+            access: level.access,
+          }
+        }),
+      })
+    }
+  }
+
+  await (tx ? write(tx) : db().$transaction(write))
 }
 
 /** What the assistant is told once the owner saved. */

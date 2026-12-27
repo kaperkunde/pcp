@@ -13,6 +13,7 @@ import {
   resolveAccessProposal,
   type AccessServer,
 } from "./access-requests"
+import { AGENT_MAX_TOOL_RULES } from "./agent/limits"
 import {
   listToolRules,
   readToolRule,
@@ -946,5 +947,128 @@ describe("proposing tool levels", () => {
     const outcome = textOf(await checkPermission(scope, id))
     expect(outcome).toContain("They changed how their AI agent reviews 3 tools")
     expect(outcome).toContain("They did not take 2 of the 4")
+  })
+
+  it("saves nothing of a proposal when a later part of it is refused, and says so", async () => {
+    const { ctx, scope, tokenId, billing, blog } = await setup()
+    const definitionId = (
+      await db().mcpServer.findUniqueOrThrow({ where: { id: billing } })
+    ).definitionId
+    await setToolTier(ctx, billing, "list_invoices", "write")
+    // One rule short of the most PCP keeps: the second new one is refused,
+    // after the levels, the tiers and the first rule were written.
+    await db().agentToolRule.createMany({
+      data: Array.from({ length: AGENT_MAX_TOOL_RULES - 1 }, (_, i) => ({
+        id: randomUUID(),
+        vaultId: ctx.vaultId,
+        serverId: blog,
+        nameKey: `other-${i}`,
+        sealed: new Uint8Array([0]),
+      })),
+    })
+
+    const { levels, tiers, rules } = resolveAccessProposal(
+      await loadGatewayServers(scope),
+      [
+        {
+          server: "billing",
+          tools: ["list_*"],
+          access: "allowed",
+          tier: "read",
+          auto_review: false,
+        },
+      ],
+      [],
+      await loadRulesNow(ctx),
+    )
+    await withPermission(scope, {
+      kind: "access",
+      input: { levels, tiers, rules },
+    })
+    const id = (await db().permissionRequest.findFirstOrThrow()).id
+
+    const saved = await applyAccessRequest(ctx, id, levels, {
+      publicUrl: PUBLIC_URL,
+      tiers: [...tiers, { serverId: null, tool: "memory", tier: "write" }],
+      rules: rules.map((rule) => ({
+        serverId: rule.serverId,
+        tool: rule.tool,
+        review: false,
+        instructions: "",
+      })),
+      ownNames: async () => ["memory"],
+    })
+
+    expect(saved.isError).toBe(true)
+    expect(textOf(saved)).toMatch(/keeps rules for at most/)
+    expect(textOf(saved)).toContain("Nothing of this proposal was saved.")
+    expect(textOf(await checkPermission(scope, id))).toContain(
+      "Nothing of this proposal was saved.",
+    )
+    expect(Object.values(await levelsOf(ctx, tokenId))).toEqual(
+      Array(5).fill("ask"),
+    )
+    // The tier the owner had before is still theirs.
+    expect(await db().toolTier.findMany()).toEqual([
+      expect.objectContaining({ definitionId, tier: "write" }),
+    ])
+    expect(await readOwnToolTiers(ctx)).toEqual({})
+    expect(await db().agentToolRule.count()).toBe(AGENT_MAX_TOOL_RULES - 1)
+  })
+
+  it("saves levels, tiers and rules together, on a server that has no definition yet", async () => {
+    const { ctx, scope, tokenId, billing } = await setup()
+    await db().mcpServer.update({
+      where: { id: billing },
+      data: { definitionId: null },
+    })
+    const { levels, tiers, rules } = resolveAccessProposal(
+      await loadGatewayServers(scope),
+      [
+        {
+          server: "billing",
+          tools: ["list_*"],
+          access: "allowed",
+          tier: "read",
+          auto_review: false,
+        },
+      ],
+      [],
+      await loadRulesNow(ctx),
+    )
+    await withPermission(scope, {
+      kind: "access",
+      input: { levels, tiers, rules },
+    })
+    const id = (await db().permissionRequest.findFirstOrThrow()).id
+
+    const saved = await applyAccessRequest(ctx, id, levels, {
+      publicUrl: PUBLIC_URL,
+      tiers: [
+        ...tiers,
+        { serverId: null, tool: "memory", tier: "write" },
+        { serverId: null, tool: "web_fetch", tier: "read" },
+      ],
+      rules: rules.map((rule) => ({
+        serverId: rule.serverId,
+        tool: rule.tool,
+        review: false,
+        instructions: "",
+      })),
+      ownNames: async () => ["memory", "web_fetch"],
+    })
+
+    expect(saved.isError).toBeUndefined()
+    expect(await levelsOf(ctx, tokenId)).toMatchObject({
+      "billing/list_clients": "allowed",
+      "billing/list_invoices": "allowed",
+    })
+    expect(await toolTier(ctx, billing, "list_clients")).toBe("read")
+    expect(await toolTier(ctx, billing, "list_invoices")).toBe("read")
+    expect(await readOwnToolTiers(ctx)).toEqual({
+      memory: "write",
+      web_fetch: "read",
+    })
+    expect(await toolReviewOn(ctx, billing, "list_clients")).toBe(false)
   })
 })

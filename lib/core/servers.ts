@@ -1491,8 +1491,19 @@ export async function setServerEnabled(
   id: string,
   enabled: boolean,
 ): Promise<void> {
-  await getServer(ctx, id)
+  const existing = await getServer(ctx, id)
   await db().mcpServer.update({ where: { id }, data: { enabled } })
+  if (enabled) return
+
+  // What is open through it ends with it: an SSH server's own connection,
+  // and for a VPN service the one its exit goes out on. A store or service
+  // on the same SSH server opens it again with its next call.
+  if (existing.kind === "ssh") closeSshConnections(id)
+  const exits = await db().exit.findMany({
+    where: { serviceId: id },
+    select: { serverId: true },
+  })
+  for (const exit of exits) closeSshConnections(exit.serverId)
 }
 
 /**

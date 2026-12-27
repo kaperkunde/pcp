@@ -20,16 +20,14 @@ import type {
   ServerDocument,
 } from "@/lib/core/repos/documents"
 import { commitAt } from "@/lib/core/repos/github"
-import { findLocalItem } from "@/lib/core/repos/local"
 import {
   fetchItem,
   listRemote,
   type FetchedItem,
 } from "@/lib/core/repos/remote"
-import { reviewInVault } from "@/lib/core/repos/found-review"
-import { reviewItem } from "@/lib/core/repos/review"
 import { specServerUrls } from "@/lib/core/repos/share-review"
 import { clientFor, getRepo } from "@/lib/core/repos/store"
+import { reviewAdd, type AddReview } from "@/lib/core/repos/sync"
 import { listSecrets } from "@/lib/core/secrets"
 import { sshServerView } from "@/lib/core/ssh/hosts"
 import { publicUrlFor } from "@/lib/server/public-url"
@@ -107,6 +105,7 @@ export default async function ImportPage({
     label: "Choose again",
   }
   let fetched: FetchedItem | null = null
+  let added: AddReview | null = null
   let failure: string | null = null
   let label = "the repository"
 
@@ -134,8 +133,12 @@ export default async function ImportPage({
       ) {
         failure =
           "Only an MCP server, API endpoint or service is added this way."
-      } else if (await findLocalItem(ctx, remote.ref)) {
-        failure = `Your vault has ${remote.ref.name} already: add it from the list instead, to update it.`
+      } else {
+        added = await reviewAdd(ctx, fetched.document)
+
+        if (added.foundId) {
+          failure = `Your vault has ${remote.ref.name} already: add it from the list instead, to update it.`
+        }
       }
     }
   } catch (error) {
@@ -146,9 +149,9 @@ export default async function ImportPage({
     failure = error.message
   }
 
-  if (fetched && !failure && fetched.document.kind === "service") {
+  if (fetched && added && !failure && fetched.document.kind === "service") {
     const service = fetched.document
-    const review = reviewItem(null, service)
+    const { review, basis } = added
     const hosts = (
       await findServers(ctx, { vaultId: ctx.vaultId, kind: "ssh" })
     )
@@ -194,6 +197,7 @@ export default async function ImportPage({
               commit,
               root,
               hash: fetched.hash,
+              basis,
             })}
           />
         ) : (
@@ -215,7 +219,7 @@ export default async function ImportPage({
       ? fetched.document
       : null
 
-  if (!fetched || !document || failure) {
+  if (!fetched || !added || !document || failure) {
     return (
       <PageColumn width="narrow">
         <PageHeader back={back} title={`Add from ${label}`} />
@@ -226,7 +230,7 @@ export default async function ImportPage({
     )
   }
 
-  const review = await reviewInVault(ctx, null, document, null)
+  const { review, basis } = added
   const secrets = (await listSecrets(ctx))
     .filter((secret) => secret.kind === "text")
     .map(({ id: secretId, name }) => ({ id: secretId, name }))
@@ -265,6 +269,7 @@ export default async function ImportPage({
             commit,
             root,
             hash: fetched.hash,
+            basis,
           }),
           submitLabel: "Add it",
           pendingLabel: "Adding…",

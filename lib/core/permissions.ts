@@ -40,13 +40,11 @@ import {
   checkAccessLevels,
   checkAccessRules,
   checkAccessTiers,
-  writeAccessRules,
-  writeAccessTiers,
   type OwnToolNames,
   describeAccessAsk,
   describeSavedAccess,
   listAccessLevels,
-  writeAccessLevels,
+  writeSavedAccess,
   type AccessAsk,
 } from "./access-requests"
 import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
@@ -3916,10 +3914,7 @@ export async function decidePermission(
   }
 
   if (revision !== undefined && revision !== row.argsHash) {
-    return text(
-      "The assistant added to this request while you had it open, so nothing was done. Read it again, then answer.",
-      true,
-    )
+    return changedSinceRead()
   }
 
   const kind = row.kind as PermissionKind
@@ -4371,10 +4366,10 @@ export async function decidePermission(
   }
 
   // One winner, however many answers race for it.
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   let result: CallToolResult
@@ -4828,7 +4823,7 @@ async function settleCovered(
         continue
       }
 
-      if ((await claim(row.id)).count === 1) {
+      if ((await claim(row)).count === 1) {
         claimed.push(row)
       }
     } catch (error) {
@@ -4992,7 +4987,7 @@ export async function approveByAgent(
     return false
   }
 
-  if ((await claim(row.id, "agent")).count !== 1) {
+  if ((await claim(row, "agent")).count !== 1) {
     return false
   }
 
@@ -6031,13 +6026,13 @@ async function decideMemory(
   choice: MemoryChoice,
 ): Promise<CallToolResult> {
   const claimed = await claim(
-    row.id,
+    row,
     "web",
     decision === "allow_once" ? "allowed" : "declined",
   )
 
   if (claimed.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   let outcome: { status: "executed" | "declined" | "failed"; text: string }
@@ -6086,18 +6081,20 @@ async function decideMemory(
 
 /**
  * Takes a waiting request for one answer: pending to running, once, however
- * many answers race for it (the owner's, a settled one's, the AI agent's).
- * The answer that gets it stops the AI agent's review of it. `outcome` is
- * what the owner's phone is told; the agent's claim can be given back, so
- * approveByAgent says it once it stands.
+ * many answers race for it (the owner's, a settled one's, the AI agent's),
+ * and only as `row` was loaded: what runs is the row's own arguments, so a
+ * change folded in since leaves it waiting. The answer that gets it stops
+ * the AI agent's review of it. `outcome` is what the owner's phone is told;
+ * the agent's claim can be given back, so approveByAgent says it once it
+ * stands.
  */
 async function claim(
-  id: string,
+  { id, argsHash }: Pick<Row, "id" | "argsHash">,
   via: "web" | "agent" = "web",
   outcome: "allowed" | "declined" = "allowed",
 ) {
   const claimed = await db().permissionRequest.updateMany({
-    where: { id, status: "pending", expiresAt: { gt: new Date() } },
+    where: { id, argsHash, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
   })
 
@@ -6109,7 +6106,31 @@ async function claim(
   return claimed
 }
 
-/** Closes a request without running it. */
+/** The owner's answer to a request an assistant changed since they read it. */
+function changedSinceRead(): CallToolResult {
+  return text(
+    "The assistant added to this request while you had it open, so nothing was done. Read it again, then answer.",
+    true,
+  )
+}
+
+/**
+ * What an answer that did not get its request comes to: the request was
+ * changed under it and still waits, or it was answered or ended first.
+ */
+async function missedAnswer(
+  ctx: VaultContext,
+  row: Row,
+  publicUrl: string,
+): Promise<CallToolResult> {
+  const now = await loadRow(ctx, { id: row.id, vaultId: ctx.vaultId })
+
+  return now && isOpen(now) && now.argsHash !== row.argsHash
+    ? changedSinceRead()
+    : outcomeFromRow(ctx, row.id, publicUrl)
+}
+
+/** Closes a request without running it, as `row` was loaded (`claim`). */
 async function finishUnrun(
   ctx: VaultContext,
   row: Row,
@@ -6117,7 +6138,7 @@ async function finishUnrun(
   message: string,
 ): Promise<CallToolResult> {
   const updated = await db().permissionRequest.updateMany({
-    where: { id: row.id, status: "pending" },
+    where: { id: row.id, argsHash: row.argsHash, status: "pending" },
     data: {
       status: "declined",
       via: "web",
@@ -6129,7 +6150,7 @@ async function finishUnrun(
   })
 
   if (updated.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   stopReview(row.id)
@@ -6969,7 +6990,7 @@ export async function confirmProposedShare(
     publicUrl,
     proposer: { by: "assistant", tokenName: row.token.name },
   })
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count === 1) {
     const told = result.commit
@@ -7051,7 +7072,7 @@ export async function applyAccessRequest(
     rules,
     asked.rules ?? [],
   )
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count !== 1) {
     throw new PcpError(
@@ -7063,9 +7084,11 @@ export async function applyAccessRequest(
   let outcome: { failed: boolean; text: string }
 
   try {
-    await writeAccessLevels(ctx, row.tokenId, chosen)
-    await writeAccessTiers(ctx, chosenTiers)
-    await writeAccessRules(ctx, chosenRules)
+    await writeSavedAccess(ctx, row.tokenId, {
+      levels: chosen,
+      tiers: chosenTiers,
+      rules: chosenRules,
+    })
     outcome = {
       failed: false,
       text: describeSavedAccess(
@@ -7087,9 +7110,9 @@ export async function applyAccessRequest(
 
     outcome = {
       failed: true,
-      text: isPcpError(error)
-        ? error.message
-        : "Something went wrong inside PCP.",
+      text: `${
+        isPcpError(error) ? error.message : "Something went wrong inside PCP."
+      } Nothing of this proposal was saved.`,
     }
   }
 

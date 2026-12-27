@@ -147,11 +147,18 @@ function typedMasker(pages: Iterable<Page>): ((text: string) => string) | null {
   })
 }
 
-/** Every field's value in the page's frames; null when one could not be read. */
-async function fieldValues(page: Page): Promise<string[] | null> {
+/**
+ * The values of the fields in the page's frames, and whether those are all
+ * of them: not when a frame could not be read, nor when the page has more
+ * frames than are read.
+ */
+async function fieldValues(
+  page: Page,
+): Promise<{ values: string[]; complete: boolean }> {
   const values: string[] = []
+  const frames = page.frames()
 
-  for (const frame of page.frames().slice(0, MAX_MASKED_FRAMES)) {
+  for (const frame of frames.slice(0, MAX_MASKED_FRAMES)) {
     const found = await bounded(
       frame
         .locator("input, textarea")
@@ -168,7 +175,7 @@ async function fieldValues(page: Page): Promise<string[] | null> {
       // A frame gone since it was listed holds nothing; a page that does
       // not answer may still hold it.
       if (!frame.isDetached()) {
-        return null
+        return { values, complete: false }
       }
 
       continue
@@ -177,15 +184,16 @@ async function fieldValues(page: Page): Promise<string[] | null> {
     values.push(...found)
   }
 
-  return values
+  return { values, complete: frames.length <= MAX_MASKED_FRAMES }
 }
 
 /**
  * The secrets the page still holds, and their values as its fields have
  * them now (for the answers to show as [secret: name]): a field holds one
  * when its value is the one typed, as it is or once normalised (the page
- * reformatted it). One no field has any more is let go; while the fields
- * cannot be read (a busy page), every one is kept, without values.
+ * reformatted it). One no field has any more is let go; while not every
+ * field can be read (a busy page, or one with more than MAX_MASKED_FRAMES
+ * frames), every one is kept, with the values of those that were found.
  */
 export async function heldValues(page: Page): Promise<{
   names: string[]
@@ -197,12 +205,7 @@ export async function heldValues(page: Page): Promise<{
     return { names: [], values: [] }
   }
 
-  const fields = await fieldValues(page)
-
-  if (fields === null) {
-    return { names: list.map((held) => held.name), values: [] }
-  }
-
+  const { values: fields, complete } = await fieldValues(page)
   const byDigest = new Map<string, string>()
   const byNormal = new Map<string, string>()
 
@@ -217,7 +220,8 @@ export async function heldValues(page: Page): Promise<{
   const valueOf = (held: Held) =>
     byDigest.get(held.digest) ??
     (held.normal ? byNormal.get(held.normal.digest) : undefined)
-  const kept = list.filter((held) => valueOf(held) !== undefined)
+  const found = list.filter((held) => valueOf(held) !== undefined)
+  const kept = complete ? found : list
 
   if (kept.length > 0) {
     HELD.set(page, kept)
@@ -227,18 +231,19 @@ export async function heldValues(page: Page): Promise<{
 
   return {
     names: [...new Set(kept.map((held) => held.name))],
-    values: kept.map((held) => ({ name: held.name, value: valueOf(held)! })),
+    values: found.map((held) => ({ name: held.name, value: valueOf(held)! })),
   }
 }
 
-/** What typedShown answers when a frame of the page could not be read. */
+/** What typedShown answers when not every frame of the page could be read. */
 export const UNREAD = Symbol("unread")
 
 /**
  * The name of a secret PCP typed into any of `pages` that `page` shows,
  * in a frame's text or a field's value, as maskTyped finds it (as typed
  * or written the page's own way); null for none, UNREAD when a frame that
- * is still there could not be read. A picture or a PDF of the page would
+ * is still there could not be read, or the page has more than
+ * MAX_MASKED_FRAMES and those read show none. A picture or a PDF of the page would
  * carry what masking an answer's text cannot reach.
  */
 export async function typedShown(
@@ -251,7 +256,9 @@ export async function typedShown(
     return null
   }
 
-  for (const frame of page.frames().slice(0, MAX_MASKED_FRAMES)) {
+  const frames = page.frames()
+
+  for (const frame of frames.slice(0, MAX_MASKED_FRAMES)) {
     const texts = await bounded(
       frame
         .locator("html")
@@ -284,7 +291,7 @@ export async function typedShown(
     }
   }
 
-  return null
+  return frames.length > MAX_MASKED_FRAMES ? UNREAD : null
 }
 
 /** The name of a secret the page still holds; null for none. */

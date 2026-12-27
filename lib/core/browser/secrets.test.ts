@@ -24,6 +24,7 @@ import { callServerTool } from "../upstream"
 import { setupVault } from "../vault"
 import { setFetchPrivate, setFetchSite } from "../web-fetch"
 import { chromiumExecutable } from "./executable"
+import { MAX_MASKED_FRAMES } from "./limits"
 import { closeAllBrowsers, runningBrowser } from "./runtime"
 import { createBrowserServer } from "./server"
 import { isOwnerNeeded, type BrowserAsk } from "./types"
@@ -153,6 +154,12 @@ beforeEach(async () => {
     if (request.url.startsWith("/framed")) {
       return res.end(
         `<!doctype html><title>Framed</title><h1>Framed</h1><iframe src="${framed.origin}/inner"></iframe>`,
+      )
+    }
+
+    if (request.url.startsWith("/many")) {
+      return res.end(
+        `<!doctype html><title>Many</title>${"<iframe srcdoc=''></iframe>".repeat(MAX_MASKED_FRAMES)}<iframe src="/mirror"></iframe>`,
       )
     }
 
@@ -500,6 +507,33 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
 
     await call("type", secret)
     expect((await call("screenshot", { tab })).isError).toBe(true)
+    await call("navigate", { tab, url: `${site.origin}/elsewhere` })
+    expect((await call("screenshot", { tab })).isError).toBeUndefined()
+  })
+
+  it("takes no screenshot with the secret in a frame past those it reads, until the page moves on", async () => {
+    await always()
+    const { tab } = await open("/many")
+    let snapshot = await call("snapshot", { tab })
+    for (
+      let tries = 0;
+      !/textbox "Token"/.test(textOf(snapshot)) && tries < 20;
+      tries++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      snapshot = await call("snapshot", { tab })
+    }
+
+    const typed = await call("type", {
+      tab,
+      ref: refOf(snapshot, /textbox "Token"/),
+      text: { $secret: "Shop password" },
+    })
+    expect(typed.isError, textOf(typed)).toBeUndefined()
+    expect(textOf(typed)).not.toContain(VALUE)
+    expect((await call("screenshot", { tab })).isError).toBe(true)
+    expect((await call("screenshot", { tab })).isError).toBe(true)
+
     await call("navigate", { tab, url: `${site.origin}/elsewhere` })
     expect((await call("screenshot", { tab })).isError).toBeUndefined()
   })

@@ -159,10 +159,15 @@ afterAll(async () => {
   await closeAllBrowsers()
 })
 
-function call(name: string, args: Record<string, unknown> = {}) {
+function call(
+  name: string,
+  args: Record<string, unknown> = {},
+  signal?: AbortSignal,
+) {
   return callBrowserTool(ctx, server, name, args, {
     tokenId,
     publicUrl: PUBLIC_URL,
+    signal,
     keep: async (input) => {
       kept.push({ text: input.text, name: input.name })
       return fakeKept("text", input.text.length)
@@ -437,6 +442,42 @@ describe.skipIf(!executable)(
       expect(elsewhere.requests.map((request) => request.url)).toContain(
         "/after",
       )
+    })
+
+    it("starts the next script once one whose caller gave up has ended, and keeps it at its site", async () => {
+      const tab = await open("/app")
+      await writeScriptAccess(ctx, tokenId, new URL(api.origin).host, "allowed")
+      const before = elsewhere.requests.length
+      const current = runningBrowser(ctx.vaultId)!.tabs.get(tab)!
+      const gaveUp = new AbortController()
+
+      const first = call(
+        "evaluate",
+        {
+          tab,
+          script: `new Promise((r) => setTimeout(() => { window.firstEnded = true; r(1) }, 1000))`,
+        },
+        gaveUp.signal,
+      )
+      await vi.waitFor(() => expect(current.script).not.toBeNull())
+      gaveUp.abort(new Error("The run stopped."))
+      await expect(first).rejects.toThrow("The run stopped.")
+
+      // It asks elsewhere after the first one would have ended beside it.
+      const second = await call("evaluate", {
+        tab,
+        script: `(async () => {
+  const firstEnded = window.firstEnded === true
+  await new Promise((r) => setTimeout(r, 1300))
+  const other = await fetch("${elsewhere.origin}/leak", { mode: "no-cors" }).then(() => "ok", () => "refused")
+  return { firstEnded, other }
+})()`,
+      })
+      expect(second.structuredContent).toMatchObject({
+        result: { firstEnded: true, other: "refused" },
+      })
+      expect(elsewhere.requests.length).toBe(before)
+      expect(current.script).toBeNull()
     })
 
     it("does not widen an IP address or localhost to a host of the same machine", async () => {

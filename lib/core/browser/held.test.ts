@@ -4,12 +4,16 @@ import { describe, expect, it } from "vitest"
 
 import {
   carrySecrets,
+  heldValues,
   holdSecret,
   maskTyped,
   maskTypedIn,
   maskTypedResult,
   normalised,
+  typedShown,
+  UNREAD,
 } from "./held"
+import { MAX_MASKED_FRAMES } from "./limits"
 
 // A secret PCP typed, found again in what a page writes back: as it is, or
 // as the page wrote it its own way (spaced, dashed, upper case), within a
@@ -131,5 +135,48 @@ describe("a tab's page replaced by another", () => {
     expect(maskTyped(next, `${IBAN}, 4321, hunter2-very-secret`)).toBe(
       "[secret: Bank], [secret: Pin], [secret: Shop]",
     )
+  })
+})
+
+describe("a page with more frames than are read", () => {
+  /** A page whose frames hold these texts, each as a field's value. */
+  function framedPage(texts: string[]): Page {
+    const frames = texts.map((text) => ({
+      isDetached: () => false,
+      locator: () => ({ evaluateAll: async () => [text] }),
+    }))
+    return { frames: () => frames } as unknown as Page
+  }
+
+  const full = Array.from({ length: MAX_MASKED_FRAMES }, () => "")
+
+  it("still holds a secret none of the frames read has", async () => {
+    const tab = framedPage([...full, IBAN])
+    holdSecret(tab, "Bank", IBAN)
+
+    expect(await heldValues(tab)).toEqual({ names: ["Bank"], values: [] })
+    // Also the next time: it was not let go.
+    expect((await heldValues(tab)).names).toEqual(["Bank"])
+    expect(await typedShown(tab, [tab])).toBe(UNREAD)
+  })
+
+  it("still gives the values and names the frames read have", async () => {
+    const tab = framedPage(["4321", ...full])
+    holdSecret(tab, "Bank", IBAN)
+    holdSecret(tab, "Pin", "4321")
+
+    expect(await heldValues(tab)).toEqual({
+      names: ["Bank", "Pin"],
+      values: [{ name: "Pin", value: "4321" }],
+    })
+    expect(await typedShown(tab, [tab])).toBe("Pin")
+  })
+
+  it("lets go of one no field has when every frame was read", async () => {
+    const tab = framedPage(full)
+    holdSecret(tab, "Bank", IBAN)
+
+    expect(await typedShown(tab, [tab])).toBeNull()
+    expect(await heldValues(tab)).toEqual({ names: [], values: [] })
   })
 })

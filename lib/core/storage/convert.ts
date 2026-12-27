@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream"
+
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { isPcpError, PcpError } from "../errors"
@@ -135,7 +137,12 @@ export async function convertStoreStep(
 
   try {
     const path = await storePath(loaded)
-    const plain = await openFolder(fs, path, { umask: loaded.root.umask })
+    // Part files left behind go; one that may still be written is named.
+    const plain = await openFolder(fs, path, {
+      umask: loaded.root.umask,
+      sweep: true,
+      showParts: true,
+    })
     const encrypted = await openEncryptedFolder(
       ctx,
       {
@@ -263,6 +270,69 @@ function skippedWords(skipped: string[]): string {
 }
 
 /**
+ * Whether `target` (one of the two) holds a file, not a link, under the
+ * entry's name with the very bytes of the one being converted: both copies
+ * are read, as a name and a size alone say nothing of what is in them.
+ */
+async function sameFile(
+  plain: StorageFolder,
+  encrypted: StorageFolder,
+  target: StorageFolder,
+  entry: Entry,
+): Promise<boolean> {
+  const { entries } = await target.list(parentOf(entry.path))
+  const there = entries.find((e) => e.name === entry.name)
+  if (there?.type !== "file" || there.size !== entry.size) return false
+
+  const sealed = await encrypted.open(entry.path)
+
+  try {
+    const open = await plain.open(entry.path)
+
+    try {
+      return (
+        open.size === sealed.size &&
+        (await sameBytes(open.stream, sealed.stream))
+      )
+    } finally {
+      open.stream.destroy()
+    }
+  } finally {
+    sealed.stream.destroy()
+  }
+}
+
+/** Whether two streams carry the same bytes, however each is cut. */
+async function sameBytes(a: Readable, b: Readable): Promise<boolean> {
+  const left = a[Symbol.asyncIterator]() as AsyncIterator<Buffer>
+  const right = b[Symbol.asyncIterator]() as AsyncIterator<Buffer>
+  // What each has read and not compared yet; null once it ended.
+  let x: Buffer | null = Buffer.alloc(0)
+  let y: Buffer | null = Buffer.alloc(0)
+
+  const more = async (
+    held: Buffer | null,
+    from: AsyncIterator<Buffer>,
+  ): Promise<Buffer | null> => {
+    while (held?.length === 0) {
+      const next = await from.next()
+      held = next.done ? null : next.value
+    }
+    return held
+  }
+
+  for (;;) {
+    ;[x, y] = await Promise.all([more(x, left), more(y, right)])
+    if (x === null || y === null) return x === y
+
+    const length = Math.min(x.length, y.length)
+    if (!x.subarray(0, length).equals(y.subarray(0, length))) return false
+    x = x.subarray(length)
+    y = y.subarray(length)
+  }
+}
+
+/**
  * Encrypts what is under a plain folder, deepest first: each file into the
  * index, then removed; each folder once it is empty. True when it went
  * through the whole folder.
@@ -347,11 +417,7 @@ async function encryptFile(
 
     // Encrypted by a batch cut short after it was put in the index: the
     // same file, so the plain one goes. Anything else stays and is named.
-    const there = await encrypted
-      .list(parentOf(entry.path))
-      .then((listing) => listing.entries.find((e) => e.name === entry.name))
-
-    if (there?.type !== "file" || there.size !== entry.size) {
+    if (!(await sameFile(plain, encrypted, encrypted, entry))) {
       skipped.push(
         `${entry.path} (the encrypted store has another file of that name)`,
       )
@@ -436,11 +502,9 @@ async function decryptFile(
 
     if (!isPcpError(error) || error.code !== "conflict") throw error
 
-    const there = await plain
-      .list(parentOf(entry.path))
-      .then((listing) => listing.entries.find((e) => e.name === entry.name))
-
-    if (there?.type !== "file" || there.size !== entry.size) {
+    // Written by a batch cut short before its entry went, or a file of the
+    // owner's or another app's: only the same bytes let the entry go.
+    if (!(await sameFile(plain, encrypted, plain, entry))) {
       skipped.push(`${label(entry.path)} (a plain file of that name is there)`)
       return
     }
