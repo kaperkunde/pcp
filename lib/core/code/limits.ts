@@ -94,6 +94,19 @@ export const MAX_READS_PER_RUN = 50
  */
 export const MAX_MEDIA_PER_RUN = 20
 /**
+ * Requests one run may send PCP, of every kind together, listings and
+ * unknown ones included: a wait of pcp.withTimeout's is two (its timer and
+ * the cancel). The bridge (run.ts) counts them, whatever runs the program.
+ */
+export const MAX_REQUESTS_PER_RUN =
+  MAX_CALLS_PER_RUN +
+  MAX_KEEPS_PER_RUN +
+  MAX_READS_PER_RUN +
+  MAX_MEDIA_PER_RUN +
+  2 * MAX_WAITS_PER_RUN
+/** What a program is told about a request past them. */
+export const TOO_MANY_REQUESTS = `A run may ask PCP for at most ${MAX_REQUESTS_PER_RUN} things (calls, reads, keeps, images, videos and waits together).`
+/**
  * Pixels of an image PCP decodes: about 200 MB as it is worked on, in PCP's
  * own process. One image is worked on at a time, whichever run asks.
  */
