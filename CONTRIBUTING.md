@@ -45,7 +45,9 @@ a change every app should have goes upstream.
 GitHub Actions runs the checks (`.github/workflows/ci.yml`) on pull requests
 and on every push to `develop`, in jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
-the browser's); and the Playwright suite. Two more run only for a pull
+the browser's); the Playwright suite; and the desktop app under Electron on
+Linux (the crypto, SSH and TLS tests on Electron's Node, then the app started
+from the checkout until `/api/health` answers). Two more run only for a pull
 request that touches what they build (a push to `develop` does not run them;
 a release builds both with the desktop apps): the Touch ID keychain module,
 built for both Mac architectures and loaded once on a macOS runner, and the
@@ -55,7 +57,7 @@ push to any other branch runs nothing.
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
 scripts and its modules' tests: settings, updates, Touch ID's store, the
-keychain profile check); the app itself is built by hand or by the release
+keychain profile check); the packaged app is built by hand or by the release
 workflow, see "Desktop app" below.
 
 ## Branches and releases

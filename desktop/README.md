@@ -107,6 +107,16 @@ pnpm dist --arch x64         # another arch of this OS
 pnpm dist --dir              # an unpacked app, for a quick look
 ```
 
+On Linux, `pnpm stage && pnpm smoke` (under `xvfb-run -a` without a display)
+starts the app with a data folder of its own, waits until the server answers
+`/api/health` and quits it; CI does it on every pull request. A unit test
+runs on Electron's Node, whose crypto is BoringSSL, from the repository root:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 desktop/node_modules/electron/dist/electron \
+  node_modules/vitest/vitest.mjs run lib/core/ssh
+```
+
 `scripts/stage.mjs` writes `./server` and keeps only the better-sqlite3
 binary for the platform and arch being packaged. better-sqlite3 13 is built
 on Node-API, so the binary it ships loads in any Electron's Node and nothing
