@@ -768,7 +768,7 @@ describe("calling a wrapper's tool", () => {
       publicUrl: PUBLIC_URL,
     })
     expect(api.requests).toHaveLength(1)
-    expect(api.requests[0]!.url).toContain(`q=the+AI+${value}+workgroup`)
+    expect(api.requests[0]!.url).toContain(`q=the%20AI%20${value}%20workgroup`)
 
     // The wrapper's call is held back as any repeat of a call that asked
     // (calls/guard.ts); made again on purpose, the program's call is
