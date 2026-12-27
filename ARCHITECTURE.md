@@ -1058,9 +1058,11 @@ address a server names (the principal, the home, an object's href) is taken
 only on the typed origin, or over `https://` on a host under the typed host's
 own domain (`caldav/addresses.ts: acceptedAddress`): iCloud answers at
 `caldav.icloud.com` and keeps each account's calendars on
-`p<n>-caldav.icloud.com`. A typed host with no domain to share (two labels, or
-right under a country's second level, as `example.co.uk`) allows its own
-origin only, and a home on another host is reached on public addresses only.
+`p<n>-caldav.icloud.com`. The domain is told by the public suffix list, its
+private part included: a typed host that is itself a registrable domain
+(`example.com`, `example.co.uk`, `you.duckdns.org`) allows its own origin only.
+A kept home is checked against the same rule before it is used, and a home on
+another host is reached on public addresses only.
 `http://` is for a server on the owner's own network only, checked when the
 address is saved or proposed and on every request, as a JMAP session URL is.
 

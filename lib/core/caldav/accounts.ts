@@ -31,7 +31,11 @@ import {
 } from "../servers"
 import { deleteManagedSecret } from "../secrets"
 import { throttleOf, withThrottle } from "../throttle-signal"
-import { requireEncryptedOrPrivate, validateCalDavUrl } from "./addresses"
+import {
+  acceptedAddress,
+  requireEncryptedOrPrivate,
+  validateCalDavUrl,
+} from "./addresses"
 import { DavClient, lastSegment } from "./client"
 import {
   changeEvent,
@@ -306,7 +310,12 @@ async function homeOf(
   client: DavClient,
   { fresh = false }: { fresh?: boolean } = {},
 ): Promise<string> {
-  if (server.davHomeUrl && !fresh) {
+  // A kept home is held to the same rule as one the server names now.
+  if (
+    server.davHomeUrl &&
+    !fresh &&
+    acceptedAddress(server.davHomeUrl, server.url, server.url)
+  ) {
     return server.davHomeUrl
   }
 
