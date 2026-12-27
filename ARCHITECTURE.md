@@ -1331,8 +1331,12 @@ folder there could swap a folder for a link); PCP has no `openat` over SFTP.
 root's umask (after the server's own umask had its say), and renames it into
 place. SFTP's own rename fails when the name is taken (OpenSSH links and
 unlinks), so a file is never replaced unless the call says `overwrite`, which
-uses OpenSSH's `posix-rename` where the server has it and otherwise removes
-the old file first. A failed write removes its part file. SFTP writes as the
+uses OpenSSH's `posix-rename` where the server has it and otherwise puts the
+old file aside (`<name>.<random>.pcp-old`) until the new one is in place. A
+failed write removes its part file. One a cut connection left behind is never
+listed, and is removed once it is older than a day (`PART_FILE_AGE_MS`) by
+the next listing, find or conversion that comes across it, never in a
+read-only folder and never on a timer. SFTP writes as the
 SSH login: "write as" is what the owner wants, and the page says so when
 that is not the login (sign PCP in as that user, or give the login the
 folder's group); PCP adds no sudo and no chown.

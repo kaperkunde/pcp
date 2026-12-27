@@ -135,7 +135,12 @@ export async function convertStoreStep(
 
   try {
     const path = await storePath(loaded)
-    const plain = await openFolder(fs, path, { umask: loaded.root.umask })
+    // Part files left behind go; one that may still be written is named.
+    const plain = await openFolder(fs, path, {
+      umask: loaded.root.umask,
+      sweep: true,
+      showParts: true,
+    })
     const encrypted = await openEncryptedFolder(
       ctx,
       {
