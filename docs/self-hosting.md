@@ -29,7 +29,7 @@ What you end up with:
   ```
 
   On a Mac or Windows PC, the PCP app needs no Docker at all: download it
-  from the [README](../README.md#on-your-own-computer), set up your vault
+  from the [install guide](install.md#on-your-own-computer), set up your vault
   (step 3) and carry on with step 4, which works the same for it. If you
   would rather run the container there, install
   [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start
@@ -254,7 +254,7 @@ claude mcp add --transport http pcp https://yourname.duckdns.org/mcp \
   --header "Authorization: Bearer pcp_…"
 ```
 
-The [README](../README.md#use-it) explains servers, secrets, tokens and
+[Using PCP](using-pcp.md#in-pcp) explains servers, secrets, tokens and
 permissions.
 
 ## 6. Keeping it running

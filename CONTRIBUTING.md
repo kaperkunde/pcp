@@ -42,14 +42,16 @@ Next.js host, and a few rules off with the reason beside them), and
 `vitest.config.mts` and `playwright.config.ts` add PCP's tests and projects;
 a change every app should have goes upstream.
 
-GitHub Actions runs the checks on pull requests only
-(`.github/workflows/ci.yml`), in four jobs side by side: lint, format,
+GitHub Actions runs the checks (`.github/workflows/ci.yml`) on pull requests
+and on every push to `develop`, in jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
-the browser's); the Playwright suite; and, only for a pull request that
-changes `desktop/`, the Touch ID keychain module built for both Mac
-architectures and loaded once on a macOS runner (a push to develop does not
-build it; a release does, with the Mac apps). The one
-thing a push runs is the release workflow, on `main` (below).
+the browser's); and the Playwright suite. Two more run only for a pull
+request that touches what they build (a push to `develop` does not run them;
+a release builds both with the desktop apps): the Touch ID keychain module,
+built for both Mac architectures and loaded once on a macOS runner, and the
+Windows app, packaged without its installer. A push to `develop` then builds
+its images, and a push to `main` runs the release workflow (both below); a
+push to any other branch runs nothing.
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
 scripts and its modules' tests: settings, updates, Touch ID's store, the
@@ -359,7 +361,7 @@ the same way.
 
 ## Stack
 
-Next.js 15 (App Router, Server Actions), React 19, TypeScript, Tailwind CSS 4
+Next.js 16 (App Router, Server Actions), React 19, TypeScript, Tailwind CSS 4
 with shadcn/ui primitives, Prisma 7 on SQLite (`better-sqlite3`), the
 `@modelcontextprotocol` v2 SDK for both the gateway and the upstream client,
 Kaperkunde's shared `@kaperkunde/*` packages, QuickJS in WebAssembly for
