@@ -167,10 +167,6 @@ test("issues an API token and describes the servers behind it", async ({
       "request_secret",
       "rotate_secret",
       "update_pcp",
-      // A Claude session talking with the owner's phone (PCP Voice).
-      "speak",
-      "listen",
-      "ask",
     ].sort(),
   )
   expect(instructions).toContain(
