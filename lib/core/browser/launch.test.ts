@@ -9,7 +9,7 @@ import { displaySwitches } from "./display"
 import {
   browserLanguages,
   contextOptions,
-  exitContextOptions,
+  proxiedContextOptions,
   keepOffScreen,
   launchArgs,
   launchOptions,
@@ -506,9 +506,9 @@ describe("a page of PCP's own", () => {
   })
 })
 
-describe("exitContextOptions", () => {
-  it("is the tabs' own context, with the exit's proxy and none of the sign-ins", () => {
-    const options = exitContextOptions("153.0.7000.1", "virtual", 41234)
+describe("proxiedContextOptions", () => {
+  it("is the tabs' own context, with a proxy of its own and none of the sign-ins", () => {
+    const options = proxiedContextOptions("153.0.7000.1", "virtual", 41234)
 
     expect(options).toEqual({
       ...contextOptions("153.0.7000.1", "virtual"),

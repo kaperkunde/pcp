@@ -227,7 +227,7 @@ export function fitProfile(
  */
 export async function saveProfile(
   ctx: VaultContext,
-  context: BrowserContext,
+  context: Pick<BrowserContext, "storageState">,
   { unless }: { unless?: string | null } = {},
 ): Promise<string | null> {
   // Never keep IndexedDB that could not be restored (restorableState).

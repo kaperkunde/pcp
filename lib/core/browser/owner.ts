@@ -55,7 +55,7 @@ import {
   setControl,
   tabView,
   updatePersistentSites,
-  wantsPersistent,
+  placementOf,
   withBrowserClosed,
   withVault,
   type BrowserStatus,
@@ -119,7 +119,7 @@ async function go(
     )
   }
 
-  // The address decides the tab's context, as for an assistant (#205).
+  // The address decides the tab's context, as for an assistant (placementOf).
   const vault = runningBrowser(ctx.vaultId)
   if (vault) await placeTab(vault, tab, url)
 
@@ -149,13 +149,15 @@ export async function openOwnerTab(
   const address = pageUrl(url)
   const vault = await ensureBrowser(ctx, { publicUrl })
   const shared = await loadSharedFetchRules(ctx)
+  const privateAllowed = resolvePrivateAccess(shared)
+  const placement = await placementOf(vault, address, privateAllowed)
   const tab = await withVault(vault, () =>
     openTab(vault, {
       openedBy: "owner",
       tokenId: null,
       rules: null,
-      privateAllowed: resolvePrivateAccess(shared),
-      persistent: wantsPersistent(vault, address),
+      privateAllowed,
+      ...placement,
     }),
   )
   setControl(tab, "owner")

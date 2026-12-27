@@ -131,14 +131,15 @@ const LOOKUP_TIMEOUT_MS = 5_000
 
 /**
  * Whether a host an assistant proposed is, or resolves to, a private,
- * loopback or link-local address, for the owner's approval page. A name that
+ * loopback or link-local address, for the owner's approval page (and which of
+ * the browser's contexts an address opens in, browser/runtime.ts). A name that
  * does not resolve in time is not flagged: nothing is reached through it
  * before the owner agrees, and the connection checks again (a name can answer
  * differently later). What it resolves to is never told to the assistant.
  */
-async function resolvesPrivate(
+export async function resolvesPrivate(
   host: string,
-  lookup: HostLookup,
+  lookup: HostLookup = lookupAll,
 ): Promise<boolean> {
   const bare = host.replace(/^\[|\]$/g, "")
 

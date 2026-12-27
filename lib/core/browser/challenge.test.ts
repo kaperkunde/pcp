@@ -143,10 +143,11 @@ describe.skipIf(!executable)(
         tokenId: null,
         rules: null,
         privateAllowed: true,
+        private: true,
       })
       await tab.page.goto(`${api.origin}/sign-in`)
       expect(
-        (await vault.context.cookies()).map((cookie) => cookie.name),
+        (await tab.page.context().cookies()).map((cookie) => cookie.name),
       ).toContain("session")
 
       const solve = await solvePage(vault, "/walled")
@@ -159,7 +160,7 @@ describe.skipIf(!executable)(
       )
       // The clearance stays in the fetch context, out of the sign-ins.
       expect(
-        (await vault.context.cookies()).map((cookie) => cookie.name),
+        (await tab.page.context().cookies()).map((cookie) => cookie.name),
       ).not.toContain(WALL_COOKIE)
       await closeSolvePage(vault, solve)
     })
@@ -173,13 +174,14 @@ describe.skipIf(!executable)(
         tokenId: null,
         rules: null,
         privateAllowed: true,
+        private: true,
       })
       const since = Date.now()
       const refused = await solvePage(vault, "/cookie", false)
 
       await refused.page.goto(`${api.origin}/cookie`).catch(() => null)
       expect(api.requests).toHaveLength(0)
-      expect(vault.proxy.refusal("127.0.0.1", since)).toBe("private")
+      expect(refused.proxy.refusal("127.0.0.1", since)).toBe("private")
       await closeSolvePage(vault, refused)
 
       const allowed = await solvePage(vault, "/cookie", true)
@@ -215,6 +217,7 @@ describe.skipIf(!executable)("a tab's documents", { timeout: 90_000 }, () => {
       tokenId: null,
       rules: null,
       privateAllowed: true,
+      private: true,
     })
 
     await tab.page.goto(`${api.origin}/walled`, {

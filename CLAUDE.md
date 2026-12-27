@@ -1130,7 +1130,7 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   on the Browser page (only there: no tool, argument or linked repository
   sets them; `persistent-sites.ts`, a host or its subdomains by
   `siteCovers`'s rule) open in Chromium's own default context, a real
-  profile (`launchPersistentContext`, one Chromium, the same proxy, gate,
+  profile (`launchPersistentContext`, one Chromium, the same gate,
   address checks and downloads policy). While the browser runs, that
   profile is plaintext in a folder of kind `profile` (`scratch.ts`, mode 0700) under a folder in memory (`memoryBase`: a tmpfs, the container's
   `/tmp` or `/dev/shm`; none on a Mac, and then there is no persistent
@@ -1155,7 +1155,13 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through its proxy (`proxy.ts`), which checks the address it dials as web
   fetch does, and every page a tab's main frame opens passes the gate in
   `runtime.ts`: the driving token's web fetch site lines, a site the owner
-  allowed for that tab, or the owner's own control; PCP's own site never. Service
+  allowed for that tab, or the owner's own control; PCP's own site never. A
+  proxy knows the context, not the tab, so every context has its own and
+  reaches private addresses only while every tab in it may
+  (`recomputePrivate`): the snapshot context never, the private context
+  (`placementOf`; sign-ins shared by `shared-sign-ins.ts`) for the tabs that
+  may, an exit's and web_fetch's one of each. A new context gets its proxy
+  from `contextProxy` and a test in `private-reach.test.ts`. Service
   workers are refused at that gate, not by a browser option. No tool
   reads or sets cookies or storage directly. JavaScript runs only through
   `evaluate` (`browser/evaluate.ts`): Destructive, asked of the owner per
