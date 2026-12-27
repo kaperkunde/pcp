@@ -206,9 +206,23 @@ describe("publishing", () => {
     expect(await openPageFile(idOf(page.url), "about", null)).toEqual({
       index: "about/index.html",
     })
-    for (const none of [".env", "../other.txt", "other.txt", ""]) {
+    for (const top of ["", "/"]) {
+      expect(await openPageFile(idOf(page.url), top, null), top).toEqual({
+        index: "index.html",
+      })
+    }
+    for (const none of [".env", "../other.txt", "other.txt", ".."]) {
       expect(await openPageFile(idOf(page.url), none, null), none).toBeNull()
     }
+  })
+
+  it("sends the top folder on to the file the page opens with", async () => {
+    await save({ "site/map.html": "<p>map", "site/about/index.html": "<p>a" })
+    const page = await published({ path: "site" })
+
+    expect(await openPageFile(idOf(page.url), "", null)).toEqual({
+      index: "map.html",
+    })
   })
 
   it("serves a zip of a folder without the folder's name or macOS's files", async () => {

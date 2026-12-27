@@ -499,7 +499,8 @@ export type ServedPageFile = {
 
 /**
  * One file of a page, whole or a range; `index` where the path is a folder
- * with an index.html, to be sent on to; null for anything else.
+ * with an index.html, or the page's top (the file it opens with), to be sent
+ * on to; null for anything else.
  */
 export async function openPageFile(
   secret: string,
@@ -516,7 +517,12 @@ export async function openPageFile(
   const file = page.manifest.files.find((each) => each.path === at)
 
   if (!file) {
-    const index = `${at.replace(/\/+$/, "")}/index.html`
+    const folder = at.replace(/\/+$/, "")
+
+    // The page's top folder: a link home from it or from a folder in it.
+    if (!folder) return { index: page.manifest.entry }
+
+    const index = `${folder}/index.html`
     return page.manifest.files.some((each) => each.path === index)
       ? { index }
       : null
