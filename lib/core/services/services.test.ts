@@ -12,7 +12,7 @@ import { writeServer } from "../server-meta"
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import type { AddressInfo } from "node:net"
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { exportVault, readExport, restoreExport } from "../backup"
 import type { VaultContext } from "../context"
@@ -84,6 +84,13 @@ import {
 } from "./services"
 import { secretNameWhere } from "../secret-meta"
 import { toolsWhere } from "../test-servers"
+
+// A call that starts a stopped service waits 45 seconds for it to be healthy;
+// the test of one that never is waits this long instead.
+vi.mock("./limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./limits")>()),
+  START_ON_DEMAND_WAIT_MS: 2_000,
+}))
 
 // Services end to end in the core: launched by the owner on an SSH server
 // (the test server on 127.0.0.1) whose login runs commands in a real sh,
@@ -1339,9 +1346,9 @@ describe("a running service", { timeout: 30_000 }, () => {
     ).catch((error: Error) => error)
 
     expect((failure as Error).message).toMatch(
-      /could not be reached\. Docs service was stopped, and PCP could not start it: .*HTTP 503/,
+      /could not be reached\. Docs service was stopped, and PCP could not start it: .*HTTP 503.*, after 2 seconds/,
     )
-  }, 90_000)
+  })
 
   it("brings services left running back up after a request, at most once in a while", async () => {
     const { service } = await launched()

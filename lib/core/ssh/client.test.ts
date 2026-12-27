@@ -2,7 +2,7 @@ import http from "node:http"
 import net from "node:net"
 import type { Duplex } from "node:stream"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   closeAllSshConnections,
@@ -101,6 +101,19 @@ describe("sshExec", () => {
     expect(server.commands).toEqual(["uptime"])
     // The host key, once the server proved it holds it.
     expect(seen).toEqual([{ hostKey: server.hostKey }])
+  })
+
+  it("sends small packets at once, on a call's own connection too", async () => {
+    const { target } = await start()
+    const noDelay = vi.spyOn(net.Socket.prototype, "setNoDelay")
+
+    try {
+      await sshExec(target, identity, run, async () => {})
+      // Both ends of the one connection: the test server's and PCP's.
+      expect(new Set(noDelay.mock.contexts).size).toBe(2)
+    } finally {
+      noDelay.mockRestore()
+    }
   })
 
   it("sends standard input past the server's window", async () => {

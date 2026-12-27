@@ -208,6 +208,11 @@ async function open(
         },
         ...extra,
       })
+      // Signing in and running a command are small packets that each wait for
+      // an answer: held back to fill a packet, each costs the other side's
+      // delayed acknowledgement (40 ms on Linux). SFTP's are the same. Only
+      // once connect() has made the socket: before, ssh2 ignores it.
+      client.setNoDelay(true)
     })
   } catch (error) {
     client.end()
@@ -483,8 +488,6 @@ async function connectPooled(
     keepaliveInterval: SSH_KEEPALIVE_INTERVAL_MS,
     keepaliveCountMax: SSH_KEEPALIVE_COUNT,
   })
-  // Many small requests and answers (SFTP's): no waiting to fill a packet.
-  client.setNoDelay(true)
   const socket = (client as unknown as { _sock?: { remoteAddress?: string } })
     ._sock
   const entry: Pooled = {
