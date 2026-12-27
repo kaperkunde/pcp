@@ -53,7 +53,8 @@ export function voiceRoute<B = undefined>(
 ): (request: Request, context: RouteContext) => Promise<Response> {
   return async (request, context) => {
     try {
-      const params = await context.params
+      // Next hands a route without parameters none at all.
+      const params = (await context.params) ?? {}
       const scope = await phoneOf(request)
       checkProtocol(request)
       checkRate(`voice:${scope.tokenId}`, VOICE_RATE)

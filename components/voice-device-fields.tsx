@@ -1,6 +1,6 @@
 "use client"
 
-import { useActionState, useState } from "react"
+import { useActionState, useOptimistic, useState, useTransition } from "react"
 
 import { OwnerConfirmFields } from "@/components/owner-confirm-fields"
 import { Button } from "@kaperkunde/ui/button"
@@ -85,57 +85,67 @@ export function VoiceDeviceSection({
   username: string
 }) {
   const [asking, setAsking] = useState(false)
-  const [state, action, pending] = useActionState<UpdateTokenResult, FormData>(
+  const [stopping, startStopping] = useTransition()
+  const [shared, setShared] = useOptimistic(shareKeys)
+  const [result, setResult] = useState<UpdateTokenResult>({ status: "idle" })
+  const [, action] = useActionState<UpdateTokenResult, FormData>(
     async (previous, formData) => {
-      const result = await setVoiceKeysAction(previous, formData)
-      if (result.status === "ok") setAsking(false)
-      return result
+      const answer = await setVoiceKeysAction(previous, formData)
+      setResult(answer)
+      if (answer.status === "ok") setAsking(false)
+      return answer
     },
     { status: "idle" },
   )
-  const error = state.status === "error" ? state.error : null
+  const error = result.status === "error" ? result.error : null
+
+  // No password: a form without "on" stops it.
+  function stop() {
+    startStopping(async () => {
+      setShared(false)
+      const formData = new FormData()
+      formData.set("id", tokenId)
+      setResult(await setVoiceKeysAction(result, formData))
+    })
+  }
 
   return (
     <ListSection
       title="Your phone"
       description="Its token works only with the voice app. It cannot be used as an assistant's."
     >
-      <form action={action}>
-        <input type="hidden" name="id" value={tokenId} />
-        <List>
-          <SwitchRow
-            id="token-voice-keys"
-            name="voiceKeys"
-            label={SHARE_LABEL}
-            description={SHARE_ABOUT}
-            checked={shareKeys || asking}
-            disabled={locked || pending}
-            onChange={(event) => {
-              if (event.target.checked) {
-                setAsking(true)
-              } else if (asking) {
-                setAsking(false)
-              } else {
-                // The box is off in the form now: that is what is sent.
-                event.target.form?.requestSubmit()
-              }
-            }}
+      <List>
+        <SwitchRow
+          id="token-voice-keys"
+          label={SHARE_LABEL}
+          description={SHARE_ABOUT}
+          checked={shared || asking}
+          disabled={locked || stopping}
+          onChange={(event) => {
+            setResult({ status: "idle" })
+            if (event.target.checked) {
+              setAsking(true)
+            } else if (asking) {
+              setAsking(false)
+            } else {
+              stop()
+            }
+          }}
+        />
+        {server ? (
+          <ListRow
+            href={`/servers/${server.id}`}
+            title={server.name}
+            description="Its own tools: the time, where it is, its calendars and reminders. They run while the phone is in a call."
           />
-          {server ? (
-            <ListRow
-              href={`/servers/${server.id}`}
-              title={server.name}
-              description="Its own tools: the time, where it is, its calendars and reminders. They run while the phone is in a call."
-            />
-          ) : (
-            <ListRow
-              title="Its own tools"
-              description="They show here once the app on the phone has connected."
-            />
-          )}
-        </List>
-      </form>
-      {asking && !shareKeys ? (
+        ) : (
+          <ListRow
+            title="Its own tools"
+            description="They show here once the app on the phone has connected."
+          />
+        )}
+      </List>
+      {asking ? (
         <form action={action}>
           <Card>
             <p className="text-muted-foreground">
@@ -163,8 +173,8 @@ export function VoiceDeviceSection({
           </Card>
         </form>
       ) : null}
-      <FormError error={error} />
-      <FormNote message={state.status === "ok" ? state.message : null} />
+      <FormError error={asking ? null : error} />
+      <FormNote message={result.status === "ok" ? result.message : null} />
     </ListSection>
   )
 }

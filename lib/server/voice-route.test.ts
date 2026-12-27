@@ -37,7 +37,8 @@ const results =
 const mcp = await import("@/app/mcp/route")
 
 const API = "https://alice.pcp.gg/api/voice/v1"
-const none = { params: Promise.resolve({}) }
+// As Next calls a route without parameters: with none, not an empty set.
+const none = { params: undefined as unknown as Promise<Record<string, string>> }
 
 let cleanup: () => Promise<void>
 let ctx: VaultContext
