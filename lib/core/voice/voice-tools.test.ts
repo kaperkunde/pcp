@@ -112,13 +112,17 @@ type Answer = {
   structuredContent: Structured
 }
 
-async function run(tool: string, args: Record<string, unknown>) {
+async function run(
+  tool: string,
+  args: Record<string, unknown>,
+  options: { signal?: AbortSignal } = {},
+) {
   const entry = tool === "listen" ? "execute_read" : "execute_write"
 
-  return (await client.callTool({
-    name: entry,
-    arguments: { tool, arguments: args },
-  })) as Answer
+  return (await client.callTool(
+    { name: entry, arguments: { tool, arguments: args } },
+    options,
+  )) as Answer
 }
 
 const says = () => events.filter((each) => each.event === "say")
@@ -214,6 +218,29 @@ describe("speak", () => {
   })
 })
 
+describe("a session that went away", () => {
+  it("takes no turns with it", async () => {
+    phoneOn()
+    const gone = new AbortController()
+    const waiting = run(
+      "speak",
+      { voice_id: VOICE, text: "Hello.", wait: "spoken" },
+      { signal: gone.signal },
+    )
+    await eventually(() => says().length === 1)
+    postTurn(channel, turn({ heard: "Wait, one more thing" }))
+    gone.abort()
+    await expect(waiting).rejects.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(events.map((e) => e.event)).not.toContain("turns_delivered")
+    const answer = await run("listen", { voice_id: VOICE })
+    expect(answer.structuredContent.turns[0]!.heard).toBe(
+      "Wait, one more thing",
+    )
+  })
+})
+
 describe("listen", () => {
   it("holds until the owner speaks", async () => {
     phoneOn()
@@ -265,6 +292,8 @@ describe("listen", () => {
 
     expect(answer.isError).toBe(true)
     expect(JSON.stringify(answer)).not.toContain("Secret plans")
+    // Nobody heard it, so the phone is not told that somebody did.
+    expect(events.map((e) => e.event)).not.toContain("turns_delivered")
   })
 })
 
@@ -314,6 +343,26 @@ describe("ask", () => {
       answer_to: id,
       option: { id: "o1", label: "Monday" },
     })
+  })
+
+  it("hands over what waited before it when nobody answers", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "By the way" }))
+    const answer = await ask({ timeout_seconds: 1 })
+
+    expect(answer.structuredContent).toMatchObject({
+      answered: false,
+      turns: [{ heard: "By the way" }],
+    })
+  })
+
+  it("promises no answer once the call has ended", async () => {
+    setCallState(channel, "ended")
+    const answer = await ask()
+
+    expect(answer.structuredContent.answered).toBe(false)
+    expect(answer.content[0]!.text).toContain("ended the call")
+    expect(answer.content[0]!.text).not.toContain("later turn")
   })
 
   it("asks again without being taken for a repeat", async () => {

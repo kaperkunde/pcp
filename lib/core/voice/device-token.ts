@@ -1,5 +1,6 @@
 import type { ResolvedToken } from "../api-tokens"
 import type { VaultContext } from "../context"
+import type { ResolvedAccess } from "../oauth-server/tokens"
 
 /**
  * What a request of the owner's phone runs with: the vault its access token
@@ -16,6 +17,8 @@ export type VoiceScope = {
   shareKeys: boolean
   /** Until when the access token this request came with works. */
   expiresAt: Date
+  /** Which access token that is (its row, never its value). */
+  accessId: string
   publicUrl: string
   /** The token as resolved, for what runs through the gateway as it. */
   token: ResolvedToken
@@ -23,7 +26,7 @@ export type VoiceScope = {
 
 /** The scope of a phone's token; null for an assistant's. */
 export function voiceScope(
-  token: ResolvedToken & { accessExpiresAt: Date },
+  token: ResolvedAccess,
   publicUrl: string,
 ): VoiceScope | null {
   if (!token.voiceDevice) {
@@ -37,6 +40,7 @@ export function voiceScope(
     tokenName: token.tokenName,
     shareKeys: token.voiceKeys,
     expiresAt: token.accessExpiresAt,
+    accessId: token.accessId,
     publicUrl,
     token,
   }

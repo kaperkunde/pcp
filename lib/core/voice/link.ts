@@ -56,6 +56,8 @@ export type OwnerAsked = {
   requestId: string
   label: string
   url: string
+  /** Until when it waits. */
+  expiresAt: number
 }
 
 export type RequestOutcome = "allowed" | "declined" | "withdrawn" | "expired"

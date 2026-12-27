@@ -5374,7 +5374,9 @@ which is checked against the tool's output: fields the catalogue does not
 know are dropped, and an answer of another shape is left out. With no stream
 the call fails at once as `device_offline`; nothing is stored to run later.
 A stream that drops leaves its calls waiting until their time is up, and a
-phone that is back in time is sent them again.
+phone that is back in time is sent them again with the time they have left. A
+call given up meanwhile is not: its caller was told that it did not come
+through, so the phone must not make the event after all.
 
 **The conversation.** `speak`, `ask` and `listen` are PCP's own tools, behind
 `execute_<tier>` as the others are. A conversation is found by its
@@ -5383,7 +5385,25 @@ is the credential within its vault, pinned to the first token that uses it,
 and only the phone that opened it streams it. What is being said, what the
 owner said and has not been read yet, and the events a reconnecting phone is
 sent again are in memory only, bounded in `voice/limits.ts`; a restart
-forgets them, and nothing of a conversation is stored, logged or exported.
+forgets them, and none of it is logged or exported. What is kept is what any
+tool call keeps: a turn, a session's first message or an answer whose call has
+to ask the owner is stored, sealed, in that permission request until it is
+pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
+keyed hash of its arguments for its window. The session's own transcript is
+Claude's.
+
+A held `listen` or `ask` takes the owner's words only when it can answer with
+them: PCP looks at its token first, and a call whose token was revoked or
+whose client went away leaves them for the next one, so the phone is never
+told that a turn arrived that nobody read. Revoking or deleting a phone's
+token ends its stream and forgets its conversations; revoking a session's
+releases what it holds, and no other token takes its place in that
+conversation. A stream also ends once the sign-in it was opened with does.
+
+The owner's yes to a request of the phone's (start this session, answer that
+prompt) runs the call there and then. The phone makes the same request again
+once it hears of the yes, and gets what that run answered
+(`permissions.ts answeredCall`), so a yes never starts a second session.
 
 What the phone sends as the owner's words reaches the session as recognised
 speech from their phone, said to be so, and it never answers a permission

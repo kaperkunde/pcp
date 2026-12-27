@@ -1497,7 +1497,15 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page.
   Channels, inboxes and waiting calls are memory only, bounded in
-  `voice/limits.ts`, never stored, logged or exported. A device's tools are
+  `voice/limits.ts`, never stored, logged or exported; the one thing of a
+  call that is kept is what any tool call keeps (the arguments of one that
+  asks the owner, sealed in its request; the duplicate guard's short
+  answer). Turns are marked delivered only once a live token's call that
+  still has its client takes them; a phone's token that is revoked or
+  deleted takes its conversations with it (`channel.ts endTokenChannels`),
+  and its stream ends with the sign-in that opened it. What the owner's yes
+  ran for the phone is never run again by its retry
+  (`permissions.ts answeredCall`). A device's tools are
   PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
   which groups it offers and never a name, description or schema; they are
   an ordinary server's tools (kind `device`, levels start at ask, the

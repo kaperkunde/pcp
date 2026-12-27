@@ -499,6 +499,17 @@ export async function revokeRequest(
   ])
 }
 
+/** A token, by an access token of its: which one, and until when it works. */
+export type ResolvedAccess = ResolvedToken & {
+  accessExpiresAt: Date
+  accessId: string
+}
+
+/** Whether an access token resolved before is still one: not ended since. */
+export async function accessStands(accessId: string): Promise<boolean> {
+  return (await db().oAuthCredential.count({ where: { id: accessId } })) > 0
+}
+
 /**
  * The token behind an access token presented to /mcp, with the key its
  * grant unwraps, and until when it works: null when it is unknown, expired,
@@ -506,7 +517,7 @@ export async function revokeRequest(
  */
 export async function resolveAccessToken(
   value: string,
-): Promise<(ResolvedToken & { accessExpiresAt: Date }) | null> {
+): Promise<ResolvedAccess | null> {
   if (!value.startsWith(ACCESS_TOKEN_PREFIX)) {
     return null
   }
@@ -528,7 +539,9 @@ export async function resolveAccessToken(
 
   const token = dek ? await liveToken({ id: row.tokenId }, dek) : null
 
-  return token ? { ...token, accessExpiresAt: row.expiresAt } : null
+  return token
+    ? { ...token, accessExpiresAt: row.expiresAt, accessId: row.id }
+    : null
 }
 
 /**

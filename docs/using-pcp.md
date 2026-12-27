@@ -623,7 +623,13 @@ it while a call is on.
 What you say in a call is never an answer to a permission request. When
 something needs your permission, the app shows a button that opens PCP's page.
 
-If you lose the phone, revoke its token. Its tools go with it.
+PCP keeps no record of a call. Only words that go into something PCP has to
+ask you about, such as a message to a session you left at Ask, stay in that
+request, encrypted, as with any request.
+
+If you lose the phone, revoke its token. A call that is on ends, and the
+phone's tools go with it. If it had a voice key, replace that key at the
+provider too.
 
 ## Reporting a problem with PCP
 

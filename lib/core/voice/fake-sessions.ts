@@ -18,6 +18,10 @@ export type FakeSessions = {
   /** start_session: whether it sees the session's id at once. */
   seesId: boolean
   failStart: boolean
+  /** Runs as start_session answers. */
+  onStart: (() => void) | null
+  /** How long list_sessions takes. */
+  listDelayMs: number
   close(): Promise<void>
 }
 
@@ -30,6 +34,8 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     status: { state: "working", recent: [], messages: [] },
     seesId: true,
     failStart: false,
+    onStart: null,
+    listDelayMs: 0,
     close: async () => {},
   }
   let started = 0
@@ -55,6 +61,11 @@ export async function startFakeSessions(): Promise<FakeSessions> {
         },
         async (args) => {
           fake.calls.push({ tool: name, args })
+          if (name === "list_sessions" && fake.listDelayMs > 0) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, fake.listDelayMs).unref()
+            })
+          }
           return answer(run(args))
         },
       )
@@ -85,6 +96,7 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     tool("start_session", false, () => {
       if (fake.failStart) throw new Error("The routine could not start.")
       started++
+      fake.onStart?.()
       return {
         session_id: fake.seesId ? `session_${started}` : null,
         routine_id: "routine_1",

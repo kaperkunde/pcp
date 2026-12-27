@@ -3344,14 +3344,18 @@ export async function withPermission(
 
   const view = await toView(scope.ctx, row!, scope.publicUrl)
   const pending = pendingText(view, detail)
-  // The owner's phone, in a call, shows the request (voice/link.ts).
-  noteOwnerAskedFor({
-    vaultId: scope.ctx.vaultId,
-    tokenId: scope.tokenId,
-    requestId: id,
-    label: view.title,
-    url: view.url,
-  })
+  // The owner's phone, in a call, shows the request (voice/link.ts), unless
+  // it was answered while this got here.
+  if (view.status === "pending") {
+    noteOwnerAskedFor({
+      vaultId: scope.ctx.vaultId,
+      tokenId: scope.tokenId,
+      requestId: id,
+      label: view.title,
+      url: view.url,
+      expiresAt: view.expiresAt.getTime(),
+    })
+  }
 
   return text(folded ? `${foldedText(id, ask.kind)}\n\n${pending}` : pending)
 }
@@ -3503,6 +3507,52 @@ async function reuseExecuted(
     text: readResult(ctx, found) ?? "",
     outcome: readResultJson(ctx, found),
   }
+}
+
+/**
+ * How a call this token asked the owner about went, by its request, for the
+ * voice app's API (voice/sessions.ts): the phone makes the same call again
+ * once they answered, whichever way (once, for a while, always). A run
+ * under way is waited for, at most `waitMs`. Null when nothing ran: it still
+ * waits, was declined, or is unknown. Reading it takes it, as
+ * reuseExecuted does.
+ */
+export async function answeredCall(
+  { ctx, tokenId }: PermissionScope,
+  id: string,
+  waitMs: number,
+): Promise<Extract<CodeCallOutcome, { ok: boolean }> | "running" | null> {
+  const until = Date.now() + waitMs
+  const look = () =>
+    db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId, tokenId, kind: "call" },
+    })
+  let row = await look()
+
+  while (row?.status === "running") {
+    if (Date.now() >= until) return "running"
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    row = await look()
+  }
+
+  if (row?.status !== "executed" && row?.status !== "failed") {
+    return null
+  }
+
+  await db().permissionRequest.updateMany({
+    where: { id, reuseUntil: { not: null } },
+    data: { reuseUntil: null, resultJsonCiphertext: null },
+  })
+  const said = readResult(ctx, row) ?? ""
+
+  return maskedOutcome(
+    ctx,
+    tokenId,
+    null,
+    row.status === "failed"
+      ? { ok: false, error: said || "The call failed." }
+      : (readResultJson(ctx, row) ?? { ok: true, value: said }),
+  )
 }
 
 /**

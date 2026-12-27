@@ -1,4 +1,5 @@
 import { db } from "@/lib/core/db"
+import { accessStands } from "@/lib/core/oauth-server/tokens"
 import { watchApprovals } from "@/lib/core/voice/approvals"
 import {
   deviceChannel,
@@ -12,12 +13,13 @@ import {
   STREAM_TOKEN_MARGIN_MS,
 } from "@/lib/core/voice/limits"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
+import { sessionsAccessMark } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-/** How often the token and its "share keys" box are looked up again. */
+/** How often the token, its "share keys" box and its levels are looked up. */
 const LIVENESS_MS = 5_000
 
 /**
@@ -38,6 +40,7 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
   let timers: Array<ReturnType<typeof setTimeout>> = []
   let done = false
   let shareKeys = scope.shareKeys
+  let access = await sessionsAccessMark(scope)
 
   const write = (chunk: string) => {
     if (!done) controller?.enqueue(encoder.encode(chunk))
@@ -83,9 +86,24 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
       return
     }
 
+    // This sign-in alone ended (a newer one took its place, or a refresh
+    // token was used twice): the stream does not outlive it, and whether the
+    // phone may come back is its refresh's to say.
+    if (!(await accessStands(scope.accessId))) {
+      bye("token_expiring")
+      return
+    }
+
     if (row.voiceKeys !== shareKeys) {
       shareKeys = row.voiceKeys
       emit(channel, "config_changed", { what: "token" })
+    }
+
+    const now = await sessionsAccessMark(scope)
+
+    if (now !== access) {
+      access = now
+      emit(channel, "config_changed", { what: "sessions" })
     }
   }
 

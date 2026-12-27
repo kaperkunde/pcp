@@ -382,7 +382,7 @@ Not defended against:
   provider. The box starts ticked only for a sign-in that returns to PCP's
   own app on the phone; another app shows it unticked, so tick it only for
   one you installed yourself. Give PCP a key with a spending limit, where the
-  provider offers one.
+  provider offers one. Revoking the token also ends a call that is on.
 - **Your phone's tools during a call.** While a call is on, every assistant
   whose token reaches your phone can use its tools at the levels you set, not
   only the one you are talking to. All your claude.ai chats share one token,

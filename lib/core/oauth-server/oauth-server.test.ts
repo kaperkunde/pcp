@@ -8,6 +8,7 @@ import {
   getApiToken,
   resolveApiToken,
   revokeApiToken,
+  setVoiceKeys,
 } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { randomSecret } from "../crypto"
@@ -16,6 +17,7 @@ import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 import {
   isKnownVoiceApp,
+  voiceKeysStartTicked,
   isVoiceSignIn,
   VOICE_APP_REDIRECT_URI,
 } from "../voice/app-identity"
@@ -54,6 +56,8 @@ import {
 // registers, the owner approves, the code becomes tokens that open the
 // vault at the token's own levels, and every way a sign-in can be wrong,
 // stale, replayed or revoked ends without a key.
+
+vi.mock("../api-tokens", { spy: true })
 
 const PUBLIC_URL = "https://alice.pcp.gg"
 const RESOURCE = `${PUBLIC_URL}/mcp`
@@ -995,6 +999,13 @@ describe("the owner's phone", () => {
       ])
     }
 
+    // The box starts ticked for PCP's own app only, as it was left there.
+    const elsewhere = await voiceRequest(REDIRECT)
+    expect(voiceKeysStartTicked(app)).toBe(true)
+    expect(voiceKeysStartTicked(app, { voiceKeys: false })).toBe(false)
+    expect(voiceKeysStartTicked(elsewhere)).toBe(false)
+    expect(voiceKeysStartTicked(elsewhere, { voiceKeys: true })).toBe(false)
+
     const assistant = await checked(
       params(await publicClient("PCP Voice"), pkce().challenge, {
         scope: "offline_access",
@@ -1069,6 +1080,26 @@ describe("the owner's phone", () => {
       keys: true,
     })
     expect(await flags(tokenId)).toMatchObject({ voiceKeys: false })
+  })
+
+  it("ends the earlier sign-ins before the keys box is ticked again", async () => {
+    const request = await voiceRequest()
+    const { tokenId } = await approveAuthorization(
+      ctx,
+      request,
+      { token: { name: "Phone", allowAllServers: true } },
+      PUBLIC_URL,
+      { keys: false },
+    )
+    expect(await db().oAuthCredential.count({ where: { tokenId } })).toBe(1)
+    vi.mocked(setVoiceKeys).mockRejectedValueOnce(new Error("stopped here"))
+
+    await expect(
+      approveAuthorization(ctx, request, { tokenId }, PUBLIC_URL, {
+        keys: true,
+      }),
+    ).rejects.toThrow("stopped here")
+    expect(await db().oAuthCredential.count({ where: { tokenId } })).toBe(0)
   })
 
   it("signs in again to its own token, with the box as the owner left it then", async () => {

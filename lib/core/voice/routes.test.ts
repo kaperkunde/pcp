@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { revokeApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
+import { db } from "../db"
 import { decidePermission } from "../permissions"
 import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
@@ -75,6 +76,52 @@ describe("the stream", () => {
 
     expect(text).toContain("event: hello")
     expect(text).toContain('event: bye\ndata: {"reason":"revoked"}')
+  }, 20_000)
+})
+
+describe("a stream that is open", () => {
+  const listen = async () => {
+    const response = await stream.GET(
+      new Request(`${API}/stream?voice_id=${VOICE}`, {
+        headers: phone.headers,
+      }),
+      { params: Promise.resolve({}) },
+    )
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ""
+
+    return {
+      reader,
+      async until(part: string) {
+        while (!text.includes(part)) {
+          const { done, value } = await reader.read()
+          if (done) throw new Error(`The stream ended without ${part}`)
+          text += decoder.decode(value)
+        }
+      },
+    }
+  }
+
+  it("does not outlive the sign-in it was opened with", async () => {
+    const { until } = await listen()
+    await until("event: snapshot")
+    await db().oAuthCredential.delete({ where: { id: phone.scope.accessId } })
+
+    await until('event: bye\ndata: {"reason":"token_expiring"}')
+  }, 20_000)
+
+  it("tells the phone when what it may use changed", async () => {
+    const { reader, until } = await listen()
+    await until("event: snapshot")
+    await createServer(ctx, {
+      name: "Claude sessions",
+      url: "https://sessions.example/mcp",
+      authType: "none",
+    }).catch(() => {})
+
+    await until('event: config_changed\ndata: {"what":"sessions"}')
+    await reader.cancel()
   }, 20_000)
 })
 

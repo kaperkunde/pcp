@@ -1,5 +1,4 @@
 import { linkLabel } from "../owner-link"
-import { PERMISSION_TTL_MS } from "../permission-rules"
 import { noteApproval, noteApprovalEnded, noteConfigChanged } from "./channel"
 import { onVoiceConfigChanged } from "./config"
 import { onOwnerAsked, onRequestEnded } from "./link"
@@ -22,7 +21,7 @@ export function watchApprovals(): void {
   const holder = globalThis as unknown as { [WATCHING]?: Array<() => void> }
 
   holder[WATCHING] ??= [
-    onOwnerAsked(({ vaultId, tokenId, requestId, label, url }) =>
+    onOwnerAsked(({ vaultId, tokenId, requestId, label, url, expiresAt }) =>
       noteApproval(
         vaultId,
         tokenId,
@@ -32,7 +31,7 @@ export function watchApprovals(): void {
           url,
           at: new Date().toISOString(),
         },
-        Date.now() + PERMISSION_TTL_MS,
+        expiresAt,
       ),
     ),
     onRequestEnded(({ vaultId, requestId, outcome }) =>

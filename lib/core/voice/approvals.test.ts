@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { forgetApprovalWatch, watchApprovals } from "./approvals"
 import { voiceConfigChanged } from "./config"
@@ -7,6 +7,7 @@ import {
   forgetChannels,
   openStream,
   speakerChannel,
+  sweep,
 } from "./channel"
 import { forgetVoiceLink, noteOwnerAskedFor, noteRequestEnded } from "./link"
 
@@ -38,7 +39,12 @@ afterEach(() => {
   forgetChannels()
 })
 
-const ask = (tokenId: string, requestId: string, vaultId = "vault") =>
+const ask = (
+  tokenId: string,
+  requestId: string,
+  vaultId = "vault",
+  expiresAt = Date.now() + 60_000,
+) =>
   noteOwnerAskedFor({
     vaultId,
     tokenId,
@@ -46,6 +52,7 @@ const ask = (tokenId: string, requestId: string, vaultId = "vault") =>
     label:
       "Run claude-sessions/start_session with a very long name indeed, yes",
     url: `https://pcp.test/permissions/${requestId}`,
+    expiresAt,
   })
 
 describe("requests on the phone", () => {
@@ -89,6 +96,40 @@ describe("requests on the phone", () => {
       { request_id: "r2", outcome: "allowed" },
       { request_id: "r3", outcome: "declined" },
     ])
+  })
+})
+
+describe("a request that was asked again", () => {
+  it("ends on the phone when the request does", () => {
+    vi.useFakeTimers()
+
+    try {
+      watchApprovals()
+      const channel = deviceChannel("vault", "phone", VOICE)
+      speakerChannel("vault", "session", VOICE)
+      const sink = {
+        send: (event: string, data: unknown) =>
+          void events.push({ event, data: data as EventData }),
+        close: () => {},
+      }
+      openStream(channel, sink, null, {
+        tokenExpiresAt: "2030-01-01T00:00:00Z",
+        shareKeys: false,
+      })
+      const now = Date.now()
+      ask("session", "r1", "vault", now + 60_000)
+      ask("session", "r1", "vault", now + 120_000)
+      const done = () => events.filter((e) => e.event === "approval_done")
+
+      vi.advanceTimersByTime(61_000)
+      sweep()
+      expect(done()).toEqual([])
+      vi.advanceTimersByTime(60_000)
+      sweep()
+      expect(done()[0]!.data).toEqual({ request_id: "r1", outcome: "expired" })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

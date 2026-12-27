@@ -17,6 +17,7 @@ import { newTokenInstructions, openInstructions } from "./instructions"
 import { createCredentialGrant, unlockWithCredential } from "./keys"
 import { sealedTokenName, tokenName } from "./token-names"
 import { parseBuiltinTools, storeBuiltinTools } from "./program-tools"
+import { endTokenChannels } from "./voice/channel"
 import { cancelDeviceCalls } from "./voice/link"
 
 /**
@@ -770,6 +771,7 @@ async function revokeTokenRecord(record: {
     }),
     ...endOAuthSignIns([record.id]),
   ])
+  endTokenChannels([record.id])
   await removeDeviceServers([record.id])
 }
 
@@ -798,6 +800,7 @@ export async function revokeAllApiTokens(ctx: VaultContext): Promise<number> {
     }),
     ...endOAuthSignIns(live.map((token) => token.id)),
   ])
+  endTokenChannels(live.map((token) => token.id))
   await removeDeviceServers(live.map((token) => token.id))
 
   return live.length
@@ -886,4 +889,5 @@ export async function deleteApiToken(
     ...endOAuthSignIns([id]),
     db().keyGrant.delete({ where: { id: record.grantId } }),
   ])
+  endTokenChannels([id])
 }

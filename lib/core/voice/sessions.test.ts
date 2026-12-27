@@ -11,7 +11,8 @@ import { forgetChannels } from "./channel"
 import { VoiceError } from "./errors"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
-import { forgetVoiceLink } from "./link"
+import { START_SESSION_TIMEOUT_MS } from "./limits"
+import { forgetVoiceLink, onOwnerAsked } from "./link"
 import {
   ACCESS_LABEL,
   answerPermissionPrompt,
@@ -20,6 +21,7 @@ import {
   recentRepos,
   requestAccess,
   sendTurn,
+  sessionsAccessMark,
   sessionsSetup,
   sessionView,
   START_LOOKUP,
@@ -30,6 +32,16 @@ import {
 vi.mock("../request-log", async (original) => ({
   ...(await original<typeof import("../request-log")>()),
   appendRequestLog: vi.fn(),
+}))
+
+/** Runs between a request being made and its answer. */
+let whileAsked: ((id: string) => Promise<unknown>) | null = null
+vi.mock("../agent/trigger", async (original) => ({
+  ...(await original<typeof import("../agent/trigger")>()),
+  startReview: async (_ctx: unknown, id: string) => {
+    await whileAsked?.(id)
+    return null
+  },
 }))
 
 let signin: { signedIn: boolean; who: string | null } | null = null
@@ -51,6 +63,7 @@ beforeEach(async () => {
   forgetVoiceLink()
   forgetChannels()
   signin = null
+  whileAsked = null
   ;({ cleanup } = await scratchDatabase())
   ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
   phone = await signInPhone(ctx, { keys: false })
@@ -251,6 +264,89 @@ describe("starting a session", () => {
     )
   })
 
+  it.each(["always", "allow_once"] as const)(
+    "takes the session the owner's yes started (%s), never a second one",
+    async (decision) => {
+      await setToolAccess(ctx, phone.tokenId, serverId, "start_session", "ask")
+      const asked = await failure(startSession(phone.scope, start))
+      await decidePermission(ctx, requestOf(asked), decision, {
+        publicUrl: "https://alice.pcp.gg",
+      })
+
+      expect(await startSession(phone.scope, start)).toMatchObject({
+        session_id: "session_1",
+        connectors: ["PCP"],
+      })
+      expect(await startSession(phone.scope, start)).toMatchObject({
+        session_id: "session_1",
+      })
+      expect(made("start_session")).toHaveLength(1)
+    },
+  )
+
+  it("does not start another for a call whose first start PCP forgot", async () => {
+    await startSession(phone.scope, start)
+    // PCP restarted.
+    forgetChannels()
+
+    for (let i = 0; i < 2; i++) {
+      expect((await failure(startSession(phone.scope, start))).code).toBe(
+        "conflict",
+      )
+    }
+    expect(made("start_session")).toHaveLength(1)
+  })
+
+  it("looks for the id only within the start's own time", async () => {
+    fake.seesId = false
+    fake.listDelayMs = 60_000
+    const delay = START_LOOKUP.delayMs
+    START_LOOKUP.delayMs = 1
+    // The start took all but the last moment of its time.
+    const now = Date.now.bind(Date)
+    let ahead = 0
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + ahead)
+
+    try {
+      fake.onStart = () => (ahead = START_SESSION_TIMEOUT_MS - 1_000)
+
+      expect(await startSession(phone.scope, start)).toMatchObject({
+        session_id: null,
+        routine_id: "routine_1",
+      })
+    } finally {
+      START_LOOKUP.delayMs = delay
+      clock.mockRestore()
+    }
+  })
+
+  it("shows no card for a request answered before it could", async () => {
+    await setToolAccess(ctx, phone.tokenId, serverId, "send_message", "ask")
+    const shown: string[] = []
+    const stop = onOwnerAsked(({ requestId }) => void shown.push(requestId))
+    whileAsked = (id) =>
+      decidePermission(ctx, id, "decline", {
+        publicUrl: "https://alice.pcp.gg",
+      })
+    await sendTurn(phone.scope, "session_1", "one").catch(() => {})
+    expect(shown).toEqual([])
+
+    whileAsked = null
+    await sendTurn(phone.scope, "session_1", "two").catch(() => {})
+    expect(shown).toHaveLength(1)
+    stop()
+  })
+
+  it("marks a change of what the phone may use, by its token alone", async () => {
+    const before = await sessionsAccessMark(phone.scope)
+    expect(await sessionsAccessMark(phone.scope)).toBe(before)
+    const other = await signInPhone(ctx, { name: "Other" })
+    await setToolAccess(ctx, other.tokenId, serverId, "send_message", "blocked")
+    expect(await sessionsAccessMark(phone.scope)).toBe(before)
+    await setToolAccess(ctx, phone.tokenId, serverId, "send_message", "blocked")
+    expect(await sessionsAccessMark(phone.scope)).not.toBe(before)
+  })
+
   it("sends a turn once", async () => {
     await sendTurn(phone.scope, "session_1", "hello")
     await sendTurn(phone.scope, "session_1", "hello")
@@ -351,5 +447,21 @@ describe("what a session is doing", () => {
       decision: "allow",
       expected_input: '{"command":"ls"}',
     })
+  })
+  it("answers a prompt once when the owner allows it for good", async () => {
+    const answer = () =>
+      answerPermissionPrompt(phone.scope, "session_1", {
+        permission_id: "p1",
+        allow: true,
+      })
+    const asked = await failure(answer())
+    await decidePermission(ctx, requestOf(asked), "always", {
+      publicUrl: "https://alice.pcp.gg",
+    })
+    // The service has not taken the prompt down yet.
+    await answer()
+    await answer()
+
+    expect(made("answer_permission")).toHaveLength(1)
   })
 })

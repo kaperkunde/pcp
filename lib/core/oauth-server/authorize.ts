@@ -330,10 +330,11 @@ export async function approveAuthorization(
     }
 
     tokenId = token.id
+    // Its earlier sign-ins end first: the box is for the one approved now.
+    await db().$transaction([...endOAuthSignIns([tokenId])])
     if (phone) {
       await setVoiceKeys(ctx, tokenId, voice.keys)
     }
-    await db().$transaction([...endOAuthSignIns([tokenId])])
     await writeTokenClient(ctx, tokenId, {
       oauthClientName: request.client.name,
     })

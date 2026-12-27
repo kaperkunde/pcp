@@ -26,6 +26,18 @@ export function isVoiceSignIn(
   return (request.scope ?? "").split(/\s+/).includes(VOICE_SCOPE)
 }
 
+/**
+ * Whether "Share voice keys" starts ticked: for PCP's own app only, by its
+ * return address, and as the owner left it for a phone that signs in again.
+ * A token that has it on ticks nothing for a sign-in that goes elsewhere.
+ */
+export function voiceKeysStartTicked(
+  request: Pick<AuthorizationRequest, "redirectUri">,
+  token?: { voiceKeys: boolean },
+): boolean {
+  return isKnownVoiceApp(request) && (token?.voiceKeys ?? true)
+}
+
 /** The sign-in goes back to PCP's own voice app. */
 export function isKnownVoiceApp(
   request: Pick<AuthorizationRequest, "redirectUri">,

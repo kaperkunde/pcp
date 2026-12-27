@@ -13,7 +13,11 @@ import {
 } from "@/lib/core/oauth-server/authorize"
 import { listServers } from "@/lib/core/servers"
 import { getVault, isSetUp } from "@/lib/core/vault"
-import { isKnownVoiceApp, isVoiceSignIn } from "@/lib/core/voice/app-identity"
+import {
+  isKnownVoiceApp,
+  isVoiceSignIn,
+  voiceKeysStartTicked,
+} from "@/lib/core/voice/app-identity"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { currentSession } from "@/lib/server/session"
 
@@ -189,7 +193,7 @@ export default async function AuthorizePage({
             id: token.id,
             name: token.name,
             createdAt: token.createdAt.toISOString(),
-            voiceKeys: token.voiceKeys,
+            voiceKeys: voiceKeysStartTicked(check.request, token),
           }))}
         servers={servers.map(({ id, name, kind }) => ({ id, name, kind }))}
         username={vault.name}

@@ -1,5 +1,7 @@
 import { checkRateLimit } from "@kaperkunde/security"
 
+import { sha256Hex } from "../crypto"
+import { db } from "../db"
 import {
   callAsToken,
   ensureCatalogue,
@@ -7,7 +9,7 @@ import {
   type GatewayScope,
   type GatewayServer,
 } from "../gateway"
-import { withPermission } from "../permissions"
+import { answeredCall, withPermission } from "../permissions"
 import { loadResourceLimits } from "../resources/state"
 import {
   readSignin,
@@ -189,6 +191,38 @@ async function requireProvider(scope: VoiceScope) {
   return { servers, server }
 }
 
+/**
+ * What decides whether the phone can use sessions, as one value to compare:
+ * the servers there are and the levels that apply to its tools. The stream
+ * looks at it, so a phone that was told to set something up hears that the
+ * owner did (`config_changed`, "sessions").
+ */
+export async function sessionsAccessMark({
+  vaultId,
+  tokenId,
+}: Pick<VoiceScope, "vaultId" | "tokenId">): Promise<string> {
+  const level = { serverId: true, toolName: true, access: true } as const
+  const [servers, own, shared] = await Promise.all([
+    db().mcpServer.findMany({
+      where: { vaultId, kind: { not: "device" } },
+      select: { id: true, enabled: true, _count: { select: { tools: true } } },
+      orderBy: { id: "asc" },
+    }),
+    db().apiTokenToolAccess.findMany({
+      where: { tokenId },
+      select: level,
+      orderBy: [{ serverId: "asc" }, { toolName: "asc" }],
+    }),
+    db().vaultToolAccess.findMany({
+      where: { vaultId },
+      select: level,
+      orderBy: [{ serverId: "asc" }, { toolName: "asc" }],
+    }),
+  ])
+
+  return sha256Hex(JSON.stringify([servers, own, shared]))
+}
+
 /** A request for the access of 6.1, for the phone's own token. */
 export async function requestAccess(scope: VoiceScope) {
   const { server } = await requireProvider(scope)
@@ -217,7 +251,7 @@ async function call(
   scope: VoiceScope,
   tool: string,
   args: Record<string, unknown>,
-  options: { signal?: AbortSignal; rerun?: boolean } = {},
+  options: { rerun?: boolean } = {},
 ) {
   const { servers, server } = await requireProvider(scope)
 
@@ -236,6 +270,91 @@ async function read<T>(
 ): Promise<T> {
   return fromOutcome(await call(scope, tool, args)) as T
 }
+
+/**
+ * A call that changes something, made once: the same one again is not run
+ * again. `done` false says that it ran before, so its answer is not at hand
+ * (the duplicate guard says which in its own words, calls/guard.ts). One
+ * that may have gone through counts as done, one that only waits for the
+ * owner or still runs is a conflict, and one the service answered with an
+ * error is tried again.
+ */
+async function callOnce(
+  scope: VoiceScope,
+  tool: string,
+  args: Record<string, unknown>,
+  { rerun = false }: { rerun?: boolean } = {},
+): Promise<{ done: true; value: object } | { done: false }> {
+  let outcome = await call(scope, tool, args, { rerun })
+
+  if (outcome.type === "error" && outcome.code === "duplicate_call") {
+    const said = outcome.message
+
+    if (/waiting for their answer|is running now/.test(said)) {
+      throw new VoiceError(
+        "conflict",
+        "The same call still waits for your answer to its request.",
+      )
+    }
+
+    if (!/answered with an error|and it failed/.test(said)) {
+      return { done: false }
+    }
+
+    outcome = await call(scope, tool, args, { rerun: true })
+  }
+
+  return { done: true, value: fromOutcome(outcome) }
+}
+
+/**
+ * How the call went that the owner was asked about, once they answered:
+ * its yes ran it, so the phone's retry takes that answer and runs nothing.
+ * Null when it did not run: the retry is made as any call.
+ */
+async function allowedRun(
+  scope: VoiceScope,
+  requestId: string,
+  waitMs: number,
+): Promise<object | null> {
+  const ran = await answeredCall(gatewayScope(scope), requestId, waitMs)
+
+  if (ran === "running") {
+    throw new VoiceError("timeout", "What you allowed is still running.")
+  }
+
+  if (ran && !ran.ok) {
+    throw new VoiceError("upstream", ran.error)
+  }
+
+  return ran && answerOf(ran.value)
+}
+
+/**
+ * An allowed run's answer as an object. A run allowed for good is kept as
+ * the text an assistant reads: the service's JSON, with PCP's own line
+ * around it.
+ */
+function answerOf(value: unknown): object {
+  if (typeof value === "object" && value !== null) return value
+
+  const said = String(value)
+
+  try {
+    const parsed: unknown = JSON.parse(
+      said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1),
+    )
+    return typeof parsed === "object" && parsed !== null ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** The request a call waits on, when that is why it did not run. */
+const askedRequest = (error: unknown): string | null =>
+  error instanceof VoiceError && error.code === "needs_owner"
+    ? ((error.extra as { request_id?: string | null }).request_id ?? null)
+    : null
 
 // ---- Repositories, starting, looking up --------------------------------------
 
@@ -289,6 +408,8 @@ export type StartInput = SessionTaskInput & {
 type Start =
   | { pending: Promise<StartAnswer> }
   | { done: StartAnswer }
+  /** It waits for the owner's answer to this request. */
+  | { asked: string }
   /** The last try failed in the service: the next one is meant. */
   | { failed: true }
 
@@ -298,21 +419,64 @@ const text = (value: unknown, max = 500) =>
 async function doStart(
   scope: VoiceScope,
   input: StartInput,
-  rerun: boolean,
+  before: Start | undefined,
 ): Promise<StartAnswer> {
-  const outcome = await call(
-    scope,
-    "start_session",
-    {
-      repo: input.repo,
-      task: sessionTask(input),
-      ...(input.branch ? { branch: input.branch } : {}),
-      ...(input.title ? { title: input.title } : {}),
-      connectors: true,
-    },
-    { signal: AbortSignal.timeout(START_SESSION_TIMEOUT_MS), rerun },
-  )
-  const started = fromOutcome(outcome) as Record<string, unknown>
+  // One deadline for the start and the looks for its id. The start itself is
+  // never given up here: it ends at its server's own time limit (gate/), and
+  // a repeat meanwhile waits for it.
+  const until = Date.now() + START_SESSION_TIMEOUT_MS
+  let started =
+    before && "asked" in before
+      ? await allowedRun(scope, before.asked, START_SESSION_TIMEOUT_MS)
+      : null
+
+  if (!started) {
+    const once = await callOnce(
+      scope,
+      "start_session",
+      {
+        repo: input.repo,
+        task: sessionTask(input),
+        ...(input.branch ? { branch: input.branch } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        connectors: true,
+      },
+      { rerun: before !== undefined && "failed" in before },
+    )
+
+    if (!once.done) {
+      // Before PCP restarted: another start would be a second session.
+      throw new VoiceError("conflict", "This call's session started already.")
+    }
+
+    started = once.value
+  }
+
+  return startAnswer(scope, input, started as Record<string, unknown>, until)
+}
+
+/** What `work` came to, or nothing once `ms` passed. */
+async function within<T>(work: Promise<T[]>, ms: number): Promise<T[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), Math.max(0, ms))
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function startAnswer(
+  scope: VoiceScope,
+  input: StartInput,
+  started: Record<string, unknown>,
+  until: number,
+): Promise<StartAnswer> {
   const routineId = text(started.routine_id, 200)
   const answer: StartAnswer = {
     session_id: text(started.session_id, 200),
@@ -327,13 +491,18 @@ async function doStart(
 
   for (
     let attempt = 0;
-    !answer.session_id && routineId && attempt < START_LOOKUP.attempts;
+    !answer.session_id &&
+    routineId &&
+    Date.now() + START_LOOKUP.delayMs < until &&
+    attempt < START_LOOKUP.attempts;
     attempt++
   ) {
     await new Promise((resolve) => setTimeout(resolve, START_LOOKUP.delayMs))
-    const found = (await listed(scope, 20).catch(() => [])).find(
-      (session) => session.routine_id === routineId,
+    const sessions = await within(
+      listed(scope, 20).catch(() => []),
+      until - Date.now(),
     )
+    const found = sessions.find((session) => session.routine_id === routineId)
 
     if (found?.id) {
       answer.session_id = found.id
@@ -365,11 +534,7 @@ export async function startSession(
     })
   }
 
-  const pending = doStart(
-    scope,
-    input,
-    before !== undefined && "failed" in before,
-  )
+  const pending = doStart(scope, input, before)
   channel.start = { pending } satisfies Start
 
   try {
@@ -377,13 +542,28 @@ export async function startSession(
     channel.start = { done } satisfies Start
     return done
   } catch (error) {
-    // Waiting on the owner is no failure: the same start asks again.
-    channel.start =
-      error instanceof VoiceError && error.code === "needs_owner"
-        ? undefined
-        : ({ failed: true } satisfies Start)
+    channel.start = afterFailure(error, before)
     throw error
   }
+}
+
+/** What a start that threw leaves for the next one. */
+function afterFailure(
+  error: unknown,
+  before: Start | undefined,
+): Start | undefined {
+  const code = error instanceof VoiceError ? error.code : null
+  const asked = askedRequest(error)
+
+  // Waiting on the owner is no failure: the same start looks at what came
+  // of their answer first.
+  if (asked) return { asked }
+  if (code === "needs_owner") return undefined
+  // What they allowed still runs, or it started before: never another one.
+  if (code === "timeout" && before && "asked" in before) return before
+  if (code === "conflict") return before
+
+  return { failed: true }
 }
 
 export async function lookupSession(
@@ -494,12 +674,17 @@ export async function sessionView(scope: VoiceScope, sessionId: string) {
 }
 
 /**
- * The arguments of an answer the owner was asked about, so the same request
- * posted again after their yes makes the same call, whatever the session
- * shows by then (the call they allowed once has run). Bounded, in memory.
+ * An answer the owner was asked about: its arguments, so the same request
+ * posted again makes the same call whatever the session shows by then, and
+ * PCP's request, so one their yes ran is not made again. Bounded, in memory.
  */
-const PENDING = new Map<string, Record<string, unknown>>()
+const PENDING = new Map<
+  string,
+  { args: Record<string, unknown>; request: string | null }
+>()
 const MAX_PENDING = 50
+/** How long a repeat waits for what the owner just allowed. */
+const ALLOWED_RUN_WAIT_MS = 20_000
 
 async function answerCall(
   scope: VoiceScope,
@@ -508,19 +693,25 @@ async function answerCall(
   args: () => Promise<Record<string, unknown>>,
 ): Promise<void> {
   const full = `${scope.vaultId}\n${scope.tokenId}\n${key}`
-  const sent = PENDING.get(full) ?? (await args())
+  const waiting = PENDING.get(full)
+  const sent = waiting?.args ?? (await args())
 
   try {
-    fromOutcome(await call(scope, tool, sent))
+    if (
+      !waiting?.request ||
+      !(await allowedRun(scope, waiting.request, ALLOWED_RUN_WAIT_MS))
+    ) {
+      await callOnce(scope, tool, sent)
+    }
     PENDING.delete(full)
   } catch (error) {
     if (error instanceof VoiceError && error.code === "needs_owner") {
-      PENDING.set(full, sent)
+      PENDING.set(full, { args: sent, request: askedRequest(error) })
       for (const old of PENDING.keys()) {
         if (PENDING.size <= MAX_PENDING) break
         PENDING.delete(old)
       }
-    } else {
+    } else if (!["conflict", "timeout"].includes((error as VoiceError).code)) {
       PENDING.delete(full)
     }
 
@@ -611,32 +802,12 @@ export async function answerPermissionPrompt(
  * A turn's message to a session that is not listening (contract 5.4). A
  * message already sent, or possibly sent, is never sent again; one that
  * only waits for the owner's answer is not sent yet, and one the service
- * answered with an error is tried again. The duplicate guard says which in
- * its own words (calls/guard.ts).
+ * answered with an error is tried again (callOnce).
  */
 export async function sendTurn(
   scope: VoiceScope,
   sessionId: string,
   message: string,
 ): Promise<void> {
-  const send = (rerun: boolean) =>
-    call(scope, "send_message", { session_id: sessionId, message }, { rerun })
-  let outcome = await send(false)
-
-  if (outcome.type === "error" && outcome.code === "duplicate_call") {
-    const said = outcome.message
-
-    if (/waiting for their answer|is running now/.test(said)) {
-      throw new VoiceError(
-        "conflict",
-        "The message still waits for your answer to its request.",
-      )
-    }
-
-    if (!/answered with an error|and it failed/.test(said)) return
-
-    outcome = await send(true)
-  }
-
-  fromOutcome(outcome)
+  await callOnce(scope, "send_message", { session_id: sessionId, message })
 }

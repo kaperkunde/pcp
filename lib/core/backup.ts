@@ -40,6 +40,7 @@ import { withBrowserClosed } from "./browser/runtime"
 import { scrubFreedPages } from "./cleanup/runtime"
 import { forgetSealedVault } from "./sealing/state"
 import { forgetVaultUpkeep } from "./vault-upkeep"
+import { endVaultChannels } from "./voice/channel"
 import { db } from "./db"
 import { backfillDefinitions } from "./definition-rows"
 import { invalid, isPcpError, PcpError } from "./errors"
@@ -513,6 +514,7 @@ export async function restoreExport(
   forgetSealedVault(target.ctx.vaultId)
   forgetSealedVault(payload.vault.id)
   forgetVaultUpkeep(target.ctx.vaultId)
+  endVaultChannels(target.ctx.vaultId)
   forgetVaultUpkeep(payload.vault.id)
   // The replaced vault's rows were zeroed as they went; the log's older
   // pages and anything freed before secure_delete go with a rebuild.

@@ -244,7 +244,10 @@ export function registerVoiceTools(
             queued: said.queued,
             spoken,
           },
-          takeTurns(channel).map((each) => each.turn),
+          // A client that went away while it waited would never read them.
+          ctx.signal?.aborted
+            ? []
+            : takeTurns(channel).map((each) => each.turn),
           note,
         )
       } catch (error) {
@@ -284,6 +287,7 @@ export function registerVoiceTools(
         askId: askId ?? null,
         ms: seconds * 1_000,
         signal,
+        live: stillLive,
       })
     } finally {
       clearInterval(ticker)
@@ -347,7 +351,7 @@ export function registerVoiceTools(
           superseded = waited.by === "superseded"
           turns = waited.turns.map((each) => each.turn)
 
-          if (!(await stillLive())) {
+          if (waited.by === "revoked") {
             return toolError("This token no longer works.", {
               code: "forbidden",
             })
@@ -471,7 +475,7 @@ export function registerVoiceTools(
           })
           turns = waited.turns
 
-          if (!(await stillLive())) {
+          if (waited.by === "revoked") {
             return toolError("This token no longer works.", {
               code: "forbidden",
             })
@@ -498,7 +502,9 @@ export function registerVoiceTools(
           turns.map((each) => each.turn),
           answer
             ? "They answered."
-            : "No answer yet: it comes in a later turn, with answer_to.",
+            : channel.call === "ended"
+              ? "The owner ended the call: there is no answer."
+              : "No answer yet: it comes in a later turn, with answer_to.",
         )
       } catch (error) {
         return refused(error)

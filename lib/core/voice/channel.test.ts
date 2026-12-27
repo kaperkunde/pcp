@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   deviceChannel,
+  endTokenChannels,
+  endVaultChannels,
   forgetChannels,
   hold,
   openStream,
@@ -37,6 +39,7 @@ type EventData = {
 }
 
 const VOICE = `vc_${"b".repeat(26)}`
+const OTHER = `vc_${"d".repeat(26)}`
 const HELLO = { tokenExpiresAt: "2030-01-01T00:00:00Z", shareKeys: false }
 
 beforeEach(() => {
@@ -182,6 +185,92 @@ describe("the stream", () => {
   })
 })
 
+describe("the phone's tool calls over a reconnect", () => {
+  const tool = (name: string, timeoutMs: number) =>
+    callDevice("vault", "phone", { tool: name, arguments: {}, timeoutMs })
+
+  it("never sends one its caller gave up, and sends one that waits", async () => {
+    vi.useFakeTimers()
+    const channel = open()
+    const first = phone(channel)
+    const lastId = first.events[1]!.id!
+    const givenUp = tool("create_event", 1_000)
+    void tool("get_location", 60_000)
+    const missed = first.of("tool_call").at(-1)!.data as unknown as {
+      call_id: string
+    }
+    first.detach()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await givenUp).toMatchObject({ error: { code: "timeout" } })
+
+    const again = phone(channel, lastId)
+    expect(again.events[0]!.data.replayed).toBe(true)
+    expect(again.of("tool_call").map((e) => e.data)).toEqual([
+      {
+        call_id: missed.call_id,
+        tool: "get_location",
+        arguments: {},
+        deadline_ms: 58_000,
+      },
+    ])
+  })
+
+  it("sends one that another conversation's stream was given", () => {
+    const old = open()
+    const lastId = phone(old).events[1]!.id!
+    const next = phone(deviceChannel("vault", "phone", OTHER))
+    void tool("get_time", 60_000)
+    expect(next.of("tool_call")).toHaveLength(1)
+
+    expect(phone(old, lastId).of("tool_call")).toHaveLength(1)
+  })
+
+  it("keeps those of the call the phone is in when an older one ends", async () => {
+    const old = open()
+    phone(old).detach()
+    const next = phone(deviceChannel("vault", "phone", OTHER))
+    void tool("get_time", 60_000)
+    setCallState(old, "ended")
+
+    expect(next.of("tool_cancel")).toEqual([])
+  })
+})
+
+describe("a token that ends", () => {
+  it("ends its phone's conversations, whose ids are free again", async () => {
+    const channel = open()
+    const stream = phone(channel)
+    const held = hold(channel, { kind: "listen", ms: 60_000 })
+    endTokenChannels(["another"])
+    expect(stream.closed()).toBe(false)
+    endTokenChannels(["phone"])
+
+    expect(stream.of("bye")[0]!.data).toEqual({ reason: "revoked" })
+    expect(stream.closed()).toBe(true)
+    expect(await held).toMatchObject({ by: "ended" })
+    expect(deviceChannel("vault", "phone2", VOICE).says.size).toBe(0)
+  })
+
+  it("releases a session's held call at once, with none of the turns", async () => {
+    const channel = open()
+    speakerChannel("vault", "session", VOICE)
+    const held = hold(channel, { kind: "listen", ms: 60_000 })
+    endTokenChannels(["session"])
+
+    expect(await held).toEqual({ by: "revoked", turns: [] })
+    // The pin stays: no other token reads what was said to it.
+    expect(code(() => speakerChannel("vault", "two", VOICE))).toBe("forbidden")
+  })
+
+  it("forgets a deleted vault's conversations, and no other's", () => {
+    const mine = phone(open())
+    const other = phone(deviceChannel("vault2", "phone9", OTHER))
+    endVaultChannels("vault")
+
+    expect([mine.closed(), other.closed()]).toEqual([true, false])
+  })
+})
+
 describe("what is said", () => {
   it("is kept for a phone that is away, and expires", () => {
     vi.useFakeTimers()
@@ -288,6 +377,53 @@ describe("turns", () => {
       expect(postTurn(channel, turn()).route).toBe("inbox")
     }
     expect(code(() => postTurn(channel, turn()))).toBe("paced")
+  })
+
+  it("lets a turn wake a session whose inbox small talk filled", () => {
+    const channel = open()
+
+    for (let i = 0; i < MAX_INBOX_TURNS; i++) {
+      postTurn(channel, turn({ handled_locally: true }))
+    }
+    expect(code(() => postTurn(channel, turn({ handled_locally: true })))).toBe(
+      "paced",
+    )
+    const body = turn({ session_id: "session_1", session_attached: true })
+    expect(postTurn(channel, body).route).toBe("message")
+
+    // It has a bound of its own.
+    for (let i = 1; i < MAX_INBOX_TURNS; i++) {
+      postTurn(channel, { ...body, turn_id: newTurnId(), n: ++turns })
+    }
+    expect(
+      code(() =>
+        postTurn(channel, { ...body, turn_id: newTurnId(), n: ++turns }),
+      ),
+    ).toBe("paced")
+  })
+
+  it("keeps the turns a call may not answer for the next one", async () => {
+    const channel = open()
+    const stream = phone(channel)
+    const revoked = hold(channel, {
+      kind: "listen",
+      ms: 5_000,
+      live: async () => false,
+    })
+    postTurn(channel, turn())
+    expect(await revoked).toEqual({ by: "revoked", turns: [] })
+
+    const gone = new AbortController()
+    const aborted = hold(channel, {
+      kind: "ask",
+      ms: 5_000,
+      signal: gone.signal,
+    })
+    gone.abort()
+    expect(await aborted).toEqual({ by: "aborted", turns: [] })
+
+    expect(stream.of("turns_delivered")).toEqual([])
+    expect(takeTurns(channel)).toHaveLength(1)
   })
 
   it("answers a held call with the state once the call ends", async () => {

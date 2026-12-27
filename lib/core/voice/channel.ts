@@ -12,6 +12,7 @@ import {
 import {
   attachDevice,
   cancelDeviceCalls,
+  type DeviceToolCall,
   pendingDeviceCalls,
   type RequestOutcome,
 } from "./link"
@@ -88,8 +89,19 @@ type Held = {
   kind: "listen" | "ask"
   askId: string | null
   /** A turn, a state, or a newer call: the call answers. */
-  release(by: "turn" | "ended" | "superseded" | "timeout"): void
+  release(by: ReleasedBy): void
 }
+
+/** Why a held call answers. */
+type ReleasedBy =
+  | "turn"
+  | "ended"
+  | "superseded"
+  | "timeout"
+  /** The client went away: nobody would read what it is handed. */
+  | "aborted"
+  /** The session's token no longer works. */
+  | "revoked"
 
 export type Channel = {
   vaultId: string
@@ -325,6 +337,12 @@ export function openStream(
   const replay = replayFrom(channel, lastEventId)
   channel.stream = sink
   channel.lastUsed = Date.now()
+  const waiting = new Map(
+    pendingDeviceCalls(channel.vaultId, channel.deviceTokenId).map((call) => [
+      call.call_id,
+      call,
+    ]),
+  )
   const detachDevice = attachDevice(channel.vaultId, channel.deviceTokenId, {
     toolCall: (call) => emit(channel, "tool_call", call),
     toolCancel: (call_id) => emit(channel, "tool_cancel", { call_id }),
@@ -343,14 +361,31 @@ export function openStream(
 
   if (replay) {
     for (const each of replay) {
-      sink.send(each.event, each.data, eventId(channel, each.seq))
+      if (each.event !== "tool_call") {
+        sink.send(each.event, each.data, eventId(channel, each.seq))
+        continue
+      }
+
+      // A call given up while the phone was away must not run now: its
+      // caller was told so. One that still waits has less time left.
+      const { call_id: callId } = each.data as DeviceToolCall
+      const call = waiting.get(callId)
+
+      if (call) {
+        waiting.delete(callId)
+        sink.send(each.event, call, eventId(channel, each.seq))
+      }
     }
+
+    // Sent before what this stream missed, or over another conversation's:
+    // the phone knows a call it has by its id.
+    for (const call of waiting.values()) sink.send("tool_call", call)
   } else {
     sink.send(
       "snapshot",
       {
         says: waitingSays(channel).map((entry) => entry.say),
-        tool_calls: pendingDeviceCalls(channel.vaultId, channel.deviceTokenId),
+        tool_calls: [...waiting.values()],
         approvals: [...channel.approvals.values()]
           .filter((each) => !each.own)
           .map((each) => each.approval),
@@ -605,7 +640,17 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     return { route: "duplicate" }
   }
 
-  if (!known && channel.inbox.size >= MAX_INBOX_TURNS) {
+  const asMessage =
+    !body.handled_locally &&
+    body.session_id !== null &&
+    (body.session_attached || channel.attached)
+
+  // A turn that goes to the session now is what makes it empty a full
+  // inbox (small talk the phone answered itself): it has room of its own.
+  if (
+    !known &&
+    channel.inbox.size >= MAX_INBOX_TURNS * (asMessage || channel.held ? 2 : 1)
+  ) {
     throw new VoiceError("paced", "Too many turns wait for the session.", {
       retry_after_ms: 10_000,
     })
@@ -630,16 +675,12 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     return { route: "listen" }
   }
 
-  if (
-    !body.handled_locally &&
-    body.session_id &&
-    (body.session_attached || channel.attached)
-  ) {
+  if (asMessage) {
     entry.sending = true
 
     return {
       route: "message",
-      sessionId: body.session_id,
+      sessionId: body.session_id!,
       message: turnMessage(channel.voiceId, entry.turn),
     }
   }
@@ -671,14 +712,20 @@ export function turnNotSent(channel: Channel, turnId: string): void {
 
 export type Waited = {
   /** Why the call answers. */
-  by: "turn" | "ended" | "superseded" | "timeout"
+  by: ReleasedBy
   turns: TurnEntry[]
 }
 
 /**
  * Holds the session's call until a turn arrives, the call ends, a newer one
  * takes over, `ms` pass or the client goes away. A newer call releases this
- * one with no turns.
+ * one with no turns, and a client that went away takes none: they wait for
+ * the next call.
+ *
+ * `live` says whether the session's token still works, asked before any
+ * turn is taken: turns handed to a call that may not answer them would be
+ * marked delivered and lost. The call stays held meanwhile, so a turn that
+ * arrives then is its too.
  */
 export function hold(
   channel: Channel,
@@ -687,17 +734,19 @@ export function hold(
     askId = null,
     ms,
     signal,
+    live,
   }: {
     kind: "listen" | "ask"
     askId?: string | null
     ms: number
     signal?: AbortSignal
+    live?: () => Promise<boolean>
   },
 ): Promise<Waited> {
   channel.held?.release("superseded")
 
   if (signal?.aborted) {
-    return Promise.resolve({ by: "timeout", turns: [] })
+    return Promise.resolve({ by: "aborted", turns: [] })
   }
 
   return new Promise((resolve) => {
@@ -706,22 +755,46 @@ export function hold(
       askId,
       release(by) {
         if (channel.held !== held) return
-        clearTimeout(timer)
-        signal?.removeEventListener("abort", onAbort)
-        channel.held = null
-        channel.lastUsed = Date.now()
-        const turns = by === "turn" || by === "ended" ? takeTurns(channel) : []
-        emit(channel, "listen_state", { held: false })
-        resolve({ by, turns })
+
+        if (by === "superseded" || by === "aborted" || by === "revoked") {
+          settle(by, false)
+        } else if (!live) {
+          settle(by, true)
+        } else if (!checking) {
+          checking = true
+          void live().then(
+            (works) => settle(works ? by : "revoked", works),
+            () => settle("aborted", false),
+          )
+        }
       },
     }
-    // A client gone gets nothing: its turns stay for the next call.
-    const onAbort = () => held.release("timeout")
+    let checking = false
+    const settle = (by: ReleasedBy, take: boolean) => {
+      if (channel.held !== held) return
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      channel.held = null
+      channel.lastUsed = Date.now()
+      const turns = take ? takeTurns(channel) : []
+      emit(channel, "listen_state", { held: false })
+      resolve({ by, turns })
+    }
+    const onAbort = () => held.release("aborted")
     const timer = setTimeout(() => held.release("timeout"), ms)
 
     channel.held = held
     signal?.addEventListener("abort", onAbort, { once: true })
     emit(channel, "listen_state", { held: true })
+
+    // Turns the call this one took over from had not taken yet. An ask
+    // holds on: they came before its question.
+    if (
+      kind === "listen" &&
+      [...channel.inbox.values()].some((entry) => !entry.sending)
+    ) {
+      held.release("turn")
+    }
   })
 }
 
@@ -735,7 +808,56 @@ export function setCallState(channel: Channel, next: CallState): void {
 
   for (const entry of waitingSays(channel)) endSay(entry, "interrupted")
   channel.held?.release("ended")
-  cancelDeviceCalls(channel.vaultId, channel.deviceTokenId)
+
+  // An older conversation that ends late leaves the calls of the one the
+  // phone is in now.
+  if (
+    channel.stream ||
+    !channelsOf(channel.vaultId).some(
+      (each) => each.deviceTokenId === channel.deviceTokenId && each.stream,
+    )
+  ) {
+    cancelDeviceCalls(channel.vaultId, channel.deviceTokenId)
+  }
+}
+
+/**
+ * A token was revoked or deleted (api-tokens.ts): a phone's conversations
+ * end and are forgotten with all they hold, and a session's held call
+ * answers at once, with nothing. The pin stays: no other token takes the
+ * place of a revoked one.
+ */
+export function endTokenChannels(tokenIds: string[]): void {
+  const ended = new Set(tokenIds)
+  const { channels } = state()
+
+  for (const [key, channel] of channels) {
+    if (ended.has(channel.deviceTokenId)) {
+      drop(key, channel, "revoked")
+    } else if (channel.speakerTokenId && ended.has(channel.speakerTokenId)) {
+      channel.held?.release("revoked")
+    }
+  }
+}
+
+/** The vault was deleted or replaced: nothing of its conversations stays. */
+export function endVaultChannels(vaultId: string): void {
+  for (const [key, channel] of state().channels) {
+    if (channel.vaultId === vaultId) drop(key, channel, "revoked")
+  }
+}
+
+function drop(key: string, channel: Channel, reason: "revoked"): void {
+  state().channels.delete(key)
+  const { stream } = channel
+  channel.stream = null
+
+  if (stream) {
+    stream.send("bye", { reason })
+    stream.close()
+  }
+
+  setCallState(channel, "ended")
 }
 
 export const phoneState = (channel: Channel): "connected" | "offline" =>
@@ -764,7 +886,13 @@ export function noteApproval(
     const speaker = channel.speakerTokenId === tokenId
 
     if (!speaker && channel.deviceTokenId !== tokenId) continue
-    if (channel.approvals.has(approval.request_id)) continue
+    const known = channel.approvals.get(approval.request_id)
+
+    if (known) {
+      // Asked again, or added to: it may wait longer now.
+      known.expiresAt = expiresAt
+      continue
+    }
 
     channel.approvals.set(approval.request_id, {
       approval,
