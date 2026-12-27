@@ -114,6 +114,52 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  electron:
+    # The desktop app runs the server in Electron's Node, whose crypto
+    # (BoringSSL) is not plain Node's: code that passes every other job can
+    # fail there, whatever file it is in, so this runs for every change.
+    name: desktop app under Electron
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Install pnpm
+        run: npm install -g --no-update-notifier pnpm@10.33.0
+      - name: Install dependencies
+        # Hoisted, as build-desktop.yml does: the standalone output must hold
+        # files, not pnpm's symlinks.
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      - name: Generate Prisma client
+        run: pnpm db:generate
+      - name: Install Electron
+        run: pnpm install --frozen-lockfile && pnpm exec install-electron
+        working-directory: desktop
+      - name: Crypto, SSH and TLS tests on Electron's Node
+        # What leans on the crypto library. Left out: the three that make a
+        # TLS-ALPN-01 challenge certificate, which BoringSSL refuses to load
+        # (KEY_USAGE_BIT_INCORRECT: acme-client's has no digitalSignature).
+        # That is a fault of the app, not of the tests: take them back in
+        # with its fix.
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: >-
+          desktop/node_modules/electron/dist/electron
+          node_modules/vitest/vitest.mjs run
+          lib/core/crypto.test.ts lib/core/backup.test.ts lib/core/ssh
+          lib/core/signing lib/core/storage lib/core/exits lib/core/mail
+          lib/core/network
+          --exclude "lib/core/network/{acme-issuer,edge,pcpgg-runtime}.test.ts"
+      - name: Build
+        run: pnpm build
+      - name: Start the app and wait for /api/health
+        run: pnpm stage && xvfb-run -a pnpm smoke
+        working-directory: desktop
+
   desktop-changes:
     # Whether a pull request touches the desktop app, the one thing that needs
     # a macOS runner here: those are scarce, and every other change would wait

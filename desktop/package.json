@@ -14,6 +14,7 @@
   "scripts": {
     "stage": "node scripts/stage.mjs",
     "start": "node scripts/stage.mjs && node scripts/keychain.mjs && electron .",
+    "smoke": "node scripts/smoke.mjs",
     "dist": "node scripts/dist.mjs"
   },
   "devDependencies": {

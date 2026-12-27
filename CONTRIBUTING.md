@@ -43,9 +43,11 @@ Next.js host, and a few rules off with the reason beside them), and
 a change every app should have goes upstream.
 
 GitHub Actions runs the checks on pull requests only
-(`.github/workflows/ci.yml`), in four jobs side by side: lint, format,
+(`.github/workflows/ci.yml`), in jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
-the browser's); the Playwright suite; and, only for a pull request that
+the browser's); the Playwright suite; the desktop app under Electron on Linux
+(the crypto, SSH and TLS tests on Electron's Node, then the app started from
+the checkout until `/api/health` answers); and, only for a pull request that
 changes `desktop/`, the Touch ID keychain module built for both Mac
 architectures and loaded once on a macOS runner (a push to develop does not
 build it; a release does, with the Mac apps). The one
@@ -53,7 +55,7 @@ thing a push runs is the release workflow, on `main` (below).
 
 `pnpm lint`, `pnpm format:check` and `pnpm test` cover `desktop/` too (its
 scripts and its modules' tests: settings, updates, Touch ID's store, the
-keychain profile check); the app itself is built by hand or by the release
+keychain profile check); the packaged app is built by hand or by the release
 workflow, see "Desktop app" below.
 
 ## Branches and releases
