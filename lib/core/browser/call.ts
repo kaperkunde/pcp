@@ -97,6 +97,7 @@ import {
   MAX_UPLOAD_BYTES,
   MAX_FULL_PAGE_HEIGHT,
   MAX_HELD_DOCUMENT_BYTES,
+  MAX_MASKED_FRAMES,
   MAX_URL_LENGTH,
   WINDOW_SETTLE_MS,
   HELD_NOTE_MS,
@@ -2893,7 +2894,7 @@ async function capturesRefused(
 
   if (shown === UNREAD) {
     return text(
-      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment.`,
+      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment; a page with more than ${MAX_MASKED_FRAMES} frames is never read in full, so go on to another page there.`,
       true,
     )
   }

@@ -3721,7 +3721,9 @@ refused (a tool error): both are pictures of the page. They are refused
 too while any frame of the page shows, in its text or a field, a secret
 PCP typed into one of the token's tabs (`held.ts typedShown`: each frame's
 `innerText` and field values through `maskTyped`'s matcher, read in PCP's
-own world; a frame that cannot be read refuses as well): an answer's text
+own world; a frame that cannot be read refuses as well, and so does a page
+with more than `MAX_MASKED_FRAMES` frames, which also lets go of nothing it
+holds): an answer's text
 is masked, a picture or a PDF's text layer could not be. It lets go when no field has the value any more: the field changed,
 or a new document does not have it. For as long as the tab lives, whatever
 document it shows and also once PCP replaced its page (a reset, a move
