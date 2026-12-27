@@ -29,7 +29,7 @@ import {
 import { setupVault } from "../vault"
 import { CHUNK_BYTES } from "./crypt"
 import { openEncryptedFolder, openSealedObject } from "./encrypted"
-import { OBJECTS_FOLDER } from "./limits"
+import { OBJECTS_FOLDER, PART_FILE_AGE_MS } from "./limits"
 import { localFs, localStoreDir } from "./local"
 import { storeRoom, storeUsage } from "./quota"
 import {
@@ -571,6 +571,24 @@ describe("converting a folder on an SSH server", () => {
       expect(after.get(name)!.equals(bytes), name).toBe(true)
     }
     expect(await db().storageEntry.count()).toBe(0)
+  })
+
+  it("removes old part files as it encrypts, and names one still being written", async () => {
+    const id = await addFolder()
+    const stale = path.join(top, "scans", "x.pdf.0123abcd.pcp-part")
+    const fresh = path.join(top, "scans", "y.pdf.0123abcd.pcp-part")
+    fs.writeFileSync(stale, "half")
+    fs.writeFileSync(fresh, "half")
+    const old = new Date(Date.now() - PART_FILE_AGE_MS - 60_000)
+    fs.utimesSync(stale, old, old)
+
+    const step = await convertStore(ctx, id, "encrypted", PUBLIC)
+    expect(step.done).toBe(true)
+    expect(step.skipped).toContain(
+      "scans/y.pdf.0123abcd.pcp-part (a file still being written)",
+    )
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
   })
 
   it("refuses a pass-only value in a plain folder, and stays encrypted while it holds one", async () => {

@@ -541,6 +541,7 @@ export async function openStoreFolder(
       ? await openEncrypted(ctx, loaded, fs, path, guard)
       : await openFolder(fs, path, {
           umask: loaded.root.umask,
+          sweep: !loaded.server.readOnly,
           ...(guard ? { guard } : {}),
         })
     return { folder, fs, end: () => fs.end() }
