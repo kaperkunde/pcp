@@ -1844,6 +1844,45 @@ describe("the same call again through a wrapper (#115)", () => {
     expect(outcome.text).toContain("Not run again: things/count")
   })
 
+  it("holds back a wrapper's call in a run another answer settled (#211), not in the one the owner allowed", async () => {
+    await setToolTier(ctx, endpointId, "count", "write")
+    await approvedWrapper(
+      {
+        ...COUNT_TOOL,
+        input_schema: { type: "object", properties: { of: {} } },
+      } as unknown as typeof ECHO_TOOL,
+      { secrets: [] },
+    )
+    const counted = () => api.requests.filter((r) => r.url === "/count")
+
+    await call("execute_write", {
+      server: "things",
+      tool: "count",
+      arguments: {},
+    })
+    expect(counted()).toHaveLength(1)
+
+    const asked: string[] = []
+
+    for (const of of ["apples", "pears"]) {
+      const waiting = await call("execute_write", {
+        server: "lookup",
+        tool: "tally",
+        arguments: { of },
+      })
+      expect(waiting.text).toContain("Not done yet")
+      asked.push((await newestRequest()).id)
+    }
+
+    await decidePermission(ctx, asked[0]!, "always", { publicUrl: PUBLIC_URL })
+
+    // The call the owner read ran whole; the one their answer covers runs
+    // as any call at Always allow does.
+    expect(counted()).toHaveLength(2)
+    const outcome = await call("check_permission", { id: asked[1]! })
+    expect(outcome.text).toContain("Not run again: things/count")
+  })
+
   it("holds back a wrapper's call the token made a moment ago, and makes it under a rerun", async () => {
     // things/count changes things here, so its calls are guarded.
     await setToolTier(ctx, endpointId, "count", "write")

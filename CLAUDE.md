@@ -1390,7 +1390,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`decidePermission` → `settleCovered`, checked by `permission-cover.ts`
   with the gateway's own reads, never by name; never `restoreKept`, a
   hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
-  as allow-once runs it, its outcome naming the answer (#211).
+  as allow-once runs it, its outcome naming the answer (#211), but never as a
+  call the owner read (`ownerAllowed: false`): a browser site still asks, and
+  a wrapper's run is not an approved one.
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
