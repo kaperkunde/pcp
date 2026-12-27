@@ -306,6 +306,26 @@ describe("an answer that leaves a standing rule for a tool", () => {
     expect(calls.map((call) => call.tool)).toEqual(["create_ref", "create_ref"])
   })
 
+  it("runs what it claimed though a later request cannot be checked", async () => {
+    const claude = await token("Claude")
+    const { calls, executor } = stub()
+    const first = await ask(claude, "create_ref", { ref: "a" })
+    const second = await ask(claude, "create_ref", { ref: "b" })
+    const broken = await ask(claude, "create_ref", { ref: "c" })
+    await db().permissionRequest.update({
+      where: { id: broken },
+      data: { argsCiphertext: new Uint8Array([1, 2, 3]) },
+    })
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    await answer(first, "always", executor)
+    logged.mockRestore()
+
+    expect(calls.map((call) => call.args.ref)).toEqual(["a", "b"])
+    expect(await statusOf(second)).toBe("executed")
+    expect(await statusOf(broken)).toBe("pending")
+  })
+
   it("never settles a call that puts kept values back, or a hand-over", async () => {
     const claude = await token("Claude")
     const { calls, executor } = stub()

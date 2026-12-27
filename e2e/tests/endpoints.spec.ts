@@ -294,6 +294,10 @@ const GATEWAY_TOOLS = [
   "create_notification",
   "notify",
   "wait_for_notification",
+  // Talking with the owner on a voice call.
+  "ask",
+  "listen",
+  "speak",
   "report_problem",
   "request_secret",
   "rotate_secret",
