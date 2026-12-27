@@ -46,6 +46,7 @@ import { invalid, isPcpError, PcpError } from "./errors"
 import { listMigrations } from "./migrate"
 import { DDNS_CONFIG_KEY, DDNS_STATUS_KEY } from "./network/ddns"
 import { TLS_CONFIG_KEY, TLS_STATUS_KEY } from "./network/tls"
+import { endInterruptedRuns } from "./permission-close"
 import { UPDATE_CONFIG_KEY } from "./updates/state"
 import { SETTING_PUBLIC_URL } from "./settings"
 import { validatePassword } from "./vault"
@@ -688,6 +689,8 @@ async function writeExport(
         await inChunks(tables.permissionRequests, (data) =>
           tx.permissionRequest.createMany({ data }),
         )
+        // One that ran as the file was made: nothing here runs it.
+        await endInterruptedRuns({ vaultId: vault.id }, tx)
         await inChunks(tables.memories, (data) =>
           tx.memory.createMany({ data }),
         )

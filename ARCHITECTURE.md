@@ -6420,7 +6420,12 @@ the link to `/permissions/<id>` to end its reply with, and to call
 owner answers on that page, and only there (the header's bell lists every
 request still waiting, `listPendingRequests`, and links to each); `decidePermission()` claims the row (pending to running, one winner)
 and runs the call once. "Always allow" and "Block" also write the tool's
-level.
+level. A run lives in PCP's one process, so a request still marked running
+as PCP starts, or in a restored export, has nothing running it:
+`endInterruptedRuns` (`permission-close.ts`) ends it as failed with no
+stored outcome, which reads as "it may have run", and `storeOutcome` does
+the same for a run whose outcome could not be stored. Never by age: a
+request settled by another answer may wait long for its turn.
 
 An assistant can take back a request of its own token's while it is still
 pending and unexpired (`withdraw_request`, `withdrawPermission`): one
