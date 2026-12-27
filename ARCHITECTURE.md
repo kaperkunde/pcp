@@ -2379,9 +2379,15 @@ items at once.
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
-  otherwise kept. Both: a conflict, nothing applied, and a notice with keep
-  mine, take theirs, or let an assistant help. Neither: nothing. The latest
-  change wins only when one side changed.
+  otherwise kept. Every push sync makes (also keep mine's, and an approved
+  merge's) first asks GitHub again who reads the repository and runs the
+  push's review's own check (`needsShareReview`): when it is not private
+  and anything in the files it would change looks personal, nothing is
+  pushed, and the item stays a local change whose note says so until the
+  owner confirms it in the push's review. A tick there is for that push
+  only. Both: a conflict, nothing applied, and a notice with keep mine, take
+  theirs, or let an assistant help. Neither: nothing. The latest change wins
+  only when one side changed.
 - **Trust on a pull.** From a trusted repository the owner pushes to (read
   and write), a change that is text only (`textOnly`) is applied at once.
   An item imported from a read-only repository is **pinned** to the commit
@@ -2423,7 +2429,8 @@ items at once.
   the merged files and the review one `repo_change` request that shows the
   owner the final files in full, against the vault's and the repository's,
   with every flag; allowing it applies those files, only if neither side
-  moved since, and with two-way sync pushes them too.
+  moved since, and with two-way sync pushes them too (as sync does,
+  above).
 - **Assistants proposing a push** (`repos/assist-share.ts`), the same
   tokens, through the memory tool under `/repos/share/`: `view` lists the
   repositories PCP pushes to, and then the items of the vault the token sees

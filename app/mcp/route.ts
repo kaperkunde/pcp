@@ -237,7 +237,7 @@ async function handle(request: Request): Promise<Response> {
 
   // Linked repositories due a sync are synced once this answer is sent,
   // with the key this request brought: nothing holds one in between.
-  after(() => runDueSyncs(resolved.ctx))
+  after(() => runDueSyncs(resolved.ctx, { publicUrl: scope.publicUrl }))
   // What an older PCP kept in plain text is sealed, a batch at a time;
   // and what once ran at boot (endpoints another version built, the
   // browser's tools) runs once per process, now that a key is here.

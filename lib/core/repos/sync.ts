@@ -31,6 +31,7 @@ import {
 } from "./remote"
 import { reviewInVault } from "./found-review"
 import type { ItemReview } from "./review"
+import { needsShareReview } from "./share-review"
 import {
   clientFor,
   getRepo,
@@ -60,8 +61,11 @@ import {
  *   read-only one, waits for the owner as a review (the item's `pending`,
  *   named by its git id): an import stays at the commit the owner reviewed
  *   until they take the update.
- * - Only the vault's, with two-way sync on: it is pushed. Otherwise it stays
- *   as a local change.
+ * - Only the vault's, with two-way sync on: it is pushed, unless anyone can
+ *   read the repository and something in it looks personal: then it waits as
+ *   a local change, its note saying so, until the owner pushes it through
+ *   the push's review (share-review.ts `needsShareReview`; every push here
+ *   asks it first). With two-way sync off it stays as a local change.
  * - Both: a conflict. Nothing is applied or pushed; the owner keeps theirs,
  *   takes the repository's, or has an assistant help.
  *
@@ -82,6 +86,9 @@ export type SyncOutcome =
 
 export type SyncResult = { outcome: SyncOutcome; message: string }
 
+/** PCP's public address, for the check before a push: the caller's to give. */
+export type SyncOptions = { publicUrl?: string | null }
+
 function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`
 }
@@ -97,11 +104,34 @@ function cleared(data: RepoItemData): RepoItemData {
   return { ...data, pending: null, drafts: {}, note: null }
 }
 
+/**
+ * The vault's item stays over the repository's `remoteSha`, which counts as
+ * seen, but was not pushed. With no hash both sides agree on, it is a local
+ * change until it is.
+ */
+function heldBack(
+  data: RepoItemData,
+  remoteSha: string,
+  note: string,
+): RepoItemData {
+  return {
+    ...cleared(data),
+    remoteSha,
+    localHash: null,
+    declinedSha: null,
+    note,
+  }
+}
+
 /** Syncs one item, with the repository's listing when the caller has it. */
 export async function syncItem(
   ctx: VaultContext,
   itemId: string,
-  given: { gh?: GitHub; listing?: RemoteListing; repo?: RepoView } = {},
+  given: {
+    gh?: GitHub
+    listing?: RemoteListing
+    repo?: RepoView
+  } & SyncOptions = {},
 ): Promise<SyncResult> {
   const item = await getRepoItem(ctx, itemId)
   const now = new Date()
@@ -140,6 +170,18 @@ export async function syncItem(
 
     if (!remoteChanged) {
       if (item.bidirectional && repo.access === "write") {
+        const held = await needsShareReview(ctx, gh, repo, local.document, {
+          root: data.path,
+          publicUrl: given.publicUrl,
+        })
+
+        if (held) {
+          return save({ ...data, note: held }, "local", {
+            outcome: "local",
+            message: held,
+          })
+        }
+
         const pushed = await pushDocument(gh, repo, local.document, {
           root: data.path,
           proposer: { by: "owner" },
@@ -277,6 +319,7 @@ export async function syncItem(
 export async function syncRepo(
   ctx: VaultContext,
   repoId: string,
+  { publicUrl }: SyncOptions = {},
 ): Promise<SyncResult[]> {
   const repo = await getRepo(ctx, repoId)
   const items = await listRepoItems(ctx, repoId)
@@ -291,7 +334,9 @@ export async function syncRepo(
   const results: SyncResult[] = []
 
   for (const item of items) {
-    results.push(await syncItem(ctx, item.id, { gh, listing, repo: fresh }))
+    results.push(
+      await syncItem(ctx, item.id, { gh, listing, repo: fresh, publicUrl }),
+    )
   }
 
   return results
@@ -340,7 +385,8 @@ export async function runDueSyncs(
   {
     now = Date.now(),
     budgetMs = SYNC_BUDGET_MS,
-  }: { now?: number; budgetMs?: number } = {},
+    publicUrl,
+  }: { now?: number; budgetMs?: number } & SyncOptions = {},
 ): Promise<DueRun> {
   if (running.has(ctx.vaultId)) {
     return { synced: 0, skipped: "busy" }
@@ -407,7 +453,7 @@ export async function runDueSyncs(
           break
         }
 
-        await syncItem(ctx, id, given)
+        await syncItem(ctx, id, { ...given, publicUrl })
         synced += 1
       }
     }
@@ -583,13 +629,15 @@ export async function declineChange(
 
 /**
  * Keep mine, for a conflict: the vault's item stays. With two-way sync it
- * is pushed over the repository's, as a new commit on top of it; without,
- * the repository's change counts as seen.
+ * is pushed over the repository's, as a new commit on top of it, or waits
+ * as a local change when it needs the push's review first; without, the
+ * repository's change counts as seen.
  */
 export async function keepMine(
   ctx: VaultContext,
   itemId: string,
   shown: { sha: string },
+  { publicUrl }: SyncOptions = {},
 ): Promise<SyncResult> {
   const item = await getRepoItem(ctx, itemId)
 
@@ -605,12 +653,25 @@ export async function keepMine(
   let remoteSha = shown.sha
 
   if (item.bidirectional && repo.access === "write") {
-    const pushed = await pushDocument(
-      await clientFor(ctx, repo),
-      repo,
-      local.document,
-      { root: item.data.path, proposer: { by: "owner" } },
-    )
+    const gh = await clientFor(ctx, repo)
+    const held = await needsShareReview(ctx, gh, repo, local.document, {
+      root: item.data.path,
+      publicUrl,
+    })
+
+    if (held) {
+      await saveItem(ctx, item, heldBack(item.data, shown.sha, held), {
+        state: "local",
+        lastSyncAt: new Date(),
+      })
+
+      return { outcome: "local", message: `Yours stays. ${held}` }
+    }
+
+    const pushed = await pushDocument(gh, repo, local.document, {
+      root: item.data.path,
+      proposer: { by: "owner" },
+    })
     remoteSha = pushed.sha
   }
 
@@ -637,7 +698,7 @@ export async function keepMine(
 
 /**
  * Writes an approved document to the vault's item and, with two-way sync,
- * to the repository: an assistant's merge, once the owner agreed
+ * to the repository, unless it needs the push's review first: an assistant's merge, once the owner agreed
  * (assist.ts). `remoteSha` is the repository's side it was merged with.
  */
 export async function applyMerged(
@@ -648,7 +709,12 @@ export async function applyMerged(
     remoteSha,
     proposer,
     alsoAllow,
-  }: { remoteSha: string; proposer: Proposer; alsoAllow?: string[] },
+    publicUrl,
+  }: {
+    remoteSha: string
+    proposer: Proposer
+    alsoAllow?: string[]
+  } & SyncOptions,
 ): Promise<string[]> {
   const repo = await getRepo(ctx, item.repoId)
   const applied = await applyItem(ctx, document, {
@@ -661,8 +727,23 @@ export async function applyMerged(
 
   if (item.bidirectional && repo.access === "write") {
     try {
+      const gh = await clientFor(ctx, repo)
+      const held = await needsShareReview(ctx, gh, repo, after.document, {
+        root: item.data.path,
+        publicUrl,
+      })
+
+      if (held) {
+        await saveItem(ctx, item, heldBack(item.data, remoteSha, held), {
+          state: "local",
+          lastSyncAt: new Date(),
+        })
+
+        return [...notes, held]
+      }
+
       sha = (
-        await pushDocument(await clientFor(ctx, repo), repo, after.document, {
+        await pushDocument(gh, repo, after.document, {
           root: item.data.path,
           proposer,
         })
