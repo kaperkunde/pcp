@@ -3,6 +3,8 @@ import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { parse } from "yaml"
 
+import nextConfig from "../next.config"
+
 // The Chromium in the Docker image is the build the app's patchright-core
 // drives: Playwright pins one Chromium per version, and another may not
 // speak the same protocol. patchright-core follows Playwright's releases
@@ -153,6 +155,39 @@ describe("the compose file's /tmp", () => {
 
     expect(compose.services.pcp.tmpfs).toEqual([tmpfs])
     expect(install).toContain(`TMPFS="${tmpfs}"`)
+  })
+})
+
+// PCP's user reads the app and writes only to /data and /tmp.
+describe("the image's files and the container's rights", () => {
+  it("leaves the app root's, with nothing of it PCP's user can write", () => {
+    const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
+    const runner = dockerfile.slice(dockerfile.indexOf("FROM base AS runner"))
+    const instructions = runner.replace(/^#.*\n/gm, "")
+
+    expect(instructions).toContain(
+      "COPY --from=builder /app/.next/standalone ./\n",
+    )
+    expect(instructions).not.toContain("--chown")
+    expect(instructions.match(/chown .*/g)).toEqual([
+      "chown pcp:nodejs /data /run/pcp-sandbox \\",
+    ])
+    // Everything is copied before the image switches to PCP's user.
+    expect(instructions.split(/^USER pcp$/m)[1]).not.toMatch(/^(COPY|RUN)/m)
+  })
+
+  it("keeps Next.js from writing beside its code", () => {
+    expect(nextConfig.experimental?.isrFlushToDisk).toBe(false)
+  })
+
+  it("runs the pcp service with no capabilities and no new privileges", () => {
+    const { services } = parse(
+      readFileSync(path.join(root, "docker-compose.yaml"), "utf8"),
+    ) as { services: { pcp: Record<string, unknown> } }
+
+    expect(services.pcp.cap_drop).toEqual(["ALL"])
+    expect(services.pcp.cap_add).toBeUndefined()
+    expect(services.pcp.security_opt).toEqual(["no-new-privileges:true"])
   })
 })
 
