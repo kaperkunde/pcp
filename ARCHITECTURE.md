@@ -3605,8 +3605,17 @@ read), which is why every part of it is narrow:
   the site, the page and the whole script, unfolded. Its answers are Run it
   once, Allow scripts at this site, Block scripts at this site and Not now;
   none changes the tool's own level, and a blocked tool stays blocked.
-- It is refused while a field holds a secret PCP typed (`held.ts`), as
-  `screenshot` is.
+- A document has an assistant's script or a secret PCP typed, never both
+  (`traces.ts`). `evaluate` is refused in a document a secret was typed into,
+  whatever its fields hold now, and, as `screenshot` is, while the page shows
+  one (`held.ts typedShown`); `type` refuses a secret (its password or code,
+  not the login name) in a document a script ran in, before the owner is
+  asked and again right before the text goes in. A document is known by its
+  main frame's loader id, which `history.pushState`, `document.open` and a
+  `javascript:` address keep, and which comes back with a page Chromium
+  restores from its back/forward cache. A window and the page that opened it
+  (not with `noopener`) share one record: a script in either keeps secrets out
+  of both until the tab is reset, which gives its new page a record of its own.
 - While it runs the tab reaches its own site only. The tab's DevTools
   session enables request interception (`Fetch`) for every request its
   frames and dedicated workers make and fails the ones to another site;
@@ -3617,7 +3626,7 @@ read), which is why every part of it is narrow:
   reached for (`Network.webSocketCreated`) at once. A proxy cannot tell tabs
   apart, so another tab's new connection elsewhere waits those few seconds
   too. What the script leaves running (a timer) goes on as the page's own
-  scripts would.
+  scripts would, for as long as its document does; the request says so.
 - It is bounded (`EVALUATE_TIMEOUT_MS`, its own work and any promise), its
   result handed over by value (a node or a cycle in words), as JSON with
   any secret PCP typed in the tab masked (`maskTyped`, below), and a long

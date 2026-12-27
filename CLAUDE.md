@@ -1171,8 +1171,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `evaluate` (`browser/evaluate.ts`): Destructive, asked of the owner per
   site with the whole script shown (`script_use`, with `noteOwnerAsked`;
   Run it once, or a level for the site kept as a `web_fetch_rule` of kind
-  `script`, `browser-scripts.ts`), refused while a field holds a typed
-  secret, and while it runs the tab reaches its own site's registrable
+  `script`, `browser-scripts.ts`), refused in a document PCP typed a
+  secret into or that shows one, as `type` refuses a secret in a document a
+  script ran in (`browser/traces.ts`: by the main frame's loader id, a window
+  and its opener sharing one record until a reset), and while it runs the tab reaches its own site's registrable
   domain (`scriptReaches` in `browser-scripts.ts`: any host of the same
   eTLD+1 by the public suffix list, never an IP address, localhost, a
   public suffix or PCP's own address) and the extra hosts the owner allowed

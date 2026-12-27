@@ -13,6 +13,7 @@ import { openServer } from "../server-meta"
 
 import { createApiToken, resolveApiToken } from "../api-tokens"
 import { bindOrigin, grantSecretUse } from "../browser-secrets"
+import { writeScriptAccess } from "../browser-scripts"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { startTestApi, type TestApi } from "../openapi/test-api"
@@ -152,6 +153,12 @@ beforeEach(async () => {
     if (request.url.startsWith("/framed")) {
       return res.end(
         `<!doctype html><title>Framed</title><h1>Framed</h1><iframe src="${framed.origin}/inner"></iframe>`,
+      )
+    }
+
+    if (request.url.startsWith("/opener")) {
+      return res.end(
+        `<!doctype html><title>Opener</title><button onclick="window.open('/login')">Open</button>`,
       )
     }
 
@@ -495,6 +502,108 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
     expect((await call("screenshot", { tab })).isError).toBe(true)
     await call("navigate", { tab, url: `${site.origin}/elsewhere` })
     expect((await call("screenshot", { tab })).isError).toBeUndefined()
+  })
+
+  describe("and an assistant's script in the same page", () => {
+    const type = (tab: string, part?: "username") =>
+      call("type", {
+        tab,
+        target: { role: "textbox", name: "Password" },
+        text: { $secret: "Shop password", ...(part ? { part } : {}) },
+      })
+    const script = (tab: string, source = "document.title") =>
+      call("evaluate", { tab, script: source })
+    const allowed = async () => {
+      await always()
+      await writeScriptAccess(
+        ctx,
+        tokenId,
+        new URL(site.origin).host,
+        "allowed",
+      )
+    }
+
+    it("types no secret once a script ran, until the page is loaded anew", async () => {
+      await writeScriptAccess(
+        ctx,
+        tokenId,
+        new URL(site.origin).host,
+        "allowed",
+      )
+      const { tab } = await open("/login")
+      expect((await script(tab)).isError).toBeUndefined()
+
+      // Refused before the owner is asked for the secret.
+      const refused = await type(tab)
+      expect(refused.isError).toBe(true)
+      expect(textOf(refused)).toContain("was not typed")
+      await always()
+
+      // The same document at another address is the same document.
+      await script(tab, "history.pushState({}, '', '/login?2'); 1")
+      expect((await type(tab)).isError).toBe(true)
+      expect(await fieldValue(tab, "#pw")).toBe("")
+
+      await call("navigate", { tab, url: `${site.origin}/login` })
+      const typed = await type(tab)
+      expect(typed.isError, textOf(typed)).toBeUndefined()
+      expect(await fieldValue(tab, "#pw")).toBe(VALUE)
+    })
+
+    it("still types the login name after a script", async () => {
+      await updateSecret(ctx, secretId, { loginName: "ada" })
+      await allowed()
+      const { tab } = await open("/login")
+      await script(tab)
+      const typed = await type(tab, "username")
+      expect(typed.isError, textOf(typed)).toBeUndefined()
+    })
+
+    it("runs no script once a secret was typed, also when the field is empty", async () => {
+      await allowed()
+      const { tab } = await open("/login")
+      const typed = await type(tab)
+      expect(typed.isError, textOf(typed)).toBeUndefined()
+      await runningBrowser(ctx.vaultId)!
+        .tabs.get(tab)!
+        .page.locator("#pw")
+        .fill("")
+
+      const refused = await script(tab)
+      expect(refused.isError).toBe(true)
+      expect(textOf(refused)).toContain('typed the secret "Shop password"')
+
+      await call("tabs", { action: "reset", tab })
+      const ran = await script(tab)
+      expect(ran.isError, textOf(ran)).toBeUndefined()
+    })
+
+    it("counts a window and the page that opened it as one", async () => {
+      await allowed()
+      const { tab } = await open("/opener")
+      await call("click", { tab, target: { role: "button", name: "Open" } })
+      const tabs = runningBrowser(ctx.vaultId)!.tabs
+      await vi.waitFor(() => expect(tabs.size).toBe(2), { timeout: 5_000 })
+      const popup = [...tabs.keys()].find((id) => id !== tab)!
+      await tabs.get(popup)!.page.locator("#pw").waitFor()
+
+      // A secret in the window: no script in the page that opened it.
+      const typed = await type(popup)
+      expect(typed.isError, textOf(typed)).toBeUndefined()
+      expect((await script(tab)).isError).toBe(true)
+
+      // A script in the page: no secret in the window, whatever either loads.
+      await call("navigate", { tab: popup, url: `${site.origin}/login` })
+      const ran = await script(tab)
+      expect(ran.isError, textOf(ran)).toBeUndefined()
+      await call("navigate", { tab, url: `${site.origin}/other` })
+      await call("navigate", { tab: popup, url: `${site.origin}/login` })
+      expect((await type(popup)).isError).toBe(true)
+
+      await call("tabs", { action: "reset", tab: popup })
+      const anew = await type(popup)
+      expect(anew.isError, textOf(anew)).toBeUndefined()
+    })
   })
 
   it("shows a value the page repeats as the secret's name too", async () => {

@@ -519,8 +519,17 @@ describe.skipIf(!executable)(
       expect(refused.isError).toBe(true)
       expect(textOf(refused)).toContain('holds the secret "Shop"')
 
-      // Once the field lets go, a value the page repeats is still masked.
+      // Nor while the page shows it elsewhere than in a field.
       await page.locator("#field").fill("")
+      await page.locator("body").evaluate((body) => {
+        body.append("you typed hunter2-hunter2")
+      })
+      const showing = await call("evaluate", { tab, script: "1" })
+      expect(showing.isError).toBe(true)
+      expect(textOf(showing)).toContain('shows the secret "Shop"')
+
+      // Once it shows nowhere, a value a script answers is still masked.
+      await page.reload()
       const masked = await call("evaluate", {
         tab,
         script: "'pw: hunter2-hunter2'",

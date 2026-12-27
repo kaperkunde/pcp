@@ -121,6 +121,7 @@ import { ocrHint, ocrToolFor } from "./ocr"
 import { setTabPace, tabPace, tabPaceFor } from "./tab-pace"
 import { leftOutNote, readableMarkdown } from "./read-page"
 import { missingRefMessage, refsOf, resolveTabRef, tabSnapshot } from "./refs"
+import { scriptedDocument, shownDocument } from "./traces"
 import { noteTrail, trailLines } from "./trail"
 import {
   browserHeld,
@@ -2270,6 +2271,19 @@ async function typeSecret(
       )
     }
 
+    // A login name is no secret from the assistant; a password or a code
+    // goes only into a document no assistant's script ran in (traces.ts).
+    const isSecret = typer.part !== "username"
+    const afterScript = () =>
+      text(
+        `An assistant's script (evaluate) ran in the page tab ${tab.id} shows, or in a window that shares it, so the secret "${typer.name}" was not typed: PCP types one only into a page no script ran in. Load the page anew (tabs action reset, or open it in a new tab), take a snapshot and type it there, before any script.`,
+        true,
+      )
+
+    if (isSecret && scriptedDocument(tab, await shownDocument(tab))) {
+      return afterScript()
+    }
+
     // The owner may be asked, and answer on a page that has drawn itself
     // anew: the call is made again with this ref, found by what it is.
     if (args.ref) refsOf(tab).remember(args.ref as string)
@@ -2290,6 +2304,10 @@ async function typeSecret(
 
     await locator.fill("", { timeout: ACTION_TIMEOUT_MS })
     await locator.focus({ timeout: ACTION_TIMEOUT_MS })
+
+    // Read before the field is looked at again, which finds it only while
+    // the page still shows this document.
+    const shown = isSecret ? await shownDocument(tab) : null
 
     // Again at the last moment: the page and the field's frame are where
     // they were, and the field has the focus, in its frame and every frame
@@ -2330,6 +2348,13 @@ async function typeSecret(
       )
     }
 
+    // Checked and noted in one go, so a script in a window that shares the
+    // page finds either this note or none of the secret.
+    if (shown !== null) {
+      if (scriptedDocument(tab, shown)) return afterScript()
+      tab.traces.typed.set(shown, typer.name)
+    }
+
     await bounded(
       tab.cdp.send("Input.insertText", { text: value }),
       ACTION_TIMEOUT_MS,
@@ -2340,7 +2365,7 @@ async function typeSecret(
     // the assistant (the page's sign-in note names it): not held. A
     // password is held as the field has it (the page may have cut or
     // reformatted it), and as it was typed, which a later page may repeat.
-    if (typer.part !== "username") {
+    if (isSecret) {
       holdSecret(
         tab.page,
         typer.name,

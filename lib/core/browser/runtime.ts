@@ -87,6 +87,7 @@ import {
 } from "./proxy"
 import { bounded, inLane, newLane, type Lane, type LaneOptions } from "./queue"
 import type { TabRun } from "./sweep"
+import { newTraces, type PageTraces } from "./traces"
 import { noteTrail } from "./trail"
 import type { TabControl, TabView } from "./types"
 
@@ -332,6 +333,8 @@ export type Tab = {
   reopening: Promise<Reopened> | null
   /** Windows its page opened (popups), said in its next answer. */
   popups: PopupNote[]
+  /** Which of its documents had a script or a typed secret (traces.ts). */
+  traces: PageTraces
   /** The assistant's script running in it now, if one is (evaluate.ts). */
   script: ScriptRun | null
   createdAt: number
@@ -1980,7 +1983,7 @@ async function startGate(
 async function pageParts(
   vault: VaultBrowser,
   page: Page,
-): Promise<Pick<Tab, "page" | "cdp" | "mainFrameId" | "documents">> {
+): Promise<Pick<Tab, "page" | "cdp" | "mainFrameId" | "documents" | "traces">> {
   // Every wait on the page ends: none of Playwright's has no timeout.
   page.setDefaultTimeout(ACTION_TIMEOUT_MS)
   page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS)
@@ -1992,7 +1995,13 @@ async function pageParts(
   // Every tab and popup, before PCP lets it load anything.
   if (vault.mode === "window") await keepOffScreen(cdp)
 
-  return { page, cdp, mainFrameId: frameTree.frame.id, documents }
+  return {
+    page,
+    cdp,
+    mainFrameId: frameTree.frame.id,
+    documents,
+    traces: newTraces(),
+  }
 }
 
 /** What a tab listens for on its page, for as long as it is the tab's. */
@@ -2132,6 +2141,9 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
     parent = tabOfFrame(vault, openerId)
   }
 
+  // As of now: the parent's page may be another once the window is a tab.
+  const traces = opener ? parent?.traces : undefined
+
   // A popup a running script opened is closed as it comes: the script
   // reaches nothing but its own tab's site.
   if (!parent || parent.script || vault.tabs.size >= MAX_TABS) {
@@ -2160,6 +2172,13 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
     run: parent.run,
   })
   tab.control = parent.control
+
+  // Pages that can reach into each other: not a "noopener" window's.
+  if (traces) {
+    traces.shared = true
+    tab.traces = traces
+  }
+
   const note = notePopup(vault, tab.mainFrameId, parent.mainFrameId)
 
   if (note) {
