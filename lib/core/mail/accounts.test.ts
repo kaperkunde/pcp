@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { afterAnswerScope } from "../after-answer"
 import { createApiToken, resolveApiToken } from "../api-tokens"
@@ -1234,6 +1234,35 @@ describe("an IMAP account's session", () => {
     await deleteServer(ctx, id)
     expect(mailSessionCount()).toBe(0)
     expect(calls).toContain("logout")
+  })
+
+  it("is one session, whichever copy of the module calls", async () => {
+    const id = await imapAccount()
+    const row = await getServer(ctx, id)
+    let logins = 0
+    const { imap, calls, make } = setup(async () => {
+      logins++
+      return make()
+    })
+    const search = (call: typeof callMailTool) =>
+      call(
+        ctx,
+        row,
+        "search_emails",
+        { limit: 1 },
+        { credential: credential(), imap },
+      )
+
+    await search(callMailTool)
+    // Another copy, as the Server Action that runs an approved call has.
+    vi.resetModules()
+    const other = await import("./accounts")
+    expect(other.callMailTool).not.toBe(callMailTool)
+    await search(other.callMailTool)
+    await search(callMailTool)
+
+    expect(logins).toBe(1)
+    expect(calls).not.toContain("logout")
   })
 
   it("starts over when the account's login changes", async () => {
