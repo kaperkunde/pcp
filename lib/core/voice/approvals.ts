@@ -1,10 +1,12 @@
 import { linkLabel } from "../owner-link"
 import { PERMISSION_TTL_MS } from "../permission-rules"
-import { noteApproval, noteApprovalEnded } from "./channel"
+import { noteApproval, noteApprovalEnded, noteConfigChanged } from "./channel"
+import { onVoiceConfigChanged } from "./config"
 import { onOwnerAsked, onRequestEnded } from "./link"
 
 /**
- * The permission requests a phone hears of (contract 5.1): those of the
+ * What PCP tells a phone of by itself (contract 5.1): a change of the voice
+ * settings (`config_changed`), and the permission requests: those of the
  * session pinned to its conversation, shown as a card with the link, and
  * when they end. The label is the one the assistant's own link got; nothing
  * the owner alone reads (a group's or folder's name) is ever in it. A
@@ -36,6 +38,7 @@ export function watchApprovals(): void {
     onRequestEnded(({ vaultId, requestId, outcome }) =>
       noteApprovalEnded(vaultId, requestId, outcome),
     ),
+    onVoiceConfigChanged((vaultId) => noteConfigChanged(vaultId, "voice")),
   ]
 }
 

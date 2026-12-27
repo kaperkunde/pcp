@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { forgetApprovalWatch, watchApprovals } from "./approvals"
+import { voiceConfigChanged } from "./config"
 import {
   deviceChannel,
   forgetChannels,
@@ -88,5 +89,25 @@ describe("requests on the phone", () => {
       { request_id: "r2", outcome: "allowed" },
       { request_id: "r3", outcome: "declined" },
     ])
+  })
+})
+
+describe("the voice settings", () => {
+  it("tells that vault's phones when they change", () => {
+    watchApprovals()
+    watchApprovals()
+    const sink = {
+      send: (event: string, data: unknown) =>
+        void events.push({ event, data: data as EventData }),
+      close: () => {},
+    }
+    const hello = { tokenExpiresAt: "2030-01-01T00:00:00Z", shareKeys: false }
+    openStream(deviceChannel("vault", "phone", VOICE), sink, null, hello)
+
+    voiceConfigChanged("another-vault")
+    voiceConfigChanged("vault")
+
+    expect(events.filter((e) => e.event === "config_changed")).toHaveLength(1)
+    expect(events.at(-1)!.data).toEqual({ what: "voice" })
   })
 })

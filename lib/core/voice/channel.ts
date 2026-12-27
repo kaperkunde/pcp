@@ -741,6 +741,13 @@ export function setCallState(channel: Channel, next: CallState): void {
 export const phoneState = (channel: Channel): "connected" | "offline" =>
   channel.stream ? "connected" : "offline"
 
+/** The owner's voice settings changed: every phone of the vault asks again. */
+export function noteConfigChanged(vaultId: string, what: "voice"): void {
+  for (const channel of channelsOf(vaultId)) {
+    emit(channel, "config_changed", { what })
+  }
+}
+
 // ---- Permission requests ----------------------------------------------------
 
 /**
