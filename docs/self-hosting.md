@@ -75,7 +75,8 @@ installer again):
 - `PCP_CHANNEL=develop`: follow develop's builds, every change as soon as it
   is built and ahead of the releases (they may break); `PCP_CHANNEL=stable`
   goes back to the releases from the next one on.
-- `PCP_VERSION=1.2.3`: a release other than the latest, for this run only.
+- `PCP_VERSION=1.2.3`: a release other than the latest. PCP stays at it, with
+  no daily update, until you run the installer again without it.
 - `PCP_INSECURE_SKIP_VERIFY=1`: start an image whose signature does not
   check out, for this run only (see [Signed images](#6-keeping-it-running)).
 
@@ -294,6 +295,10 @@ line for your crontab. The timer runs a copy of the installer, kept in
 `~/.local/share/pcp/install.sh`; as root, in `/usr/local/lib/pcp/install.sh`,
 whatever `HOME` is, so that only root can change what root runs.
 `PCP_AUTO_UPDATE=0` takes it away again: `pcp-update.timer` and the copy.
+A run with a pinned `PCP_VERSION` takes the timer away too, so the daily update
+does not undo the pin, but keeps the setting: the next run without
+`PCP_VERSION` brings it back. If the daily update is a line in your crontab,
+take that line out yourself while PCP is pinned.
 Under Podman too: an installer from before images were signed left the
 daily update to Podman's own `podman-auto-update.timer`, which starts
 whatever the tag names with nothing checked. That goes on until the

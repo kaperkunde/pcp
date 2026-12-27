@@ -919,6 +919,64 @@ describe("install.sh updating PCP by itself", () => {
     expect(result.stdout).toContain("with the crontab line above")
   })
 
+  // The timer runs `update` without the pin, so left on it put the
+  // channel's latest back within a day of a rollback.
+  it.each([
+    ["Docker", { docker: "works" }],
+    ["Quadlet", { podman: "5.2.2" }],
+  ] as const)(
+    "stops while a version is pinned under %s, and comes back without the pin",
+    (_, runtime) => {
+      const machine = host(runtime)
+      expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+      expect(existsSync(machine.timer)).toBe(true)
+
+      const pinned = machine.run([], { PCP_VERSION: "1.2.3" })
+      expect(pinned.status).toBe(0)
+      expect(pinned.calls).toContain(
+        "systemctl --user disable --now pcp-update.timer",
+      )
+      expect(pinned.calls).not.toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      expect(existsSync(machine.timer)).toBe(false)
+      expect(existsSync(machine.service)).toBe(false)
+      expect(existsSync(machine.updater)).toBe(false)
+      // Settings in PCP does not say that it updates itself.
+      const started =
+        "podman" in runtime
+          ? readFileSync(machine.unit, "utf8")
+          : pinned.calls.find((call) => call.startsWith("docker run -d"))
+      expect(started).toContain("PCP_INSTALLER=1")
+      expect(started).not.toContain("PCP_AUTO_UPDATE")
+      expect(readFileSync(machine.conf, "utf8")).toContain(
+        "PCP_AUTO_UPDATE=1\n",
+      )
+      expect(pinned.stdout).toContain("the daily update is off")
+      expect(pinned.stderr).not.toContain("crontab")
+
+      const unpinned = machine.run()
+      expect(unpinned.status).toBe(0)
+      expect(unpinned.calls).toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      expect(existsSync(machine.timer)).toBe(true)
+      expect(existsSync(machine.updater)).toBe(true)
+      expect(unpinned.stdout).toContain("by itself, once a day")
+    },
+  )
+
+  it("says to take the crontab line out while a version is pinned", () => {
+    const machine = host({ podman: "5.2.2", session: false })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const pinned = machine.run([], { PCP_VERSION: "1.2.3" })
+    expect(pinned.status).toBe(0)
+    expect(pinned.stderr).toContain("take it out (crontab -e)")
+    expect(pinned.stderr).not.toContain("0 4 * * *")
+    expect(pinned.stdout).toContain("the daily update is off")
+  })
+
   it("refuses a value it does not understand", () => {
     const result = host({ docker: "works" }).run([], { PCP_AUTO_UPDATE: "yes" })
     expect(result.status).toBe(2)
@@ -1581,9 +1639,8 @@ describe("install.sh update with the installer in the image", () => {
   it("reads it from the pinned image, and the copy it runs stays pinned", () => {
     const pinned = "ghcr.io/kaperkunde/pcp:1.2.3"
     const machine = host({ docker: "works", imageInstaller: newer() })
-    expect(
-      machine.run([], { PCP_VERSION: "1.2.3", PCP_AUTO_UPDATE: "1" }).status,
-    ).toBe(0)
+    // An unpinned install: a pinned one keeps no copy for the timers.
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
 
     const result = machine.run(["update"], { PCP_VERSION: "1.2.3" })
     expect(result.status).toBe(0)

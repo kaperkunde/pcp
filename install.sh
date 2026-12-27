@@ -64,7 +64,9 @@
 #   PCP_GPU=0                         keep the graphics card out of the
 #                                     container (see below)
 #   PCP_VERSION=                    an image tag instead of the channel's: a
-#                                     version (0.4.2) stays put; not remembered
+#                                     version (0.4.2) stays put, with no daily
+#                                     update, until a run without it; not
+#                                     remembered
 #   PCP_IMAGE=ghcr.io/kaperkunde/pcp  the image
 #   PCP_INSECURE_SKIP_VERIFY=1        run an image whose signature does not
 #                                     check out (above); not remembered
@@ -263,8 +265,11 @@ resolve_settings() {
 }
 
 # The image tag: the one PCP_VERSION pins, else the channel's. A pinned
-# version never changes, so there is nothing to install from PCP; a channel's
-# tag (or latest or develop named outright) moves, and PCP's button follows it.
+# version never changes, so there is nothing to install from PCP, and no daily
+# update, which would run without the pin and undo it; a channel's tag (or
+# latest or develop named outright) moves, and both follow it. DAILY is for
+# this run: PCP_AUTO_UPDATE is remembered as it is, so the next run without a
+# pin sets the daily update up again.
 pick_image() {
   if [ -n "$PINNED_VERSION" ]; then
     PCP_VERSION=${PINNED_VERSION#v}
@@ -282,6 +287,11 @@ pick_image() {
     WATCH=1
   else
     WATCH=0
+  fi
+  if [ "$PCP_AUTO_UPDATE" = 1 ] && [ "$moving" = 1 ]; then
+    DAILY=1
+  else
+    DAILY=0
   fi
 }
 
@@ -1015,7 +1025,7 @@ install_container() {
   # fresh network when pcp.gg stays out of reach.
   set -- "$@" -e PCP_INSTALLER=1
   # Tells PCP's Settings page that it is updated by itself.
-  if [ "$PCP_AUTO_UPDATE" = 1 ]; then
+  if [ "$DAILY" = 1 ]; then
     set -- "$@" -e PCP_AUTO_UPDATE=1
   fi
   # Tells it that "Install and restart" on its Settings page is watched for,
@@ -1080,7 +1090,7 @@ write_unit() {
     # PCP ends itself to get a fresh network when pcp.gg stays out of reach,
     # and Restart=always below brings it back.
     printf 'Environment=PCP_INSTALLER=1\n'
-    if [ "$PCP_AUTO_UPDATE" = 1 ]; then
+    if [ "$DAILY" = 1 ]; then
       printf 'Environment=PCP_AUTO_UPDATE=1\n'
     fi
     if [ "$WATCH" = 1 ]; then
@@ -1251,6 +1261,16 @@ enable_auto_update() {
     AUTO=cron
     warn "" "There is no systemd session for this user, so the daily update needs a line in your crontab (crontab -e):" "" \
       "  0 4 * * * /bin/sh \"$UPDATER\" update"
+  fi
+}
+
+# PCP_AUTO_UPDATE=1 in a run that pins a version: no daily update until a run
+# without the pin. A line in the owner's crontab is theirs to take out.
+pause_auto_update() {
+  disable_auto_update
+  AUTO=paused
+  if ! systemd_ok; then
+    warn "" "If your crontab has the line for the daily update (/bin/sh \"$UPDATER\" update), take it out (crontab -e), or it replaces $PCP_VERSION with the newest version."
   fi
 }
 
@@ -1531,6 +1551,8 @@ summary() {
   fi
   case "$AUTO" in
     timer) updates="  Update PCP   by itself, once a day (PCP_AUTO_UPDATE=0 turns it off)" ;;
+    paused) updates="  Update PCP   run this installer again without PCP_VERSION. PCP stays at
+               $PCP_VERSION until then, and the daily update is off" ;;
     cron) updates="  Update PCP   with the crontab line above, or run this installer again" ;;
     *) updates="  Update PCP   run this installer again (PCP_AUTO_UPDATE=1 does it daily)" ;;
   esac
@@ -1571,9 +1593,11 @@ summary() {
 set_up_timers() {
   # The copy of this installer stays while a timer of PCP's runs it.
   NEEDS_UPDATER=$WATCH
-  if [ "$PCP_AUTO_UPDATE" = 1 ]; then
+  if [ "$DAILY" = 1 ]; then
     NEEDS_UPDATER=1
     enable_auto_update
+  elif [ "$PCP_AUTO_UPDATE" = 1 ]; then
+    pause_auto_update
   else
     disable_auto_update
   fi
