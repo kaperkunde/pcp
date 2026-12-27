@@ -2375,7 +2375,8 @@ items at once.
   Adding one shows the owner every file and flag first (`reviewItem`
   against the vault's item of that name, or none) and applies only on their
   confirm, read again at the commit they were shown and only if it hashes
-  the same.
+  the same, and while the vault's side is as they were shown it (`basis`,
+  `reviewAdd`: the vault's item, or none, and the flags).
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
