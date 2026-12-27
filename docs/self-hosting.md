@@ -317,6 +317,17 @@ an existing install without running the line again. If you added drop-ins of you
 `~/.config/containers/systemd/pcp.container.d/`, the installer keeps them and
 lists them when it writes the unit, so you can check they are still needed.
 
+**When a new version does not start.** The installer keeps the PCP that was
+running until the new one answers. If the new one cannot be started, or does
+not answer within 90 seconds, it puts the previous one back with its
+settings and says so (for the timers, in the journal: `journalctl --user -u
+pcp-update` or `-u pcp-update-request`, without `--user` as root); the next
+update tries again. The exception is a new version that has already changed
+PCP's database: an older PCP may not be able to use it, so the installer
+leaves the new one trying to start and says that instead. Your vault stays in
+its volume either way, and a later version, installed with the install line,
+takes over from there.
+
 **Signed images.** Every image PCP publishes, `ghcr.io/kaperkunde/pcp` and
 `ghcr.io/kaperkunde/pcp-sandbox`, releases and develop's builds alike, is
 signed by the workflow that built it (cosign, keyless: the signature names
