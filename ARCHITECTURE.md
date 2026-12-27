@@ -2120,7 +2120,9 @@ the owner's or one they read:
   its `before` and `basis` (`fold`), so the owner reads one diff against
   what they have and approves every change at once; a note proposed again
   replaces the waiting one. A page the owner had open answers only the
-  version they read (`revision`, the row's `args_hash`). Another token's
+  version they read (`revision`, the row's `args_hash`), and an answer
+  takes the row only while it still has that hash (`claim`), so a change
+  that folds in at that moment leaves it waiting. Another token's
   waiting request for the same item is shown on both pages as a conflict:
   approving one makes the other stale, and check_permission then says why
   and, for a skill, the version it is at now.
