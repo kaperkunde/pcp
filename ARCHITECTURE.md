@@ -6709,7 +6709,10 @@ Ask, or presses Review again later. It ends by calling
 `submit_review` (summary, recommendation, reasons, risks); no
 `tool_choice` is forced and no temperature sent, since some models refuse
 either. A run is bounded by its steps, its time and the calls a step may
-make; one that went past a bound is `cut`. The review is a
+make; one that went past a bound is `cut`. It reads at most
+`AGENT_MAX_REQUEST_TEXT_CHARS` of the request; a longer one is cut there and
+its review kept with `requestCut`, which the agent is told and the page says:
+such a review only advises, and the call stays the owner's. The review is a
 `permission_review` row, sealed under the vault key with the request's id
 as associated data, keyed by the request's `args_hash` (a changed request
 reads as stale and is reviewed again), claimed so two processes never run
