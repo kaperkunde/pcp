@@ -168,7 +168,10 @@ so in the summary; the bump itself waits for the request.
   becomes shared only by the owner's hand (`shareSkill`) or a `skill_change`
   with `share` (renaming it out of `/skills/mine/`), written as shown. A
   deleted token's stay, the owner's alone. A change to the SKILL.md shape
-  stays backward compatible.
+  stays backward compatible. A skill valid under the Agent Skills
+  specification fits as it is (`MAX_SKILL_*` in `constants.ts`, each with
+  its reason); what a listing shows of a long description is cut
+  (`MAX_LISTED_DESCRIPTION`), never refused.
 - Every tool PCP exposes is defined through `lib/core/tools/` (PCP's
   layer over `@kaperkunde/mcp`: its meta keys, error codes, placeholders,
   owner reasons and permission links): PCP's own

@@ -493,7 +493,8 @@ it calls `search` with no arguments, which returns the memories you chose to hav
 conversation and lists the rest, as `read_memory`'s `every` does.
 
 - `/memories/…` is the assistant's own: only the token that wrote a memory
-  reads it, and writing one needs no answer from you.
+  reads it, and writing one needs no answer from you. One holds up to 50,000
+  characters, as much as a skill's text.
 - `/memories/shared/…` is read by every assistant whose token keeps memories.
   An assistant that wants to share a memory, or change, rename or delete a
   shared one, has to ask, the same way a tool asks: you see the whole text (a
@@ -535,18 +536,22 @@ the assistant's page turns it on again, to have it look once more.
 **Skills** are procedures you approve: how you want a kind of task done,
 step by step, written as a `SKILL.md` the way Claude's Agent Skills are (a
 name, a line on when to use it, the `server/tool` names it uses, and
-Markdown steps, with a few reference files beside it; nothing in one is ever
-run). A memory is a note an assistant weighs; a skill is one it follows when
-the task matches. Write one under **Skills**, or paste a `SKILL.md` to import
-it, and every assistant sees its name and description in PCP's
-instructions, finds it with `search` and reads it whole with `search`'s ref,
-which also hands it the `call_handle` of each tool the skill names. On an
-assistant's page you choose whether it sees every skill or only some. An
-assistant that keeps memories can propose a new skill or a change through
-the `memory` tool, under `/skills/<name>/SKILL.md`; you see what changes line
-by line and the whole skill as it would be, and nothing is written until you
-agree, and then only if nobody changed the skill in the meantime. Each change
-is a new version.
+Markdown steps, with reference files beside it; nothing in one is ever run).
+A skill that follows the Agent Skills specification fits as it is: a
+description of up to 1,024 characters, steps of up to 50,000, and up to 30
+files of up to 50,000 each, 250,000 with the steps. In the list every
+conversation starts with, a description longer than 300 characters is cut
+short; `search` still finds the skill by all of it. A memory is a note an
+assistant weighs; a skill is one it follows when the task matches. Write one
+under **Skills**, or paste a `SKILL.md` to import it, and every assistant sees
+its name and description in PCP's instructions, finds it with `search` and
+reads it whole with `search`'s ref, which also hands it the `call_handle` of
+each tool the skill names. On an assistant's page you choose whether it sees
+every skill or only some. An assistant that keeps memories can propose a new
+skill or a change through the `memory` tool, under `/skills/<name>/SKILL.md`;
+you see what changes line by line and the whole skill as it would be, and
+nothing is written until you agree, and then only if nobody changed the skill
+in the meantime. Each change is a new version.
 
 A token made with **Let an assistant with this token fetch web pages** gets a
 `web_fetch` tool, like the web fetch Claude has: it takes an address and

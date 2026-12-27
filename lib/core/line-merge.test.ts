@@ -111,5 +111,37 @@ describe("diffLines", () => {
     ])
     expect(diffLines("", "new")).toEqual([{ kind: "added", text: "new" }])
     expect(diffLines("old", "")).toEqual([{ kind: "removed", text: "old" }])
+    expect(diffLines("a\na", "a\na\na")).toEqual([
+      { kind: "same", text: "a" },
+      { kind: "same", text: "a" },
+      { kind: "added", text: "a" },
+    ])
+  })
+
+  it("shows a small change to a very long text as that change", () => {
+    const long = Array.from({ length: 6_000 }, (_, index) => `- ${index}`)
+    const changed = long.with(3_000, "- changed")
+    const diff = diffLines(long.join("\n"), changed.join("\n"))
+
+    expect(diff.filter((line) => line.kind !== "same")).toEqual([
+      { kind: "removed", text: "- 3000" },
+      { kind: "added", text: "- changed" },
+    ])
+    expect(diff).toHaveLength(6_001)
+
+    // A skill's version, near its top, changes with every other change.
+    const skill = ["version: 1", ...long.slice(0, 3_500)]
+    const next = skill.with(0, "version: 2").with(3_400, "- changed")
+
+    expect(
+      diffLines(skill.join("\n"), next.join("\n")).filter(
+        (line) => line.kind !== "same",
+      ),
+    ).toEqual([
+      { kind: "removed", text: "version: 1" },
+      { kind: "added", text: "version: 2" },
+      { kind: "removed", text: "- 3399" },
+      { kind: "added", text: "- changed" },
+    ])
   })
 })

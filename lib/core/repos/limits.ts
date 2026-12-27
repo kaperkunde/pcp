@@ -9,7 +9,8 @@
 
 /**
  * Files one item may have: a wrapper's wrapper.yaml and a program per tool
- * (30 at most), a skill's SKILL.md and its reference files (10).
+ * (30 at most), a skill's SKILL.md and its reference files
+ * (MAX_SKILL_FILES, 30).
  */
 export const MAX_ITEM_FILES = 40
 

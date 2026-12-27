@@ -101,6 +101,30 @@ function askOf(outcome: MemoryOutcome): MemoryAsk {
   return outcome.ask
 }
 
+describe("a private memory as long as a skill's text", () => {
+  it("is saved and read back whole", async () => {
+    const line = (index: number) => `${index}. `.padEnd(99, "m")
+    const lines = Array.from({ length: 500 }, (_, i) => line(i + 1))
+    const path = "/memories/long.md"
+
+    said(
+      await run(alice, {
+        command: "create",
+        path,
+        file_text: lines.join("\n"),
+      }),
+    )
+
+    const read = said(await run(alice, { command: "view", path }))
+    expect(
+      read
+        .split("\n")
+        .slice(-500)
+        .map((text) => text.split("\t")[1]),
+    ).toEqual(lines)
+  })
+})
+
 describe("checking what a memory holds", () => {
   it("refuses characters that do not show on screen", () => {
     expect(hiddenCharacter("plain text\twith a tab\nand a newline")).toBeNull()
@@ -127,7 +151,7 @@ describe("checking what a memory holds", () => {
   it("keeps a shared memory short enough to read whole", () => {
     expect(() => checkText("x".repeat(2_001), "shared")).toThrow(/2000/)
     expect(checkText("x".repeat(2_001), "private")).toHaveLength(2_001)
-    expect(() => checkText("x".repeat(10_001), "private")).toThrow(/10000/)
+    expect(() => checkText("x".repeat(50_001), "private")).toThrow(/50000/)
     expect(() => checkText("x".repeat(2_001), "private", true)).toThrow(
       /every conversation is at most 2000/,
     )

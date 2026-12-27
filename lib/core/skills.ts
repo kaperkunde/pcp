@@ -5,6 +5,7 @@ import type { Skill } from "@/lib/generated/prisma/client"
 import { requireLiveToken } from "./api-tokens"
 import {
   MAX_SKILL_BODY,
+  MAX_SKILL_CHARS,
   MAX_SKILL_DESCRIPTION,
   MAX_SKILL_FILE_CHARS,
   MAX_SKILL_FILE_PATH,
@@ -110,8 +111,21 @@ export function skillFrame(entry: Pick<SkillEntry, "visibility">): string {
 export const SKILL_INSTRUCTIONS_CHARS = 3_000
 export const MAX_INSTRUCTION_SKILLS = 60
 
-/** The most characters of YAML a SKILL.md's frontmatter may have. */
-const MAX_FRONTMATTER_CHARS = 4_000
+/**
+ * How much of a description a listing carries (the instructions, the memory
+ * tool's list of skills); search ranks by all of it, and its ref gives it
+ * whole.
+ */
+export const MAX_LISTED_DESCRIPTION = 300
+
+/** The most characters of YAML the frontmatter's other keys may have. */
+const MAX_EXTRA_CHARS = 4_000
+/**
+ * The most a SKILL.md's whole frontmatter may have: what checkSkill lets a
+ * skill hold (its description, MAX_SKILL_TOOLS tool names and the other
+ * keys), so one PCP wrote always reads back.
+ */
+const MAX_FRONTMATTER_CHARS = 16_000
 
 export type SkillAuthor = "owner" | "assistant"
 /** shared: the tokens the owner chooses see it; private: one token's own. */
@@ -498,10 +512,10 @@ function checkExtra(input: unknown): SkillExtra {
   if (
     Object.keys(extra).length > 0 &&
     YAML.stringify(extra, { lineWidth: 0, aliasDuplicateObjects: false })
-      .length > MAX_FRONTMATTER_CHARS
+      .length > MAX_EXTRA_CHARS
   ) {
     throw invalid(
-      `Keep the frontmatter under ${MAX_FRONTMATTER_CHARS} characters, its other keys included.`,
+      `Keep the frontmatter's other keys under ${MAX_EXTRA_CHARS} characters together.`,
     )
   }
 
@@ -562,6 +576,17 @@ export function checkSkill(
       text: checkText(file.text, `file ${path}`, MAX_SKILL_FILE_CHARS),
     }
   })
+
+  const total = checked.reduce(
+    (sum, file) => sum + file.text.length,
+    body.length,
+  )
+
+  if (total > MAX_SKILL_CHARS) {
+    throw invalid(
+      `A skill's text and its files are at most ${MAX_SKILL_CHARS.toLocaleString("en")} characters together; these have ${total.toLocaleString("en")}.`,
+    )
+  }
 
   return {
     name,
@@ -785,11 +810,21 @@ export function skillText(skill: SkillBody): string {
   return serializeSkillMd(skill)
 }
 
+/** A description as a listing carries it: whole, or its start. */
+function listedDescription(description: string): string {
+  return description.length > MAX_LISTED_DESCRIPTION
+    ? `${description.slice(0, MAX_LISTED_DESCRIPTION - 1).trimEnd()}…`
+    : description
+}
+
 /** What the gateway's instructions name of the skills a token sees. */
 export type InstructionSkill = {
   /** As its ref names it: mine/<name> for the token's own. */
   name: string
-  /** A token's own says so first: the owner has not approved it. */
+  /**
+   * As a listing carries it. A token's own says so first: the owner has not
+   * approved it.
+   */
   description: string
   /** The owner's note on it, when they wrote one. */
   note?: string | null
@@ -804,7 +839,9 @@ export async function instructionSkills(
     ({ pathName, description, note, visibility }) => ({
       name: pathName,
       description:
-        visibility === "private" ? `(Your own.) ${description}` : description,
+        visibility === "private"
+          ? `(Your own.) ${listedDescription(description)}`
+          : listedDescription(description),
       note,
     }),
   )
@@ -1592,7 +1629,7 @@ function aboutSkill(entry: SkillEntry): string {
 
 /** One line per skill, for a listing. */
 function skillLine(entry: SkillEntry): string {
-  return `- ${skillPath(entry.pathName)} (version ${entry.version}${entry.files.length ? `, files: ${entry.files.map((file) => file.path).join(", ")}` : ""}): ${entry.description}`
+  return `- ${skillPath(entry.pathName)} (version ${entry.version}${entry.files.length ? `, files: ${entry.files.map((file) => file.path).join(", ")}` : ""}): ${listedDescription(entry.description)}`
 }
 
 /** A skill's SKILL.md, or one of its files, as describe and view give it. */

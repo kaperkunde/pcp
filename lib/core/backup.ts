@@ -691,7 +691,7 @@ async function writeExport(
         await inChunks(tables.memories, (data) =>
           tx.memory.createMany({ data }),
         )
-        // A skill carries up to MAX_SKILL_BODY and its files in ciphertext.
+        // A skill carries up to MAX_SKILL_CHARS in ciphertext.
         await inChunks(
           tables.skills,
           (data) => tx.skill.createMany({ data }),
