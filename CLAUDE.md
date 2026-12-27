@@ -57,7 +57,8 @@ so in the summary; the bump itself waits for the request.
 - Secrets are decrypted in `lib/core/secrets.ts` and used in
   `lib/core/upstream.ts` (headers, a wrapper's bound placeholders, and a
   secret the browser types). Nothing returns a secret value to an assistant;
-  `revealSecret` and `revealTotpCode` are for the owner's own screen. A
+  `revealSecret` and `revealTotpCode` are for the owner's own screen; the one
+  other way a value leaves is the voice key hand-off, below. A
   field that takes a secret by name finds it only through
   `secret-refs.ts resolveSecretRef` with its use (text everywhere, one-time
   codes only where the browser types, managed kinds never, and with its
@@ -1461,6 +1462,41 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   and settles nothing else; proposals only get a recommendation. Limits go
   in `agent/limits.ts`, and a new way the agent acts gets a test against
   `agent/fake-llm.ts` (`agent/review.test.ts`).
+- Voice (`lib/core/voice/`, the iOS app): a token made by a sign-in that
+  asked for the `voice` scope is the owner's phone (`api_token.voice_device`,
+  set once on the consent page, never by a tool or a later edit) and is not
+  an assistant's: `/mcp` refuses it, and it works only on `/api/voice/v1/`
+  (`lib/server/voice-route.ts`, the one wrapper). "Share voice keys with
+  this phone" (`voice_keys`) is the owner's alone: ticked to start only for
+  the app's own return address (`voice/app-identity.ts`), written only by
+  their confirmed approval of the sign-in or the token page's switch behind
+  `confirmOwner`. The one secret value PCP hands out is the key of a
+  provider in the vault's `voice` setting, to such a token while the box is
+  ticked, from `upstream.ts voiceKeyForDevice` alone, over
+  `POST /api/voice/v1/voice/providers/<id>/key`: never through an MCP tool,
+  never a secret the setting does not use, never a managed kind, with a
+  request-log line that names the secret and never holds the value, at most
+  `VOICE_KEY_HANDOFFS_PER_HOUR`. A key typed in the app is stored as a new
+  text secret scoped to the voice setting (`handoff.ts storeTypedKey`; never
+  over a name PCP holds), and an address typed there is one PCP never
+  requests itself. An API endpoint of the owner's becomes a voice provider
+  only by their press on Settings → Voice (the use is the grant). A
+  self-hosted voice is reached only through the SSH connection
+  (`upstream.ts voiceService`, as `searchService`). `speak`, `ask` and
+  `listen` are PCP's own tools behind execute; the `voice_id` the phone made
+  is the credential within its vault, pinned to the first token that uses
+  it, and only the phone that opened it streams it. What the phone sends as
+  the owner's words is framed as recognised speech from their phone and
+  never answers a permission request: the phone gets the link
+  (`voice/approvals.ts`) and the owner presses the button on PCP's page.
+  Channels, inboxes and waiting calls are memory only, bounded in
+  `voice/limits.ts`, never stored, logged or exported. A device's tools are
+  PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
+  which groups it offers and never a name, description or schema; they are
+  an ordinary server's tools (kind `device`, levels start at ask, the
+  owner's alone to change), reach the phone only while its stream is open,
+  and are never in a linked repository. A new route, tool or catalogue
+  entry gets a test (`voice/*.test.ts`, against `voice/fake-phone.ts`).
 - Server Actions live in `lib/actions/`, read the session with
   `requireContext()`, call `lib/core`, and return an `ActionState`. Forms
   use `useActionState`. Route handlers exist only for the gateway, OAuth
@@ -1474,6 +1510,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`app/api/files/[secret]/`: curl from an assistant's own computer, a
   `share_file` link's download with its Range, and the upload page's PUTs
   and Done, the link's secret its only credential),
+  the voice app's API (`app/api/voice/v1/`: a stream and its posts, which a
+  Server Action cannot carry; a bearer token of a voice device, no session,
+  no cookie),
   the browser's live view
   (`app/api/browser/tabs/[id]/`: a stream of a tab's pictures and the
   owner's input, which an action cannot carry; the same origin check and
@@ -1635,7 +1674,10 @@ assistant reads it; a procedure the owner approved for assistants to follow
 is a "skill" ("Skills" in the UI); a wrapper whose tools drive the browser
 is a "browser flow"; a GitHub repository PCP shares items with is a "linked
 repository"; what web_fetch reaches is a "site" (a host), and a level
-every token follows is "for all tokens" ("All tokens" in the UI); unlocking
+every token follows is "for all tokens" ("All tokens" in the UI); the
+owner's iPhone with the voice app is "your phone" ("the owner's iPhone" to
+an assistant), and the key of a voice provider that PCP may hand it is a
+"voice key"; unlocking
 or confirming with a fingerprint in the Mac app is "Touch ID". No operator
 vocabulary in the UI: no "DEK", "grant", "KEK" outside code comments and
 ARCHITECTURE.md.

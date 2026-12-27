@@ -144,6 +144,14 @@ export default defineConfig(
         use: signedIn("oauth-server"),
       },
       {
+        // The voice app: signs in as the owner's phone, and what the phone
+        // and its token are to PCP (every voice-*.spec.ts).
+        name: "voice",
+        testMatch: /voice-.*\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("voice"),
+      },
+      {
         // An API that signs in with OAuth: proposed by an assistant with the
         // owner's client ID, the client secret typed in on the approval page,
         // connected, and called with the token, which the assistant never

@@ -5284,6 +5284,101 @@ can revoke itself at `/oauth/revoke` (RFC 7009): its refresh token stands for
 the sign-in and revokes the token, an access token only itself. `/mcp`
 checks the token on every request, so a revoked one stops at once.
 
+## Voice
+
+PCP Voice is an iPhone app that lets the owner talk with a Claude Code cloud
+session. PCP is what stands between the two: the app never signs in to
+Claude, and the session never reaches the phone.
+
+```
+iPhone app ── OAuth, scope "voice" ──► PCP /oauth/*        consent page: "This is your phone"
+iPhone app ── /api/voice/v1/* ───────► PCP                 one stream (SSE) out, small posts in
+iPhone app ── text to speech ────────► the voice provider  with the key PCP handed it, or through PCP
+PCP ── the sessions service ─────────► Claude              starts a session, sends it messages
+the session ── its PCP connector ────► PCP /mcp            speak, ask, listen; the phone's own tools
+```
+
+Recognising speech, taking turns and playing sound happen on the phone. PCP
+passes text both ways and hands out one key, or none.
+
+**The phone's token.** The app is an OAuth client of PCP's own authorization
+server like any other. What makes its sign-in a voice sign-in is the scope
+`voice` (`lib/core/voice/app-identity.ts`), and the token it makes is marked
+for good (`api_token.voice_device`): the consent page writes the mark, no
+tool, form or later edit does, and a sign-in of one sort never takes over a
+token of the other. A phone's token is no assistant's. `/mcp` refuses it with
+a 403 before the gateway is built, and it works only on `/api/voice/v1/`,
+whose routes are all made by one wrapper (`lib/server/voice-route.ts`): the
+access token of a live phone, the protocol it speaks, how often it asks, its
+body's size and shape, then the route. An assistant's token is refused there
+in turn, so nothing the API does can be reached with an MCP tool.
+
+**The voice key.** The app speaks through a voice provider (ElevenLabs, say)
+and needs its key to do so without sending every sentence's sound through
+PCP. Handing it out is the one exception to "nothing returns a secret's
+value", and it is kept as small as it can be:
+
+- Only the key of a provider in the vault's `voice` setting, never another
+  secret and never a managed one (a one-time code's seed, an OAuth token).
+- Only to a phone's token, while "Share voice keys with this phone"
+  (`api_token.voice_keys`) is on. The box is on the consent page and on the
+  token's page. Any client can call itself PCP Voice, so the name counts for
+  nothing: the box starts ticked only when the sign-in returns to the app's
+  own address, `gg.pcp.voice:/oauth/callback`, which is the only place PCP
+  then sends the code. Any other voice sign-in shows it unticked, with a
+  warning. A tick is only where the box starts: it is written by the owner's
+  approval, confirmed with their password, and turning it on later asks for
+  the password again (`confirmOwner`). Turning it off is at once.
+- From one function in `upstream.ts`, over one route of the phone's API, at
+  most ten times an hour, each with a line in the request log that names the
+  secret and never holds the value.
+
+A phone that has a key keeps its copy. Turning the box off, or revoking the
+token, stops the next hand-off only, so the page says so: to end it for
+certain, replace the key at the provider.
+
+**The phone's own tools.** After signing in, the app says what it is and
+which of four groups it may use: time, location, calendars and reminders
+(`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`
+(`lib/core/voice/device/`), one per phone, named by `api_token.device_server_id`
+and removed with the token. The phone sends states only. Every tool's name,
+description, input and output is PCP's own fixed catalogue
+(`device/catalogue.ts`), so a phone, or something posing as one, cannot put
+words in front of an assistant as a tool's text. Otherwise it is an ordinary
+server: found by `search`, each tool at the owner's levels (asking to start
+with), watched by the duplicate guard, paced and gated.
+
+A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
+by vault and token) and waits at most thirty seconds for the phone's answer,
+which is checked against the tool's output: fields the catalogue does not
+know are dropped, and an answer of another shape is left out. With no stream
+the call fails at once as `device_offline`; nothing is stored to run later.
+A stream that drops leaves its calls waiting until their time is up, and a
+phone that is back in time is sent them again.
+
+**The conversation.** `speak`, `ask` and `listen` are PCP's own tools, behind
+`execute_<tier>` as the others are. A conversation is found by its
+`voice_id`, which the phone makes and the session is told: a random id that
+is the credential within its vault, pinned to the first token that uses it,
+and only the phone that opened it streams it. What is being said, what the
+owner said and has not been read yet, and the events a reconnecting phone is
+sent again are in memory only, bounded in `voice/limits.ts`; a restart
+forgets them, and nothing of a conversation is stored, logged or exported.
+
+What the phone sends as the owner's words reaches the session as recognised
+speech from their phone, said to be so, and it never answers a permission
+request. When a call needs the owner, the phone is told of the request
+(`permissions.ts` says so through `voice/link.ts`) and shows a button that
+opens PCP's page, where they answer signed in. No route of the voice API
+decides one.
+
+**What remains.** All of the owner's claude.ai chats reach PCP with one
+connector, so one token: a phone's tool set to Allowed for it can be called
+from any of them while a call is on, not only from the one the owner is
+talking to. The phone's page says so. And a `voice_id` is in the session's
+transcript; someone who has it, and a token of this vault, could speak to the
+phone during that call. Pinning narrows that to the token that used it first.
+
 ## The gateway's tools
 
 Every one of PCP's own tools is written to one interface
