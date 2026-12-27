@@ -1,8 +1,8 @@
-import { htmlToMarkdown } from "../fetch/html"
+import { htmlToMarkdown } from "@kaperkunde/mcp/web"
 
 /**
  * read_page's text: the live page's HTML as Markdown, as web_fetch makes
- * it (fetch/html.ts), less what the page does not show. That is what its
+ * it (htmlToMarkdown), less what the page does not show. That is what its
  * HTML says is hidden (the hidden attribute, aria-hidden="true", an inline
  * display: none or visibility: hidden, a dialog that is not open), and
  * blocks of code that are data, not words: a <code> or <pre> whose text

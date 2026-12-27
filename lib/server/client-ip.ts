@@ -44,6 +44,9 @@ export async function clientIp(): Promise<string> {
     // without the entry's marker the forwarded headers are PCP's own echo of
     // the peer: they say nothing, and are neither trusted nor warned about.
     forwardedHeader: FORWARDED_HEADER,
+    // The whole address, IPv6 too: a limit is per client address, not per
+    // /64 network (the package's default).
+    ipv6Prefix: 128,
   })
 
   if (found.untrustedForwarded && !warned) {

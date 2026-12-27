@@ -28,11 +28,6 @@ export const WEB_SEARCH_CACHE_TTL_MS = 5 * MINUTE
 /** The most answers kept in memory, over every vault; the oldest go first. */
 export const WEB_SEARCH_CACHE_MAX = 200
 
-/** Characters of a result's title and snippet that are passed on. */
-export const WEB_SEARCH_MAX_TITLE_CHARS = 300
-export const WEB_SEARCH_MAX_SNIPPET_CHARS = 600
-export const WEB_SEARCH_MAX_URL_CHARS = 2_000
-
 /** web_search calls per token in a short time, as web_fetch's are counted. */
 export const WEB_SEARCHES = { max: 60, windowMs: 10 * MINUTE }
 

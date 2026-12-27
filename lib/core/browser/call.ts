@@ -1,3 +1,4 @@
+import { sliceText } from "@kaperkunde/mcp/web"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Locator, Page } from "patchright-core"
 
@@ -10,7 +11,6 @@ import { CHALLENGE_LINE } from "../fetch/challenge"
 import { recordSite, siteCooling } from "../gate"
 import { httpThrottle, plainHeaders, type Throttle } from "../throttle-signal"
 import { isPcpSite } from "../fetch/fetch"
-import { sliceText } from "../fetch/html"
 import { resolvePrivateAccess, siteKey } from "../fetch/rules"
 import { bareType, fileMediaType } from "../media-types"
 import { markdownLink } from "../owner-link"

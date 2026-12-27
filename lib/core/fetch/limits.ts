@@ -24,10 +24,6 @@ export const MAX_FETCH_LENGTH = 50_000
 export const MAX_FETCH_RULES = 1000
 /** A site as the owner types it. */
 export const MAX_SITE_LENGTH = 300
-/** A page's title as it goes in front of the text. */
-export const MAX_TITLE_CHARS = 300
-/** How much of an HTML page is searched for a <meta charset>. */
-export const CHARSET_SNIFF_BYTES = 2048
 
 export const FETCH_ACCEPT =
   "text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.9, */*;q=0.8"

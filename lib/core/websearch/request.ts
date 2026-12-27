@@ -1,12 +1,12 @@
+import { buildSearchRequest, readSearchResults } from "@kaperkunde/mcp/web"
+
 import { describeFetchError, discard, readCapped } from "../openapi/http"
 import { makeRedactor } from "../openapi/redact"
 import { send, type SendOptions } from "../openapi/transport"
 import { httpSignal, type Throttle } from "../throttle-signal"
 import { WEB_SEARCH_MAX_RESPONSE_BYTES, WEB_SEARCH_TIMEOUT_MS } from "./limits"
 import {
-  buildRequest,
   PROVIDER_INFO,
-  readResults,
   type SearchParams,
   type SearchResult,
   type WebSearchProvider,
@@ -84,7 +84,7 @@ async function requestOnce(
   signal: AbortSignal,
 ): Promise<SearchAnswer> {
   const scrub = makeRedactor(prepared.redact)
-  const request = buildRequest(prepared.provider, params, {
+  const request = buildSearchRequest(prepared.provider, params, {
     ...(prepared.base ? { base: prepared.base } : {}),
   })
   const headers: Record<string, string> = {
@@ -184,7 +184,7 @@ async function requestOnce(
     )
   }
 
-  const results = readResults(prepared.provider, body, params.limit)
+  const results = readSearchResults(prepared.provider, body, params.limit)
 
   if (!results) {
     return failed(`${prepared.label} did not answer with search results.`, {

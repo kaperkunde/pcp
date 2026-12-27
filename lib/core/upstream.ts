@@ -1,3 +1,4 @@
+import { authOf, searxngSearchUrl } from "@kaperkunde/mcp/web"
 import { randomBytes } from "node:crypto"
 import { isIP } from "node:net"
 
@@ -246,7 +247,7 @@ import {
 } from "./google/meta"
 import { syncWrapperTools } from "./wrappers/catalogue"
 import type { WebSearchConfig } from "./websearch/config"
-import { authOf, PROVIDER_INFO, searxngSearchUrl } from "./websearch/providers"
+import { PROVIDER_INFO } from "./websearch/providers"
 import type { PreparedSearch } from "./websearch/request"
 import {
   findPlaceholders,
