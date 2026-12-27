@@ -812,6 +812,70 @@ describe("client metadata documents", () => {
     expect(await resolveAccessToken(tokens.access_token)).not.toBeNull()
   })
 
+  it("signs in ChatGPT, which prefers a key but can go without one", async () => {
+    // Its document as it is served.
+    const id = "https://chatgpt.com/oauth/client.json"
+    const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect"
+    const chatgpt = {
+      client_id: id,
+      client_uri: "https://chatgpt.com/",
+      client_ip_ranges_uri: "https://openai.com/chatgpt-connectors-oauth.json",
+      redirect_uris: [redirectUri],
+      client_name: "ChatGPT",
+      logo_uri: "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+      token_endpoint_auth_method: "private_key_jwt",
+      token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+      grant_types: [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      ],
+      response_types: ["code"],
+      token_endpoint_auth_signing_alg: "RS256",
+      jwks_uri: "https://chatgpt.com/oauth/jwks.json",
+    }
+    // What makes it choose `none`: the one method both sides list.
+    expect(
+      authorizationServerMetadata(
+        PUBLIC_URL,
+      ).token_endpoint_auth_methods_supported.filter((method) =>
+        chatgpt.token_endpoint_auth_methods_supported.includes(method),
+      ),
+    ).toEqual(["none"])
+
+    const { verifier, challenge } = pkce()
+    const check = await checkAuthorizationRequest(
+      params(id, challenge, { redirect_uri: redirectUri }),
+      PUBLIC_URL,
+      serving(JSON.stringify(chatgpt)),
+    )
+    expect(check).toMatchObject({
+      kind: "ok",
+      request: { client: { name: "ChatGPT", host: "chatgpt.com" } },
+    })
+
+    const { redirect } = await approveAuthorization(
+      ctx,
+      (check as { request: AuthorizationRequest }).request,
+      { token: { name: "ChatGPT", allowAllServers: true } },
+      PUBLIC_URL,
+    )
+    const code = new URL(redirect).searchParams.get("code")!
+    const tokens = await exchange(id, code, verifier, {
+      redirect_uri: redirectUri,
+    })
+    const renewed = await refresh(id, tokens.refresh_token)
+    expect(await resolveAccessToken(renewed.access_token)).not.toBeNull()
+
+    // One that can only sign with a key is still refused.
+    expect(() =>
+      checkClientMetadata(id, {
+        ...chatgpt,
+        token_endpoint_auth_methods_supported: ["private_key_jwt"],
+      }),
+    ).toThrow("without a secret or key")
+  })
+
   it("binds the approval to the return address and app the owner was shown", async () => {
     const { challenge } = pkce()
     const query = params(DOCUMENT_URL, challenge)

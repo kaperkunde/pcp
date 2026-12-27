@@ -5309,8 +5309,11 @@ The authorization response carries `iss` (RFC 9207).
   when the signed-in owner opens the sign-in page and again when they
   approve: public addresses only (the pinned transport API endpoints use),
   no redirect followed, 5 KB at most, JSON. Its `client_id` must be its own
-  URL, it must list its `redirect_uris`, and it must not claim a secret or a
-  key (`token_endpoint_auth_method` `none`). Nothing about it is stored; no
+  URL, it must list its `redirect_uris`, and it must be able to go without a
+  secret or a key: `token_endpoint_auth_method` is `none`, or
+  `token_endpoint_auth_methods_supported` lists it (ChatGPT's prefers
+  `private_key_jwt` and lists both; PCP's metadata does not offer that one, so
+  it uses `none`, with PKCE as every client). Nothing about it is stored; no
   one who has not signed in can make PCP fetch anything.
 - **Dynamic registration** (RFC 7591) at `/oauth/register`, for the others.
   It is open, so it is rate-limited per address, registrations that no
