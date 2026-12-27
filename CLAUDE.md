@@ -1479,10 +1479,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   can be larger than an action's answer, a sound or a video a byte range;
   streamed from the SSH server or the data folder, decrypted as it is read,
   kept nowhere; `?inline=1` as `storage/browse.ts servedPreview` says,
-  sandboxed and nosniff; the same origin check and session), and the files a waiting call
+  sandboxed and nosniff; the same origin check and session), the files a waiting call
   carries (`app/api/permissions/[id]/files/[result]/`: a preview or download
   needs Content-Type and Content-Disposition; the same origin check and
-  session).
+  session), and published pages (`app/pages/[id]/`: PCP's own page around
+  one, which must carry none of the app, its styles or its scripts;
+  `app/pages/[id]/site/`: its files, each with its own Content-Type, the
+  sandbox of `PAGE_CSP` and byte ranges; no session, the random id the
+  credential).
 - The owner is asked by link only: a result hands the assistant a link to
   PCP's page, to end its reply with (`linkLastText`: nothing after it, or
   Claude's apps fold it out of sight; several links in one reply all go at
