@@ -601,6 +601,46 @@ describe.skipIf(!executable)("typing a secret", { timeout: 90_000 }, () => {
     shown(await call("snapshot", { tab }))
   })
 
+  it("keeps masking a typed secret after the tab's page is replaced", async () => {
+    const { id: bankId } = await createSecret(ctx, {
+      anywhere: true,
+      name: "Bank",
+      value: IBAN,
+    })
+    await grantSecretUse(ctx, {
+      tokenId,
+      secretId: bankId,
+      origin: site.origin,
+      level: "always",
+    })
+    const { tab, opened } = await open("/transfer")
+    const typed = await call("type", {
+      tab,
+      ref: refOf(opened, /textbox "IBAN"/),
+      text: { $secret: "Bank" },
+    })
+    expect(typed.isError, textOf(typed)).toBeUndefined()
+
+    const reset = await call("tabs", { action: "reset", tab })
+    expect(reset.isError, textOf(reset)).toBeUndefined()
+
+    // The new page does not have it: pictures are taken again.
+    const picture = await call("screenshot", { tab })
+    expect(picture.isError, textOf(picture)).toBeUndefined()
+
+    // A page that repeats it is masked, and gives no picture.
+    const summary = await call("navigate", {
+      tab,
+      url: `${site.origin}/summary`,
+    })
+    expect(textOf(summary)).toContain("From [secret: Bank]")
+    expect(textOf(summary)).not.toContain(IBAN_SPACED)
+
+    const refused = await call("screenshot", { tab })
+    expect(refused.isError, textOf(refused)).toBe(true)
+    expect(textOf(refused)).toContain('shows the secret "Bank"')
+  })
+
   it("types a one-time code secret's code of the moment, never its seed", async () => {
     await createSecret(ctx, {
       // As one the owner adds with no site (#162).

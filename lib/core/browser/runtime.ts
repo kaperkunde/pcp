@@ -38,6 +38,7 @@ import {
 } from "./downloads"
 import { chromiumExecutable } from "./executable"
 import { watchFavicon } from "./favicon"
+import { carrySecrets } from "./held"
 import { handoverWaiting, waitIdle } from "./idle"
 import type { ExitDialer } from "../exits/dial"
 import {
@@ -1995,6 +1996,21 @@ async function pageParts(
   return { page, cdp, mainFrameId: frameTree.frame.id, documents }
 }
 
+/**
+ * Gives a tab a new page in place of the one it has, which the caller
+ * closes. The secrets PCP typed into the tab go along (held.ts).
+ */
+async function replacePage(
+  vault: VaultBrowser,
+  tab: Tab,
+  page: Page,
+): Promise<void> {
+  const parts = await pageParts(vault, page)
+  carrySecrets(tab.page, page)
+  Object.assign(tab, parts, { dialog: null })
+  await listen(vault, tab, page)
+}
+
 /** What a tab listens for on its page, for as long as it is the tab's. */
 async function listen(
   vault: VaultBrowser,
@@ -2269,8 +2285,7 @@ export function reopenTab(vault: VaultBrowser, tab: Tab): Promise<Reopened> {
     const page = await openPage(await tabContext(vault, tab), vault.mode)
 
     try {
-      Object.assign(tab, await pageParts(vault, page), { dialog: null })
-      await listen(vault, tab, page)
+      await replacePage(vault, tab, page)
     } catch (error) {
       await page.close().catch(() => {})
       throw error
@@ -2342,8 +2357,7 @@ export async function placeTab(
   )
 
   try {
-    Object.assign(tab, await pageParts(vault, page), { dialog: null })
-    await listen(vault, tab, page)
+    await replacePage(vault, tab, page)
   } catch (error) {
     await page.close().catch(() => {})
     throw error
