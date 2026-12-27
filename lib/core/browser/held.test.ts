@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Page } from "patchright-core"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import {
   carrySecrets,
@@ -24,6 +24,15 @@ const IBAN = "NL91ABNA0417164300"
 
 function page(): Page {
   return {} as Page
+}
+
+/** A page whose frames hold these texts, each as a field's value. */
+function framedPage(texts: string[]): Page {
+  const frames = texts.map((text) => ({
+    isDetached: () => false,
+    locator: () => ({ evaluateAll: async () => [text] }),
+  }))
+  return { frames: () => frames } as unknown as Page
 }
 
 describe("a typed secret written back reformatted", () => {
@@ -139,15 +148,6 @@ describe("a tab's page replaced by another", () => {
 })
 
 describe("a page with more frames than are read", () => {
-  /** A page whose frames hold these texts, each as a field's value. */
-  function framedPage(texts: string[]): Page {
-    const frames = texts.map((text) => ({
-      isDetached: () => false,
-      locator: () => ({ evaluateAll: async () => [text] }),
-    }))
-    return { frames: () => frames } as unknown as Page
-  }
-
   const full = Array.from({ length: MAX_MASKED_FRAMES }, () => "")
 
   it("still holds a secret none of the frames read has", async () => {
@@ -178,5 +178,30 @@ describe("a page with more frames than are read", () => {
 
     expect(await typedShown(tab, [tab])).toBeNull()
     expect(await heldValues(tab)).toEqual({ names: [], values: [] })
+  })
+})
+
+describe("a secret typed by another bundle's copy of the module", () => {
+  it("is masked and held here too, also on the page that takes its place", async () => {
+    // The owner's page types it (a call they allowed); the gateway answers.
+    const tab = framedPage([IBAN])
+    vi.resetModules()
+    const approvals = await import("./held")
+    approvals.holdSecret(tab, "Bank", IBAN)
+    vi.resetModules()
+    const gateway = await import("./held")
+
+    expect(gateway.holdSecret).not.toBe(approvals.holdSecret)
+    expect(gateway.typedInto(tab)).toBe(true)
+    expect(gateway.maskTyped(tab, "To NL91 ABNA 0417 1643 00")).toBe(
+      "To [secret: Bank]",
+    )
+    expect(await gateway.heldSecret(tab)).toBe("Bank")
+
+    const next = page()
+    gateway.carrySecrets(tab, next)
+    expect(approvals.maskTyped(next, `Paid from ${IBAN}`)).toBe(
+      "Paid from [secret: Bank]",
+    )
   })
 })

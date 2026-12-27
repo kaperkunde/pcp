@@ -48,8 +48,23 @@ export { normalised }
 
 type Held = MaskedValue & { name: string }
 
-const HELD = new WeakMap<Page, Held[]>()
-const TYPED = new WeakMap<Page, Held[]>()
+type Records = { held: WeakMap<Page, Held[]>; typed: WeakMap<Page, Held[]> }
+
+const RECORDS = Symbol.for("pcp.browser.heldSecrets")
+
+/**
+ * What each page holds now, and what was ever typed into it. On globalThis,
+ * as the browser's runtime is: a secret is often typed by a call the owner
+ * allowed, in the Server Actions' bundle, and the gateway's, built apart,
+ * must mask it in every later answer.
+ */
+function records(): Records {
+  const holder = globalThis as unknown as { [RECORDS]?: Records }
+
+  return (holder[RECORDS] ??= { held: new WeakMap(), typed: new WeakMap() })
+}
+
+const { held: HELD, typed: TYPED } = records()
 
 function heldOf(name: string, value: string): Held {
   return { ...maskedValue(name, value), name }
