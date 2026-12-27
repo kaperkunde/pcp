@@ -302,10 +302,6 @@ const GATEWAY_TOOLS = [
   "request_secret",
   "rotate_secret",
   "update_pcp",
-  // A Claude session talking with the owner's phone (PCP Voice).
-  "speak",
-  "listen",
-  "ask",
 ]
 
 test("a token reads and changes endpoints only when the owner says so", async ({
