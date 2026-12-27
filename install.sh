@@ -1148,9 +1148,13 @@ fetch_to() {
 }
 
 # A copy of this installer for the timers to run: the file this run came
-# from, or, through a pipe, the address it is published at. Once per run.
+# from, or, through a pipe, the address it is published at. Once per run. An
+# update keeps the copy there is: adopt_image_installer made it the image's.
 save_updater() {
   if [ "$UPDATER_SAVED" = 1 ]; then
+    return 0
+  fi
+  if [ "$UPDATING" = 1 ] && [ -f "$UPDATER" ]; then
     return 0
   fi
   make_dir "$(dirname "$UPDATER")"
@@ -1544,6 +1548,25 @@ summary() {
   fi
 }
 
+# PCP's timers as the settings have them, the same after an install and an
+# update. Safe from a run one of the timers started: enabling a timer that
+# is on, or turning one off, leaves the service it started alone.
+set_up_timers() {
+  # The copy of this installer stays while a timer of PCP's runs it.
+  NEEDS_UPDATER=$WATCH
+  if [ "$PCP_AUTO_UPDATE" = 1 ]; then
+    NEEDS_UPDATER=1
+    enable_auto_update
+  else
+    disable_auto_update
+  fi
+  if [ "$WATCH" = 1 ]; then
+    enable_request_watch
+  else
+    disable_request_watch
+  fi
+}
+
 install() {
   # Settings or a unit from an earlier run: this one updates that PCP.
   if [ -f "$CONF" ] || [ -f "$UNIT" ]; then
@@ -1570,23 +1593,16 @@ install() {
   fi
   if [ "$UPDATING" = 1 ]; then
     say "PCP is updated: $IMAGE."
+    # An older installer may have left the daily update to Podman's timer,
+    # whose label the unit just lost, or have known no request watcher.
+    # Without a systemd session there are no timers, only the crontab lines
+    # the install run gave: no need to repeat them in every update.
+    if systemd_ok; then
+      set_up_timers
+    fi
     return 0
   fi
-  # The copy of this installer stays while a timer of PCP's runs it.
-  NEEDS_UPDATER=$WATCH
-  if [ "$PCP_AUTO_UPDATE" = 1 ]; then
-    NEEDS_UPDATER=1
-  fi
-  if [ "$PCP_AUTO_UPDATE" = 1 ]; then
-    enable_auto_update
-  else
-    disable_auto_update
-  fi
-  if [ "$WATCH" = 1 ]; then
-    enable_request_watch
-  else
-    disable_request_watch
-  fi
+  set_up_timers
   summary
 }
 
