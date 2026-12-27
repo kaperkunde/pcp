@@ -1,6 +1,10 @@
 import { gunzipSync, gzipSync } from "node:zlib"
 
-import type { HostSetting, Prisma } from "@/lib/generated/prisma/client"
+import type {
+  HostSetting,
+  KeyGrant,
+  Prisma,
+} from "@/lib/generated/prisma/client"
 
 import { blankGrant } from "./api-tokens"
 import {
@@ -68,7 +72,9 @@ import { PCP_VERSION } from "./version"
  * PCP not set up yet) is wiped and the file's rows written in its place, in
  * one transaction. Sessions are not in a file and do not survive one, and a
  * token the vault revoked or deleted since the file was made stays revoked:
- * a restore never brings an assistant back that the owner cut off.
+ * a restore never brings an assistant back that the owner cut off. Nor does
+ * an older export of this same vault change how its owner gets in: the
+ * password and recovery key stay the ones in use now.
  */
 
 const NOT_AN_EXPORT = "That is not a PCP export."
@@ -83,21 +89,31 @@ export type RestoreTarget =
   /** A signed-in owner's vault, replaced whole. */
   | { into: "vault"; ctx: VaultContext }
 
+/**
+ * Whether the file is an export of the very vault it replaces: a restore
+ * keeps the vault's id and its data key, so an older export of it has both.
+ */
+function isOwnExport(
+  payload: ExportPayload,
+  target: RestoreTarget,
+): target is Extract<RestoreTarget, { into: "vault" }> {
+  return target.into === "vault" && payload.vault.id === target.ctx.vaultId
+}
+
 type TokenState = { id: string; revokedAt: Date | null }
 
 /**
  * The tokens of the vault a restore replaces, when the file is an export of
- * that same vault (a restore keeps the vault's id, so an older export of it
- * is the one case where this vault knows what happened to the file's tokens
- * since). Null for a restore at setup, or of another PCP's export, where it
- * knows nothing.
+ * that same vault (`isOwnExport`: the one case where this vault knows what
+ * happened to the file's tokens since). Null for a restore at setup, or of
+ * another PCP's export, where it knows nothing.
  */
 async function replacedTokens(
   client: Pick<Prisma.TransactionClient, "apiToken">,
   payload: ExportPayload,
   target: RestoreTarget,
 ): Promise<TokenState[] | null> {
-  if (target.into !== "vault" || payload.vault.id !== target.ctx.vaultId) {
+  if (!isOwnExport(payload, target)) {
     return null
   }
 
@@ -141,6 +157,30 @@ export function carriedRevocations(
 
   return carried
 }
+
+/**
+ * The password and recovery grants a restore of the vault's own export
+ * keeps, in place of the file's: the owner may have changed either since,
+ * and one they replaced stays replaced. They wrap the same data key, so
+ * they open the file's rows. Null for a restore at setup, or of another
+ * PCP's export, whose own password and recovery key come with it.
+ */
+async function keptOwnerGrants(
+  client: Pick<Prisma.TransactionClient, "keyGrant">,
+  payload: ExportPayload,
+  target: RestoreTarget,
+): Promise<KeyGrant[] | null> {
+  if (!isOwnExport(payload, target)) {
+    return null
+  }
+
+  return client.keyGrant.findMany({
+    where: { vaultId: target.ctx.vaultId, kind: { in: [...OWNER_GRANTS] } },
+  })
+}
+
+/** The grants that decide who gets in as the owner. */
+const OWNER_GRANTS: readonly string[] = ["password", "recovery"]
 
 export function exportFileName(at: Date): string {
   return `pcp-export-${at.toISOString().slice(0, 10)}${EXPORT_FILE_SUFFIX}`
@@ -490,7 +530,9 @@ function parseJson(buffer: Buffer, orElse: string): unknown {
  * replaced only when asked; the status rows describing this machine go
  * either way, since the settings they describe may be new. A token the
  * replaced vault revoked or deleted after the file was made is written
- * revoked, with its key blanked as revoking does (`carriedRevocations`).
+ * revoked, with its key blanked as revoking does (`carriedRevocations`),
+ * and the vault's own export leaves its password and recovery key as they
+ * are now (`keptOwnerGrants`).
  */
 export async function restoreExport(
   payload: ExportPayload,
@@ -535,6 +577,7 @@ async function writeExport(
     await db().$transaction(
       async (tx) => {
         let carried = new Map<string, Date>()
+        let ownerGrants: KeyGrant[] | null = null
 
         if (target.into === "fresh") {
           if ((await tx.vault.count()) > 0) {
@@ -550,11 +593,12 @@ async function writeExport(
             throw new PcpError("state", "The vault to replace is gone.")
           }
 
-          // Read before the wipe takes the answer away.
+          // Both read before the wipe takes the answer away.
           carried = carriedRevocations(
             payload,
             await replacedTokens(tx, payload, target),
           )
+          ownerGrants = await keptOwnerGrants(tx, payload, target)
           await wipeVault(tx, target.ctx.vaultId)
         }
 
@@ -590,9 +634,15 @@ async function writeExport(
         const revokedGrants = new Set(
           apiTokens.filter((token) => token.revokedAt).map((t) => t.grantId),
         )
-        const keyGrants = tables.keyGrants.map((grant) =>
-          revokedGrants.has(grant.id) ? { ...grant, ...blankGrant() } : grant,
-        )
+        const fileGrants = ownerGrants
+          ? tables.keyGrants.filter((g) => !OWNER_GRANTS.includes(g.kind))
+          : tables.keyGrants
+        const keyGrants = [
+          ...fileGrants.map((grant) =>
+            revokedGrants.has(grant.id) ? { ...grant, ...blankGrant() } : grant,
+          ),
+          ...(ownerGrants ?? []),
+        ]
 
         await tx.vault.create({ data: vault })
         await inChunks(keyGrants, (data) => tx.keyGrant.createMany({ data }))
@@ -639,9 +689,7 @@ async function writeExport(
           tx,
           vault.id,
           // The same vault's own file is under the key the owner holds.
-          target.into === "vault" && target.ctx.vaultId === vault.id
-            ? target.ctx
-            : null,
+          isOwnExport(payload, target) ? target.ctx : null,
         )
         await inChunks(tables.serverAuthHeaders, (data) =>
           tx.serverAuthHeader.createMany({ data }),

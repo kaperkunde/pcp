@@ -4776,6 +4776,14 @@ nothing of them and the file is written as it is. A newer export of a vault
 restored here from an older one has tokens this vault never had; they come
 back revoked too, and the owner makes them again.
 
+**A restore keeps the owner's credentials.** In that same case, an export of
+the very vault being replaced, the file's `password` and `recovery` grants
+are left out and the vault's own are written back unchanged
+(`keptOwnerGrants`, read in the same transaction before the wipe). They wrap
+the same DEK, so they open the file's rows, and a password or recovery key
+the owner replaced after the export stays replaced. At setup, or for another
+PCP's export, the file's are the ones that open its rows and come with it.
+
 **Who may.** The export asks for the owner's password again (or Touch ID in
 the Mac app: `confirmOwner`), as making a token does: a copied session
 cookie may use the vault but not walk off with it. The restore, when signed

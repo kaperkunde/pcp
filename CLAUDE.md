@@ -1587,7 +1587,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   confirmed it with their password (or Touch ID). It never undoes a
   revocation: into an existing vault, a token the file has live that the
   vault revoked or deleted since is written revoked with its grant blanked
-  (`carriedRevocations`), and the preview marks it. A
+  (`carriedRevocations`), and the preview marks it; and the vault's own
+  export never changes its password or recovery key, which stay the ones in
+  use now (`keptOwnerGrants`). A
   migration that adds a column fails `pnpm typecheck` in
   `lib/core/backup-format.ts` until the format carries it, with the column's
   default so older files still restore.
