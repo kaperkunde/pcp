@@ -5332,10 +5332,30 @@ value", and it is kept as small as it can be:
 - From one function in `upstream.ts`, over one route of the phone's API, at
   most ten times an hour, each with a line in the request log that names the
   secret and never holds the value.
+- With the address the owner saw beside it. A provider's address is PCP's own
+  (ElevenLabs, Orq) or typed once and never changed. One of the owner's API
+  endpoints becomes a provider only by "Use for voice" on Settings → Voice,
+  and once its address or key moves, that press is asked again before the key
+  goes out.
 
 A phone that has a key keeps its copy. Turning the box off, or revoking the
 token, stops the next hand-off only, so the page says so: to end it for
 certain, replace the key at the provider.
+
+A key can also be typed in the app. It becomes a new text secret that only
+the voice setting may use, never over one PCP holds, so the owner's next
+phone gets it too. PCP sends nothing to an address typed there. The phone
+learns that a key's value changed from its `version`, a keyed hash of the
+stored form that says nothing of the value.
+
+**A voice the owner runs** (PCP's common item Kokoro, or another service with
+OpenAI's `/v1/audio/speech`) needs no key on the phone: the phone asks PCP
+(`POST /api/voice/v1/voice/speech`), PCP asks the service through the SSH
+connection and passes its sound on as it is made, one JSON object a line
+(`voice/speech-relay.ts`). The voice is read no faster than the phone takes
+it, two at once per phone, for at most a minute, and nothing is kept. Kokoro
+also says when each word was spoken, of the text as it reads it aloud;
+`voice/word-times.ts` puts those times on the words as they were written.
 
 **The phone's own tools.** After signing in, the app says what it is and
 which of four groups it may use: time, location, calendars and reminders
