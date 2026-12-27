@@ -110,4 +110,32 @@ describe("AWS Signature Version 4", () => {
     )
     expect(JSON.stringify(headers)).not.toContain(SECRET)
   })
+
+  it("signs every x-amz-* header the request carries, PCP's own over one of the same name", () => {
+    const sign = (headers: Record<string, string>) =>
+      sigV4Headers(
+        {
+          method: "GET",
+          url: "https://bucket.s3.eu-central-1.amazonaws.com/key.txt",
+          headers,
+          body: Buffer.alloc(0),
+        },
+        { accessKeyId: KEY_ID, secretAccessKey: SECRET, sessionToken: "" },
+        { region: "eu-central-1", service: "s3" },
+        Date.UTC(2015, 7, 30, 12, 36, 0),
+      ).authorization!
+    const signed = sign({
+      accept: "*/*",
+      "x-amz-acl": "private",
+      "X-Amz-Meta-Note": "a  b",
+    })
+
+    expect(signed).toContain(
+      "SignedHeaders=host;x-amz-acl;x-amz-content-sha256;x-amz-date;x-amz-meta-note,",
+    )
+    expect(
+      sign({ "x-amz-acl": "public-read", "x-amz-meta-note": "a b" }),
+    ).not.toBe(signed)
+    expect(sign({ "x-amz-date": "19700101T000000Z" })).toBe(sign({}))
+  })
 })

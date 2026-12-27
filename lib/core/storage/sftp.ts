@@ -95,7 +95,7 @@ export type RemoteFs = {
   rename(from: string, to: string): Promise<void>
   /**
    * A rename that replaces `to`: OpenSSH's posix-rename when the server
-   * has it, else `to` removed first.
+   * has it, else `to` put aside first and removed once `from` is there.
    */
   replace(from: string, to: string): Promise<void>
   chmod(path: string, mode: number): Promise<void>
@@ -252,12 +252,26 @@ export function remoteFs(sftp: SFTPWrapper, release: () => void): RemoteFs {
         return
       }
 
-      // No atomic replace on this server: the old file goes first. A
-      // failure in between leaves the new one under its part name.
-      await fs.unlink(to).catch((error) => {
-        if (sftpStatus(error) !== SFTP_STATUS.NO_SUCH_FILE) throw error
-      })
-      await fs.rename(from, to)
+      // No atomic replace on this server: the old file steps aside. A
+      // failure in between puts it back; a connection cut there leaves it
+      // whole under the name aside, as the part file may be swept.
+      const aside = `${to}${partSuffix()}.pcp-old`
+      const moved = await fs.rename(to, aside).then(
+        () => true,
+        (error) => {
+          if (sftpStatus(error) !== SFTP_STATUS.NO_SUCH_FILE) throw error
+          return false
+        },
+      )
+
+      try {
+        await fs.rename(from, to)
+      } catch (error) {
+        if (moved) await fs.rename(aside, to).catch(() => {})
+        throw error
+      }
+
+      if (moved) await fs.unlink(aside)
     },
 
     chmod: (path, mode) =>

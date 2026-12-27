@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto"
+
 import { describe, expect, it } from "vitest"
 
-import { makeRedactor, redactSecrets } from "./redact"
+import { bytesHoldValue, makeRedactor, redactSecrets } from "./redact"
 
 const SECRET = "sk-live-0123456789"
 
@@ -39,6 +41,87 @@ describe("redactSecrets", () => {
     expect(redactSecrets(JSON.stringify({ h: quoted }), [quoted])).toBe(
       '{"h":"[redacted]"}',
     )
+  })
+
+  // Made here, with every character an encoder may rewrite.
+  const reserved = `${randomBytes(6).toString("hex")}+/= &<>"'(~)é${randomBytes(6).toString("hex")}`
+  const lowerHex = (text: string) =>
+    text.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase())
+
+  it("removes the forms a URL and a form body carry", () => {
+    const component = encodeURIComponent(reserved)
+    const form = new URLSearchParams({ key: reserved }).toString().slice(4)
+    const json = encodeURIComponent(JSON.stringify([reserved])).slice(6, -6)
+    const forms = [
+      component,
+      form,
+      json,
+      encodeURI(reserved),
+      new URL(`https://api.example/${reserved}`).pathname.slice(1),
+      // PHP's rawurlencode, and Python's quote, which keeps "/".
+      component.replace(
+        /[()']/g,
+        (char) => `%${Buffer.from(char).toString("hex")}`,
+      ),
+      component
+        .replace(/[()']/g, (char) => `%${Buffer.from(char).toString("hex")}`)
+        .replace(/%2F/g, "/"),
+    ]
+
+    for (const encoded of forms) {
+      for (const text of [encoded, lowerHex(encoded)]) {
+        expect(redactSecrets(`GET /x?key=${text}&n=1`, [reserved])).toBe(
+          "GET /x?key=[redacted]&n=1",
+        )
+      }
+    }
+  })
+
+  it("removes the forms an HTML or XML page writes", () => {
+    const markup = reserved
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+    const quoted = markup.replace(/"/g, "&quot;")
+
+    for (const text of [
+      markup,
+      quoted,
+      ...["&#39;", "&#039;", "&#x27;", "&apos;"].map((quote) =>
+        quoted.replace(/'/g, quote),
+      ),
+      markup.replace(/"/g, "&#34;").replace(/'/g, "&#39;"),
+      markup
+        .replace(/"/g, "&#34;")
+        .replace(/'/g, "&#39;")
+        .replace(/\+/g, "&#43;"),
+    ]) {
+      expect(redactSecrets(`<p>${text}</p>`, [reserved])).toBe(
+        "<p>[redacted]</p>",
+      )
+    }
+  })
+
+  it("drops the start of an encoded value a cut ended in the middle of", () => {
+    const cut = encodeURIComponent(reserved).slice(0, 19)
+
+    expect(redactSecrets(`q=${cut}`, [reserved], { truncated: true })).toBe(
+      "q=[redacted]",
+    )
+  })
+
+  it("takes a value with half a surrogate pair", () => {
+    expect(redactSecrets("x key\ud800+1", ["key\ud800+1"])).toBe("x [redacted]")
+  })
+
+  it("finds a value in bytes in the same forms", () => {
+    for (const text of [reserved, encodeURIComponent(reserved)]) {
+      expect(
+        bytesHoldValue(Buffer.from(`\0${text}\0`, "utf8"), [reserved]),
+      ).toBe(true)
+    }
+
+    expect(bytesHoldValue(Buffer.from("a cat"), ["cat", reserved])).toBe(false)
   })
 
   it("leaves text without the value alone, and ignores very short values", () => {

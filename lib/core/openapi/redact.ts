@@ -8,8 +8,10 @@
  * Each value is removed as it is, and in the forms JSON encoders write it:
  * with quotes and backslashes escaped; with "/" as "\/" (PHP); with "<", ">"
  * and "&" as <, >, & (Go); with non-ASCII as \uXXXX (Python,
- * PHP). A parsed JSON value is walked as well, which catches any escaping the
- * parser decodes. The longest variant goes first so a header value is not
+ * PHP). It is removed percent-encoded too, as a URL or a form body carries it
+ * (an answer that quotes the request), and with HTML's entities, as an error
+ * page writes it. A parsed JSON value is walked as well, which catches any
+ * escaping the parser decodes. The longest variant goes first so a header value is not
  * left half-redacted around the key it contains.
  */
 
@@ -18,6 +20,66 @@ const REDACTED = "[redacted]"
 const MIN_REDACTED_LENGTH = 4
 const MAX_WALK_DEPTH = 500
 
+/**
+ * How URLs and form bodies are percent-encoded: the ASCII characters each way
+ * leaves as they are, and what a space becomes.
+ */
+const PERCENT_ENCODINGS: { keeps: RegExp; space: string }[] = [
+  // encodeURIComponent, which PCP's own paths use.
+  { keeps: /[\w.~!*'()-]/, space: "%20" },
+  // URLSearchParams, which PCP's own queries and form bodies use.
+  { keeps: /[\w.*-]/, space: "+" },
+  // RFC 3986 (PHP's rawurlencode), and with "~" kept in a form (Python, Go).
+  { keeps: /[\w.~-]/, space: "%20" },
+  { keeps: /[\w.~-]/, space: "+" },
+  // The same with "/" kept (Python's quote).
+  { keeps: /[\w.~/-]/, space: "%20" },
+  // encodeURI.
+  { keeps: /[\w.~!*'();/?:@&=+$,#-]/, space: "%20" },
+  // A path as the URL parser writes it (a redirect's target).
+  { keeps: /[\w.~!*'();/:@&=+$,%|[\]-]/, space: "%20" },
+]
+
+const MARKUP = { "&": "&amp;", "<": "&lt;", ">": "&gt;" }
+
+/** How HTML and XML escapers write the characters they escape. */
+const ENTITY_ENCODINGS: Record<string, string>[] = [
+  MARKUP,
+  { ...MARKUP, '"': "&quot;" },
+  { ...MARKUP, '"': "&quot;", "'": "&#39;" },
+  { ...MARKUP, '"': "&quot;", "'": "&#039;" },
+  { ...MARKUP, '"': "&quot;", "'": "&#x27;" },
+  { ...MARKUP, '"': "&quot;", "'": "&apos;" },
+  { ...MARKUP, '"': "&#34;", "'": "&#39;" },
+  // Go's templates, Handlebars and Mustache escape more.
+  { ...MARKUP, '"': "&#34;", "'": "&#39;", "+": "&#43;" },
+  { ...MARKUP, '"': "&quot;", "'": "&#x27;", "`": "&#x60;", "=": "&#x3D;" },
+  {
+    ...MARKUP,
+    '"': "&quot;",
+    "'": "&#39;",
+    "`": "&#x60;",
+    "=": "&#x3D;",
+    "/": "&#x2F;",
+  },
+]
+
+function percentEncoded(
+  value: string,
+  { keeps, space }: (typeof PERCENT_ENCODINGS)[number],
+  hexCase: "upper" | "lower",
+): string {
+  // By code point, so a pair of surrogates is one character; a lone one is
+  // written as U+FFFD, not thrown on.
+  return value.replace(/[^A-Za-z0-9]/gu, (char) => {
+    if (char === " ") return space
+    if (keeps.test(char)) return char
+    const hex = Buffer.from(char, "utf8").toString("hex")
+    return (hexCase === "upper" ? hex.toUpperCase() : hex).replace(/../g, "%$&")
+  })
+}
+
+/** The value as it is, and every form an answer may write it in. */
 function variantsOf(value: string): string[] {
   const found = new Set<string>()
 
@@ -38,9 +100,32 @@ function variantsOf(value: string): string[] {
         (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
       ),
     )
+
+    for (const encoding of PERCENT_ENCODINGS) {
+      found.add(percentEncoded(base, encoding, "upper"))
+      found.add(percentEncoded(base, encoding, "lower"))
+    }
+
+    for (const entities of ENTITY_ENCODINGS) {
+      found.add(base.replace(/[&<>"'`=+/]/g, (char) => entities[char] ?? char))
+    }
   }
 
   return [...found]
+}
+
+/**
+ * Whether bytes PCP cannot scrub (a file) hold one of the values, in any form
+ * the redactor removes from text.
+ */
+export function bytesHoldValue(bytes: Buffer, values: string[]): boolean {
+  return values.some(
+    (value) =>
+      value.length >= MIN_REDACTED_LENGTH &&
+      variantsOf(value).some((form) =>
+        bytes.includes(Buffer.from(form, "utf8")),
+      ),
+  )
 }
 
 export type Redactor = {

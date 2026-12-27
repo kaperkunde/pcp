@@ -816,6 +816,64 @@ describe("several changes to one skill while a request waits", () => {
     ).rejects.toThrow(`Your open request ${first} holds your earlier changes`)
   })
 
+  it.each(["allow_once", "decline"] as const)(
+    "does nothing for %s when an edit folds in while the answer is being taken",
+    async (decision) => {
+      const { id } = await ownerSkill()
+
+      await ask(
+        scope,
+        await edit(skillScope(), "1. Look up", "1. First look up"),
+      )
+      const first = await onlyRequestId()
+      const { revision } = (await getPermissionView(ctx, first, web))!
+      const second = await edit(skillScope(), "2. Send it", "2. Then send it")
+
+      // The fold lands after the answer loaded the request and checked its
+      // revision, right before it takes it.
+      const requests = db().permissionRequest
+      const updateMany = requests.updateMany.bind(requests)
+      let folded = ""
+      const spy = vi
+        .spyOn(requests, "updateMany")
+        .mockImplementationOnce((async (
+          args: Parameters<typeof updateMany>[0],
+        ) => {
+          folded = textOf(await ask(scope, second))
+          return updateMany(args)
+        }) as unknown as typeof requests.updateMany)
+
+      let answer
+      try {
+        answer = await decidePermission(ctx, first, decision, {
+          ...web,
+          revision,
+        })
+      } finally {
+        spy.mockRestore()
+      }
+
+      expect(folded).toContain(`Folded into the open request ${first}`)
+      expect(answer.isError).toBe(true)
+      expect(textOf(answer)).toContain(
+        "added to this request while you had it open",
+      )
+      expect(await getSkill(ctx, id)).toMatchObject({ version: 1 })
+
+      // It still waits, and read again it is answered whole.
+      const view = (await getPermissionView(ctx, first, web))!
+      expect(view.status).toBe("pending")
+      await decidePermission(ctx, first, "allow_once", {
+        ...web,
+        revision: view.revision,
+      })
+      expect(await getSkill(ctx, id)).toMatchObject({
+        version: 2,
+        body: expect.stringMatching(/First look up[\s\S]*Then send it/),
+      })
+    },
+  )
+
   it("adds a file to a skill whose adding still waits", async () => {
     await ask(
       scope,

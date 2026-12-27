@@ -20,7 +20,10 @@ import {
 // makes, so the pages hold only what this spec adds: one secret, one server
 // on the fake upstream, one token and one request waiting for the owner.
 // What changes by itself (times, versions, addresses) is masked.
-test.describe.configure({ mode: "serial" })
+//
+// In order, but not serial, and each picture a soft check: one that differs
+// fails the run without keeping the others from being compared, so a failed
+// run's report holds every new picture at once.
 
 const SECRET_NAME = "Postcard key"
 const SERVER_NAME = "Postcards"
@@ -64,7 +67,7 @@ async function shoot(page: Page, name: string) {
   await page.waitForLoadState("networkidle")
   // Fonts and the icons are in before the picture is taken.
   await page.evaluate(() => document.fonts.ready)
-  await expect(page).toHaveScreenshot(`${name}.png`, {
+  await expect.soft(page).toHaveScreenshot(`${name}.png`, {
     fullPage: true,
     animations: "disabled",
     caret: "hide",

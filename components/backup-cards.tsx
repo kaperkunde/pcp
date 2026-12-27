@@ -366,7 +366,7 @@ export function RestoreCard({
               Afterwards you sign in with the password of the PCP the export
               came from, and its recovery key is the one that works.
               {inSettings
-                ? " For this PCP's own export, that is what you have now."
+                ? " For this PCP's own export, both stay what you have now, also if you changed them after the export."
                 : ""}
             </li>
             <li>

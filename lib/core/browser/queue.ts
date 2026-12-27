@@ -89,6 +89,12 @@ export type LaneOptions<T> = {
   /** The caller gave up: it is answered with the signal's reason at once. */
   signal?: AbortSignal
   /**
+   * Work that must not overlap the next turn: when its caller gives up, it
+   * is answered at once all the same, but the running work keeps the turn
+   * until it ends or its deadline.
+   */
+  keepTurn?: boolean
+  /**
    * Runs, still in the turn, once the work has passed its deadline; its
    * answer is the caller's, and the next turn waits for it.
    */
@@ -113,7 +119,7 @@ export type LaneOptions<T> = {
  * Runs `work` after everything queued on the lane before it, for at most
  * `deadlineMs`. Work that passes its deadline goes on alone (a page's
  * operation cannot be called back), and so does work whose caller aborted;
- * neither holds the lane any longer.
+ * neither holds the lane any longer, but for aborted work with `keepTurn`.
  */
 export function inLane<T>(
   lane: Lane,
@@ -121,6 +127,7 @@ export function inLane<T>(
   {
     deadlineMs,
     signal,
+    keepTurn = false,
     onDeadline,
     giveUp,
     maxWaitMs,
@@ -172,9 +179,9 @@ export function inLane<T>(
     const onAbort = () => {
       finish(() => reject(signal!.reason))
       // Waiting, its turn passes on once the one before it is done; running,
-      // it passes on now.
-      if (started) release()
-      else void previous.then(release)
+      // it passes on now, unless the work keeps it (done() releases it).
+      if (!started) void previous.then(release)
+      else if (!keepTurn) release()
     }
     const onGiveUp = () => {
       if (started) return

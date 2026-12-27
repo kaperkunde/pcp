@@ -1,7 +1,8 @@
 import { isIP } from "node:net"
 
-import { registrableDomain, siteCovers } from "../browser-secrets"
+import { siteCovers } from "../browser-secrets"
 import { invalid } from "../errors"
+import { registrableDomain } from "../registrable-domain"
 import { MAX_PERSISTENT_SITES } from "./limits"
 
 /**

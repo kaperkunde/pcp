@@ -166,8 +166,9 @@ unsigned update. A checkout (`pnpm start`) never updates itself.
 Releases are signed on macOS: the repository holds the macOS secrets below,
 so both Mac apps carry PCP's Developer ID signature, are notarized, and open
 without a warning. The Windows secrets are not set, so the installer is
-unsigned and SmartScreen needs **More info → Run anyway**. The README says so
-where the links are.
+unsigned and SmartScreen needs **More info → Run anyway**. The
+[install guide](../docs/install.md#on-your-own-computer) says so where the
+links are.
 
 Without certificates (a fork, or `pnpm dist` in a checkout) a build is not
 signed by anyone, deliberately (`CSC_IDENTITY_AUTO_DISCOVERY=false`). On
@@ -233,5 +234,6 @@ secret, releases build as before and Touch ID uses the file.
 The app leaves the vault behind on purpose: the Windows uninstaller keeps
 `%APPDATA%\PCP` (`deleteAppDataOnUninstall: false`), and dragging the Mac
 app to the Trash keeps `~/Library/Application Support/PCP`. The owner's steps
-are in the main README, under "Starting over or uninstalling"; **Settings →
-Delete vault** empties the data folder's vault without removing the app.
+are in the install guide, under
+[Starting over or uninstalling](../docs/install.md#starting-over-or-uninstalling);
+**Settings → Delete vault** empties the data folder's vault without removing the app.

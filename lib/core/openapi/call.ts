@@ -17,7 +17,7 @@ import {
   MAX_STRUCTURED_CHARS,
 } from "./limits"
 import type { BuiltRequest } from "./request"
-import { makeRedactor } from "./redact"
+import { bytesHoldValue, makeRedactor } from "./redact"
 import { send, type SendOptions } from "./transport"
 
 export { redactSecrets } from "./redact"
@@ -145,13 +145,6 @@ function safeType(type: string, redact: string[]): string {
     )
     ? type
     : "application/octet-stream"
-}
-
-/** Whether the bytes hold one of the credential's values as it is. */
-function holdsSecret(bytes: Buffer, values: string[]): boolean {
-  return values.some(
-    (value) => value.length >= 4 && bytes.includes(Buffer.from(value, "utf8")),
-  )
 }
 
 /**
@@ -536,7 +529,7 @@ async function keptFileAnswer(
 ): Promise<CallOutcome> {
   // Bytes are not text to scrub: a file that holds the credential PCP sent
   // (an API that echoes the request back as a file) is not passed on.
-  if (holdsSecret(file.bytes, redact)) {
+  if (bytesHoldValue(file.bytes, redact)) {
     return refusedFile(
       status,
       "The API answered with a file that holds the credential PCP sent, so PCP did not keep it.",

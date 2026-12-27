@@ -42,7 +42,11 @@ import {
   type PermissionExecutor,
   type RegisterArgs,
 } from "./permissions"
-import { closePendingRequests } from "./permission-close"
+import {
+  closePendingRequests,
+  endInterruptedRuns,
+  INTERRUPTED_OUTCOME,
+} from "./permission-close"
 import {
   REUSE_VALUE_MAX_CHARS,
   canonicalJson,
@@ -3192,6 +3196,65 @@ describe("a request still running after the owner allowed it", () => {
       stillRunning: new Set([row.id]),
     })
     expect(done.answered.map((request) => request.status)).toEqual(["executed"])
+  })
+})
+
+describe("a request whose run ended with nothing recorded", () => {
+  it("is ended as PCP starts, as one that may have run, and leaves the others alone", async () => {
+    const { ctx, scope, server } = await setup()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const { id } = await db().permissionRequest.findFirstOrThrow()
+    await withPermission(scope, call(server, "add_numbers", { a: 2 }))
+    await db().permissionRequest.update({
+      where: { id },
+      data: { status: "running", via: "web", decidedAt: new Date() },
+    })
+
+    expect(await endInterruptedRuns()).toBe(1)
+    expect(await endInterruptedRuns()).toBe(0)
+    expect((await listPendingRequests(ctx, PUBLIC_URL)).total).toBe(1)
+
+    const told = await checkPermission(scope, id, { waitMs: 0 })
+    expect(told.isError).toBe(true)
+    expect(textOf(told)).toBe(`The owner allowed it. ${INTERRUPTED_OUTCOME}`)
+    expect(
+      await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }),
+    ).toMatchObject({
+      status: "failed",
+      interrupted: true,
+      outcome: INTERRUPTED_OUTCOME,
+    })
+  })
+
+  it("does not stay running when its outcome cannot be stored, and the owner still sees the answer", async () => {
+    const { ctx, scope, server } = await setup()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const id = await onlyRequestId()
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    // The write of the outcome fails, once, as a full disk's would.
+    await db().$executeRawUnsafe(
+      `CREATE TRIGGER fail_outcome BEFORE UPDATE ON permission_request
+       WHEN NEW.status = 'executed'
+       BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+    )
+
+    const shown = await decidePermission(
+      ctx,
+      id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      {
+        callTool: async () => ({ content: [{ type: "text", text: "three" }] }),
+        syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
+      },
+    )
+    expect(textOf(shown)).toContain("three")
+    expect(logged).toHaveBeenCalled()
+    logged.mockRestore()
+
+    expect(textOf(await checkPermission(scope, id, { waitMs: 0 }))).toContain(
+      INTERRUPTED_OUTCOME,
+    )
   })
 })
 

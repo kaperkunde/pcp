@@ -52,6 +52,7 @@ import {
   MAX_DECLARED_CALLS,
   MAX_DECLARED_ENTRIES,
   MAX_MEDIA_PER_RUN,
+  MAX_REQUESTS_PER_RUN,
   RUN_APPROVAL_MS,
   MAX_SLEEP_MS,
   MAX_WAITS_PER_RUN,
@@ -1653,6 +1654,53 @@ describe("how a run says it ended", () => {
     expect(text).toContain("Exit reason: call limit.")
     expect(text).toContain(`A run makes at most ${MAX_CALLS_PER_RUN} calls.`)
     expect(text).toContain(MAY_HAVE_TAKEN_EFFECT)
+  })
+
+  it("counts every request against the run's, whatever runs the program and whatever it asks for", async () => {
+    await connect()
+    const ops = ["tools", "describe", "cancel", "unheard of"]
+    const list = vi.fn(() => ({ ok: true as const, value: [] }))
+    const describeTool = vi.fn(async () => ({
+      ok: true as const,
+      value: null,
+    }))
+    const past: unknown[] = []
+    const ran = await runProgram(
+      scope,
+      { code: "" },
+      {
+        call: async () => ({ ok: true, value: null }),
+        list,
+        describe: describeTool,
+        executor: async ({ bridge }) => {
+          const replies = await Promise.all(
+            Array.from({ length: MAX_REQUESTS_PER_RUN + 40 }, (_, i) =>
+              bridge(ops[i % ops.length]!, {
+                server: "postcards",
+                tool: "list_cards",
+              }),
+            ),
+          )
+          past.push(...replies.slice(MAX_REQUESTS_PER_RUN))
+          return { kind: "error", message: "gave up", output: "", dropped: 0 }
+        },
+      },
+    )
+
+    expect(list).toHaveBeenCalledTimes(MAX_REQUESTS_PER_RUN / ops.length)
+    expect(describeTool).toHaveBeenCalledTimes(
+      MAX_REQUESTS_PER_RUN / ops.length,
+    )
+    expect(past).toHaveLength(40)
+    for (const reply of past) {
+      expect(reply).toEqual({
+        ok: false,
+        error: expect.stringContaining(
+          `at most ${MAX_REQUESTS_PER_RUN} things`,
+        ),
+      })
+    }
+    expect(ran).toMatchObject({ state: "failed", reason: "calls" })
   })
 
   it("names the memory limit", async () => {

@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url"
 
 import { afterEach, describe, expect, it } from "vitest"
 
+import { applyMigrations, openDatabase } from "../lib/core/migrate"
+
 const INSTALL_SH = fileURLToPath(new URL("../install.sh", import.meta.url))
 const IMAGE = "ghcr.io/kaperkunde/pcp:latest"
 /** What the registry says the pulled image is: every fake image has it. */
@@ -37,7 +39,9 @@ const VERIFY = (image: string, env = "") =>
   `run --rm ${env}${COSIGN} verify --certificate-identity-regexp ${SIGNER} --certificate-oidc-issuer https://token.actions.githubusercontent.com ${image}`
 /** /tmp in memory, for what PCP's browser keeps there (#100). */
 const TMPFS = "/tmp:rw,nosuid,nodev,noexec,mode=1777,size=1g"
-const RUN = `run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
+/** PCP needs no capability, and no program that gives it more rights. */
+const LIMITS = "--cap-drop ALL --security-opt no-new-privileges"
+const RUN = `run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
 
 /** The real programs the script needs besides the ones a host fakes. */
 const TOOLS = [
@@ -71,6 +75,8 @@ ContainerName=pcp
 PublishPort=3000:3000
 Volume=pcp-data:/data
 Tmpfs=${TMPFS}
+DropCapability=all
+NoNewPrivileges=true
 Environment=PCP_INSTALLER=1
 Environment=PCP_HOST_UPDATER=2
 
@@ -128,6 +134,8 @@ type Host = {
   ociRuntime?: string
   /** Whether the Docker daemon runs without root. */
   dockerRootless?: boolean
+  /** Whether Docker is the snap store's. */
+  dockerSnap?: boolean
   /**
    * What the pulled image holds at /app/install.sh: this installer when
    * absent, other text, or no such file.
@@ -187,6 +195,7 @@ function host({
   groups = [1000],
   ociRuntime = "crun",
   dockerRootless = false,
+  dockerSnap = false,
   imageInstaller,
   signature = "good",
   digest = true,
@@ -240,8 +249,29 @@ function host({
     signature === "good"
       ? 'echo "[{}]"; echo "Verification for $last --" >&2'
       : 'echo "Error: no matching signatures: none of the expected identities matched" >&2; exit 1'
+  // `run --rm … --entrypoint node <previous image>`: what the previous PCP
+  // makes of the database (SHIM_DATABASE). `run -d` starts the new PCP, which
+  // fails as SHIM_BROKEN says: to start at all, or to answer (the `broken`
+  // file stands for that until the previous one is back).
+  const broken = join(root, "broken")
   const run = `run) for arg; do last=$arg; done
-    case "$*" in *--entrypoint*) ${carried} ;; *" verify "*) ${verify} ;; esac ;;`
+    case "$*" in
+      *"--entrypoint node"*) echo "$SHIM_DATABASE" ;;
+      *--entrypoint*) ${carried} ;;
+      *" verify "*) ${verify} ;;
+      *) case "$SHIM_BROKEN" in
+        start) echo "bind: address already in use" >&2; exit 125 ;;
+        health) echo >"${broken}" ;;
+      esac ;;
+    esac ;;
+  rename) [ "$2" = pcp ] || rm -f "${broken}" ;;
+  logs) echo "its last words" ;;`
+  const status = `if [ -f "${broken}" ]; then echo exited; else echo "${state}"; fi`
+  const inspect = `inspect) case "$*" in
+    *.Image*) echo "${runningImage ?? image ?? ""}" ;;
+    *.Mounts*) echo vault-volume ;;
+    *) ${status} ;;
+  esac ;;`
   // `image inspect -f '{{range .RepoDigests}}…'`: the digests the image was
   // pulled by, as repository@sha256:…; `{{.Id}}`, its id.
   const digests = digest
@@ -265,8 +295,8 @@ function host({
       "docker",
       `case "$1" in
   --version) echo "${version}" ;;
-  info) ${dockerRootless ? 'echo "[name=seccomp,profile=builtin name=rootless name=cgroupns]"; ' : ""}${info} ;;
-  inspect) case "$*" in *.Image*) echo "${runningImage ?? image ?? ""}" ;; *) echo "${state}" ;; esac ;;
+  info) case "$*" in *DockerRootDir*) echo "${dockerSnap ? "/var/snap/docker/common/var-lib-docker" : "/var/lib/docker"}"; exit 0 ;; esac; ${dockerRootless ? 'echo "[name=seccomp,profile=builtin name=rootless name=cgroupns]"; ' : ""}${info} ;;
+  ${inspect}
   ${image_}
   exec) ${request} ;;
   ps) ${ps} ;;
@@ -280,7 +310,7 @@ esac`,
       `case "$1" in
   --version) echo "podman version ${podman}" ;;
   info) echo "${ociRuntime}" ;;
-  inspect) case "$*" in *.Image*) echo "${runningImage ?? image ?? ""}" ;; *) echo "${state}" ;; esac ;;
+  ${inspect}
   ${image_}
   exec) ${request} ;;
   ps) ${ps} ;;
@@ -292,6 +322,14 @@ esac`,
     "systemctl",
     `case "$*" in
   *show-environment*) exit ${session ? 0 : 1} ;;
+  *" restart pcp.service")
+    rm -f "${broken}"
+    if grep -q "${DIGEST}" "${join(home, ".config", "containers", "systemd", "pcp.container")}"; then
+      case "$SHIM_BROKEN" in
+        start) exit 1 ;;
+        health) echo >"${broken}" ;;
+      esac
+    fi ;;
 esac`,
   )
   shim(
@@ -301,7 +339,7 @@ esac`,
   enable-linger) ${linger === "stuck" ? "exit 1" : "exit 0"} ;;
 esac`,
   )
-  shim("curl", `exit ${healthy ? 0 : 22}`)
+  shim("curl", `[ ! -f "${broken}" ] || exit 22; exit ${healthy ? 0 : 22}`)
   answer("uname", `echo "${system}"`)
   answer(
     "id",
@@ -399,6 +437,8 @@ esac`,
           HOME: home,
           PCP_ROOT_PREFIX: sys,
           SHIM_LOG: log,
+          SHIM_BROKEN: "",
+          SHIM_DATABASE: "",
           ...env,
         },
         encoding: "utf8",
@@ -487,6 +527,17 @@ describe("install.sh: choosing a runtime", () => {
 })
 
 describe("install.sh with Docker", () => {
+  // The snap's AppArmor profile lets no container start with
+  // no-new-privileges, so asking for it would leave PCP down.
+  it("leaves no-new-privileges out for Docker from the snap store", () => {
+    const result = host({ docker: "works", dockerSnap: true }).run()
+
+    expect(result.status).toBe(0)
+    expect(result.calls).toContain(
+      `docker ${RUN.replace(" --security-opt no-new-privileges", "")}`,
+    )
+  })
+
   it("pulls before it replaces the container, then says where PCP answers", () => {
     const result = host({ docker: "works" }).run()
     expect(result.status).toBe(0)
@@ -516,7 +567,7 @@ describe("install.sh with Docker", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain("docker pull example.com/pcp:1.2.3")
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -v vault:/data example.com/pcp@${DIGEST}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -v vault:/data example.com/pcp@${DIGEST}`,
     )
     expect(result.calls).toContain(
       "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:8080/api/health",
@@ -538,13 +589,13 @@ describe("install.sh with Docker", () => {
     const again = machine.run()
     expect(again.status).toBe(0)
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
 
     const without = machine.run([], { PCP_HTTPS: "0" })
     expect(without.status).toBe(0)
     expect(without.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -554,7 +605,7 @@ describe("install.sh with Docker", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain("docker pull ghcr.io/kaperkunde/pcp:develop")
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain("develop's builds")
     expect(readFileSync(machine.conf, "utf8")).toContain(
@@ -662,7 +713,9 @@ describe("install.sh with Podman", () => {
     const older = host({ podman: "4.4.2" })
     expect(older.run().status).toBe(0)
     const unit = readFileSync(older.unit, "utf8")
-    expect(unit).toContain("Volume=pcp-data:/data\nVolatileTmp=yes\n")
+    expect(unit).toContain(
+      "Volume=pcp-data:/data\nVolatileTmp=yes\nDropCapability=all\nNoNewPrivileges=true\n",
+    )
     expect(unit).not.toContain("Tmpfs=")
   })
 
@@ -727,7 +780,7 @@ describe("install.sh updating PCP by itself", () => {
     const result = machine.run([], { PCP_AUTO_UPDATE: "1" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(readFileSync(machine.updater, "utf8")).toBe(
       readFileSync(INSTALL_SH, "utf8"),
@@ -752,7 +805,7 @@ describe("install.sh updating PCP by itself", () => {
     const again = machine.run()
     expect(again.status).toBe(0)
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(existsSync(machine.timer)).toBe(true)
 
@@ -813,6 +866,48 @@ describe("install.sh updating PCP by itself", () => {
     )
   })
 
+  // The unit loses the label in an update too, so without this the install
+  // would stop updating by itself while it still says it does.
+  it.each(["update", "watch"])(
+    "sets up its own timer when `%s` takes that label away",
+    (command) => {
+      const machine = host({
+        podman: "5.2.2",
+        signal: `0f8a4f6e-3c1b-4d2a-9e5f-7b6c5d4e3f21 ${Math.floor(Date.now() / 1000)}`,
+      })
+      expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+      // As an older installer left it: the label, and no timer of PCP's own.
+      writeFileSync(
+        machine.unit,
+        UNIT.replace(
+          "Volume=pcp-data:/data\n",
+          "Volume=pcp-data:/data\nEnvironment=PCP_AUTO_UPDATE=1\nLabel=io.containers.autoupdate=registry\n",
+        ),
+      )
+      rmSync(machine.timer)
+      rmSync(machine.service)
+
+      const result = machine.run([command])
+      expect(result.status).toBe(0)
+      const unit = readFileSync(machine.unit, "utf8")
+      expect(unit).not.toContain("io.containers.autoupdate")
+      expect(unit).toContain("Environment=PCP_AUTO_UPDATE=1\n")
+      expect(readFileSync(machine.service, "utf8")).toContain(
+        `ExecStart=/bin/sh "${machine.updater}" update`,
+      )
+      expect(existsSync(machine.timer)).toBe(true)
+      expect(result.calls).toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      // Never the service this run may be.
+      expect(
+        result.calls.filter((call) =>
+          /systemctl .*(stop|restart) pcp-update/.test(call),
+        ),
+      ).toEqual([])
+    },
+  )
+
   it("gives the crontab line when there is no systemd session", () => {
     const machine = host({ podman: "5.2.2", session: false })
     const result = machine.run([], { PCP_AUTO_UPDATE: "1" })
@@ -822,6 +917,64 @@ describe("install.sh updating PCP by itself", () => {
     expect(existsSync(machine.updater)).toBe(true)
     expect(existsSync(machine.timer)).toBe(false)
     expect(result.stdout).toContain("with the crontab line above")
+  })
+
+  // The timer runs `update` without the pin, so left on it put the
+  // channel's latest back within a day of a rollback.
+  it.each([
+    ["Docker", { docker: "works" }],
+    ["Quadlet", { podman: "5.2.2" }],
+  ] as const)(
+    "stops while a version is pinned under %s, and comes back without the pin",
+    (_, runtime) => {
+      const machine = host(runtime)
+      expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+      expect(existsSync(machine.timer)).toBe(true)
+
+      const pinned = machine.run([], { PCP_VERSION: "1.2.3" })
+      expect(pinned.status).toBe(0)
+      expect(pinned.calls).toContain(
+        "systemctl --user disable --now pcp-update.timer",
+      )
+      expect(pinned.calls).not.toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      expect(existsSync(machine.timer)).toBe(false)
+      expect(existsSync(machine.service)).toBe(false)
+      expect(existsSync(machine.updater)).toBe(false)
+      // Settings in PCP does not say that it updates itself.
+      const started =
+        "podman" in runtime
+          ? readFileSync(machine.unit, "utf8")
+          : pinned.calls.find((call) => call.startsWith("docker run -d"))
+      expect(started).toContain("PCP_INSTALLER=1")
+      expect(started).not.toContain("PCP_AUTO_UPDATE")
+      expect(readFileSync(machine.conf, "utf8")).toContain(
+        "PCP_AUTO_UPDATE=1\n",
+      )
+      expect(pinned.stdout).toContain("the daily update is off")
+      expect(pinned.stderr).not.toContain("crontab")
+
+      const unpinned = machine.run()
+      expect(unpinned.status).toBe(0)
+      expect(unpinned.calls).toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      expect(existsSync(machine.timer)).toBe(true)
+      expect(existsSync(machine.updater)).toBe(true)
+      expect(unpinned.stdout).toContain("by itself, once a day")
+    },
+  )
+
+  it("says to take the crontab line out while a version is pinned", () => {
+    const machine = host({ podman: "5.2.2", session: false })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const pinned = machine.run([], { PCP_VERSION: "1.2.3" })
+    expect(pinned.status).toBe(0)
+    expect(pinned.stderr).toContain("take it out (crontab -e)")
+    expect(pinned.stderr).not.toContain("0 4 * * *")
+    expect(pinned.stdout).toContain("the daily update is off")
   })
 
   it("refuses a value it does not understand", () => {
@@ -890,10 +1043,211 @@ describe("install.sh update", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker pull -q ${IMAGE}`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain("PCP is updated")
     expect(result.stdout).not.toContain("Open it now")
+  })
+})
+
+// A new version that does not start leaves the previous one running, unless
+// it already changed the database.
+describe("install.sh when the new PCP does not start", () => {
+  const OLD = `sha256:${"0d".repeat(32)}`
+  const CHECK = "--rm --network none --no-healthcheck -v vault-volume:/data"
+
+  const order = (calls: string[], ...expected: string[]) => {
+    const at = expected.map((call) => calls.indexOf(call))
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  }
+
+  describe.each([
+    ["Docker", { docker: "works", image: OLD }, "docker"],
+    ["Podman without Quadlet", { podman: "4.3.1", image: OLD }, "podman"],
+  ] as const)("with %s", (_, machineOf, runtime) => {
+    const installed = () => {
+      const machine = host(machineOf)
+      expect(machine.run([], { PCP_PORT: "8080" }).status).toBe(0)
+      return { machine, conf: readFileSync(machine.conf, "utf8") }
+    }
+
+    it("starts the previous container again when the new one cannot be started", () => {
+      const { machine, conf } = installed()
+      const result = machine.run([], { PCP_PORT: "9090", SHIM_BROKEN: "start" })
+      expect(result.status).toBe(1)
+      order(
+        result.calls,
+        `${runtime} stop pcp`,
+        `${runtime} rename pcp pcp-previous`,
+        `${runtime} ${RUN.replace("3000:3000", "9090:3000")}`,
+        `${runtime} rename pcp-previous pcp`,
+        `${runtime} start pcp`,
+        // It is checked on the port it had, not the one that failed.
+        "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:8080/api/health",
+      )
+      expect(result.stderr).toContain("names a port")
+      expect(result.stderr).toContain("previous version of PCP is running")
+      expect(readFileSync(machine.conf, "utf8")).toBe(conf)
+    })
+
+    it("starts it again when the new one does not answer and left the database alone", () => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: "same",
+      })
+      expect(result.status).toBe(1)
+      expect(result.calls.join("\n")).toContain(
+        `${runtime} run ${CHECK} --entrypoint node ${OLD.slice(7)} -e`,
+      )
+      order(
+        result.calls,
+        `${runtime} rename pcp pcp-previous`,
+        `${runtime} rename pcp-previous pcp`,
+        `${runtime} start pcp`,
+      )
+      expect(result.stderr).toContain("its last words")
+      expect(result.stderr).toContain("previous version of PCP is running")
+    })
+
+    it.each([
+      ["changed the database", "changed", "has already changed"],
+      ["may have", "", "could not find out"],
+    ])("stays on the new one when it %s, and says so", (_, database, says) => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: database,
+      })
+      expect(result.status).toBe(1)
+      expect(result.calls).not.toContain(`${runtime} rename pcp-previous pcp`)
+      // Never stopped, which could cut a migration short.
+      expect(result.calls.filter((c) => c === `${runtime} stop pcp`)).toEqual([
+        `${runtime} stop pcp`,
+      ])
+      expect(result.stderr).toContain(says)
+      expect(result.stderr).toContain(`${runtime} logs -f pcp`)
+    })
+
+    it("removes the previous container once the new one answers", () => {
+      const { machine } = installed()
+      const result = machine.run()
+      expect(result.status).toBe(0)
+      expect(result.calls.lastIndexOf(`${runtime} rm -f pcp-previous`)).toBe(
+        result.calls.findIndex((call) => call.includes("/api/health")) + 1,
+      )
+    })
+  })
+
+  describe("with Quadlet", () => {
+    const installed = () => {
+      const machine = host({ podman: "5.2.2", image: OLD })
+      expect(machine.run().status).toBe(0)
+      const unit = readFileSync(machine.unit, "utf8").replace(DIGEST, OLD)
+      writeFileSync(machine.unit, unit)
+      return { machine, unit }
+    }
+
+    it.each([
+      ["cannot be started", "start"],
+      ["does not answer", "health"],
+    ])("puts the previous unit back when the new one %s", (_, broken) => {
+      const { machine, unit } = installed()
+      const result = machine.run([], {
+        PCP_PORT: "9090",
+        SHIM_BROKEN: broken,
+        SHIM_DATABASE: "same",
+      })
+      expect(result.status).toBe(1)
+      expect(readFileSync(machine.unit, "utf8")).toBe(unit)
+      const restart = "systemctl --user restart pcp.service"
+      expect(result.calls.filter((call) => call === restart)).toHaveLength(2)
+      // Podman finds the image by its digest only under a name.
+      order(
+        result.calls,
+        `podman tag ${OLD.slice(7)} ghcr.io/kaperkunde/pcp:previous`,
+        "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:3000/api/health",
+      )
+      expect(result.stderr).toContain("previous version of PCP is running")
+      expect(readFileSync(machine.conf, "utf8")).toContain("PCP_PORT=3000\n")
+    })
+
+    it("stays on the new unit when the database was changed, and says so", () => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: "changed",
+      })
+      expect(result.status).toBe(1)
+      expect(readFileSync(machine.unit, "utf8")).toBe(UNIT)
+      expect(result.stderr).toContain("has already changed")
+      expect(result.stderr).toContain("journalctl --user -u pcp -f")
+    })
+  })
+
+  it("has nothing to go back to on a first install", () => {
+    const machine = host({ docker: "works", state: "exited" })
+    const result = machine.run([], { SHIM_BROKEN: "start" })
+    expect(result.status).toBe(1)
+    expect(result.calls.join("\n")).not.toContain("docker rename")
+    expect(result.stderr).toContain("docker logs -f pcp")
+  })
+})
+
+// The program install.sh hands the previous image, on a real database: what
+// PCP's own bookkeeping (lib/core/migrate.ts) says to it.
+describe("install.sh's look at the database", () => {
+  const program = /MIGRATION_CHECK='([^']+)'/.exec(
+    readFileSync(INSTALL_SH, "utf8"),
+  )?.[1]
+
+  it.each([
+    [
+      "same",
+      "every migration is one it has",
+      "UPDATE _prisma_migrations SET logs = NULL",
+    ],
+    [
+      "changed",
+      "one is newer",
+      "UPDATE _prisma_migrations SET migration_name = 'later' WHERE migration_name = 'b'",
+    ],
+    [
+      "changed",
+      "one did not finish",
+      "UPDATE _prisma_migrations SET finished_at = NULL WHERE migration_name = 'b'",
+    ],
+  ])("says %s when %s", (answer, _, sql) => {
+    const root = mkdtempSync(join(tmpdir(), "pcp-install-"))
+    roots.push(root)
+    for (const name of ["a", "b"]) {
+      mkdirSync(join(root, "migrations", name), { recursive: true })
+      writeFileSync(
+        join(root, "migrations", name, "migration.sql"),
+        `CREATE TABLE ${name} (id TEXT);`,
+      )
+    }
+    const file = join(root, "pcp.db")
+    applyMigrations({ file, dir: join(root, "migrations") })
+    // Left open, as PCP has it.
+    const sqlite = openDatabase(file)
+    try {
+      sqlite.exec(sql)
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          program!
+            .replace("/data/pcp.db", file)
+            .replace("/app/prisma/migrations/", join(root, "migrations/")),
+        ],
+        { encoding: "utf8" },
+      )
+      expect(result.stdout.trim()).toBe(answer)
+    } finally {
+      sqlite.close()
+    }
   })
 })
 
@@ -902,6 +1256,67 @@ describe("install.sh update", () => {
 // GitHub's OIDC), on main or develop, before anything runs it or reads the
 // installer out of it. From then on it is run by that digest, so the tag
 // moving in the meantime changes nothing (#98).
+describe("install.sh update keeping the timers as the settings have them", () => {
+  it("writes a timer an older installer wrote again, and keeps the copy", () => {
+    const machine = host({ docker: "works" })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+    const timers = [machine.timer, machine.watchTimer]
+    const written = timers.map((file) => readFileSync(file, "utf8"))
+    for (const file of timers) {
+      writeFileSync(file, "# An older installer's\n")
+    }
+    const copy = `${readFileSync(machine.updater, "utf8")}# The image's\n`
+    writeFileSync(machine.updater, copy)
+
+    // Run from another file than the copy.
+    const result = machine.run(["update"], { PCP_UPDATER_REEXEC: "1" })
+    expect(result.status).toBe(0)
+    expect(timers.map((file) => readFileSync(file, "utf8"))).toEqual(written)
+    expect(readFileSync(machine.updater, "utf8")).toBe(copy)
+  })
+
+  it("starts watching for a request where an older installer did not", () => {
+    const machine = host({ docker: "works" })
+    expect(
+      machine.run([], { PCP_AUTO_UPDATE: "1", PCP_UPDATE_BUTTON: "0" }).status,
+    ).toBe(0)
+    // Its settings had no line for it, which reads as on.
+    writeFileSync(
+      machine.conf,
+      readFileSync(machine.conf, "utf8").replace("PCP_UPDATE_BUTTON=0\n", ""),
+    )
+
+    const result = machine.run(["update"])
+    expect(result.status).toBe(0)
+    expect(result.calls).toContain(
+      "systemctl --user enable --now pcp-update-request.timer",
+    )
+    expect(existsSync(machine.watchTimer)).toBe(true)
+  })
+
+  it("takes the daily timer away when the settings have it off", () => {
+    const machine = host({ docker: "works" })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const result = machine.run(["update"], { PCP_AUTO_UPDATE: "0" })
+    expect(result.status).toBe(0)
+    expect(existsSync(machine.timer)).toBe(false)
+    expect(existsSync(machine.watchTimer)).toBe(true)
+    expect(existsSync(machine.updater)).toBe(true)
+  })
+
+  it("does not repeat the crontab lines without a systemd session", () => {
+    const machine = host({ podman: "5.2.2", session: false })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const result = machine.run(["update"])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain("PCP is updated")
+    expect(result.stderr).not.toContain("crontab")
+    expect(existsSync(machine.timer)).toBe(false)
+  })
+})
+
 describe("install.sh checking the image's signature", () => {
   it("checks it after the pull and before anything is replaced, then runs that digest", () => {
     const result = host({ docker: "works" }).run()
@@ -993,7 +1408,7 @@ describe("install.sh checking the image's signature", () => {
     })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${IMAGE}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${IMAGE}`,
     )
   })
 
@@ -1224,9 +1639,8 @@ describe("install.sh update with the installer in the image", () => {
   it("reads it from the pinned image, and the copy it runs stays pinned", () => {
     const pinned = "ghcr.io/kaperkunde/pcp:1.2.3"
     const machine = host({ docker: "works", imageInstaller: newer() })
-    expect(
-      machine.run([], { PCP_VERSION: "1.2.3", PCP_AUTO_UPDATE: "1" }).status,
-    ).toBe(0)
+    // An unpinned install: a pinned one keeps no copy for the timers.
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
 
     const result = machine.run(["update"], { PCP_VERSION: "1.2.3" })
     expect(result.status).toBe(0)
@@ -1254,7 +1668,7 @@ describe("install.sh update with the installer in the image", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker ${READ} ${PINNED} /app/install.sh`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(result.stdout).toContain(
       `PCP is updated by the installer from the image: ${develop}.`,
@@ -1348,7 +1762,7 @@ describe("install.sh as root", () => {
 
     const again = machine.run([], user(machine))
     expect(again.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 8080:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -1358,7 +1772,7 @@ describe("install.sh as root", () => {
     mkdirSync(dirname(machine.conf), { recursive: true })
     writeFileSync(machine.conf, text)
   }
-  const HTTPS_RUN = `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
+  const HTTPS_RUN = `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 127.0.0.1:8080:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`
 
   it("carries the settings of an older install over from HOME, once", () => {
     const machine = host({ docker: "works", uid: 0 })
@@ -1386,7 +1800,7 @@ describe("install.sh as root", () => {
     const result = machine.run([], { ...user(machine), PCP_PORT: "7000" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 127.0.0.1:7000:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v vault:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 127.0.0.1:7000:3000 -p 80:8080 -p 443:8443 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v vault:/data ${PINNED}`,
     )
     expect(readFileSync(machine.sys.conf, "utf8")).toContain("PCP_PORT=7000\n")
   })
@@ -1423,8 +1837,11 @@ describe("install.sh as root", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker ${RUN}`)
     expect(result.stderr).not.toContain(machine.conf)
-    expect(existsSync(machine.sys.updater)).toBe(false)
-    expect(readFileSync(machine.sys.conf, "utf8")).toContain("PCP_PORT=3000\n")
+    // HOME's PCP_AUTO_UPDATE=1 sets up no daily timer.
+    expect(existsSync(machine.sys.timer)).toBe(false)
+    const conf = readFileSync(machine.sys.conf, "utf8")
+    expect(conf).toContain("PCP_PORT=3000\n")
+    expect(conf).toContain("PCP_AUTO_UPDATE=0\n")
   })
 
   it("does not carry settings over on uninstall", () => {
@@ -1637,7 +2054,7 @@ describe("install.sh installing when PCP asks", () => {
     const off = machine.run([], { PCP_UPDATE_BUTTON: "0" })
     expect(off.status).toBe(0)
     expect(off.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
     )
     expect(off.calls).toContain(
       "systemctl --user disable --now pcp-update-request.timer",
@@ -1661,7 +2078,7 @@ describe("install.sh installing when PCP asks", () => {
     const result = machine.run([], { PCP_VERSION: "1.2.3" })
     expect(result.status).toBe(0)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -v pcp-data:/data ${PINNED}`,
     )
     expect(existsSync(machine.watchTimer)).toBe(false)
   })
@@ -1714,7 +2131,7 @@ describe("install.sh installing when PCP asks", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker pull -q ${develop}`)
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2 -v pcp-data:/data ${PINNED}`,
     )
     expect(readFileSync(machine.conf, "utf8")).toContain(
       "PCP_CHANNEL=develop\n",
@@ -1817,7 +2234,7 @@ describe("install.sh installing when PCP asks", () => {
 describe("install.sh passing on the host's time zone and language", () => {
   const BERLIN = { TZ: "Europe/Berlin", LANG: "de_DE.UTF-8" }
   const runLine = (...env: string[]) =>
-    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${env
+    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${env
       .map((entry) => ` -e ${entry}`)
       .join("")} -v pcp-data:/data ${PINNED}`
   const put = (file: string, text: string) => {
@@ -1848,7 +2265,7 @@ describe("install.sh passing on the host's time zone and language", () => {
       PCP_AUTO_UPDATE: "1",
     })
     expect(result.calls).toContain(
-      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -e TZ=Europe/Berlin -e LANG=de_DE.UTF-8 -v pcp-data:/data ${PINNED}`,
+      `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_AUTO_UPDATE=1 -e PCP_HOST_UPDATER=2 -e TZ=Europe/Berlin -e LANG=de_DE.UTF-8 -v pcp-data:/data ${PINNED}`,
     )
   })
 
@@ -2018,7 +2435,7 @@ describe("install.sh passing on the host's graphics card", () => {
   const OPEN = { mode: "crw-rw-rw-", gid: 105, group: "render" }
   const GROUP_ONLY = { mode: "crw-rw----+", gid: 105, group: "render" }
   const runLine = (...gpu: string[]) =>
-    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${gpu
+    `docker run -d --name pcp --restart unless-stopped --tmpfs ${TMPFS} ${LIMITS} -p 3000:3000 -e PCP_INSTALLER=1 -e PCP_HOST_UPDATER=2${gpu
       .map((entry) => ` ${entry}`)
       .join("")} -v pcp-data:/data ${PINNED}`
   const note = (stderr: string) =>
