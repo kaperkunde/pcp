@@ -327,9 +327,8 @@ export function AddVoiceProvider({
   wantedService?: string
 }) {
   const [state, action] = useActionState(addVoiceProviderAction, IDLE)
-  const [kind, setKind] = useState<Choice>(
-    wantedService ? "service" : "elevenlabs",
-  )
+  const first: Choice = wantedService ? "service" : "elevenlabs"
+  const [kind, setKind] = useState<Choice>(first)
   const info = VOICE_KIND_INFO[kind]
 
   return (
@@ -342,6 +341,13 @@ export function AddVoiceProvider({
       <CardContent>
         <form
           action={action}
+          // React resets a form once its action is done, which would put the
+          // provider back to the first one under another's fields. A refusal
+          // keeps what was typed; a provider added starts over.
+          onReset={(event) => {
+            if (state.status === "error") event.preventDefault()
+            else setKind(first)
+          }}
           className="flex flex-col gap-4"
           aria-label="Add a voice provider"
         >

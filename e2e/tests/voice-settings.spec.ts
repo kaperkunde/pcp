@@ -24,7 +24,7 @@ test("the owner adds a provider with one of their secrets", async ({
   ).toBeVisible()
 
   const form = page.getByRole("form", { name: "Add a voice provider" })
-  await clickHydrated(form.getByText("Another", { exact: true }))
+  await clickHydrated(form.getByRole("radio", { name: "Another" }))
   await form.getByLabel("Name", { exact: true }).fill(PROVIDER)
   await form.getByLabel("Address").fill("http://192.168.1.4/v1")
   await form.getByLabel("Model").fill("speaker-1")
@@ -34,16 +34,15 @@ test("the owner adds a provider with one of their secrets", async ({
   await form.getByRole("button", { name: "Add", exact: true }).click()
   await expect(form.getByText(/must start with https/)).toBeVisible()
 
-  await form.getByLabel("Name", { exact: true }).fill(PROVIDER)
+  // A refusal keeps the rest as it was typed, the provider's kind too.
+  await expect(form.getByRole("radio", { name: "Another" })).toBeChecked()
+  await expect(form.getByLabel("Model")).toHaveValue("speaker-1")
   await form.getByLabel("Address").fill(`https://${RUN}.example.com/v1`)
-  await form.getByLabel("Model").fill("speaker-1")
-  await form.getByLabel("API key", { exact: true }).selectOption({
-    label: SECRET,
-  })
   await form.getByRole("button", { name: "Add", exact: true }).click()
 
   const card = page.getByTestId("voice-provider").filter({ hasText: PROVIDER })
   await expect(card).toBeVisible()
+  await expect(form.getByRole("radio", { name: "ElevenLabs" })).toBeChecked()
   await expect(card.getByText(`https://${RUN}.example.com/v1`)).toBeVisible()
   await expect(card.getByRole("link", { name: SECRET })).toBeVisible()
   expect(await page.content()).not.toContain(VALUE)
