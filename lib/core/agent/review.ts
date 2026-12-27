@@ -127,6 +127,12 @@ type StoredReview =
        */
       suggested?: string
       /**
+       * The owner's instructions for the tool it followed, null for none;
+       * left out of a review from before they were kept, and of one that is
+       * not of a tool call.
+       */
+      followed?: string | null
+      /**
        * It suggests the owner turn its reviews of this tool's calls off
        * (#254): model output, offered as one button, never applied by
        * itself.
@@ -784,6 +790,10 @@ async function reviewClaimed(
         spent,
       ),
     )
+
+    if (call && stored.kind === "review") {
+      stored = { ...stored, followed: instructions }
+    }
   } catch (error) {
     stored =
       error instanceof ReviewStopped
@@ -849,27 +859,14 @@ async function reviewClaimed(
     return readReview(ctx, requestId)
   }
 
-  if (
-    stored.kind === "review" &&
-    stored.recommendation === "approve" &&
-    stored.deferred === undefined &&
-    !stored.cut &&
-    (stored.asks ?? []).length === 0 &&
-    agentApproves &&
-    (await approveByAgent(ctx, requestId, claimed.revision, {
-      publicUrl: options.publicUrl,
-      executor: options.executor,
-    }))
-  ) {
-    stored = { ...stored, approved: true }
-    await db().permissionReview.updateMany({
-      where: { requestId, revision: claimed.revision, status: "done" },
-      data: {
-        sealed: asBytes(
-          encryptString(ctx.dek, JSON.stringify(stored), aad(requestId)),
-        ),
-      },
-    })
+  if (stored.kind === "review" && agentApproves) {
+    stored = await approveReviewed(
+      ctx,
+      requestId,
+      claimed.revision,
+      stored,
+      options,
+    )
   }
 
   return shownOf(stored, {
@@ -878,6 +875,104 @@ async function reviewClaimed(
     startedAt: claimed.startedAt,
     finishedAt: new Date(),
   })
+}
+
+/**
+ * Has PCP run the call a finished review recommends approving
+ * (approveByAgent, which checks everything again), and marks the review;
+ * the review as it was when it does not approve or PCP did not run it.
+ */
+async function approveReviewed(
+  ctx: VaultContext,
+  requestId: string,
+  revision: string,
+  stored: Reviewed,
+  options: Pick<ReviewOptions, "publicUrl" | "executor">,
+): Promise<Reviewed> {
+  if (
+    stored.recommendation !== "approve" ||
+    stored.deferred !== undefined ||
+    stored.cut ||
+    (stored.asks ?? []).length > 0 ||
+    !(await approveByAgent(ctx, requestId, revision, {
+      publicUrl: options.publicUrl,
+      executor: options.executor,
+    }))
+  ) {
+    return stored
+  }
+
+  const approved: Reviewed = { ...stored, approved: true }
+  await db().permissionReview.updateMany({
+    where: { requestId, revision, status: "done" },
+    data: {
+      sealed: asBytes(
+        encryptString(ctx.dek, JSON.stringify(approved), aad(requestId)),
+      ),
+    },
+  })
+  return approved
+}
+
+/**
+ * Takes the decision the agent already made on a waiting call, once the
+ * owner put its tool at Agent approves on the request's page: a call it
+ * recommended approving runs, any other stays the owner's, and the model is
+ * not asked again. False when there is no decision to take and the request
+ * needs a review: none finished, one of an older version of the request,
+ * one that was cut short, asked for tools or could not decide, or one made
+ * under other instructions than the tool has now (the ones it suggested
+ * itself, kept as they were, count as its own).
+ */
+export async function applyReview(
+  ctx: VaultContext,
+  requestId: string,
+  options: Pick<ReviewOptions, "publicUrl" | "executor">,
+): Promise<boolean> {
+  const row = await db().permissionReview.findFirst({
+    where: { requestId, vaultId: ctx.vaultId, status: "done" },
+    include: {
+      request: {
+        select: {
+          id: true,
+          argsHash: true,
+          serverId: true,
+          toolName: true,
+          toolSealed: true,
+        },
+      },
+    },
+  })
+  const stored = row ? openStored(ctx, row) : null
+
+  if (
+    !row ||
+    row.revision !== row.request.argsHash ||
+    !row.request.serverId ||
+    stored?.kind !== "review" ||
+    stored.followed === undefined ||
+    stored.cut ||
+    (stored.asks ?? []).length > 0 ||
+    (stored.deferred !== undefined && stored.deferred !== "agent")
+  ) {
+    return false
+  }
+
+  const instructions = await readToolInstructions(
+    ctx,
+    row.request.serverId,
+    openRequestTool(ctx, row.request),
+  )
+
+  if (
+    instructions !== stored.followed &&
+    (instructions === null || instructions !== stored.suggested)
+  ) {
+    return false
+  }
+
+  await approveReviewed(ctx, requestId, row.revision, stored, options)
+  return true
 }
 
 /**
@@ -1339,6 +1434,24 @@ function shownOf(
   }
 }
 
+/** What a review's row holds; null while it runs or when unreadable. */
+function openStored(
+  ctx: VaultContext,
+  row: { requestId: string; sealed: Uint8Array | null },
+): StoredReview | null {
+  if (!row.sealed) {
+    return null
+  }
+
+  try {
+    return JSON.parse(
+      decryptString(ctx.dek, Buffer.from(row.sealed), aad(row.requestId)),
+    ) as StoredReview
+  } catch {
+    return null
+  }
+}
+
 /**
  * The request's review as the owner's page shows it; null when none ran.
  * Only the owner reads it: never on a view an assistant hears.
@@ -1358,17 +1471,7 @@ export async function readReview(
     return null
   }
 
-  let stored: StoredReview | null = null
-
-  if (row.sealed) {
-    try {
-      stored = JSON.parse(
-        decryptString(ctx.dek, Buffer.from(row.sealed), aad(requestId)),
-      ) as StoredReview
-    } catch {
-      stored = null
-    }
-  }
+  const stored = openStored(ctx, row)
 
   // One still marked running once its request no longer waits is stopping,
   // or was cut off with PCP: the page has nothing left to wait for.

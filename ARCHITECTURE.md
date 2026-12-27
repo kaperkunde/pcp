@@ -6642,7 +6642,14 @@ output that untrusted text may have shaped, written only as the owner
 leaves it and saves. The same save may put the asking token at Agent
 approves for the tool (`agent/request-rule.ts saveReviewRule`, through
 `setToolAccess`; never for a tool with a grouping, which the agent never
-approves); then the request is reviewed again, and it may approve it.
+approves). With that press, a decision the agent already made on the
+request as it stands is taken without asking the model again
+(`agent/review.ts applyReview`: a call it recommended runs through
+`approveByAgent`, any other stays the owner's), when it was made under the
+instructions just saved (the review keeps the ones it `followed`) or they
+are the ones it suggested, unchanged. Otherwise, and when only the
+instructions are saved, the request is reviewed again, and it may approve
+it.
 The same rule says whether the agent reviews the tool's calls at all (#254,
 `review: false` in the sealed rule; a rule from before reads as on): with it
 off, `runReview` leaves the request before it takes a slot or a claim, the
