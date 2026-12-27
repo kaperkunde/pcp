@@ -1,7 +1,7 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { createApiToken, resolveApiToken } from "../api-tokens"
+import { createApiToken, resolveApiToken, updateApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import {
@@ -10,6 +10,7 @@ import {
   type GatewayScope,
 } from "../gateway"
 import { decidePermission, getPermissionView } from "../permissions"
+import { appendRequestLog } from "../request-log"
 import { scratchDatabase } from "../test-db"
 import { entryCall } from "../test-handles"
 import { setServerToolAccess } from "../tool-access"
@@ -17,6 +18,7 @@ import { keepBytes, openResult } from "../tool-results"
 import { setupVault } from "../vault"
 import {
   decideCallFolders,
+  FOLDER_NOT_OPEN,
   folderLevelFor,
   levelAt,
   listFolderLevels,
@@ -277,6 +279,37 @@ describe("a blocked folder", () => {
     }
 
     expect(await pending()).toEqual([])
+  })
+
+  it("says why in the request log without the path, wherever a tool names one", async () => {
+    await client?.close()
+    client = null
+    await updateApiToken(ctx, tokenId, {
+      name: "Claude",
+      allowAllServers: true,
+      shareFiles: true,
+    })
+
+    for (const [tool, args] of [
+      ["get_file", { path: "Kevin/private/signature.pdf" }],
+      ["move", { from: "Kevin/private/signature.pdf", to: "Kevin/mine.pdf" }],
+      ["move", { from: "Kevin/notes.pdf", to: "Kevin/private/notes.pdf" }],
+      ["create_upload_link", { purpose: "Scans", folder: "Kevin/private" }],
+      ["generate_image", { prompt: "A cat", folder: "Kevin/private" }],
+    ] as const) {
+      vi.mocked(appendRequestLog).mockClear()
+      const refused = await call(tool, args)
+
+      // The assistant is still told which path.
+      expect(textOf(refused), tool).toContain("Kevin/private")
+      expect(appendRequestLog, tool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tool, ok: false, error: FOLDER_NOT_OPEN }),
+      )
+      expect(
+        JSON.stringify(vi.mocked(appendRequestLog).mock.calls),
+        tool,
+      ).not.toContain("Kevin")
+    }
   })
 
   it("refuses a move out of it, and a move or delete of a folder that holds it", async () => {
