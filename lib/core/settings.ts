@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { invalid } from "./errors"
@@ -9,6 +11,8 @@ import { isSealedText, openFromText, sealToText } from "./sealed"
  * request without the key reads (PLAIN_SETTINGS); a value from before
  * stays readable as it was until the vault's rows are converted.
  */
+
+type Client = Prisma.TransactionClient | ReturnType<typeof db>
 
 export const SETTING_PUBLIC_URL = "publicUrl"
 
@@ -25,8 +29,9 @@ export function settingAad(vaultId: string, key: string): string {
 export async function getSetting(
   ctx: VaultContext,
   key: string,
+  client: Client = db(),
 ): Promise<string | null> {
-  const row = await db().setting.findUnique({
+  const row = await client.setting.findUnique({
     where: { vaultId_key: { vaultId: ctx.vaultId, key } },
   })
 
@@ -69,15 +74,16 @@ export async function setSetting(
   ctx: VaultContext,
   key: string,
   value: string | null,
+  client: Client = db(),
 ): Promise<void> {
   if (value === null || value === "") {
-    await db().setting.deleteMany({ where: { vaultId: ctx.vaultId, key } })
+    await client.setting.deleteMany({ where: { vaultId: ctx.vaultId, key } })
     return
   }
 
   const stored = storedSetting(ctx, key, value)
 
-  await db().setting.upsert({
+  await client.setting.upsert({
     where: { vaultId_key: { vaultId: ctx.vaultId, key } },
     create: { vaultId: ctx.vaultId, key, value: stored },
     update: { value: stored },

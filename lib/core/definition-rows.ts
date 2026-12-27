@@ -227,8 +227,11 @@ export async function newDefinitionFor(
 export async function ensureDefinition(
   ctx: VaultContext,
   serverId: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<string | null> {
-  const row = await db().mcpServer.findUnique({ where: { id: serverId } })
+  const row = await (tx ?? db()).mcpServer.findUnique({
+    where: { id: serverId },
+  })
 
   if (!row || !hasDefinition(row.kind)) {
     return null
@@ -239,7 +242,9 @@ export async function ensureDefinition(
   }
 
   const server = openServer(ctx, row)
-  return db().$transaction((tx) => newDefinitionFor(ctx, tx, server))
+  return tx
+    ? newDefinitionFor(ctx, tx, server)
+    : db().$transaction((own) => newDefinitionFor(ctx, own, server))
 }
 
 /**
