@@ -250,6 +250,9 @@ test("an assistant finds and calls the operations, with the secret added by PCP,
 
 /** PCP's tools for a token: the entries a client lists, and PCP's own behind them. */
 const GATEWAY_TOOLS = [
+  "speak",
+  "listen",
+  "ask",
   "search",
   "list_tools",
   "execute_read",

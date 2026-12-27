@@ -80,7 +80,7 @@ export function SecretsManager({
   return (
     <ListSection
       title={`Stored secrets (${secrets.length})`}
-      description="Values are encrypted at rest and only sent to the server that uses them, or, for a voice key, to a phone you share voice keys with. Reveal one to check it; edit it to rotate it."
+      description="Values are encrypted at rest and only sent to the server that uses them, or a voice key to your phone. Reveal one to check it; edit it to rotate it."
     >
       {secrets.length === 0 ? (
         <Card>

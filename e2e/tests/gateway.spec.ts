@@ -117,6 +117,9 @@ test("issues an API token and describes the servers behind it", async ({
     [
       "search",
       "list_tools",
+      "speak",
+      "listen",
+      "ask",
       "execute_read",
       "execute_write",
       "execute_destructive",
