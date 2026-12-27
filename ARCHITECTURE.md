@@ -3658,7 +3658,7 @@ are masked, in the entry and in `Referer`, `Location` and `Origin`.
 `NETWORK_BUFFER_BYTES` a tab) as results of the token's and answers with
 their handles, never inline. Every text there, and `evaluate`'s result,
 shows a secret PCP typed into the tab as `[secret: name]`: `held.ts`
-remembers the keyed hash of each for the page's life (`typedInto`), and
+remembers the keyed hash of each for the tab's life (`typedInto`), and
 `maskTyped` hashes each word (and its URL-decoded form) against them, then
 looks for it as a page may write it its own way (below). A
 request a page sent after PCP typed a secret into it gives no body, since
@@ -3707,7 +3707,8 @@ PCP typed into one of the token's tabs (`held.ts typedShown`: each frame's
 own world; a frame that cannot be read refuses as well): an answer's text
 is masked, a picture or a PDF's text layer could not be. It lets go when no field has the value any more: the field changed,
 or a new document does not have it. For as long as the tab lives, whatever
-document it shows, every answer to the token (`callBrowserTool`'s
+document it shows and also once PCP replaced its page (a reset, a move
+between contexts: `carrySecrets`), every answer to the token (`callBrowserTool`'s
 `maskHeld`, so the snapshot, `find`, `read_page`, the logs and `evaluate`
 alike) also masks each secret PCP typed into any of its tabs wherever the
 text has it once normalised, within a word or across several (a summary
