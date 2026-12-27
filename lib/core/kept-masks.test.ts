@@ -862,4 +862,50 @@ describe("every later answer to the token, while the result lives", () => {
 
     expect(failed).toMatchObject({ ok: false, error: `Bad note [kept: ${id}]` })
   })
+
+  it("reaches a program's repeat of a call, which quotes the first one's answer", async () => {
+    const id = await passOnly()
+    await db().apiToken.update({
+      where: { id: tokenId },
+      data: { runCode: true },
+    })
+    scope = { ...scope, runCode: true }
+    const client = await connect()
+    const first = await client.callTool({
+      name: "execute_destructive",
+      arguments: {
+        call_handle: await describedHandle(client, "notes", "save_note"),
+        arguments: { text: TOKEN_VALUE },
+      },
+    })
+    expect(textOf(first)).toContain(`Saved: [kept: ${id}]`)
+
+    // What the program itself reads, told apart from what its answer shows:
+    // that one is masked on its way out whatever the program was handed.
+    const run = await client.callTool({
+      name: "run_destructive",
+      arguments: {
+        code: `
+          const value = ${JSON.stringify(TOKEN_VALUE.slice(0, 8))} + ${JSON.stringify(TOKEN_VALUE.slice(8))}
+          try {
+            await pcp.call("notes", "save_note", { text: value })
+            return "ran again"
+          } catch (error) {
+            return {
+              code: error.code,
+              quoted: error.message.includes("It answered:"),
+              value: error.message.includes(value),
+              kept: error.message.includes("Saved: [kept" + ": ${id}]"),
+            }
+          }`,
+      },
+    })
+
+    expect(saved).toHaveLength(1)
+    const text = textOf(run)
+    expect(text).toMatch(/"code":\s*"duplicate_call"/)
+    expect(text).toMatch(/"quoted":\s*true/)
+    expect(text).toMatch(/"value":\s*false/)
+    expect(text).toMatch(/"kept":\s*true/)
+  })
 })
