@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { OWN_SERVER_ID, programTool } from "./program-tools"
 import { TOOL_TIERS, type ToolTier } from "./constants"
 import type { VaultContext } from "./context"
@@ -211,6 +213,8 @@ export function effectiveTier({
 
 // ---- Stored choices ---------------------------------------------------------
 
+type Client = Prisma.TransactionClient | ReturnType<typeof db>
+
 type Place = { kind: string; definitionId: string | null }
 type OverrideRow = {
   definitionId: string | null
@@ -225,7 +229,11 @@ type ToolFacts = { annotations: string | null; operation: string | null }
  * Works out tiers for one vault, reading each server and tool once and the
  * owner's choices once: for a request's whole catalogue, or one call.
  */
-function tierResolver(ctx: VaultContext, overrides: OverrideRow[]) {
+function tierResolver(
+  ctx: VaultContext,
+  overrides: OverrideRow[],
+  client: Client = db(),
+) {
   const byDefinition = new Map<string, OverrideRow>()
   const byServer = new Map<string, OverrideRow>()
 
@@ -249,11 +257,11 @@ function tierResolver(ctx: VaultContext, overrides: OverrideRow[]) {
     }
 
     const [servers, rows] = await Promise.all([
-      db().mcpServer.findMany({
+      client.mcpServer.findMany({
         where: { id: { in: fresh } },
         select: { id: true, kind: true, definitionId: true },
       }),
-      db().mcpTool.findMany({
+      client.mcpTool.findMany({
         where: { serverId: { in: fresh } },
         select: {
           ...TOOL_SCHEMA_SELECT,
@@ -294,7 +302,7 @@ function tierResolver(ctx: VaultContext, overrides: OverrideRow[]) {
     // One of PCP's own tools a wrapper calls (pcp/<tool>): the owner's
     // choice in Settings → PCP's own tools, else the tool's own tier.
     if (serverId === OWN_SERVER_ID) {
-      const chosen = (await readOwnToolTiers(ctx))[name] ?? null
+      const chosen = (await readOwnToolTiers(ctx, client))[name] ?? null
       const own = programTool(name)?.tier ?? "destructive"
 
       return {
@@ -362,8 +370,11 @@ function tierResolver(ctx: VaultContext, overrides: OverrideRow[]) {
  * The owner's tiers with their tools' names opened: a name is kept as a keyed
  * hash with the name sealed beside it (#96), a row from before as it was.
  */
-async function overridesOf(ctx: VaultContext): Promise<OverrideRow[]> {
-  const rows = await db().toolTier.findMany({
+async function overridesOf(
+  ctx: VaultContext,
+  client: Client = db(),
+): Promise<OverrideRow[]> {
+  const rows = await client.toolTier.findMany({
     where: { vaultId: ctx.vaultId },
     select: {
       id: true,
@@ -390,8 +401,9 @@ export async function toolTierInfo(
   ctx: VaultContext,
   serverId: string,
   toolName: string,
+  client: Client = db(),
 ): Promise<TierInfo> {
-  const server = await db().mcpServer.findUnique({
+  const server = await client.mcpServer.findUnique({
     where: { id: serverId },
     select: { vaultId: true },
   })
@@ -405,7 +417,10 @@ export async function toolTierInfo(
     }
   }
 
-  return tierResolver(ctx, await overridesOf(ctx)).tierOf(serverId, toolName)
+  return tierResolver(ctx, await overridesOf(ctx, client), client).tierOf(
+    serverId,
+    toolName,
+  )
 }
 
 /** One tool's effective tier. */
@@ -467,8 +482,9 @@ export async function tierOfCalls(
 async function placeFor(
   ctx: VaultContext,
   serverId: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<{ definitionId: string } | { serverId: string }> {
-  const server = await db().mcpServer.findFirst({
+  const server = await (tx ?? db()).mcpServer.findFirst({
     where: { id: serverId, vaultId: ctx.vaultId },
     select: { id: true },
   })
@@ -477,7 +493,7 @@ async function placeFor(
     throw notFound("That server")
   }
 
-  const definitionId = await ensureDefinition(ctx, serverId)
+  const definitionId = await ensureDefinition(ctx, serverId, tx)
   return definitionId ? { definitionId } : { serverId }
 }
 
@@ -486,15 +502,18 @@ async function placeFor(
  * server with a definition it is the definition's, so every instance of it
  * takes it at once (they read it there), and it outlives the tool dropping
  * out of a refresh. A wrapper's tool keeps the tier its calls come to now,
- * so the header's bell can say when they come to more.
+ * so the header's bell can say when they come to more. With `tx`, all of
+ * it is part of that transaction.
  */
 export async function setToolTier(
   ctx: VaultContext,
   serverId: string,
   toolName: string,
   tier: ToolTier | null,
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  const place = await placeFor(ctx, serverId)
+  const client = tx ?? db()
+  const place = await placeFor(ctx, serverId, tx)
   const scopeId = "definitionId" in place ? place.definitionId : place.serverId
   const names = { in: levelNameKeys(ctx, scopeId, toolName) }
   const where =
@@ -503,13 +522,13 @@ export async function setToolTier(
       : { serverId: place.serverId, toolName: names }
 
   if (tier === null) {
-    await db().toolTier.deleteMany({
+    await client.toolTier.deleteMany({
       where: { vaultId: ctx.vaultId, ...where },
     })
     return
   }
 
-  const tool = await db().mcpTool.findFirst({
+  const tool = await client.mcpTool.findFirst({
     where: toolNameWhere(ctx, serverId, toolName),
     select: { id: true },
   })
@@ -518,12 +537,14 @@ export async function setToolTier(
     throw notFound(`A tool called ${toolName}`)
   }
 
-  const info = await toolTierInfo(ctx, serverId, toolName)
-  const server = await db().mcpServer.findUnique({
+  const server = await client.mcpServer.findUnique({
     where: { id: serverId },
     select: { kind: true },
   })
-  const seenTier = server?.kind === "wrapper" ? info.derived : null
+  const seenTier =
+    server?.kind === "wrapper"
+      ? (await toolTierInfo(ctx, serverId, toolName, client)).derived
+      : null
 
   const id = newId()
   const { key, sealed } = sealedLevelName(
@@ -534,9 +555,9 @@ export async function setToolTier(
     toolName,
   )
 
-  await db().$transaction([
-    db().toolTier.deleteMany({ where: { vaultId: ctx.vaultId, ...where } }),
-    db().toolTier.create({
+  const write = async (tx: Prisma.TransactionClient) => {
+    await tx.toolTier.deleteMany({ where: { vaultId: ctx.vaultId, ...where } })
+    await tx.toolTier.create({
       data: {
         id,
         vaultId: ctx.vaultId,
@@ -548,8 +569,10 @@ export async function setToolTier(
         tier,
         seenTier,
       },
-    }),
-  ])
+    })
+  }
+
+  await (tx ? write(tx) : db().$transaction(write))
 }
 
 /**
@@ -653,8 +676,9 @@ export const SETTING_OWN_TOOL_TIERS = "toolTiers"
 /** The owner's tiers for PCP's own tools, by tool name. */
 export async function readOwnToolTiers(
   ctx: VaultContext,
+  client: Client = db(),
 ): Promise<Record<string, ToolTier>> {
-  const stored = await getSetting(ctx, SETTING_OWN_TOOL_TIERS)
+  const stored = await getSetting(ctx, SETTING_OWN_TOOL_TIERS, client)
   const found: Record<string, ToolTier> = {}
 
   if (!stored) {
@@ -688,12 +712,13 @@ export async function setOwnToolTier(
   ctx: VaultContext,
   name: string,
   tier: ToolTier | null,
+  client: Client = db(),
 ): Promise<void> {
   if (!OWN_TOOL_NAME.test(name)) {
     throw invalid("That is not one of PCP's tools.")
   }
 
-  const tiers = await readOwnToolTiers(ctx)
+  const tiers = await readOwnToolTiers(ctx, client)
 
   if (tier === null) {
     delete tiers[name]
@@ -705,6 +730,7 @@ export async function setOwnToolTier(
     ctx,
     SETTING_OWN_TOOL_TIERS,
     Object.keys(tiers).length > 0 ? JSON.stringify(tiers) : null,
+    client,
   )
 }
 

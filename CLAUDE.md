@@ -482,7 +482,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   on the request's page (`applyAccessRequest`), with what they chose there:
   levels for its token, tiers through `setToolTier` (every server of the
   definition, which the page says) or the vault's setting, the agent's
-  rule through `writeToolRule` over the rule as proposed (`was`).
+  rule through `writeToolRule` over the rule as proposed (`was`), all in
+  one transaction (`writeSavedAccess`: every read and write in it takes
+  its `tx`).
   No decision and nothing the assistant sends writes them, and blocked
   tools stay out of what it can name. The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`

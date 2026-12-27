@@ -40,13 +40,11 @@ import {
   checkAccessLevels,
   checkAccessRules,
   checkAccessTiers,
-  writeAccessRules,
-  writeAccessTiers,
   type OwnToolNames,
   describeAccessAsk,
   describeSavedAccess,
   listAccessLevels,
-  writeAccessLevels,
+  writeSavedAccess,
   type AccessAsk,
 } from "./access-requests"
 import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
@@ -7086,9 +7084,11 @@ export async function applyAccessRequest(
   let outcome: { failed: boolean; text: string }
 
   try {
-    await writeAccessLevels(ctx, row.tokenId, chosen)
-    await writeAccessTiers(ctx, chosenTiers)
-    await writeAccessRules(ctx, chosenRules)
+    await writeSavedAccess(ctx, row.tokenId, {
+      levels: chosen,
+      tiers: chosenTiers,
+      rules: chosenRules,
+    })
     outcome = {
       failed: false,
       text: describeSavedAccess(
@@ -7110,9 +7110,9 @@ export async function applyAccessRequest(
 
     outcome = {
       failed: true,
-      text: isPcpError(error)
-        ? error.message
-        : "Something went wrong inside PCP.",
+      text: `${
+        isPcpError(error) ? error.message : "Something went wrong inside PCP."
+      } Nothing of this proposal was saved.`,
     }
   }
 
