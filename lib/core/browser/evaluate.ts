@@ -20,6 +20,7 @@ import {
   EVALUATE_INLINE_CHARS,
   EVALUATE_TIMEOUT_MS,
   MAX_EVALUATE_RESULT_CHARS,
+  MAX_MASKED_FRAMES,
 } from "./limits"
 import { bounded } from "./queue"
 import {
@@ -322,7 +323,7 @@ async function secretRefusal(
   const shows = await typedShown(tab.page, pages)
 
   if (shows === UNREAD) {
-    return `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so no script runs in it now. Try again in a moment.`
+    return `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so no script runs in it now. Try again in a moment; a page with more than ${MAX_MASKED_FRAMES} frames is never read in full, so go on to another page there.`
   }
 
   return shows
