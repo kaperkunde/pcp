@@ -153,7 +153,9 @@ function SyncRow({ about }: { about: ItemAbout }) {
               · last <RelativeDate value={sync.lastSyncAt} />
             </>
           ) : null}
-          {sync.status === "error" && sync.note ? ` · ${sync.note}` : ""}
+          {(sync.status === "error" || sync.status === "modified") && sync.note
+            ? ` · ${sync.note}`
+            : ""}
         </span>
         <FormError error={result.status === "error" ? result.error : null} />
         <FormNote

@@ -4305,6 +4305,7 @@ export async function decidePermission(
                         row.tokenId,
                         readArgs(ctx, row) as RepoChangeAsk,
                         alsoAllow,
+                        { publicUrl },
                       ),
                     )
                   : kind === "note_change"

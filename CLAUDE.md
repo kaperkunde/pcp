@@ -387,8 +387,12 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`repos/personal-data.ts`, pure), which a public repository waits on
   until each hit is fixed or ticked; Confirm pushes exactly what was shown
   (its `basis`) or opens the review again. Never a push of several items
-  at once. From a trusted read-and-write repository only a `textOnly`
-  change applies by itself; an item imported from a read-only repository
+  at once. An item linked two-way is pushed by sync after that (`sync.ts`:
+  a due sync, keep mine, an approved merge), and each of those pushes asks
+  `needsShareReview` first: where the repository is not private and a file
+  it would change has a hit, nothing is pushed and the item waits as
+  `local`, its note saying so, for the push's review.
+  From a trusted read-and-write repository only a `textOnly` change applies by itself; an item imported from a read-only repository
   is pinned, and everything else waits on the item (`pending`, named by
   its git id) and applies only as the owner was shown it, while its
   `basis` holds. Nothing syncs without a
