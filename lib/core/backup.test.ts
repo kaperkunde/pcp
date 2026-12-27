@@ -47,6 +47,7 @@ import {
 import { db } from "./db"
 import { cloneServer, readServerNote, setPersonalNote } from "./definitions"
 import { createDeviceKey, unlockWithDeviceKey } from "./device-keys"
+import { replacePasswordGrant } from "./keys"
 import { getHostJson, setHostJson } from "./host-settings"
 import { getTokenInstructions, saveTokenInstructions } from "./instructions"
 import { currentTemplate } from "./instructions-defaults"
@@ -112,6 +113,7 @@ import {
 import {
   ownerVault,
   resetPasswordWithRecoveryKey,
+  rotateRecoveryKey,
   setupVault,
   unlockOwnerVault,
 } from "./vault"
@@ -311,7 +313,7 @@ describe("restoring", { timeout: 60_000 }, () => {
     })
     expect(await getHostJson(UPDATE_CONFIG_KEY)).toEqual({ check: true })
 
-    // The recovery key from before the export still opens it.
+    // The recovery key, not changed since the export, still opens it.
     const recovered = await resetPasswordWithRecoveryKey(
       recoveryKey,
       "another good password",
@@ -784,6 +786,39 @@ describe("restoring", { timeout: 60_000 }, () => {
       reuseUntil: null,
       resultJsonCiphertext: null,
     })
+  })
+
+  it("restores a request that ran as the file was made as ended, not running", async () => {
+    const { ctx } = await populate()
+    const { id: tokenId } = await db().apiToken.findFirstOrThrow()
+    await db().permissionRequest.create({
+      data: {
+        id: "ran",
+        vaultId: ctx.vaultId,
+        tokenId,
+        kind: "call",
+        toolName: "alpha",
+        argsCiphertext: asBytes(
+          encryptString(ctx.dek, "{}", "permission_request:ran"),
+        ),
+        argsHash: "h1:ran",
+        status: "running",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    })
+    const { payload } = await readExport(
+      await exportVault(ctx, EXPORT_PASSWORD),
+      EXPORT_PASSWORD,
+    )
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+
+    expect(
+      await db().permissionRequest.findUniqueOrThrow({ where: { id: "ran" } }),
+    ).toMatchObject({ status: "failed", resultCiphertext: null })
   })
 
   it("carries what a tool declares it answers and its icons, and restores a file from before them as none", async () => {
@@ -1784,6 +1819,47 @@ describe("restoring", { timeout: 60_000 }, () => {
       "Deleted since",
     )
     expect(await resolveApiToken(before.token)).toBeNull()
+  })
+
+  it("keeps the password and recovery key in use now when the vault's own older export is restored", async () => {
+    const { ctx, recoveryKey, secretId, token } = await populate()
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+
+    const newKey = await rotateRecoveryKey(ctx)
+    await replacePasswordGrant(ctx.vaultId, ctx.dek, "a newer password")
+    const ownerGrants = () =>
+      db().keyGrant.findMany({
+        where: { kind: { in: ["password", "recovery"] } },
+        orderBy: { kind: "asc" },
+      })
+    const before = await ownerGrants()
+
+    // The file's names still open with the password it was made under.
+    const { payload } = await readExport(
+      file,
+      EXPORT_PASSWORD,
+      { into: "vault", ctx },
+      { vaultPassword: PASSWORD },
+    )
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+
+    expect(await ownerGrants()).toEqual(before)
+    expect(await unlockOwnerVault(PASSWORD)).toBeNull()
+    const unlocked = await unlockOwnerVault("a newer password")
+    expect(await revealSecret(unlocked!, secretId)).toBe("s3cret")
+    expect((await resolveApiToken(token))?.tokenName).toBe("Claude")
+    await expect(
+      resetPasswordWithRecoveryKey(recoveryKey, "another good password"),
+    ).rejects.toThrow(/not right/)
+    const recovered = await resetPasswordWithRecoveryKey(
+      newKey,
+      "another good password",
+    )
+    expect(await revealSecret(recovered, secretId)).toBe("s3cret")
   })
 
   it("restores into a PCP not set up yet, which then opens with the exported credentials", async () => {

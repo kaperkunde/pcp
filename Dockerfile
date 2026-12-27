@@ -114,9 +114,12 @@ RUN npx -y --no-update-notifier patchright-core@${PLAYWRIGHT_VERSION} install --
   && chmod -R a+rX /ms-playwright \
   && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache
 
+# The app is root's, and PCP's user only reads it: what PCP keeps goes to
+# /data and /tmp. Next.js writes nothing beside its code either
+# (isrFlushToDisk in next.config.ts), so no folder here is opened up for it.
 COPY --from=builder /app/public ./public
-COPY --from=builder --chown=pcp:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=pcp:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
 # Applied at boot by instrumentation.ts (lib/core/migrate.ts).
 COPY --from=builder /app/prisma/migrations ./prisma/migrations
 COPY docker/start.cjs ./start.cjs

@@ -336,6 +336,7 @@ import { collectHandleIds, missingResultMessage } from "./result-handles"
 import {
   decideCallFolders,
   folderNames,
+  FOLDER_NOT_OPEN,
   folderRefusal,
   levelAt,
   loadStoreLevels,
@@ -1248,10 +1249,15 @@ function shellWord(value: string): string {
 
 /**
  * A refusal PCP wrote itself (an unknown name, a limit): the request log
- * keeps its text, unless the tool is quiet.
+ * keeps its text, unless the tool is quiet or `logAs` says what it keeps
+ * instead (a refusal that quotes an argument, such as a store path).
  */
-function failure(value: string, code: ToolErrorCode = "validation"): Outcome {
-  return toolError(value, { code })
+function failure(
+  value: string,
+  code: ToolErrorCode = "validation",
+  logAs?: string,
+): Outcome {
+  return toolError(value, { code, ...(logAs ? { logAs } : {}) })
 }
 
 /** A refusal for too many calls of one kind in a short time. */
@@ -3310,7 +3316,11 @@ export function buildGatewayServer(
     const folders = await foldersOf(target, tool, unfit.args, restore)
 
     if (folders.access === "blocked") {
-      return failure(folderRefusal(folders, unfit.args), "forbidden")
+      return failure(
+        folderRefusal(folders, unfit.args),
+        "forbidden",
+        FOLDER_NOT_OPEN,
+      )
     }
 
     const asks =
@@ -4972,7 +4982,7 @@ export function buildGatewayServer(
         const dest = await uploadDestination(args.store, args.folder)
 
         if (dest && "refused" in dest) {
-          return failure(dest.refused, "not_found")
+          return failure(dest.refused, "not_found", dest.logAs)
         }
 
         const target = await storeServer(args.store)
@@ -5189,7 +5199,8 @@ export function buildGatewayServer(
         /** The owner is asked before this token saves in the folder. */
         asks: boolean
       }
-    | { refused: string }
+    /** `logAs`: what the request log keeps of a refusal naming the folder. */
+    | { refused: string; logAs?: string }
     | null
   > {
     if (store === undefined && folder === undefined) {
@@ -5227,7 +5238,7 @@ export function buildGatewayServer(
       )
 
       if (access === "blocked") {
-        return { refused: notOpenMessage(clean) }
+        return { refused: notOpenMessage(clean), logAs: FOLDER_NOT_OPEN }
       }
 
       return {
@@ -7028,7 +7039,7 @@ export function buildGatewayServer(
         const destination = await uploadDestination(args.store, args.folder)
 
         if (destination && "refused" in destination) {
-          return failure(destination.refused, "forbidden")
+          return failure(destination.refused, "forbidden", destination.logAs)
         }
 
         // No page of PCP's shows the owner this folder: one that asks takes
@@ -7140,7 +7151,7 @@ export function buildGatewayServer(
         const destination = await uploadDestination(args.store, args.folder)
 
         if (destination && "refused" in destination) {
-          return failure(destination.refused, "forbidden")
+          return failure(destination.refused, "forbidden", destination.logAs)
         }
 
         const link = await createUploadLink(scope.ctx, {

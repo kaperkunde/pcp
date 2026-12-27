@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 
 import type { CallToolResult } from "@modelcontextprotocol/server"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
@@ -29,7 +29,7 @@ import {
 import { createUploadLink, uploadToPage } from "../upload-links"
 import { setupVault } from "../vault"
 import { writeFolderLevel } from "./folder-levels"
-import { OBJECTS_FOLDER } from "./limits"
+import { OBJECTS_FOLDER, PART_FILE_AGE_MS } from "./limits"
 import { createStorageRoot, loadStorageRoot, updateStorageRoot } from "./roots"
 import { toolsWhere } from "../test-servers"
 
@@ -378,6 +378,76 @@ describe("saving files", () => {
     expect(replaced).toMatchObject({ saved: "replaced" })
     expect(fs.readFileSync(path.join(top, "notes.txt"), "utf8")).toBe("second")
     expect(fs.readdirSync(top)).toEqual(["notes.txt"])
+  })
+
+  it("hides part files, and removes PCP's own once they are old", async () => {
+    const id = await addRoot()
+    fs.mkdirSync(path.join(top, "sub"))
+    const old = new Date(Date.now() - PART_FILE_AGE_MS - 60_000)
+    const write = (name: string, at?: Date) => {
+      fs.writeFileSync(path.join(top, name), "half")
+      if (at) fs.utimesSync(path.join(top, name), at, at)
+    }
+    write("a.txt", old)
+    write("stale.txt.0123abcd.pcp-part", old)
+    write("fresh.txt.0123abcd.pcp-part")
+    // Not a name PCP makes: another app's, left alone.
+    write("other.pcp-part", old)
+    write("sub/deep.txt.0123abcd.pcp-part", old)
+
+    const names = async () =>
+      (
+        data(await call(id, "list_folder", {})).entries as Array<{
+          name: string
+        }>
+      ).map((entry) => entry.name)
+    const settings = { name: "Scans", path: top, umask: "002" }
+
+    // Read-only: hidden, nothing removed.
+    await updateStorageRoot(ctx, id, { ...settings, readOnly: true })
+    expect(await names()).toEqual(["sub", "a.txt"])
+    data(await call(id, "find_files", { name: "*" }))
+    expect(fs.readdirSync(top)).toHaveLength(5)
+    expect(fs.readdirSync(path.join(top, "sub"))).toHaveLength(1)
+
+    await updateStorageRoot(ctx, id, { ...settings, readOnly: false })
+    expect(await names()).toEqual(["sub", "a.txt"])
+    expect(fs.readdirSync(top).sort()).toEqual([
+      "a.txt",
+      "fresh.txt.0123abcd.pcp-part",
+      "other.pcp-part",
+      "sub",
+    ])
+
+    // A find goes further down.
+    data(await call(id, "find_files", { name: "*" }))
+    expect(fs.readdirSync(path.join(top, "sub"))).toEqual([])
+    expect(fs.readdirSync(top)).toHaveLength(4)
+  })
+
+  it("keeps the old file when a replace fails half way", async () => {
+    const id = await addRoot()
+    data(await call(id, "save_file", { path: "notes.txt", text: "first" }))
+    // The part file cannot be renamed into place.
+    const rename = fs.renameSync
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(from).endsWith(".pcp-part")) throw new Error("no")
+      rename(from, to)
+    })
+
+    try {
+      await call(id, "save_file", {
+        path: "notes.txt",
+        text: "second",
+        overwrite: true,
+      }).catch(() => {})
+      expect(spy).toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(fs.readdirSync(top)).toEqual(["notes.txt"])
+    expect(fs.readFileSync(path.join(top, "notes.txt"), "utf8")).toBe("first")
   })
 
   it("refuses a part name and a folder that is not there", async () => {

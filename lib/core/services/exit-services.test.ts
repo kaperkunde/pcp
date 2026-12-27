@@ -21,7 +21,7 @@ import { startFakeProxy, type FakeProxy } from "../exits/fake-proxy"
 import { prepareFetch } from "../fetch/request"
 import { parseItem, serializeItem } from "../repos/documents"
 import { createSecret, readSecretValue } from "../secrets"
-import { getServer } from "../servers"
+import { getServer, setServerEnabled } from "../servers"
 import { closeAllSshConnections } from "../ssh/client"
 import { startFakeSsh, type FakeSsh } from "../ssh/fake-server"
 import { createSshServer } from "../ssh/hosts"
@@ -317,6 +317,27 @@ describe(
       expect(new Set(ssh.forwards)).toEqual(
         new Set([`127.0.0.1:${proxy.port}`]),
       )
+    })
+
+    it("closes to a tab that holds it once the service is turned off", async () => {
+      const hostId = await pinnedHost()
+      const launched = await launchService(ctx, await launchInput(hostId), FAST)
+      const { background } = await openExit(
+        ctx,
+        await getExit(ctx, launched.exitId!),
+        PUBLIC,
+      )
+      const dial = () => background.dial(SITE, 80, { allowPrivate: false })
+      const channel = await dial()
+      const closed = new Promise<void>((resolve) =>
+        channel.once("close", () => resolve()),
+      )
+      channel.on("error", () => {})
+      channel.resume()
+
+      await setServerEnabled(ctx, launched.id, false)
+      await closed
+      await expect(dial()).rejects.toThrow(/se-vpn is closed/)
     })
 
     it("never reaches the exit's link-local or metadata addresses, even for a token with private addresses", async () => {
