@@ -17,7 +17,8 @@ import { storageDir } from "./local"
  * what a request left behind there, removed by its dates and names alone,
  * with no key and nothing read. Stores on an SSH server are swept by the
  * next request that opens them (encrypted.ts sweepPending), since only a
- * request holds the key to reach them.
+ * request holds the key to reach them; a plain one's part files by the next
+ * listing that comes across them (files.ts).
  *
  * - The folder of a store that is gone (deleted, or its vault deleted).
  * - Objects an encrypted store let go of, or a write never finished

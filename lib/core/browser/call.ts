@@ -97,6 +97,7 @@ import {
   MAX_UPLOAD_BYTES,
   MAX_FULL_PAGE_HEIGHT,
   MAX_HELD_DOCUMENT_BYTES,
+  MAX_MASKED_FRAMES,
   MAX_URL_LENGTH,
   WINDOW_SETTLE_MS,
   HELD_NOTE_MS,
@@ -1150,7 +1151,8 @@ function busyResult(tab: Tab | null, busy: LaneBusy): CallToolResult {
  * A call that would wait longer than it means to is refused as busy; one
  * whose time runs out while it waits leaves the queue (LaneGaveUp, which
  * the call's timeout answers). The tab is the run's the call is made in
- * (sweep.ts), or nobody's run once a call outside any run uses it.
+ * (sweep.ts), or nobody's run once a call outside any run uses it. With
+ * `keepTurn`, a call whose caller gave up keeps the turn until it ends.
  */
 async function onLane(
   scope: BrowserScope,
@@ -1158,6 +1160,7 @@ async function onLane(
   tab: Tab,
   deadlineMs: number,
   work: () => Promise<CallToolResult>,
+  { keepTurn = false }: { keepTurn?: boolean } = {},
 ): Promise<CallToolResult> {
   const gone = () => vault.tabs.get(tab.id) !== tab
   const holder = { runId: scope.runId ?? null }
@@ -1184,6 +1187,7 @@ async function onLane(
       ...waitBounds(scope),
       deadlineMs,
       signal: scope.signal,
+      keepTurn,
       onDeadline: async () => {
         if (gone()) {
           return noTab(scope, tab.id)
@@ -2122,6 +2126,9 @@ async function onTab(
         turn.release()
       }
     },
+    // What a script may reach is the tab's while it runs (evaluate.ts), so
+    // nothing else runs in the tab until it has ended.
+    { keepTurn: spec.name === "evaluate" },
   )
 
   return withLead(answer, note)
@@ -2887,7 +2894,7 @@ async function capturesRefused(
 
   if (shown === UNREAD) {
     return text(
-      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment.`,
+      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment; a page with more than ${MAX_MASKED_FRAMES} frames is never read in full, so go on to another page there.`,
       true,
     )
   }

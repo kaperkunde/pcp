@@ -121,6 +121,16 @@ describe("path parameters", () => {
 })
 
 describe("query parameters", () => {
+  it("send a space as %20 and a plus as %2B, in names too", () => {
+    const { url } = buildRequest(
+      plan({ params: [param({ arg: "f", name: "a b" })] }),
+      BASE,
+      { f: "x y+z" },
+      {},
+    )
+    expect(new URL(url).search).toBe("?a%20b=x%20y%2Bz")
+  })
+
   const q = (p: Partial<ParamPlan>, value: unknown) =>
     new URL(
       buildRequest(
@@ -135,7 +145,7 @@ describe("query parameters", () => {
     expect(q({}, ["a", "b"])).toBe("?f=a&f=b")
     expect(q({ explode: false }, ["a", "b"])).toBe("?f=a%2Cb")
     expect(q({ style: "spaceDelimited", explode: false }, ["a", "b"])).toBe(
-      "?f=a+b",
+      "?f=a%20b",
     )
     expect(q({ style: "pipeDelimited", explode: false }, ["a", "b"])).toBe(
       "?f=a%7Cb",

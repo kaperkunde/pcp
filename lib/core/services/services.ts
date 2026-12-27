@@ -47,7 +47,7 @@ import { loadResourceLimits } from "../resources/state"
 import { missingResultMessage } from "../result-handles"
 import { handleOf, type BytesKeeper, type ResultOpener } from "../tool-results"
 import { readCapped } from "../openapi/http"
-import { makeRedactor } from "../openapi/redact"
+import { bytesHoldValue, makeRedactor } from "../openapi/redact"
 import { send, type SendOptions } from "../openapi/transport"
 import {
   linkLabel,
@@ -2650,13 +2650,6 @@ export async function callServiceTool(
   }
 }
 
-/** Whether a file's bytes hold one of the values PCP handed the service. */
-function holdsSecret(bytes: Buffer, values: string[]): boolean {
-  return values.some(
-    (value) => value.length >= 4 && bytes.includes(Buffer.from(value, "utf8")),
-  )
-}
-
 function bytesWords(count: number): string {
   return new Intl.NumberFormat("en").format(count)
 }
@@ -2801,7 +2794,7 @@ async function serviceFileCall(
 
     // Bytes are not text to scrub: a file that holds a value PCP handed
     // the service (a secret of the owner's) is not kept at all.
-    if (holdsSecret(got.bytes, redact)) {
+    if (bytesHoldValue(got.bytes, redact)) {
       return familyError(
         `${path} holds a secret PCP handed ${loaded.server.name}, so PCP did not keep it.`,
         "forbidden",

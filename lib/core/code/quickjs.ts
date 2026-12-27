@@ -9,16 +9,13 @@ import {
 } from "quickjs-emscripten-core"
 
 import {
-  MAX_CALLS_PER_RUN,
   MAX_ERROR_CHARS,
-  MAX_KEEPS_PER_RUN,
-  MAX_MEDIA_PER_RUN,
   MAX_RANDOM_BYTES,
-  MAX_READS_PER_RUN,
+  MAX_REQUESTS_PER_RUN,
   MAX_STEP_NAME_CHARS,
-  MAX_WAITS_PER_RUN,
   RUN_CPU_MS,
   RUN_STACK_BYTES,
+  TOO_MANY_REQUESTS,
 } from "./limits"
 import { resourceLimits } from "../resources/state"
 import { Output } from "./output"
@@ -526,17 +523,6 @@ export async function checkSyntax(code: string): Promise<string | null> {
   }
 }
 
-/**
- * Requests one run may send, of every kind together: a wait of
- * pcp.withTimeout's is two (its timer and the cancel).
- */
-const MAX_REQUESTS =
-  MAX_CALLS_PER_RUN +
-  MAX_KEEPS_PER_RUN +
-  MAX_READS_PER_RUN +
-  MAX_MEDIA_PER_RUN +
-  2 * MAX_WAITS_PER_RUN
-
 function clip(text: string): string {
   return text.length > MAX_ERROR_CHARS
     ? `${text.slice(0, MAX_ERROR_CHARS)}… (cut short)`
@@ -712,11 +698,11 @@ async function runInQuickJs(
       throw new TypeError("PCP's bridge takes two strings.")
     }
 
-    if (++requests > MAX_REQUESTS) {
+    // The bridge counts them too, for every executor (run.ts); here one past
+    // the limit is refused before a promise is made for it.
+    if (++requests > MAX_REQUESTS_PER_RUN) {
       overRequests = true
-      throw new Error(
-        `A run may ask PCP for at most ${MAX_REQUESTS} things (calls, reads, keeps, images, videos and waits together).`,
-      )
+      throw new Error(TOO_MANY_REQUESTS)
     }
 
     const op = vm.getString(opHandle)

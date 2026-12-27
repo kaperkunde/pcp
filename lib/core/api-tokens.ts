@@ -273,8 +273,12 @@ export async function getApiToken(
 }
 
 /** The token row, when it belongs to this vault. */
-export async function requireToken(ctx: VaultContext, id: string) {
-  const token = await db().apiToken.findFirst({
+export async function requireToken(
+  ctx: VaultContext,
+  id: string,
+  client: Prisma.TransactionClient | ReturnType<typeof db> = db(),
+) {
+  const token = await client.apiToken.findFirst({
     where: { id, vaultId: ctx.vaultId },
   })
 
@@ -286,8 +290,12 @@ export async function requireToken(ctx: VaultContext, id: string) {
 }
 
 /** A revoked token keeps its row as history; nothing about it changes. */
-export async function requireLiveToken(ctx: VaultContext, id: string) {
-  const token = await requireToken(ctx, id)
+export async function requireLiveToken(
+  ctx: VaultContext,
+  id: string,
+  client?: Prisma.TransactionClient,
+) {
+  const token = await requireToken(ctx, id, client)
 
   if (token.revokedAt) {
     throw new PcpError("state", "A revoked token cannot be changed.")

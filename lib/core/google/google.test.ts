@@ -14,7 +14,12 @@ import { runCall } from "../permissions"
 import { errorCodeOf } from "../tools/outcome"
 import { readSecretScopes } from "../secret-scope"
 import { secretUses } from "../secret-uses"
-import { createSecret, deleteSecret, revealSecret } from "../secrets"
+import {
+  createSecret,
+  deleteSecret,
+  revealSecret,
+  updateSecret,
+} from "../secrets"
 import { getServer, listServers, updateServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { callServerTool, googleAccessToken } from "../upstream"
@@ -1070,6 +1075,54 @@ describe("renewing the access", () => {
       expect(server.status).toBe("auth_required")
       expect(server.statusMessage).toMatch(/Google needs to be connected again/)
     }
+  })
+
+  it("keeps the sign-in when Google refuses the client, and renews once its secret is right", async () => {
+    const { finished } = await connect()
+    const { tokensId, clientSecretId } = finished.account
+
+    expire()
+    await updateSecret(ctx, clientSecretId!, { value: "GOCSPX-wrong" })
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+    })
+    const tokenId = (await resolveApiToken(token))!.tokenId
+    const gmailId = (await servers()).find((s) => s.slug === "google-gmail")!.id
+    const call = async () =>
+      runCall(
+        ctx,
+        await getServer(ctx, gmailId),
+        "gmail_find",
+        {},
+        { publicUrl: PUBLIC_URL, tokenId },
+      )
+    const error = await call().catch((thrown: unknown) => thrown)
+
+    // The assistant is sent to the client's page, not asked to connect again.
+    expect(error).toBeInstanceOf(PcpError)
+    const said = (error as PcpError).message
+    expect(said).toMatch(/refused the client ID or secret/)
+    expect(said).not.toMatch(/could not be reached|GOCSPX|rt-1/)
+    expect(said.split("\n").at(-1)).toBe(
+      `[Check the Google client in PCP](${PUBLIC_URL}/servers/google)`,
+    )
+    expect(await loadGoogleAccount(ctx)).toMatchObject({
+      status: "connected",
+      tokensId,
+    })
+    expect(JSON.parse(await revealSecret(ctx, tokensId!))).toMatchObject({
+      refresh_token: "rt-1",
+    })
+    expect(await getServer(ctx, gmailId)).toMatchObject({
+      status: "refused",
+      statusMessage: expect.stringContaining("The sign-in is kept"),
+    })
+    expect((await servers()).every((server) => server.connected)).toBe(true)
+
+    await updateSecret(ctx, clientSecretId!, { value: CLIENT_SECRET })
+    expect((await call()).isError).not.toBe(true)
+    expect((await getServer(ctx, gmailId)).status).toBe("ok")
   })
 
   it("answers an assistant with the Google page's link, not a token's story", async () => {

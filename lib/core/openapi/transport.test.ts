@@ -375,4 +375,22 @@ describe("a checked fetch that follows redirects (an MCP server's)", () => {
     const response = await checkedFetch(only(api.origin))(`${api.origin}/x`)
     expect(response.status).toBe(302)
   })
+
+  it("takes a request's own redirect mode, as fetch does", async () => {
+    api = await startTestApi((_, res) => {
+      res.statusCode = 307
+      res.setHeader("location", "/new")
+      res.end()
+    })
+
+    const reach = checkedFetch(only(api.origin), { followRedirects: true })
+
+    const response = await reach(`${api.origin}/x`, { redirect: "manual" })
+    expect(response.status).toBe(307)
+    expect(response.headers.get("location")).toBe("/new")
+    await expect(
+      reach(`${api.origin}/x`, { redirect: "error" }),
+    ).rejects.toThrow(/unexpected redirect/)
+    expect(api.requests).toHaveLength(2)
+  })
 })

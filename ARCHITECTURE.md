@@ -379,7 +379,7 @@ It is read up to its own cap, the smaller of `MAX_FILE_RESPONSE_BYTES`
 (`openapi/limits.ts`) and the largest file PCP keeps (`resourceLimits()`),
 and a larger one is refused, never cut (a `Content-Length` past it is refused
 before any of it is read). Its bytes are not text to scrub: a file that holds
-the credential as it was sent is refused, the type is kept only as a plain
+the credential, in any form the redactor takes out of text, is refused, the type is kept only as a plain
 `type/subtype` without it, and the name is scrubbed; text declared as a file
 is scrubbed like any text and kept as UTF-8. Without a keeper (no token), a
 file is described, not dumped, as before.
@@ -447,7 +447,8 @@ and the many that copied it, HYXi's among them), AWS Signature Version 4, or
 OAuth 1.0a. An endpoint of `auth_type` `signed` holds three things apart:
 
 - **How it signs** (`signing/config.ts`): one of the built-in schemes, AWS
-  Signature V4 (`sigv4.ts`, checked against AWS's own test suite) and OAuth
+  Signature V4 (`sigv4.ts`, checked against AWS's own test suite; it signs
+  every `x-amz-*` header the request carries) and OAuth
   1.0a with HMAC-SHA1 (`oauth1.ts`, RFC 5849's vectors; no three-legged
   sign-in, the token is one the owner already holds), or a **recipe**: a
   closed JSON shape over a fixed vocabulary of parts (method, path, query,
@@ -1057,9 +1058,11 @@ address a server names (the principal, the home, an object's href) is taken
 only on the typed origin, or over `https://` on a host under the typed host's
 own domain (`caldav/addresses.ts: acceptedAddress`): iCloud answers at
 `caldav.icloud.com` and keeps each account's calendars on
-`p<n>-caldav.icloud.com`. A typed host with no domain to share (two labels, or
-right under a country's second level, as `example.co.uk`) allows its own
-origin only, and a home on another host is reached on public addresses only.
+`p<n>-caldav.icloud.com`. The domain is told by the public suffix list, its
+private part included: a typed host that is itself a registrable domain
+(`example.com`, `example.co.uk`, `you.duckdns.org`) allows its own origin only.
+A kept home is checked against the same rule before it is used, and a home on
+another host is reached on public addresses only.
 `http://` is for a server on the owner's own network only, checked when the
 address is saved or proposed and on every request, as a JMAP session URL is.
 
@@ -1213,7 +1216,8 @@ browser's exit proxy, between requests) only an open connection is used, so
 nothing reconnects in the background. A server that refuses the channel
 ("administratively prohibited": `AllowTcpForwarding no`, or `restrict` /
 `no-port-forwarding` on PCP's key) is said to, in those words. A changed
-address, login, host key or PCP key closes the server's connection. The
+address, login, host key or PCP key closes the server's connection, and so
+does turning the server off or removing one of its exits. The
 long-lived connection sets TCP_NODELAY: its traffic is many small requests
 and answers (SFTP's, a proxy's handshake), and Nagle's algorithm held each
 for a delayed acknowledgement.
@@ -1280,8 +1284,9 @@ once it is empty; making it plain writes each file back under its name
 go, and removes `.pcp-store` with the last. While `storage_root.converting`
 is set every tool and the file browser refuse the store, so nothing changes
 it between batches; a batch cut short is picked up where it stopped, and a
-file a cut-short batch had already put in the index is recognised by name
-and size. Links and anything else that is not a file or folder stay where
+file a cut-short batch had already carried over is recognised by name, size
+and content (both copies are read). Another file under that name, even of
+the same size, is never taken for it: both stay, and it is named. Links and anything else that is not a file or folder stay where
 they are and are named. An encrypted store with files cannot be removed
 until it is made plain or emptied: its files go with its keys.
 
@@ -1331,8 +1336,12 @@ folder there could swap a folder for a link); PCP has no `openat` over SFTP.
 root's umask (after the server's own umask had its say), and renames it into
 place. SFTP's own rename fails when the name is taken (OpenSSH links and
 unlinks), so a file is never replaced unless the call says `overwrite`, which
-uses OpenSSH's `posix-rename` where the server has it and otherwise removes
-the old file first. A failed write removes its part file. SFTP writes as the
+uses OpenSSH's `posix-rename` where the server has it and otherwise puts the
+old file aside (`<name>.<random>.pcp-old`) until the new one is in place. A
+failed write removes its part file. One a cut connection left behind is never
+listed, and is removed once it is older than a day (`PART_FILE_AGE_MS`) by
+the next listing, find or conversion that comes across it, never in a
+read-only folder and never on a timer. SFTP writes as the
 SSH login: "write as" is what the owner wants, and the page says so when
 that is not the login (sign PCP in as that user, or give the login the
 folder's group); PCP adds no sudo and no chown.
@@ -1940,7 +1949,10 @@ state, never saved, no downloads, its proxy a `proxy.ts` of its own whose
 exit's context has one). Its pages pass the same gate as any tab's. The
 proxy holds the exit's keyless side; each call on one of its tabs opens the
 exit again, which keeps the connection up and refuses an exit no longer
-allowed. Popups of its tabs are tabs of the same exit.
+allowed. Popups of its tabs are tabs of the same exit. Between calls, every
+connection first checks that the exit is still there and its SSH server and
+VPN service are on (`exits.ts assertExitOn`); turning one off or removing the
+exit also ends the connections already open.
 
 **The request log** names the exit a call went out through (`exit`), never
 the site.
@@ -2120,7 +2132,9 @@ the owner's or one they read:
   its `before` and `basis` (`fold`), so the owner reads one diff against
   what they have and approves every change at once; a note proposed again
   replaces the waiting one. A page the owner had open answers only the
-  version they read (`revision`, the row's `args_hash`). Another token's
+  version they read (`revision`, the row's `args_hash`), and an answer
+  takes the row only while it still has that hash (`claim`), so a change
+  that folds in at that moment leaves it waiting. Another token's
   waiting request for the same item is shown on both pages as a conflict:
   approving one makes the other stale, and check_permission then says why
   and, for a skill, the version it is at now.
@@ -2375,7 +2389,8 @@ items at once.
   Adding one shows the owner every file and flag first (`reviewItem`
   against the vault's item of that name, or none) and applies only on their
   confirm, read again at the commit they were shown and only if it hashes
-  the same.
+  the same, and while the vault's side is as they were shown it (`basis`,
+  `reviewAdd`: the vault's item, or none, and the flags).
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
@@ -2735,7 +2750,8 @@ three parts:
   PCP wrote into an answer is made bare (`{"$result"}`) before a call, so a
   program passes on what it was handed as it is. Limits are in
   `code/limits.ts`: 3 minutes in all, 100 calls with 5 under way at once,
-  50 reads and 50 keeps, 4 million characters of JSON per answer, and 4
+  50 reads and 50 keeps, 620 requests of every kind together (counted in the
+  bridge, for either executor), 4 million characters of JSON per answer, and 4
   runs at once per process; the gateway allows a token 60 runs in ten
   minutes.
 - **The caller** is the gateway's: `resolveCall` looks the tool up among
@@ -2989,7 +3005,8 @@ checkSyntax`), nothing has a character that does not show on screen
   it in. The values
   are taken out of the answer (`scrubResult`, `openapi/redact.ts`: text,
   structured content, text resources, and an endpoint's or a mail account's
-  own redaction), out of errors and out of the status the server page shows,
+  own redaction; each value as it is, JSON-escaped, percent-encoded and with
+  HTML's entities), out of errors and out of the status the server page shows,
   before the program or the assistant sees them. A placeholder in an
   assistant's own call is refused by `resolveCall`, but as the browser's
   `type` text (Browser, Secrets in pages). Scrubbing cannot catch a
@@ -3704,7 +3721,9 @@ refused (a tool error): both are pictures of the page. They are refused
 too while any frame of the page shows, in its text or a field, a secret
 PCP typed into one of the token's tabs (`held.ts typedShown`: each frame's
 `innerText` and field values through `maskTyped`'s matcher, read in PCP's
-own world; a frame that cannot be read refuses as well): an answer's text
+own world; a frame that cannot be read refuses as well, and so does a page
+with more than `MAX_MASKED_FRAMES` frames, which also lets go of nothing it
+holds): an answer's text
 is masked, a picture or a PDF's text layer could not be. It lets go when no field has the value any more: the field changed,
 or a new document does not have it. For as long as the tab lives, whatever
 document it shows and also once PCP replaced its page (a reset, a move
@@ -3825,7 +3844,8 @@ a tab does not wait behind a call that hangs on it: that call ends with
 the page. `tabs` list and the owner's own input wait for nothing. A caller
 that gives up (an `AbortSignal` on the call, which run_code passes) stops
 waiting at once and passes its turn on; what Playwright was already doing
-finishes alone. One call waits for a download at a time, whichever its
+finishes alone. Only `evaluate` keeps its turn then (`keepTurn`), until the
+script has ended: what the tab may reach is that script's while it runs. One call waits for a download at a time, whichever its
 tab; another meanwhile is told to try again. Profile saves run one at a
 time, and none once the browser has closed, so a call that finished past
 its deadline cannot write over a restore.
@@ -4764,6 +4784,14 @@ nothing of them and the file is written as it is. A newer export of a vault
 restored here from an older one has tokens this vault never had; they come
 back revoked too, and the owner makes them again.
 
+**A restore keeps the owner's credentials.** In that same case, an export of
+the very vault being replaced, the file's `password` and `recovery` grants
+are left out and the vault's own are written back unchanged
+(`keptOwnerGrants`, read in the same transaction before the wipe). They wrap
+the same DEK, so they open the file's rows, and a password or recovery key
+the owner replaced after the export stays replaced. At setup, or for another
+PCP's export, the file's are the ones that open its rows and come with it.
+
 **Who may.** The export asks for the owner's password again (or Touch ID in
 the Mac app: `confirmOwner`), as making a token does: a copied session
 cookie may use the vault but not walk off with it. The restore, when signed
@@ -5010,7 +5038,10 @@ installer with `update`, which pulls the image, checks its signature, and
 starts PCP again only when the container runs another image. Under Quadlet too: Podman's
 own `podman-auto-update.timer`, which an older installer turned on with the
 unit's autoupdate label, checks no signature and cannot follow an image
-pinned by digest, so the unit no longer carries the label.
+pinned by digest, so the unit no longer carries the label. A run that pins a
+version (`PCP_VERSION`, not remembered) removes the timer, which would run
+without the pin and undo it, and keeps the setting, so the next run without
+a pin sets it up again.
 
 **Every image the installer runs is one PCP's workflow signed** (#98).
 `build-images.yml` signs each image's digest with cosign, keyless (GitHub's
@@ -5037,8 +5068,8 @@ skips the check for one run, with a warning, and is not remembered. A
 written: Podman reads one policy file per user (or the system's), so a rule
 for PCP's image would mean rewriting the host's policy for every other
 image. Compose checks nothing; the guide pins digests instead. The
-installer passes `PCP_AUTO_UPDATE=1` into the container, so Settings says
-there is nothing to do. PCP itself still pulls and restarts nothing.
+installer passes `PCP_AUTO_UPDATE=1` into the container while the daily
+update is set up, so Settings says there is nothing to do. PCP itself still pulls and restarts nothing.
 
 **The Linux installer also installs it when the owner asks** (on unless
 `PCP_UPDATE_BUTTON=0`, and only for a channel's tag, `latest` or `develop`,
@@ -5080,6 +5111,23 @@ what changed. Anything else, including an image from before this, leaves the
 update to the copy with a note. With no copy (no timer of PCP's) nothing is
 read, and the unit changes when the installer next runs. `write_unit` leaves drop-ins in `pcp.container.d/` alone
 and names them, since one may do what the unit now does itself.
+
+**A new version that does not start is taken back.** Before it starts the
+new container the installer sets the running one aside
+(`set_previous_aside`): stopped and renamed to `pcp-previous`, or, under
+Quadlet, where systemd removes a unit's container as it stops, the unit's
+text. It is dropped only once `/api/health` answers;
+otherwise `give_up` puts it back on the port it had and the run fails. A
+rollback must not start an older PCP on a migrated database (migrations apply
+at boot and are not undone, and one cut short leaves a line no PCP starts
+on), so where the new PCP ran, `database_state` first asks the previous
+image, in a container with no network and the volume mounted, whether every
+migration in `_prisma_migrations` finished and is one it carries: before the
+new PCP is stopped, so a slow migration is not interrupted, and again after.
+Anything but a clear yes leaves the new PCP in place and says so. Podman
+finds an image by its digest only while it has a name of its repository,
+which the pull moved to the new image, so the previous one is tagged
+`:previous` before its unit starts again.
 
 **Assistants read the version and ask for an install** (#161). Two of
 PCP's own tools, behind `execute_read` and `execute_write`
@@ -5262,8 +5310,11 @@ The authorization response carries `iss` (RFC 9207).
   when the signed-in owner opens the sign-in page and again when they
   approve: public addresses only (the pinned transport API endpoints use),
   no redirect followed, 5 KB at most, JSON. Its `client_id` must be its own
-  URL, it must list its `redirect_uris`, and it must not claim a secret or a
-  key (`token_endpoint_auth_method` `none`). Nothing about it is stored; no
+  URL, it must list its `redirect_uris`, and it must be able to go without a
+  secret or a key: `token_endpoint_auth_method` is `none`, or
+  `token_endpoint_auth_methods_supported` lists it (ChatGPT's prefers
+  `private_key_jwt` and lists both; PCP's metadata does not offer that one, so
+  it uses `none`, with PKCE as every client). Nothing about it is stored; no
   one who has not signed in can make PCP fetch anything.
 - **Dynamic registration** (RFC 7591) at `/oauth/register`, for the others.
   It is open, so it is rate-limited per address, registrations that no
@@ -6763,9 +6814,13 @@ public-only too (`mcp_server.public_only`, as for an endpoint): every request
 PCP makes for it, the MCP transport's and its OAuth discovery, registration
 and token requests, goes through `upstream.ts: serverFetch`, which sends it
 over `openapi/transport.ts` with the address checked as the socket connects,
-refusing private, loopback, link-local and PCP's own addresses. It follows
-redirects as fetch does (`checkedFetch`), each hop a request of its own that
-is checked again, so a redirect cannot lead past the check. The owner clears
+refusing private, loopback, link-local and PCP's own addresses. A redirect
+is followed (`checkedFetch`) with each hop a request of its own that is
+checked again, so it cannot lead past the check. The MCP transport's requests,
+which carry the server's sign-in, follow one within the server's origin only
+(or from http to https on the same host), for every MCP server: the SDK's
+rule, which asks for each redirect back (`redirect: "manual"`). One to
+elsewhere is an error that names the address. The owner clears
 it with the "Public addresses only" switch on the server's page (outside
 Advanced, `#public-only`), for a server on their own network; a server the
 owner adds is not public-only unless they tick it on the add form.

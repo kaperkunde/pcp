@@ -419,6 +419,13 @@ Not defended against:
   HTTPS it is published on every interface, for your home network; behind a
   proxy of your own, keep it off the internet yourself (bind it to
   `127.0.0.1` or firewall it at the provider).
+- In the container image the app's files belong to root and PCP's user only
+  reads them; it writes to `/data` and `/tmp`. The installer and
+  `docker-compose.yaml` start the container with no capabilities and with
+  `no-new-privileges`. Docker from the snap store cannot start a container
+  with the latter, so there the installer leaves it out. If you start the
+  image another way, pass `--cap-drop ALL --security-opt no-new-privileges`
+  yourself.
 - With dynamic DNS on, the service's token or password is stored
   **unencrypted** in the database (the `host_setting` table), because PCP uses
   it while nobody is signed in. Someone who reads the data directory can move

@@ -12,6 +12,7 @@ import {
 } from "./limits"
 import {
   isInside,
+  isLeftoverPart,
   isPartName,
   joinRelative,
   relativeTo,
@@ -24,6 +25,7 @@ import {
   SFTP_STATUS,
   sftpStatus,
   type EntryType,
+  type RemoteEntry,
   type RemoteFs,
   type RemoteStat,
 } from "./sftp"
@@ -48,6 +50,10 @@ import {
  * file that appeared meanwhile is not replaced unless the call said
  * `overwrite`. New files and folders get their mode from the root's umask,
  * set by PCP after the server's own umask had its say.
+ *
+ * A write cut off (a lost connection, PCP stopped) leaves its part file:
+ * no listing shows one, and with `sweep` a listing or a find removes those
+ * it comes across once they are too old to be a write in progress.
  */
 
 export type Entry = {
@@ -235,8 +241,14 @@ export async function openFolder(
   {
     umask,
     guard = OPEN_GUARD,
+    sweep = false,
+    showParts = false,
   }: {
     umask: number
+    /** Remove part files left behind when listing: never a read-only folder. */
+    sweep?: boolean
+    /** List part files too, for the conversion, which names them. */
+    showParts?: boolean
     /**
      * The token's folder levels (#238, folder-levels.ts): checked on the
      * real path each name comes to, so a link is no way past one. None for
@@ -440,6 +452,20 @@ export async function openFolder(
     }
   }
 
+  /** Removes a part file a write left behind; true when it is gone. */
+  async function sweptPart(
+    real: string,
+    { name, stat }: RemoteEntry,
+  ): Promise<boolean> {
+    if (!sweep || !isLeftoverPart(name, stat)) return false
+
+    // Best effort: a listing does not fail for it.
+    return fs.unlink(under(real, [name])).then(
+      () => true,
+      () => false,
+    )
+  }
+
   function entryOf(base: string, name: string, stat: RemoteStat): Entry {
     return {
       name,
@@ -582,9 +608,12 @@ export async function openFolder(
       const out: Entry[] = []
       const here = relativeTo(rootReal, real)
 
-      for (const { name, stat } of entries) {
+      for (const listed of entries) {
+        const { name, stat } = listed
         // A blocked folder (or file) is not there for this token.
         if (!guard.shows([...here, name])) continue
+        if (await sweptPart(real, listed)) continue
+        if (isPartName(name) && !showParts) continue
 
         const entry = entryOf(base, name, stat)
 
@@ -634,9 +663,11 @@ export async function openFolder(
         const base = relative(next.real)
         const here = relativeTo(rootReal, next.real)
 
-        for (const { name, stat } of listed.entries) {
+        for (const entry of listed.entries) {
+          const { name, stat } = entry
           // Neither a blocked folder's name nor what is in it.
           if (!guard.shows([...here, name])) continue
+          if (await sweptPart(next.real, entry)) continue
 
           if (
             test(name) &&

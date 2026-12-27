@@ -482,7 +482,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   on the request's page (`applyAccessRequest`), with what they chose there:
   levels for its token, tiers through `setToolTier` (every server of the
   definition, which the page says) or the vault's setting, the agent's
-  rule through `writeToolRule` over the rule as proposed (`was`).
+  rule through `writeToolRule` over the rule as proposed (`was`), all in
+  one transaction (`writeSavedAccess`: every read and write in it takes
+  its `tx`).
   No decision and nothing the assistant sends writes them, and blocked
   tools stay out of what it can name. The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`
@@ -1033,6 +1035,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
 - `lib/core/openapi` never fetches a remote `$ref`, never follows a redirect
   on a call, and never lets an argument set a header or leave the base URL.
   A schema is untrusted input: new limits go in `openapi/limits.ts`.
+  An MCP server's requests follow a redirect within its origin only, the
+  SDK's rule (`redirect: "manual"`, which `checkedFetch` honours): never set
+  the transport's `redirectPolicy` to `follow`.
   The size of a schema is the owner's limit (`resourceLimits().specBytes`,
   Settings → Resources), never a constant; YAML is read by js-yaml in a worker
   thread (`prepareSpecText`, `openapi/yaml-worker.cjs`) and kept as JSON text
@@ -1366,7 +1371,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   and every address PCP reaches is `google/endpoints.ts` (public addresses
   only). A refused refresh token (`invalid_grant`) marks the account
   `needs_reconnect`, deletes its tokens and makes the servers read as not
-  connected; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
+  connected; a refused client (`invalid_client`) keeps the tokens and asks the
+  owner to check it; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
   levels (nothing is allowed by connecting). Google's servers ask per call
   (form elicitation, `approval_choice`): PCP declares form elicitation for
   them only (revision 2026-07-28 where a server offers it, negotiated:
@@ -1586,7 +1592,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   confirmed it with their password (or Touch ID). It never undoes a
   revocation: into an existing vault, a token the file has live that the
   vault revoked or deleted since is written revoked with its grant blanked
-  (`carriedRevocations`), and the preview marks it. A
+  (`carriedRevocations`), and the preview marks it; and the vault's own
+  export never changes its password or recovery key, which stay the ones in
+  use now (`keptOwnerGrants`). A
   migration that adds a column fails `pnpm typecheck` in
   `lib/core/backup-format.ts` until the format carries it, with the column's
   default so older files still restore.

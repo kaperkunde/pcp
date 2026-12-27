@@ -15,7 +15,12 @@ import { scratchDatabase } from "../test-db"
 import { callServerTool } from "../upstream"
 import { setupVault } from "../vault"
 import { HYXI_SIGNING } from "./examples"
-import { createFakeSignedApi, type FakeSignedApi } from "./fake-signed-api"
+import {
+  checkOAuth1,
+  checkSigV4,
+  createFakeSignedApi,
+  type FakeSignedApi,
+} from "./fake-signed-api"
 import { storedSigning } from "./rows"
 import { forgetAllTokens } from "./token"
 
@@ -326,4 +331,91 @@ describe("an endpoint with signed requests", () => {
       await echo.close()
     }
   })
+
+  for (const signing of [
+    { scheme: "aws-sigv4", region: "eu-west-1", service: "s3" },
+    { scheme: "aws-sigv4", region: "eu-west-1", service: "execute-api" },
+    { scheme: "oauth1-hmac-sha1" },
+  ]) {
+    it(`signs what it sends, as the API checks it: ${signing.scheme} ${signing.service ?? ""}`, async () => {
+      const aws = signing.scheme === "aws-sigv4"
+      const secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+      const echo = await startTestApi()
+      const key = await createSecret(ctx, {
+        name: "Key id",
+        value: "AKIDEXAMPLE",
+      })
+      const argument = (name: string, place: string) => ({
+        name,
+        in: place,
+        required: place === "path",
+        schema: { type: "string" },
+      })
+
+      try {
+        const { id } = await createEndpoint(ctx, {
+          ...(await signedInput()),
+          name: "Objects",
+          baseUrl: `${echo.origin}/signed`,
+          specText: JSON.stringify({
+            openapi: "3.0.3",
+            info: { title: "Objects", version: "1" },
+            servers: [{ url: `${echo.origin}/signed` }],
+            paths: {
+              "/{key}": {
+                get: {
+                  operationId: "listObjects",
+                  parameters: [
+                    argument("key", "path"),
+                    argument("prefix", "query"),
+                    argument("x-amz-meta-note", "header"),
+                  ],
+                  responses: { "200": { description: "Objects" } },
+                },
+              },
+            },
+          }),
+          signing,
+          signKeyIdSecretId: key.id,
+          authSecretName: "Signing secret",
+          authSecretValue: secret,
+        })
+        const server = await getServer(ctx, id)
+        const check = (
+          request: (typeof echo.requests)[number],
+          with_: string,
+        ) =>
+          aws
+            ? checkSigV4(request, {
+                accessKeyId: "AKIDEXAMPLE",
+                secretAccessKey: with_,
+              })
+            : checkOAuth1(request, echo.origin, {
+                consumerKey: "AKIDEXAMPLE",
+                consumerSecret: with_,
+              })
+
+        for (const prefix of ["my photos/", "a+b", "Zoë & 東京 100%~*'()"]) {
+          await callServerTool(
+            ctx,
+            server,
+            "listObjects",
+            { key: "my file+1", prefix, "x-amz-meta-note": "two  words" },
+            PUBLIC,
+          )
+          const sent = echo.requests.at(-1)!
+
+          expect(sent.headers["x-amz-meta-note"]).toBe("two  words")
+          // Percent-escapes alone, as AWS reads it: a "+" would be a plus.
+          expect(decodeURIComponent(sent.url.split("?prefix=")[1]!)).toBe(
+            prefix,
+          )
+          expect(check(sent, secret), prefix).toBe("ok")
+          expect(check(sent, "another secret"), prefix).not.toBe("ok")
+        }
+      } finally {
+        await echo.close()
+      }
+    })
+  }
 })

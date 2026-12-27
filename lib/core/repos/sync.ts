@@ -11,7 +11,7 @@ import {
 } from "./apply"
 import type { ItemDocument } from "./documents"
 import { commitAt, type GitHub } from "./github"
-import { localHash } from "./hash"
+import { localHash, reviewBasis } from "./hash"
 import type { ItemRef } from "./layout"
 import {
   MAX_SYNC_ITEMS_PER_RUN,
@@ -778,6 +778,8 @@ export async function applyMerged(
 export type AddChoice = {
   root: string
   hash: string
+  /** The vault's side as the owner was shown it (reviewAdd's `basis`). */
+  basis: string
   /**
    * A new server or endpoint's first instance, as the owner gave it on the
    * page that adds it: its name, address, sign-in and note.
@@ -798,10 +800,49 @@ export type AddResult = {
   notes: string[]
 }
 
+export type AddReview = {
+  /** The vault's item of that name, which adding it writes over; or none. */
+  foundId: string | null
+  review: ItemReview
+  /**
+   * What the review rests on besides the repository's files: the vault's
+   * item, and what the vault says the item would do. The confirm sends it
+   * back (AddChoice), and once it differs nothing is written.
+   */
+  basis: string
+}
+
+/**
+ * An item from a repository against the vault's item of its name: what the
+ * owner is shown before adding it, and what addFromRepo checks again.
+ */
+export async function reviewAdd(
+  ctx: VaultContext,
+  document: ItemDocument,
+): Promise<AddReview> {
+  const found = await findLocalItem(ctx, document)
+
+  if (found && found.kind === null) {
+    throw new PcpError(
+      "conflict",
+      `Something in your vault is called ${document.name} already.`,
+    )
+  }
+
+  const current = found?.kind
+    ? (await localItem(ctx, found.kind, found.id)).document
+    : null
+  const foundId = found?.id ?? null
+  const review = await reviewInVault(ctx, current, document, foundId)
+
+  return { foundId, review, basis: reviewBasis(current, review.flags) }
+}
+
 /**
  * Adds items the owner chose on the repository's page, exactly as they were
  * shown: read again at the commit they were shown at (`commit`) and applied
- * only when the files hash as they did. Each becomes a linked item.
+ * only when the files hash as they did and the vault's side is still what
+ * they were shown (`basis`). Each becomes a linked item.
  */
 export async function addFromRepo(
   ctx: VaultContext,
@@ -839,19 +880,19 @@ export async function addFromRepo(
         )
       }
 
-      const found = await findLocalItem(ctx, fetched.item.ref)
+      const { foundId, basis } = await reviewAdd(ctx, fetched.document)
 
-      if (found && found.kind === null) {
+      if (basis !== choice.basis) {
         throw new PcpError(
           "conflict",
-          `Something in your vault is called ${fetched.item.ref.name} already.`,
+          "It changed in your vault since you were shown this, so nothing was written. Open it again.",
         )
       }
 
       const applied = await applyItem(ctx, fetched.document, {
-        id: found?.id ?? null,
-        instance: found ? undefined : choice.instance,
-        service: found ? undefined : choice.service,
+        id: foundId,
+        instance: foundId ? undefined : choice.instance,
+        service: foundId ? undefined : choice.service,
         alsoAllow: choice.alsoAllow,
       })
       const kind = fetched.document.kind
@@ -870,7 +911,7 @@ export async function addFromRepo(
         root: choice.root,
         id: applied.id,
         ok: true,
-        message: found ? "Updated from the repository." : "Added.",
+        message: foundId ? "Updated from the repository." : "Added.",
         notes: applied.notes,
       })
     } catch (error) {

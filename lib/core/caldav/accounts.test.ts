@@ -5,6 +5,7 @@ import type { VaultContext } from "../context"
 import { startTestApi, type TestApi } from "../openapi/test-api"
 import { createSecret } from "../secrets"
 import { getServer, listServers } from "../servers"
+import { writeServer } from "../server-meta"
 import { scratchDatabase } from "../test-db"
 import { callServerTool, syncServerTools } from "../upstream"
 import { setupVault } from "../vault"
@@ -203,6 +204,17 @@ describe("adding an account", () => {
     expect(row.statusMessage).toMatch(/refused the credentials/)
   })
 
+  it("finds a kept home again when it is not one it would accept", async () => {
+    const id = await account()
+    const home = `${api.origin}/dav/123456/calendars/`
+
+    await writeServer(ctx, id, { davHomeUrl: "https://calendars.example/1/" })
+    const { calendars } = await call(id, "list_calendars")
+
+    expect(calendars).toHaveLength(4)
+    expect((await getServer(ctx, id)).davHomeUrl).toBe(home)
+  })
+
   it("forgets the home when the address or sign-in changes", async () => {
     const id = await account()
     const { reconnect } = await updateCalendarAccount(ctx, id, {
@@ -280,6 +292,31 @@ describe("addresses", () => {
         "https://dav.co.uk/",
       ),
     ).toBeNull()
+  })
+
+  it("tells a host's own domain by the public suffix list", () => {
+    const accepted = (home: string, typed: string) =>
+      acceptedAddress(
+        `https://${home}/`,
+        `https://${typed}/`,
+        `https://${typed}/`,
+      )
+
+    // Names under a private public suffix are each their own.
+    expect(accepted("other.duckdns.org", "you.duckdns.org")).toBeNull()
+    expect(accepted("other.herokuapp.com", "dav.herokuapp.com")).toBeNull()
+    expect(accepted("other.com.au", "dav.com.au")).toBeNull()
+    expect(accepted("a.b.github.io", "dav.x.github.io")).toBeNull()
+    expect(accepted("you.github.io", "github.io")).toBeNull()
+    // Also where the suffix is further down than the typed host's parent.
+    expect(accepted("b.s3.amazonaws.com", "dav.amazonaws.com")).toBeNull()
+
+    // A host under one's own name there, and a short domain, are fine.
+    expect(accepted("p1.you.duckdns.org", "dav.you.duckdns.org")).not.toBeNull()
+    expect(accepted("p1.abc.de", "dav.abc.de")).not.toBeNull()
+    // Only under the typed host's parent, not all of its domain.
+    expect(accepted("p1.example.com", "dav.team.example.com")).toBeNull()
+    expect(accepted("p1.example.com", "example.com")).toBeNull()
   })
 })
 

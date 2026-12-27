@@ -29,7 +29,7 @@ import {
 import { setupVault } from "../vault"
 import { CHUNK_BYTES } from "./crypt"
 import { openEncryptedFolder, openSealedObject } from "./encrypted"
-import { OBJECTS_FOLDER } from "./limits"
+import { OBJECTS_FOLDER, PART_FILE_AGE_MS } from "./limits"
 import { localFs, localStoreDir } from "./local"
 import { storeRoom, storeUsage } from "./quota"
 import {
@@ -573,6 +573,24 @@ describe("converting a folder on an SSH server", () => {
     expect(await db().storageEntry.count()).toBe(0)
   })
 
+  it("removes old part files as it encrypts, and names one still being written", async () => {
+    const id = await addFolder()
+    const stale = path.join(top, "scans", "x.pdf.0123abcd.pcp-part")
+    const fresh = path.join(top, "scans", "y.pdf.0123abcd.pcp-part")
+    fs.writeFileSync(stale, "half")
+    fs.writeFileSync(fresh, "half")
+    const old = new Date(Date.now() - PART_FILE_AGE_MS - 60_000)
+    fs.utimesSync(stale, old, old)
+
+    const step = await convertStore(ctx, id, "encrypted", PUBLIC)
+    expect(step.done).toBe(true)
+    expect(step.skipped).toContain(
+      "scans/y.pdf.0123abcd.pcp-part (a file still being written)",
+    )
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
+  })
+
   it("refuses a pass-only value in a plain folder, and stays encrypted while it holds one", async () => {
     const id = await addFolder()
     const kept = (
@@ -646,5 +664,60 @@ describe("converting a folder on an SSH server", () => {
     expect(
       data(await call(id, "get_file", { path: "readme.txt" })),
     ).toMatchObject({ text: "hello" })
+  })
+
+  it("keeps a plain file whose name an encrypted one of the same size has", async () => {
+    const id = await addFolder()
+    expect((await convertStore(ctx, id, "encrypted", PUBLIC)).done).toBe(true)
+    await db().storageRoot.update({
+      where: { serverId: id },
+      data: { mode: "plain", converting: "encrypted" },
+    })
+    // One differs only past the first chunk; the other is a true copy.
+    const other = Buffer.alloc(70_000, 7)
+    other[69_999] = 8
+    fs.mkdirSync(path.join(top, "scans"), { recursive: true })
+    fs.writeFileSync(path.join(top, "scans", "a.pdf"), other)
+    fs.mkdirSync(path.join(top, "scans", "2026"))
+    fs.writeFileSync(path.join(top, "scans", "2026", "b.txt"), "bee")
+
+    const step = await convertStore(ctx, id, "encrypted", PUBLIC)
+    expect(step.done).toBe(true)
+    expect(step.skipped).toContain(
+      "scans/a.pdf (the encrypted store has another file of that name)",
+    )
+    expect(
+      fs.readFileSync(path.join(top, "scans", "a.pdf")).equals(other),
+    ).toBe(true)
+    expect(fs.existsSync(path.join(top, "scans", "2026"))).toBe(false)
+  })
+
+  it("keeps an encrypted file whose name a plain one of the same size has", async () => {
+    const id = await addFolder()
+    const original = fs.readFileSync(path.join(top, "scans", "a.pdf"))
+    expect((await convertStore(ctx, id, "encrypted", PUBLIC)).done).toBe(true)
+
+    // Another app's files: one of the same size, and one the same.
+    fs.writeFileSync(path.join(top, "readme.txt"), "world")
+    fs.mkdirSync(path.join(top, "scans"))
+    fs.writeFileSync(path.join(top, "scans", "a.pdf"), original)
+
+    const step = await convertStore(ctx, id, "plain", PUBLIC)
+    expect(step.done).toBe(false)
+    expect(step.skipped).toEqual([
+      "readme.txt (a plain file of that name is there)",
+    ])
+    expect(fs.readFileSync(path.join(top, "readme.txt"), "utf8")).toBe("world")
+    expect(
+      await db().storageEntry.count({ where: { serverId: id, folder: false } }),
+    ).toBe(1)
+
+    // Out of the way, the encrypted one comes back as it was.
+    fs.renameSync(path.join(top, "readme.txt"), path.join(top, "theirs.txt"))
+    expect((await convertStore(ctx, id, "plain", PUBLIC)).done).toBe(true)
+    expect(fs.readFileSync(path.join(top, "readme.txt"), "utf8")).toBe("hello")
+    expect(
+      fs.readFileSync(path.join(top, "scans", "a.pdf")).equals(original),
+    ).toBe(true)
   })
 })
