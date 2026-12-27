@@ -60,7 +60,14 @@ import {
   type StorageConnect,
   type StoreMode,
 } from "./storage/roots"
-import type { FolderPass } from "./storage/folder-levels"
+import {
+  folderNames,
+  loadStoreLevels,
+  namedPass,
+  pathGuard,
+  type FolderPass,
+  type PathGuard,
+} from "./storage/folder-levels"
 import { remoteFs } from "./storage/sftp"
 import {
   makeExitDialer,
@@ -2676,12 +2683,13 @@ export function storageConnect(
 /**
  * A storage root's folder for the owner's file browser, opened for one
  * request: `run` gets it, and the session is closed after. Refused while
- * the root's SSH server is gone or its host key not pinned.
+ * the root's SSH server is gone or its host key not pinned. What is done
+ * there for a token takes its `guard`; the owner's own pages have none.
  */
 export async function withStorageFolder<T>(
   ctx: VaultContext,
   serverId: string,
-  { publicUrl }: { publicUrl: string },
+  { publicUrl, guard }: { publicUrl: string; guard?: PathGuard },
   run: (folder: StorageFolder, loaded: LoadedStorage) => Promise<T>,
 ): Promise<T> {
   const loaded = await loadStorageRoot(ctx, serverId)
@@ -2691,16 +2699,22 @@ export async function withStorageFolder<T>(
     throw new PcpError("state", unreachable.split("\n")[0]!)
   }
 
-  return withFolder(ctx, loaded, storageConnect(ctx, loaded), (folder) =>
-    run(folder, loaded),
+  return withFolder(
+    ctx,
+    loaded,
+    storageConnect(ctx, loaded),
+    (folder) => run(folder, loaded),
+    guard,
   )
 }
 
 /**
  * Saves files that arrived by upload links made with a store as their
- * destination (store-uploads.ts), each store opened as the owner's file
- * browser opens it, with the key this request holds. Run by check_upload
- * and, after the answer, by any request that brings the vault's key.
+ * destination (store-uploads.ts), each store opened with the key this
+ * request holds, whoever's it is, and at the levels the link's own token has
+ * for its folders now (#238). A folder that asks takes a file only where the
+ * owner's upload page named it. Run by check_upload and, after the answer,
+ * by any request that brings the vault's key.
  */
 export function deliverUploads(
   ctx: VaultContext,
@@ -2716,16 +2730,33 @@ export function deliverUploads(
 ): Promise<Delivery[]> {
   return deliverStoreUploads(ctx, {
     ...options,
-    open: (storeId, run) =>
-      withStorageFolder(ctx, storeId, { publicUrl }, (folder, loaded) => {
-        if (loaded.server.readOnly) {
-          throw new PcpError(
-            "state",
-            `${loaded.server.name} is read-only in PCP now, so nothing is saved there.`,
-          )
-        }
-        return run(folder)
-      }),
+    open: async ({ storeId, tokenId, folder: into, shown }, run) => {
+      const levels = await loadStoreLevels(ctx, tokenId, storeId)
+      const names = folderNames(into)
+      const guard = pathGuard(
+        storeId,
+        levels,
+        shown ? namedPass(storeId, levels, names) : undefined,
+      )
+      // As it is named, before anything connects or is made; the store
+      // checks what the name leads to.
+      guard.reach(names)
+
+      return withStorageFolder(
+        ctx,
+        storeId,
+        { publicUrl, guard },
+        (folder, loaded) => {
+          if (loaded.server.readOnly) {
+            throw new PcpError(
+              "state",
+              `${loaded.server.name} is read-only in PCP now, so nothing is saved there.`,
+            )
+          }
+          return run(folder)
+        },
+      )
+    },
   })
 }
 

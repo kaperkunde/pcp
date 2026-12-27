@@ -20,7 +20,8 @@ import { joinRelative, splitPath } from "./storage/paths"
  * pages, through `after()`) saves it in that folder: unwrapped with the
  * vault key, written through the store's own StorageFolder (encrypted per
  * store, confined, never over a file already there: a name taken gets
- * " (2)" and so on). Never on a timer: nothing holds the key in between.
+ * " (2)" and so on), within the levels the link's token has for the store's
+ * folders at that moment. Never on a timer: nothing holds the key in between.
  *
  * The folder, then the path the file got, is kept encrypted under the
  * vault's key (`file_link_store_path:<id>`), so the database names no file
@@ -59,9 +60,21 @@ export function cleanFolder(raw: string | undefined): string {
   return joinRelative(splitPath(raw ?? ""))
 }
 
-/** Opens a store by its server id for one run (upstream.ts). */
+/** Where files go, and for whom: the same for all saved in one opening. */
+export type StoreDestination = {
+  /** The store's server id. */
+  storeId: string
+  /** The token whose link it is: its folder levels apply. */
+  tokenId: string
+  /** The folder the link was made for; "" the top. */
+  folder: string
+  /** Whether the owner's upload page named the folder to them. */
+  shown: boolean
+}
+
+/** Opens a store for one destination and one run (upstream.ts). */
 export type StoreOpener = <T>(
-  storeId: string,
+  destination: StoreDestination,
   run: (folder: StorageFolder) => Promise<T>,
 ) => Promise<T>
 
@@ -84,21 +97,27 @@ async function saveOne(
   name: string,
   bytes: Buffer,
 ): Promise<string> {
-  if (dir) {
-    await folder.makeFolder(dir, { parents: true })
-  }
+  let made = dir === ""
 
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1; ;) {
     const at = joinRelative([...splitPath(dir), nameTry(name, attempt)])
 
     try {
       return (await folder.save(at, bytes, { overwrite: false })).path
     } catch (error) {
+      // Made only when it is not there: a folder above it may be closed to
+      // the token where this one is open.
+      if (!made && isPcpError(error) && error.code === "not_found") {
+        made = true
+        await folder.makeFolder(dir, { parents: true })
+        continue
+      }
       if (
         attempt < MAX_NAME_TRIES &&
         isPcpError(error) &&
         error.code === "conflict"
       ) {
+        attempt++
         continue
       }
       throw error
@@ -183,17 +202,42 @@ async function deliver(
     (row) =>
       retryNow || now.getTime() - (failedAt.get(row.id) ?? 0) >= RETRY_AFTER_MS,
   )
-  const byStore = new Map<string, FileLink[]>()
+  const done: Delivery[] = []
+  const failed = (link: FileLink, error: unknown) => {
+    failedAt.set(link.id, now.getTime())
+    done.push({
+      resultId: link.resultId,
+      storeId: link.storeId!,
+      error: words(error),
+    })
+  }
+  const groups = new Map<
+    string,
+    { destination: StoreDestination; links: FileLink[] }
+  >()
 
-  for (const row of rows) {
-    byStore.set(row.storeId!, [...(byStore.get(row.storeId!) ?? []), row])
+  for (const link of rows) {
+    try {
+      const destination: StoreDestination = {
+        storeId: link.storeId!,
+        tokenId: link.tokenId,
+        folder: openStorePath(ctx, link) ?? "",
+        shown: link.uploadLinkId !== null,
+      }
+      const key = JSON.stringify(destination)
+      const group = groups.get(key) ?? { destination, links: [] }
+      group.links.push(link)
+      groups.set(key, group)
+    } catch (error) {
+      failed(link, error)
+    }
   }
 
-  const done: Delivery[] = []
+  for (const { destination, links } of groups.values()) {
+    const { storeId } = destination
 
-  for (const [storeId, links] of byStore) {
     try {
-      await open(storeId, async (folder) => {
+      await open(destination, async (folder) => {
         for (const link of links) {
           try {
             const key = decrypt(
@@ -208,7 +252,7 @@ async function deliver(
             )
             const path = await saveOne(
               folder,
-              openStorePath(ctx, link) ?? "",
+              destination.folder,
               openLinkName(key, link) ||
                 `upload-${now.toISOString().slice(0, 10)}`,
               bytes,
@@ -229,16 +273,14 @@ async function deliver(
             failedAt.delete(link.id)
             done.push({ resultId: link.resultId, storeId, path })
           } catch (error) {
-            failedAt.set(link.id, now.getTime())
-            done.push({ resultId: link.resultId, storeId, error: words(error) })
+            failed(link, error)
           }
         }
       })
     } catch (error) {
       for (const link of links) {
         if (done.some((each) => each.resultId === link.resultId)) continue
-        failedAt.set(link.id, now.getTime())
-        done.push({ resultId: link.resultId, storeId, error: words(error) })
+        failed(link, error)
       }
     }
   }

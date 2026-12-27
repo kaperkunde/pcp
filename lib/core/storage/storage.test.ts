@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { createApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
+import { db } from "../db"
 import { getServer } from "../servers"
 import { closeAllSshConnections } from "../ssh/client"
 import { startFakeSsh, type FakeSsh } from "../ssh/fake-server"
@@ -20,10 +21,12 @@ import {
 } from "../tool-results"
 import {
   callServerTool,
+  deliverUploads,
   openStorageDownload,
   syncServerTools,
   withStorageFolder,
 } from "../upstream"
+import { createUploadLink, uploadToPage } from "../upload-links"
 import { setupVault } from "../vault"
 import { writeFolderLevel } from "./folder-levels"
 import { OBJECTS_FOLDER } from "./limits"
@@ -565,6 +568,54 @@ describe("levels per folder (#238)", () => {
     expect(refusal(await call(id, "get_file", { path: "stamp.pdf" }))).toMatch(
       /asked about first/,
     )
+  })
+
+  it("saves an uploaded file through no link into a blocked or asking folder", async () => {
+    const id = await levelled("plain")
+    await db().apiToken.update({
+      where: { id: tokenId },
+      data: { shareFiles: true },
+    })
+    fs.mkdirSync(path.join(top, "Kevin", "ok"))
+    fs.symlinkSync(path.join(top, "Kevin", "ok"), path.join(top, "fine"))
+    fs.symlinkSync(path.join(top, "Kevin", "private"), path.join(top, "door"))
+    fs.symlinkSync(path.join(top, "Kevin", "ask"), path.join(top, "hatch"))
+    const before = filesUnder(path.join(top, "Kevin"))
+
+    for (const folder of ["door", "door/new", "hatch", "fine"]) {
+      const link = await createUploadLink(ctx, {
+        tokenId,
+        ...PUBLIC,
+        purpose: "scans",
+        destination: { storeId: id, storeName: "Scans", folder },
+      })
+      await uploadToPage(
+        link.url.split("/").pop()!,
+        (async function* () {
+          yield Buffer.from("new")
+        })(),
+        { contentType: null, contentLength: null, name: "new.txt" },
+      )
+      const [done] = await deliverUploads(ctx, {
+        ...PUBLIC,
+        uploadLinkId: link.id,
+      })
+
+      expect(done, folder).toMatchObject(
+        folder === "fine"
+          ? { path: "Kevin/ok/new.txt" }
+          : {
+              error: expect.stringMatching(
+                folder === "hatch" ? /asked about first/ : /does not open/,
+              ),
+            },
+      )
+    }
+
+    expect(filesUnder(path.join(top, "Kevin")).sort()).toEqual(
+      [...before, path.join(top, "Kevin", "ok", "new.txt")].sort(),
+    )
+    expect(fs.existsSync(path.join(top, "Kevin", "private", "new"))).toBe(false)
   })
 
   it("refuses a move out of a blocked folder and a delete that holds one", async () => {
