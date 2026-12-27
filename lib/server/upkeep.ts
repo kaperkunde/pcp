@@ -16,8 +16,9 @@ import { catchUpVault } from "@/lib/core/vault-upkeep"
  * in between, and nothing here runs on a timer.
  */
 export function requestUpkeep(ctx: VaultContext, publicUrl: string): void {
-  // Linked repositories due a sync are synced.
-  after(() => runDueSyncs(ctx))
+  // Linked repositories due a sync are synced once this answer is sent,
+  // with the key this request brought: nothing holds one in between.
+  after(() => runDueSyncs(ctx, { publicUrl }))
   // What an older PCP kept in plain text is sealed, a batch at a time;
   // and what once ran at boot (endpoints another version built, the
   // browser's tools) runs once per process, now that a key is here.

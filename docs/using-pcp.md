@@ -407,7 +407,8 @@ other Read tools it could use and ask you for one, with its reason, on the
 request's page, where you tick what to give it and it reviews again. On a token's
 page, a tool can be set to **Agent** (Agent approves): a call of it runs
 once when your agent recommends approving, and asks you as **Ask** does
-otherwise. Proposals (a new server, levels, a memory to share) always wait
+otherwise, also when the call is too long for your agent to read whole.
+Proposals (a new server, levels, a memory to share) always wait
 for you. Give Agent approves to tools whose mistakes you can live with.
 
 The review comes first on the request's page, above the request's details,
@@ -851,7 +852,11 @@ where you signed in, but no tool hands back a cookie or local storage. The
 one way an assistant's JavaScript runs in a page is `evaluate`, and it asks you
 per site, showing the whole script: **Run it once**, or **Allow scripts at this
 site** for the token (the token's page lists those, and takes them back). It
-is refused while a field holds a secret PCP typed, and while it runs the tab
+is refused in a page PCP typed a secret into, also once the field is empty,
+and while the page shows one. What a script leaves in a page (a timer, a
+listener) goes on until the page is loaded anew, so PCP types no secret into a
+page a script ran in, nor into a window that shares it: the assistant resets
+the tab (or opens the page in a new one) and types it there. While it runs the tab
 reaches its own site's domain only (any host under the same registrable domain,
 like `api.example.com` from `www.example.com`, never an IP address or a host
 under a public suffix such as `github.io`) and the other hosts you allowed for

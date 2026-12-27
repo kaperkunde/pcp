@@ -18,6 +18,7 @@ describe("exitVerdict: addresses judged from the exit's side", () => {
       "0.0.0.0",
       "::",
       "::ffff:127.0.0.1",
+      "64:ff9b::7f00:1",
     ]) {
       expect(exitVerdict(address, 8080, side)).toBe("own")
       expect(exitVerdict(address, 8080, { ...side, allowPrivate: true })).toBe(
@@ -31,6 +32,38 @@ describe("exitVerdict: addresses judged from the exit's side", () => {
       exitVerdict("203.0.113.7", 22, { ...side, allowPrivate: true }),
     ).toBe("own")
     expect(exitVerdict("[2001:DB8::7]", 22, side)).toBe("own")
+  })
+
+  it("knows the exit's own address in any spelling, on either side", () => {
+    for (const allowPrivate of [false, true]) {
+      for (const address of [
+        "::ffff:203.0.113.7",
+        "[::ffff:cb00:7107]",
+        "0:0:0:0:0:FFFF:CB00:7107",
+        "64:ff9b::203.0.113.7",
+        "[64:ff9b::cb00:7107]",
+        "2001:db8:0:0::7",
+      ]) {
+        expect(
+          exitVerdict(address, 22, { ...side, allowPrivate }),
+          address,
+        ).toBe("own")
+      }
+
+      expect(
+        exitVerdict("203.0.113.7", 22, {
+          own: ["::ffff:203.0.113.7"],
+          allowPrivate,
+        }),
+      ).toBe("own")
+    }
+
+    // A neighbour is judged as it was: NAT64 stays behind the private line.
+    expect(exitVerdict("::ffff:8.8.8.8", 443, side)).toBe("ok")
+    expect(exitVerdict("64:ff9b::808:808", 443, side)).toBe("private")
+    expect(
+      exitVerdict("64:ff9b::808:808", 443, { ...side, allowPrivate: true }),
+    ).toBe("ok")
   })
 
   it("refuses the exit's network without a private line", () => {
@@ -60,6 +93,10 @@ describe("exitVerdict: addresses judged from the exit's side", () => {
       "::ffff:169.254.169.254",
       "::ffff:a9fe:a9fe",
       "64:ff9b::a9fe:a9fe",
+      "::ffff:100.100.100.200",
+      "64:ff9b::100.100.100.200",
+      "::ffff:168.63.129.16",
+      "64:ff9b::168.63.129.16",
     ]) {
       expect(exitVerdict(address, 80, side)).toBe("local")
       expect(exitVerdict(address, 80, { ...side, allowPrivate: true })).toBe(

@@ -1912,10 +1912,10 @@ per exit for their TTL (10 seconds to 10 minutes, 512 entries).
 **From the exit's side** (`exits/check.ts`): never the exit's loopback or
 its own address (where PCP's connection went), whatever the levels say;
 never a link-local address (169.254.0.0/16, fe80::/10) or a cloud metadata
-service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16,
-in their IPv4-mapped and NAT64 spellings too) either, whatever the levels
-say: through an exit those are the exit machine's own, its cloud
-credentials among them; its private and other non-public ranges only for a
+service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16)
+either, whatever the levels say: through an exit those are the exit
+machine's own, its cloud credentials among them (each of these is known in
+its IPv4-mapped and NAT64 spellings too); its private and other non-public ranges only for a
 token whose `private` line allows private addresses; never PCP's own
 addresses; everything public passes. The one way to the exit's loopback is
 the port of a container PCP started, which never comes through `dial`.
@@ -2379,9 +2379,15 @@ items at once.
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
-  otherwise kept. Both: a conflict, nothing applied, and a notice with keep
-  mine, take theirs, or let an assistant help. Neither: nothing. The latest
-  change wins only when one side changed.
+  otherwise kept. Every push sync makes (also keep mine's, and an approved
+  merge's) first asks GitHub again who reads the repository and runs the
+  push's review's own check (`needsShareReview`): when it is not private
+  and anything in the files it would change looks personal, nothing is
+  pushed, and the item stays a local change whose note says so until the
+  owner confirms it in the push's review. A tick there is for that push
+  only. Both: a conflict, nothing applied, and a notice with keep mine, take
+  theirs, or let an assistant help. Neither: nothing. The latest change wins
+  only when one side changed.
 - **Trust on a pull.** From a trusted repository the owner pushes to (read
   and write), a change that is text only (`textOnly`) is applied at once.
   An item imported from a read-only repository is **pinned** to the commit
@@ -2423,7 +2429,8 @@ items at once.
   the merged files and the review one `repo_change` request that shows the
   owner the final files in full, against the vault's and the repository's,
   with every flag; allowing it applies those files, only if neither side
-  moved since, and with two-way sync pushes them too.
+  moved since, and with two-way sync pushes them too (as sync does,
+  above).
 - **Assistants proposing a push** (`repos/assist-share.ts`), the same
   tokens, through the memory tool under `/repos/share/`: `view` lists the
   repositories PCP pushes to, and then the items of the vault the token sees
@@ -3343,7 +3350,7 @@ real Chromium profile instead. The browser is then started with
 `launchPersistentContext` on that profile's folder: Chromium's own default
 context is the persistent one, and the snapshot context, the exits' and
 web_fetch's are made beside it as before, in the same Chromium, behind the
-same proxy, gate, address checks and downloads policy. The blank page
+same gate, address checks and downloads policy. The blank page
 Chromium opens there stays as PCP's own (never a tab): without a window,
 Chromium quits with its last tab.
 
@@ -3441,10 +3448,32 @@ a forward proxy on 127.0.0.1 (`--proxy-server`, with loopback not
 bypassed; QUIC off and WebRTC kept to the proxy, since UDP would go around
 it). PCP resolves each name, checks every address, and dials the one it
 checked, for pages, redirects, scripts and images alike, as web fetch's
-transport does. Public addresses pass; private ones pass while an open tab
-belongs to a token whose `private` line allows them (the proxy cannot tell
-which tab a connection is for, so this is per browser; tabs the owner opens
-follow the line for all tokens); PCP's own address never. Refusals are
+transport does. Public addresses pass; private ones only for a tab whose
+token's `private` line allows them (tabs the owner opens follow the line for
+all tokens); PCP's own address never. A proxy knows which context a
+connection is for, not which tab, so each context has its own proxy, and
+where a tab is decides what it reaches:
+
+- The snapshot context reaches public addresses only.
+- A private address PCP opens in a tab that may reach it opens in the
+  private context, made on first use; a tab elsewhere moves there, and back
+  for a public address, as with the persistent profile (`placementOf`,
+  `placeTab`). The look-up only places the tab: the proxy checks again. What
+  a page does itself stays in its tab's context, so a public page's link to
+  a private address is refused until `navigate` opens it. The private
+  context starts from the snapshot's sign-ins and shares them
+  (`shared-sign-ins.ts`): cookies both ways as tabs are placed and at each
+  save, local storage and IndexedDB put together in the saved profile (per
+  origin, from the context that opened a page there last), so the other
+  context has those once the browser starts again.
+- The persistent profile is one context for every token: it reaches private
+  addresses only while every tab in it may.
+- An exit has one context for the tabs that may (on the exit's side) and one
+  for the others, and so has web_fetch.
+
+A context's reach is worked out again whenever a tab comes, goes or changes
+hands or its token's line is read (`recomputePrivate`); when it ends, the
+connections open to private addresses there are closed. Refusals are
 remembered for half a minute so an answer can say why a page did not open.
 Hosts are never logged.
 
@@ -3576,8 +3605,17 @@ read), which is why every part of it is narrow:
   the site, the page and the whole script, unfolded. Its answers are Run it
   once, Allow scripts at this site, Block scripts at this site and Not now;
   none changes the tool's own level, and a blocked tool stays blocked.
-- It is refused while a field holds a secret PCP typed (`held.ts`), as
-  `screenshot` is.
+- A document has an assistant's script or a secret PCP typed, never both
+  (`traces.ts`). `evaluate` is refused in a document a secret was typed into,
+  whatever its fields hold now, and, as `screenshot` is, while the page shows
+  one (`held.ts typedShown`); `type` refuses a secret (its password or code,
+  not the login name) in a document a script ran in, before the owner is
+  asked and again right before the text goes in. A document is known by its
+  main frame's loader id, which `history.pushState`, `document.open` and a
+  `javascript:` address keep, and which comes back with a page Chromium
+  restores from its back/forward cache. A window and the page that opened it
+  (not with `noopener`) share one record: a script in either keeps secrets out
+  of both until the tab is reset, which gives its new page a record of its own.
 - While it runs the tab reaches its own site only. The tab's DevTools
   session enables request interception (`Fetch`) for every request its
   frames and dedicated workers make and fails the ones to another site;
@@ -3588,7 +3626,7 @@ read), which is why every part of it is narrow:
   reached for (`Network.webSocketCreated`) at once. A proxy cannot tell tabs
   apart, so another tab's new connection elsewhere waits those few seconds
   too. What the script leaves running (a timer) goes on as the page's own
-  scripts would.
+  scripts would, for as long as its document does; the request says so.
 - It is bounded (`EVALUATE_TIMEOUT_MS`, its own work and any promise), its
   result handed over by value (a node or a cycle in words), as JSON with
   any secret PCP typed in the tab masked (`maskTyped`, below), and a long
@@ -6495,7 +6533,10 @@ with allowances, the site lines, the exit's level, scripts and the hosts they
 reach, the secret's lasting allowance), never by comparing names, claims each
 as allow-once does (one winner, however many answers race) and runs it as
 allow-once runs it, after the answer has gone (`after-answer.ts`), its
-outcome led by the id of the answer that allowed it. A call that puts kept
+outcome led by the id of the answer that allowed it. The owner did not read
+a settled call, though, so it runs as one at Always allow does: a browser
+site the token has no line for is still asked about, and a wrapper's run is
+not an approved one. A call that puts kept
 values back (#208), a hand-over, a tab's pace and every proposal stay
 waiting, as does another token's request (an answer writes this token's
 level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
@@ -6844,7 +6885,10 @@ Ask, or presses Review again later. It ends by calling
 `submit_review` (summary, recommendation, reasons, risks); no
 `tool_choice` is forced and no temperature sent, since some models refuse
 either. A run is bounded by its steps, its time and the calls a step may
-make; one that went past a bound is `cut`. The review is a
+make; one that went past a bound is `cut`. It reads at most
+`AGENT_MAX_REQUEST_TEXT_CHARS` of the request; a longer one is cut there and
+its review kept with `requestCut`, which the agent is told and the page says:
+such a review only advises, and the call stays the owner's. The review is a
 `permission_review` row, sealed under the vault key with the request's id
 as associated data, keyed by the request's `args_hash` (a changed request
 reads as stale and is reviewed again), claimed so two processes never run

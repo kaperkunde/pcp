@@ -1,6 +1,10 @@
 import { BlockList, isIP } from "node:net"
 
-import { isOwnAddress, isPublicAddress } from "../openapi/address"
+import {
+  canonicalAddress,
+  isOwnAddress,
+  isPublicAddress,
+} from "../openapi/address"
 
 /**
  * Which addresses an exit may connect to, judged from the exit's side:
@@ -21,6 +25,10 @@ import { isOwnAddress, isPublicAddress } from "../openapi/address"
  *   PCP's side.
  * - PCP's own addresses: never, as for web fetch.
  * - Every other address is public, and passes.
+ *
+ * An address is compared as the one it reaches (canonicalAddress): an
+ * IPv4-mapped or NAT64 one, which the exit's resolver may hand out, counts
+ * as its IPv4 address.
  */
 
 export type ExitVerdict = "ok" | "private" | "own" | "local"
@@ -29,23 +37,14 @@ const loopback = new BlockList()
 loopback.addSubnet("127.0.0.0", 8, "ipv4")
 loopback.addSubnet("0.0.0.0", 8, "ipv4")
 loopback.addSubnet("::", 127, "ipv6") // unspecified and ::1
-loopback.addSubnet("::ffff:127.0.0.0", 104, "ipv6")
-loopback.addSubnet("::ffff:0.0.0.0", 104, "ipv6")
 
-/** Link-local, and the cloud metadata services, in every spelling PCP dials. */
+/** Link-local, and the cloud metadata services. */
 const local = new BlockList()
 local.addSubnet("169.254.0.0", 16, "ipv4")
 local.addAddress("100.100.100.200", "ipv4")
 local.addAddress("168.63.129.16", "ipv4")
 local.addSubnet("fe80::", 10, "ipv6")
 local.addAddress("fd00:ec2::254", "ipv6")
-local.addSubnet("::ffff:169.254.0.0", 112, "ipv6")
-local.addAddress("::ffff:100.100.100.200", "ipv6")
-local.addAddress("::ffff:168.63.129.16", "ipv6")
-// NAT64 (RFC 6052): the exit's resolver may hand these out for IPv4 ones.
-local.addSubnet("64:ff9b::a9fe:0", 112, "ipv6")
-local.addAddress("64:ff9b::6464:64c8", "ipv6")
-local.addAddress("64:ff9b::a83f:8110", "ipv6")
 
 function bare(address: string): string {
   return address
@@ -54,9 +53,14 @@ function bare(address: string): string {
     .toLowerCase()
 }
 
+/** The address one spelling of it reaches, for the comparisons here. */
+function reached(address: string): string {
+  return canonicalAddress(bare(address))
+}
+
 /** Whether an address is a loopback (or unspecified) one, on whichever host. */
 export function isLoopbackAddress(address: string): boolean {
-  const value = bare(address)
+  const value = reached(address)
   const family = isIP(value)
   return family !== 0 && loopback.check(value, family === 4 ? "ipv4" : "ipv6")
 }
@@ -70,7 +74,7 @@ export type ExitSide = {
 
 /** Whether an address is link-local or a cloud metadata service's. */
 export function isLocalOrMetadataAddress(address: string): boolean {
-  const value = bare(address)
+  const value = reached(address)
   const family = isIP(value)
   return family !== 0 && local.check(value, family === 4 ? "ipv4" : "ipv6")
 }
@@ -81,7 +85,7 @@ export function exitVerdict(
   port: number,
   { own, allowPrivate }: ExitSide,
 ): ExitVerdict {
-  const value = bare(address)
+  const value = reached(address)
 
   if (isIP(value) === 0) {
     return "private"
@@ -89,7 +93,7 @@ export function exitVerdict(
 
   if (
     isLoopbackAddress(value) ||
-    own.some((mine) => bare(mine) === value) ||
+    own.some((mine) => reached(mine) === value) ||
     isOwnAddress(value, port)
   ) {
     return "own"
@@ -99,7 +103,7 @@ export function exitVerdict(
     return "local"
   }
 
-  if (isPublicAddress(value)) {
+  if (isPublicAddress(bare(address))) {
     return "ok"
   }
 

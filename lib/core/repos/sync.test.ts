@@ -21,6 +21,7 @@ import {
 } from "./store"
 import {
   addFromRepo,
+  applyMerged,
   approveChange,
   declineChange,
   forgetSyncLooks,
@@ -40,8 +41,12 @@ import {
   REFRESH_TOKEN,
 } from "./test-vault"
 import type { ItemKind } from "./layout"
-import { localItems } from "./local"
-import { serializeItem, type WrapperDocument } from "./documents"
+import { localItem, localItems } from "./local"
+import {
+  serializeItem,
+  type ItemDocument,
+  type WrapperDocument,
+} from "./documents"
 import { createBrowserServer } from "../browser/server"
 import { getWrapper } from "../wrappers/admin"
 
@@ -86,12 +91,19 @@ async function linkedSkill({
   trust = "untrusted",
   access = "read",
   bidirectional = false,
+  hidden = false,
 }: {
   trust?: "trusted" | "untrusted"
   access?: "read" | "write"
   bidirectional?: boolean
+  hidden?: boolean
 } = {}) {
+  if (access === "write") {
+    fake.tokens.set(PAT, { push: true })
+  }
+
   fake.addRepo("ada", "shared", {
+    private: hidden,
     files: {
       "skills/notes/SKILL.md": skillMd("Take notes.", "Write it down."),
     },
@@ -99,7 +111,6 @@ async function linkedSkill({
   let secretId: string | null = null
 
   if (access === "write") {
-    fake.tokens.set(PAT, { push: true })
     secretId = (await createSecret(ctx, { name: "GitHub token", value: PAT }))
       .id
   }
@@ -417,6 +428,120 @@ describe("sync by hash", () => {
     })
     expect(await syncItem(ctx, itemId)).toMatchObject({ outcome: "local" })
     expect(remoteSkill()).toContain("Take short notes.")
+  })
+
+  it("leaves a change that looks personal for the push's review where anyone can read the repository", async () => {
+    const { repoId, itemId, skillId } = await linkedSkill({
+      access: "write",
+      bidirectional: true,
+      hidden: true,
+    })
+    const edit = async (description: string) =>
+      updateSkill(ctx, skillId, {
+        ...(await getSkill(ctx, skillId)),
+        description,
+      })
+
+    // Private: what looks personal is advice, and it is pushed.
+    await edit("Send them to ada@lovelace.dev.")
+    expect(await syncItem(ctx, itemId)).toMatchObject({ outcome: "pushed" })
+
+    // Public since: GitHub is asked again before the push.
+    fake.repos.get("ada/shared")!.private = false
+    await edit("Send notes to ada@lovelace.dev.")
+    const before = remoteSkill()
+    expect(await syncItem(ctx, itemId)).toMatchObject({
+      outcome: "local",
+      message: expect.stringMatching(/^Not pushed: one thing .*ada\/shared/),
+    })
+    expect(remoteSkill()).toBe(before)
+
+    // The same from a due sync, with PCP's own address given.
+    await edit("Runs at pcp.lovelace.dev.")
+    await db().repoItem.update({
+      where: { id: itemId },
+      data: { lastSyncAt: null },
+    })
+    expect(
+      await runDueSyncs(ctx, { publicUrl: "https://pcp.lovelace.dev" }),
+    ).toEqual({ synced: 1 })
+    expect(remoteSkill()).toBe(before)
+    const held = await getRepoItem(ctx, itemId)
+    expect(held.state).toBe("local")
+    expect(held.data.note).toMatch(/^Not pushed: .*review and push it/)
+    expect(held.data.note).not.toContain("lovelace")
+
+    // The owner's review pushes it, and sync is in step again.
+    await share(repoId, { kind: "skill", id: skillId })
+    expect(remoteSkill()).toContain("Runs at pcp.lovelace.dev.")
+    expect(await syncItem(ctx, itemId)).toMatchObject({ outcome: "same" })
+
+    // Nothing personal: pushed as before.
+    await edit("Take notes.")
+    expect(await syncItem(ctx, itemId)).toMatchObject({ outcome: "pushed" })
+  })
+
+  it("keeps mine without pushing what looks personal", async () => {
+    const { itemId, skillId } = await linkedSkill({
+      access: "write",
+      bidirectional: true,
+    })
+    await updateSkill(ctx, skillId, {
+      ...(await getSkill(ctx, skillId)),
+      description: "Mine, ada@lovelace.dev.",
+    })
+    changeRemote(skillMd("Theirs.", "Write it down."))
+    await syncItem(ctx, itemId)
+    const { pending } = (await getRepoItem(ctx, itemId)).data
+
+    expect(await keepMine(ctx, itemId, { sha: pending!.sha })).toMatchObject({
+      outcome: "local",
+    })
+    expect(remoteSkill()).toContain("Theirs.")
+    expect(await getRepoItem(ctx, itemId)).toMatchObject({
+      state: "local",
+      data: { pending: null, note: expect.stringMatching(/^Not pushed/) },
+    })
+    expect(await syncItem(ctx, itemId)).toMatchObject({ outcome: "local" })
+    expect(remoteSkill()).toContain("Theirs.")
+  })
+
+  it("applies an approved merge without pushing what looks personal, unless the repository has it already", async () => {
+    const { itemId, skillId } = await linkedSkill({
+      access: "write",
+      bidirectional: true,
+    })
+    const merge = async (theirs: string, description: string) => {
+      const { document } = await localItem(ctx, "skill", skillId)
+      changeRemote(
+        serializeItem({
+          ...document,
+          version: document.version + 1,
+          description: theirs,
+        } as ItemDocument)["skills/notes/SKILL.md"]!,
+      )
+      await syncItem(ctx, itemId)
+      const { pending, incoming } = await pendingChange(ctx, itemId)
+      return applyMerged(
+        ctx,
+        await getRepoItem(ctx, itemId),
+        { ...incoming.document, description },
+        { remoteSha: pending.sha, proposer: { by: "owner" } },
+      )
+    }
+
+    expect(await merge("Theirs.", "Both, ada@lovelace.dev.")).toEqual([
+      expect.stringMatching(/^Not pushed: one thing/),
+    ])
+    expect((await getSkill(ctx, skillId)).description).toMatch(/^Both/)
+    expect(remoteSkill()).toContain("Theirs.")
+    expect((await getRepoItem(ctx, itemId)).state).toBe("local")
+
+    const already = "Theirs, ada@lovelace.dev."
+    expect(await merge(already, already)).toEqual([
+      "It was pushed to the repository.",
+    ])
+    expect((await getRepoItem(ctx, itemId)).state).toBe("ok")
   })
 
   it("leaves a change both sides made as a conflict, applying nothing", async () => {

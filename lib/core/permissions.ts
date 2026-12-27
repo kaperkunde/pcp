@@ -4409,6 +4409,7 @@ export async function decidePermission(
                         row.tokenId,
                         readArgs(ctx, row) as RepoChangeAsk,
                         alsoAllow,
+                        { publicUrl },
                       ),
                     )
                   : kind === "note_change"
@@ -4854,8 +4855,12 @@ async function runSettled(
   try {
     result =
       kind === "call"
-        ? await executeCall(ctx, row, publicUrl, executor, answered, {
+        ? // The levels cover it, but the owner did not read this call: a site
+          // the browser would open still asks, and a wrapper's run is not
+          // one they approved.
+          await executeCall(ctx, row, publicUrl, executor, answered, {
             settled: true,
+            ownerAllowed: false,
           })
         : kind === "fetch"
           ? await executeFetch(ctx, row, publicUrl, executor)
@@ -5115,8 +5120,9 @@ async function executeCall(
     /** Run because another answer covered it (#211). */
     settled?: boolean
     /**
-     * The owner read this call and allowed it; false for the AI agent's
-     * answer (#237), so a site the browser would open is still theirs.
+     * The owner read this call and allowed it; false for one another answer
+     * covered (#211) and for the AI agent's answer (#237), so a site the
+     * browser would open is still theirs.
      */
     ownerAllowed?: boolean
   } = {},
@@ -5152,9 +5158,10 @@ async function executeCall(
         tokenId: row.tokenId,
         publicUrl,
         serverIds: await wrappers.tokenServerIds(ctx, row.tokenId),
-        // Only the owner's own answer is an approved run: under the AI
-        // agent's (#237) an inner call that asks stops the run, and the
-        // duplicate guard watches its Write and Destructive calls.
+        // Only the owner's own answer to this call is an approved run: under
+        // another answer that covers it (#211) or the AI agent's (#237) an
+        // inner call that asks stops the run, and the duplicate guard
+        // watches its Write and Destructive calls.
         approved: ownerAllowed,
         ...(settled ? { settled: true } : {}),
         ...(folderPass ? { folderPass } : {}),

@@ -43,7 +43,7 @@ export default async function DashboardLayout({
 
   // Linked repositories due a sync are synced once this page is sent, with
   // the key the owner's session brought: nothing holds one in between.
-  after(() => runDueSyncs(ctx))
+  after(() => runDueSyncs(ctx, { publicUrl }))
   // What an older PCP kept in plain text is sealed, a batch at a time;
   // and what once ran at boot (endpoints another version built, the
   // browser's tools) runs once per process, now that a key is here.

@@ -40,6 +40,7 @@ import {
   AGENT_LEGACY_DEFAULT_TIMEOUT_MS,
   AGENT_MAX_TIMEOUT_MS,
   AGENT_MAX_INSTRUCTIONS_CHARS,
+  AGENT_MAX_REQUEST_TEXT_CHARS,
   AGENT_REVIEWS_AT_ONCE,
   AGENT_REVIEWS_PER_TOKEN_HOUR,
 } from "./limits"
@@ -560,6 +561,37 @@ describe("never approved by the agent", () => {
 
     expect(shown?.review).toMatchObject({ cut: true, approved: false })
     expect(calls.filter((call) => call.tool === "create_ref")).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+  })
+
+  it("a request longer than the agent reads, which it only advises on", async () => {
+    const scope = await token()
+    await atAgent(scope)
+    const { calls, executor } = stub()
+    const ref = `${"a".repeat(AGENT_MAX_REQUEST_TEXT_CHARS)}-the-end`
+    const id = await ask(scope, { ref })
+
+    script = () => submits("approve")
+    const shown = await review(id, executor)
+
+    const sent = JSON.stringify(fake.requests[0]!.body.messages)
+    expect(sent).not.toContain("-the-end")
+    expect(sent).toContain("longer than you can be given")
+    expect(sent).not.toContain("PCP runs it once")
+    expect(shown?.review).toMatchObject({
+      recommendation: "approve",
+      requestCut: true,
+      approved: false,
+    })
+    expect((await readReview(ctx, id))?.review?.requestCut).toBe(true)
+
+    // Nor when the owner takes its decision: it stays theirs, and the
+    // agent is not asked again for what it could not read either.
+    expect(
+      await applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor }),
+    ).toBe(true)
+    expect(fake.requests).toHaveLength(1)
+    expect(calls).toHaveLength(0)
     expect((await rowOf(id)).status).toBe("pending")
   })
 

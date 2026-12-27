@@ -203,7 +203,9 @@ export async function addCommonRepoAction(
 export async function syncRepoAction(id: string): Promise<RepoActionResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
-    const results = await syncRepo(ctx, id)
+    const results = await syncRepo(ctx, id, {
+      publicUrl: await publicUrlFor(ctx),
+    })
 
     return {
       message:
@@ -222,7 +224,8 @@ export async function syncRepoAction(id: string): Promise<RepoActionResult> {
 export async function syncItemAction(id: string): Promise<RepoActionResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => ({
-    message: (await syncItem(ctx, id)).message,
+    message: (await syncItem(ctx, id, { publicUrl: await publicUrlFor(ctx) }))
+      .message,
   }))
 
   revalidate()
@@ -599,7 +602,16 @@ export async function answerChangeAction(
           return { message: "Applied as you were shown it.", lines: notes }
         }
         case "keep":
-          return { message: (await keepMine(ctx, itemId, { sha })).message }
+          return {
+            message: (
+              await keepMine(
+                ctx,
+                itemId,
+                { sha },
+                { publicUrl: await publicUrlFor(ctx) },
+              )
+            ).message,
+          }
         default:
           await declineChange(ctx, itemId, { sha })
           return {

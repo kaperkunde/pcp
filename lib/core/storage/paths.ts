@@ -104,6 +104,11 @@ export function normalizeRootPath(raw: string): string {
  * A glob for find_files, as a test of a name: * any run of characters, ?
  * one, [abc] or [a-z] one of them ([!a] or [^a] none of them); everything
  * else as it is. Case is ignored unless `caseSensitive`.
+ *
+ * The pattern is cut at its stars into pieces of a fixed length, each found
+ * at the first place it fits after the one before. An earlier fit never rules
+ * out a later one, so nothing is tried twice: a name takes at most its length
+ * times the pattern's.
  */
 export function globMatcher(
   glob: string,
@@ -119,42 +124,63 @@ export function globMatcher(
     )
   }
 
-  let source = ""
+  const pieces = [""]
+  const add = (source: string) => {
+    pieces[pieces.length - 1] += source
+  }
 
   for (let index = 0; index < glob.length; index++) {
     const char = glob[index]!
 
     if (char === "*") {
-      // A run of stars is one: no backtracking to blow up.
+      // A run of stars is one.
       while (glob[index + 1] === "*") index++
-      source += "[^/]*"
+      pieces.push("")
     } else if (char === "?") {
-      source += "[^/]"
+      add("[^/]")
     } else if (char === "[") {
       const end = glob.indexOf("]", index + 2)
 
       if (end === -1) {
-        source += "\\["
+        add("\\[")
         continue
       }
 
       let body = glob.slice(index + 1, end)
       const negate = body.startsWith("!") || body.startsWith("^")
       if (negate) body = body.slice(1)
-      source += `[${negate ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`
+      add(`[${negate ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`)
       index = end
     } else {
-      source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      add(char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     }
   }
 
-  let pattern: RegExp
+  const last = pieces.length - 1
+  let patterns: RegExp[]
 
   try {
-    pattern = new RegExp(`^${source}$`, caseSensitive ? "su" : "isu")
+    patterns = pieces.map(
+      (piece, at) =>
+        new RegExp(
+          `${at === 0 ? "^" : ""}${piece}${at === last ? "$" : ""}`,
+          caseSensitive ? "gsu" : "gisu",
+        ),
+    )
   } catch {
     throw invalid("That name pattern cannot be read: check its [ ] groups.")
   }
 
-  return (name) => pattern.test(name)
+  return (name) => {
+    if (name.includes("/")) return false
+
+    let from = 0
+
+    return patterns.every((pattern) => {
+      pattern.lastIndex = from
+      const found = pattern.test(name)
+      from = pattern.lastIndex
+      return found
+    })
+  }
 }

@@ -159,7 +159,9 @@ describe.skipIf(!executable)(
       expect(persistent.persistent).toBe(true)
       expect(snapshot.persistent).toBe(false)
       expect(persistent.page.context()).toBe(vault().persistent!.context)
-      expect(snapshot.page.context()).toBe(vault().context)
+      // The test's site is on this machine: the private context, which shares
+      // the snapshot's sign-ins.
+      expect(snapshot.page.context()).toBe(vault().privateContext!.context)
       // Its folder is under the memory folder while the browser runs.
       expect(vault().persistent!.dir.startsWith(base)).toBe(true)
       expect(profileFolders()).toHaveLength(1)
@@ -218,7 +220,7 @@ describe.skipIf(!executable)(
         publicUrl: PUBLIC_URL,
       })
       expect(tab.persistent).toBe(false)
-      expect(tab.page.context()).toBe(vault().context)
+      expect(tab.page.context()).toBe(vault().privateContext!.context)
     })
 
     it("is saved only with a key: a close without one keeps what was there", async () => {

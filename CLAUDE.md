@@ -388,8 +388,12 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`repos/personal-data.ts`, pure), which a public repository waits on
   until each hit is fixed or ticked; Confirm pushes exactly what was shown
   (its `basis`) or opens the review again. Never a push of several items
-  at once. From a trusted read-and-write repository only a `textOnly`
-  change applies by itself; an item imported from a read-only repository
+  at once. An item linked two-way is pushed by sync after that (`sync.ts`:
+  a due sync, keep mine, an approved merge), and each of those pushes asks
+  `needsShareReview` first: where the repository is not private and a file
+  it would change has a hit, nothing is pushed and the item waits as
+  `local`, its note saying so, for the push's review.
+  From a trusted read-and-write repository only a `textOnly` change applies by itself; an item imported from a read-only repository
   is pinned, and everything else waits on the item (`pending`, named by
   its git id) and applies only as the owner was shown it, while its
   `basis` holds. Nothing syncs without a
@@ -1131,7 +1135,7 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   on the Browser page (only there: no tool, argument or linked repository
   sets them; `persistent-sites.ts`, a host or its subdomains by
   `siteCovers`'s rule) open in Chromium's own default context, a real
-  profile (`launchPersistentContext`, one Chromium, the same proxy, gate,
+  profile (`launchPersistentContext`, one Chromium, the same gate,
   address checks and downloads policy). While the browser runs, that
   profile is plaintext in a folder of kind `profile` (`scratch.ts`, mode 0700) under a folder in memory (`memoryBase`: a tmpfs, the container's
   `/tmp` or `/dev/shm`; none on a Mac, and then there is no persistent
@@ -1156,14 +1160,22 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through its proxy (`proxy.ts`), which checks the address it dials as web
   fetch does, and every page a tab's main frame opens passes the gate in
   `runtime.ts`: the driving token's web fetch site lines, a site the owner
-  allowed for that tab, or the owner's own control; PCP's own site never. Service
+  allowed for that tab, or the owner's own control; PCP's own site never. A
+  proxy knows the context, not the tab, so every context has its own and
+  reaches private addresses only while every tab in it may
+  (`recomputePrivate`): the snapshot context never, the private context
+  (`placementOf`; sign-ins shared by `shared-sign-ins.ts`) for the tabs that
+  may, an exit's and web_fetch's one of each. A new context gets its proxy
+  from `contextProxy` and a test in `private-reach.test.ts`. Service
   workers are refused at that gate, not by a browser option. No tool
   reads or sets cookies or storage directly. JavaScript runs only through
   `evaluate` (`browser/evaluate.ts`): Destructive, asked of the owner per
   site with the whole script shown (`script_use`, with `noteOwnerAsked`;
   Run it once, or a level for the site kept as a `web_fetch_rule` of kind
-  `script`, `browser-scripts.ts`), refused while a field holds a typed
-  secret, and while it runs the tab reaches its own site's registrable
+  `script`, `browser-scripts.ts`), refused in a document PCP typed a
+  secret into or that shows one, as `type` refuses a secret in a document a
+  script ran in (`browser/traces.ts`: by the main frame's loader id, a window
+  and its opener sharing one record until a reset), and while it runs the tab reaches its own site's registrable
   domain (`scriptReaches` in `browser-scripts.ts`: any host of the same
   eTLD+1 by the public suffix list, never an IP address, localhost, a
   public suffix or PCP's own address) and the extra hosts the owner allowed
@@ -1391,7 +1403,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`decidePermission` → `settleCovered`, checked by `permission-cover.ts`
   with the gateway's own reads, never by name; never `restoreKept`, a
   hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
-  as allow-once runs it, its outcome naming the answer (#211).
+  as allow-once runs it, its outcome naming the answer (#211), but never as a
+  call the owner read (`ownerAllowed: false`): a browser site still asks, and
+  a wrapper's run is not an approved one.
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
@@ -1421,7 +1435,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through `pcp_request_tools` (#251), which grants nothing: the request's
   page offers the ask unticked and only the owner's save there
   (`agent/grant.ts`) adds a tool, then it reviews again; a review that
-  asked never approves. The owner's instructions per tool (#252,
+  asked never approves, nor one of a request longer than it reads
+  (`requestCut`). The owner's instructions per tool (#252,
   `agent/tool-rules.ts`, sealed under `agent_tool_rule:<id>`, written only
   from the owner's pages) go into every review of the tool's calls as the
   owner's, outside the fences; instructions a review suggests
