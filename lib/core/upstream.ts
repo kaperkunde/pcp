@@ -35,7 +35,7 @@ import { callMailTool, syncMailTools } from "./mail/accounts"
 import { callDeviceTool } from "./voice/device/dispatch"
 import { syncDeviceTools } from "./voice/device/server"
 import type { MailCredential } from "./mail/types"
-import type { GitHubCredential } from "./repos/github"
+import { fakeGitHubAllowed, type GitHubCredential } from "./repos/github"
 import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
 import {
   ensureSshConnection,
@@ -271,11 +271,16 @@ import type { VoiceScope } from "./voice/device-token"
 import { VoiceError } from "./voice/errors"
 import { KEY_HANDOFF_RATE } from "./voice/limits"
 import {
+  orqOrigin,
   VOICE_KIND_INFO,
   type VoiceAuth,
   type VoiceDriver,
 } from "./voice/providers"
-import { voiceTarget, type VoiceTarget } from "./voice/target"
+import {
+  type SpeechEndpoint,
+  voiceTarget,
+  type VoiceTarget,
+} from "./voice/target"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -2209,7 +2214,11 @@ async function voiceKey(
     )
   }
 
-  const value = (await readSecretValue(ctx, found.id)).trim()
+  return headerValue(ctx, found.id)
+}
+
+async function headerValue(ctx: VaultContext, id: string): Promise<string> {
+  const value = (await readSecretValue(ctx, id)).trim()
 
   if (!HEADER_SAFE.test(value)) {
     throw new PcpError(
@@ -2222,9 +2231,12 @@ async function voiceKey(
 }
 
 /**
- * How PCP itself asks a voice provider for its voices: only a preset that
- * has such a list (ElevenLabs), at the public address PCP names. An address
- * someone typed, in the app or on Settings, is never requested by PCP.
+ * How PCP itself asks a voice provider for its voices (ElevenLabs) or its
+ * models (Orq): only a preset that has such a list, at the public address
+ * PCP names. An address someone typed, in the app or on Settings, is never
+ * requested by PCP; an API endpoint at Orq's is orqEndpointHeader's. The e2e
+ * suite's build, and no release, takes a fake Orq's address from
+ * PCP_ORQ_API_URL, as linked repositories do GitHub's.
  */
 export async function voiceProviderHeader(
   ctx: VaultContext,
@@ -2237,16 +2249,50 @@ export async function voiceProviderHeader(
   const { baseUrl, auth } = VOICE_KIND_INFO[provider.kind]
   const target = await voiceTarget(ctx, provider)
 
-  if (provider.kind !== "elevenlabs" || !baseUrl || !auth || !target.secret) {
+  if (
+    (provider.kind !== "elevenlabs" && provider.kind !== "orq") ||
+    !baseUrl ||
+    !auth ||
+    !target.secret
+  ) {
     throw new PcpError("state", "PCP cannot ask this voice provider itself.")
   }
 
+  const fake = provider.kind === "orq" ? fakeOrq() : undefined
+
   return {
-    base: baseUrl,
+    base: fake || baseUrl,
     headers: {
       [auth.header]: `${auth.prefix}${await voiceKey(ctx, target.secret)}`,
     },
-    sendOptions: { publicOnly: true },
+    sendOptions: { publicOnly: !fake },
+  }
+}
+
+function fakeOrq(): string | undefined {
+  return fakeGitHubAllowed() ? process.env.PCP_ORQ_API_URL?.trim() : undefined
+}
+
+/**
+ * The same for one of the owner's API endpoints whose address is Orq's
+ * router: its own secret, in its own header, to the origin it goes to
+ * already, and only for Orq's lists of models.
+ */
+export async function orqEndpointHeader(
+  ctx: VaultContext,
+  endpoint: SpeechEndpoint,
+): Promise<Awaited<ReturnType<typeof voiceProviderHeader>>> {
+  const origin = orqOrigin(endpoint.baseUrl)
+  if (!origin) throw new PcpError("state", "That endpoint is not Orq's.")
+  const { header, prefix } = endpoint.auth
+  const fake = fakeOrq()
+
+  return {
+    base: fake || origin,
+    headers: {
+      [header]: `${prefix}${await headerValue(ctx, endpoint.secretId)}`,
+    },
+    sendOptions: { publicOnly: !fake },
   }
 }
 

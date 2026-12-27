@@ -15,7 +15,9 @@ import {
  *   the text-to-speech socket (stream-input), which takes neither the v3
  *   nor the v4 models, so those are not offered.
  * - Orq: docs.orq.ai/ai-gateway/features/multimodal. It also routes OpenAI's
- *   speech models, which OpenAI ends on 6 January 2027: not offered.
+ *   speech models, which OpenAI ends on 6 January 2027: not offered. The
+ *   ones here are what Settings shows until Orq's own list is there
+ *   (orq-models.ts).
  */
 
 export const VOICE_KINDS = [
@@ -212,8 +214,46 @@ export function kokoroLanguages(voice: string): string[] {
 }
 
 /**
- * A provider's models: the preset's, and the one the owner typed for it,
- * of which PCP knows nothing.
+ * The models that act out PCP's tone tags (turn-text.ts), whoever routes
+ * them: ElevenLabs' v3 and v4, by its models page and its prompting guide.
+ * Others have cues written in another way (Gemini 3.8's <laugh>, Voxtral's
+ * [emotion=happy]) and would read PCP's aloud, so they count as having none.
+ */
+const TAGGED_MODEL = /(^|\/)eleven_(v3|v3_conversational|v4|v4_turbo)$/
+
+export function hasEmotionTags(model: string): boolean {
+  return TAGGED_MODEL.test(model)
+}
+
+/**
+ * Whose voices a routed model speaks with, by its id: all before the
+ * model's own name, "togetherai/cartesia" of "togetherai/cartesia/sonic-3",
+ * without the workspace a private one starts with ("mine@elevenlabs/x").
+ */
+export function voiceFamily(model: string): string {
+  return model
+    .slice(0, Math.max(0, model.lastIndexOf("/")))
+    .replace(/^[^/@]*@/, "")
+}
+
+/**
+ * The voices PCP keeps for a kind, and the usual one, for this model: Orq's
+ * are ElevenLabs', and no other maker's model speaks with them.
+ */
+export function voicesFor(
+  kind: VoiceKind,
+  model: string | null,
+): { voices: VoiceOption[]; usual: string | null } {
+  const { voices, defaultVoice } = VOICE_KIND_INFO[kind]
+
+  return kind === "orq" && model && voiceFamily(model) !== "elevenlabs"
+    ? { voices: [], usual: null }
+    : { voices, usual: defaultVoice }
+}
+
+/**
+ * A provider's models: the preset's, and the one the owner chose beside
+ * them, of which PCP knows only whether it acts out tone tags.
  */
 export function modelsOf(
   kind: VoiceKind,
@@ -230,10 +270,27 @@ export function modelsOf(
           id: chosen,
           label: chosen,
           timestamps: "none",
-          emotion_tags: false,
+          emotion_tags: hasEmotionTags(chosen),
           languages: [],
         },
       ]
+}
+
+const ORQ_HOSTS = ["api.orq.ai", "my.orq.ai"]
+
+/**
+ * Orq's origin, when this is the address of its router; else null. One of
+ * the owner's API endpoints there lists models and voices as the preset does.
+ */
+export function orqOrigin(baseUrl: string | undefined): string | null {
+  if (!baseUrl || !URL.canParse(baseUrl)) return null
+  const url = new URL(baseUrl)
+
+  return url.protocol === "https:" &&
+    ORQ_HOSTS.includes(url.host) &&
+    url.pathname.endsWith("/router")
+    ? url.origin
+    : null
 }
 
 /** The path an OpenAI-compatible API speaks at, from its base address. */

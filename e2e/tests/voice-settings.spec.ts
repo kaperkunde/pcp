@@ -1,6 +1,14 @@
+import { createServer, type Server } from "node:http"
+
 import { expect, test } from "@playwright/test"
 
-import { addSecret, clickHydrated } from "../lib/ui"
+import { E2E_ORQ_PORT } from "../lib/network"
+import {
+  addSecret,
+  chooseSegment,
+  clickHydrated,
+  openMoreOptions,
+} from "../lib/ui"
 
 // Settings → Voice: the owner adds what the voice app speaks with, by
 // picking the secret its key is in. The secret then shows that use and
@@ -82,6 +90,201 @@ test("the secret shows its use, until the provider is removed", async ({
   await page.goto("/secrets")
   await expect(secret).toBeVisible()
   await expect(secret.getByText("Voice", { exact: true })).toHaveCount(0)
+})
+
+/** Orq's two lists, as api.orq.ai answers them. */
+function startOrq(): Promise<Server> {
+  const model = (id: string, name: string, cost: number) => ({
+    id,
+    name,
+    provider: { id: id.split("/")[0] },
+    endpoints: ["audio"],
+    modalities: { input: ["text"], output: ["audio"] },
+    pricing: {
+      input: { cost, currency: "USD", per: 1_000_000, unit: "characters" },
+    },
+  })
+  const server = createServer((request, response) => {
+    const workspace = request.url === "/v2/models"
+    if (workspace && request.headers.authorization !== `Bearer ${VALUE}`) {
+      response.writeHead(401).end()
+      return
+    }
+    response.setHeader("content-type", "application/json")
+    response.end(
+      JSON.stringify(
+        workspace
+          ? [{ refId: "elevenlabs/eleven_v4_turbo", enabled: true }]
+          : {
+              data: [
+                model("elevenlabs/eleven_v4_turbo", "Eleven v4 Turbo", 40),
+                model("mistral/voxtral-mini-tts-3", "Voxtral TTS 3", 13),
+              ],
+            },
+      ),
+    )
+  })
+  return new Promise((resolve) =>
+    server.listen(E2E_ORQ_PORT, "127.0.0.1", () => resolve(server)),
+  )
+}
+
+test("Orq's model and voice are chosen from its list, or typed", async ({
+  page,
+}) => {
+  const orq = await startOrq()
+  const form = page.getByRole("form", { name: "Add a voice provider" })
+  const card = page.getByTestId("voice-provider").filter({
+    has: page.getByRole("heading", { name: "Orq", exact: true }),
+  })
+  const model = card.getByLabel("Model", { exact: true })
+  const voice = card.getByLabel("Voice (optional)")
+  const save = async () => {
+    await card.getByRole("button", { name: "Save" }).click()
+    await expect(card.getByText("Saved.")).toBeVisible()
+    await page.reload()
+  }
+  const add = async () => {
+    await clickHydrated(form.getByRole("radio", { name: "Orq" }))
+    await expect(form.getByLabel("Model")).toHaveValue(
+      "elevenlabs/eleven_flash_v2_5",
+    )
+    await form
+      .getByLabel("API key", { exact: true })
+      .selectOption({ label: SECRET })
+    await form.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(card).toBeVisible()
+  }
+
+  page.on("dialog", (dialog) => dialog.accept())
+
+  try {
+    await page.goto("/settings/voice")
+    // One a run that failed left behind: PCP keeps one Orq.
+    if ((await card.count()) > 0) {
+      await clickHydrated(card.getByRole("button", { name: "Remove" }))
+      await expect(card).toHaveCount(0)
+    }
+    await add()
+
+    // The saved model stays, though Orq's list has no such model.
+    await expect(model).toHaveValue("elevenlabs/eleven_flash_v2_5")
+    await expect(model.locator("option:checked")).toContainText(
+      "not in Orq's list",
+    )
+    await model.selectOption({
+      label:
+        "Eleven v4 Turbo · ElevenLabs · $40 per million characters · acts out tone tags",
+    })
+    await expect(card.getByText(/does not list this model/)).toHaveCount(0)
+    await voice.selectOption({ label: "George" })
+    await save()
+    await expect(model).toHaveValue("elevenlabs/eleven_v4_turbo")
+    await expect(voice).toHaveValue("george")
+
+    // Another provider's model, not turned on: George does not stay.
+    await model.selectOption("mistral/voxtral-mini-tts-3")
+    await expect(card.getByText(/does not list this model/)).toBeVisible()
+    await expect(
+      card.getByText(/"george" is a voice for another/),
+    ).toBeVisible()
+    await expect(voice).toHaveValue("")
+    await save()
+    await expect(model).toHaveValue("mistral/voxtral-mini-tts-3")
+    await expect(voice).toHaveValue("")
+
+    await model.selectOption({ label: "Other…" })
+    await card.getByLabel(/^Name of the model/).fill("elevenlabs/eleven_v3")
+    await voice.selectOption({ label: "Other…" })
+    await card.getByLabel("The voice's id").fill("my-own-voice")
+    await save()
+    await expect(model).toHaveValue("elevenlabs/eleven_v3")
+    await expect(voice).toHaveValue("my-own-voice")
+    expect(await page.content()).not.toContain(VALUE)
+  } finally {
+    orq.closeAllConnections()
+    await new Promise((resolve) => orq.close(resolve))
+  }
+
+  // Added anew, so PCP asks anew, and Orq does not answer.
+  await clickHydrated(card.getByRole("button", { name: "Remove" }))
+  await expect(card).toHaveCount(0)
+  await add()
+  await expect(card.getByText(/could not be loaded/)).toBeVisible()
+  await model.selectOption({ label: "ElevenLabs Multilingual v2" })
+  await save()
+  await expect(model).toHaveValue("elevenlabs/eleven_multilingual_v2")
+  await clickHydrated(card.getByRole("button", { name: "Remove" }))
+  await expect(card).toHaveCount(0)
+})
+
+test("an API endpoint at Orq's address has the same lists", async ({
+  page,
+}) => {
+  const NAME = `Orq router ${RUN}`
+  const orq = await startOrq()
+
+  try {
+    await page.goto("/servers/endpoints/new")
+    await clickHydrated(
+      page.getByRole("button", { name: "Upload a file instead" }),
+    )
+    await page.getByLabel("Schema file").setInputFiles({
+      name: "orq.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(
+        JSON.stringify({
+          openapi: "3.0.3",
+          info: { title: "Orq", version: "1" },
+          servers: [{ url: "https://my.orq.ai/v3/router" }],
+          paths: {
+            "/audio/speech": {
+              post: { operationId: "speak", responses: { 200: {} } },
+            },
+          },
+        }),
+      ),
+    })
+    await page.getByLabel("Name", { exact: true }).fill(NAME)
+    await chooseSegment(page, "Secret in a header")
+    await page
+      .getByLabel("Secret", { exact: true })
+      .selectOption({ label: SECRET })
+    await openMoreOptions(page)
+    await page
+      .getByLabel("Base URL (optional)")
+      .fill("https://my.orq.ai/v3/router")
+    await page.getByLabel("Read-only").uncheck()
+    await page.getByRole("button", { name: "Add endpoint" }).click()
+    await expect(page.getByRole("heading", { name: NAME })).toBeVisible()
+
+    await page.goto("/settings/voice")
+    const row = page.getByTestId("voice-candidate").filter({ hasText: NAME })
+    const offered = row.getByLabel("Model", { exact: true })
+    // The one that is turned on, to start with.
+    await expect(offered).toHaveValue("elevenlabs/eleven_v4_turbo")
+    await offered.selectOption("mistral/voxtral-mini-tts-3")
+    await expect(row.getByText(/does not list this model/)).toBeVisible()
+    await row.getByRole("button", { name: "Use for voice" }).click()
+
+    const card = page.getByTestId("voice-provider").filter({ hasText: NAME })
+    const model = card.getByLabel("Model", { exact: true })
+    await expect(model).toHaveValue("mistral/voxtral-mini-tts-3")
+    await model.selectOption("elevenlabs/eleven_v4_turbo")
+    await card.getByLabel("Voice (optional)").selectOption({ label: "George" })
+    await card.getByRole("button", { name: "Save" }).click()
+    await expect(card.getByText("Saved.")).toBeVisible()
+    await page.reload()
+    await expect(model).toHaveValue("elevenlabs/eleven_v4_turbo")
+    await expect(card.getByLabel("Voice (optional)")).toHaveValue("george")
+
+    page.once("dialog", (dialog) => dialog.accept())
+    await clickHydrated(card.getByRole("button", { name: "Remove" }))
+    await expect(card).toHaveCount(0)
+  } finally {
+    orq.closeAllConnections()
+    await new Promise((resolve) => orq.close(resolve))
+  }
 })
 
 test("the plugins page offers a voice to run, and the way to choose one", async ({

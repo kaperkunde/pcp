@@ -15,10 +15,13 @@ import {
   KOKORO_IMAGE,
   KOKORO_VOICE,
   modelsOf,
+  orqOrigin,
   SPEECH_PATH,
   VOICE_KIND_INFO,
+  voicesFor,
   type VoiceAuth,
   type VoiceDriver,
+  type VoiceKind,
   type VoiceModel,
 } from "./providers"
 
@@ -30,6 +33,8 @@ import {
  */
 export type VoiceTarget = {
   driver: VoiceDriver
+  /** Whose models and voices it has: an API endpoint at Orq's has Orq's. */
+  listsAs: VoiceKind
   /** Where the phone sends the key; null for one PCP passes on. */
   baseUrl: string | null
   auth: VoiceAuth | null
@@ -75,19 +80,29 @@ export async function voiceTarget(
   provider: VoiceProvider,
 ): Promise<VoiceTarget> {
   const info = VOICE_KIND_INFO[provider.kind]
+  const listsAs: VoiceKind =
+    provider.kind === "endpoint" && orqOrigin(provider.baseUrl)
+      ? "orq"
+      : provider.kind
   const at = (over: Partial<VoiceTarget>): VoiceTarget => {
-    const models = over.models ?? modelsOf(provider.kind, provider.defaultModel)
+    const models = over.models ?? modelsOf(listsAs, provider.defaultModel)
+    const defaultModel =
+      provider.defaultModel ??
+      VOICE_KIND_INFO[listsAs].defaultModel ??
+      models[0]?.id ??
+      null
     return {
       driver: info.driver,
+      listsAs,
       baseUrl: null,
       auth: null,
       secret: null,
       version: null,
       problem: null,
       models,
-      defaultModel:
-        provider.defaultModel ?? info.defaultModel ?? models[0]?.id ?? null,
-      defaultVoice: provider.defaultVoice ?? info.defaultVoice,
+      defaultModel,
+      defaultVoice:
+        provider.defaultVoice ?? voicesFor(listsAs, defaultModel).usual,
       ...over,
     }
   }
@@ -138,7 +153,7 @@ export async function voiceTarget(
   ) {
     problem =
       "Its address or key changed since you chose it: press Use for voice again."
-  } else if (!provider.defaultModel) {
+  } else if (!provider.defaultModel && listsAs !== "orq") {
     problem ??= "Choose its model."
   }
 

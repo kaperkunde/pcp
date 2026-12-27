@@ -1503,7 +1503,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   text secret scoped to the voice setting (`handoff.ts storeTypedKey`; never
   over a name PCP holds), and an address typed there is one PCP never
   requests itself: of the direct providers it asks only ElevenLabs, for its
-  voices, at the address `voice/providers.ts` names (`voiceProviderHeader`).
+  voices, and Orq, for its models as Settings → Voice opens, at the address
+  `voice/providers.ts` names (`voiceProviderHeader`). An API endpoint of the
+  owner's at Orq's router (`orqOrigin`) has Orq's models and voices too, asked
+  with its own secret at its own origin (`orqEndpointHeader`). Orq's catalog is
+  read without a key, both its lists as untrusted text, bounded and in memory
+  for a minute (`voice/orq-models.ts`).
   A provider's address is never changed afterwards, and an API endpoint of
   the owner's becomes one only by their press on Settings → Voice (the use
   is the grant), for the address and key it had then: `voice/target.ts`,

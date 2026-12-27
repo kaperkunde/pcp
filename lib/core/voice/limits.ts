@@ -74,6 +74,16 @@ export const MAX_TYPED_VOICES = 100
 export const MAX_LISTED_VOICES = 500
 export const VOICE_LIST_TIMEOUT_MS = 15 * SECOND
 export const MAX_VOICE_LIST_BYTES = 4 * 1024 * 1024
+/**
+ * Orq's lists of models (orq-models.ts), read as Settings → Voice opens. The
+ * workspace's has every kind of model with its parameters: some megabytes.
+ */
+export const ORQ_MODELS_TIMEOUT_MS = 10 * SECOND
+export const MAX_ORQ_MODELS_BYTES = 16 * 1024 * 1024
+export const MAX_ORQ_MODELS_READ = 10_000
+export const MAX_LISTED_MODELS = 200
+/** How long an answer, or its failure, is kept. */
+export const ORQ_MODELS_KEEP_MS = MINUTE
 /** How long GET /voice waits to read a self-hosted voice's state. */
 export const SELF_HOSTED_STATE_TIMEOUT_MS = 5 * SECOND
 /** When a key was last handed over, one entry per phone and provider. */
