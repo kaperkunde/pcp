@@ -5,7 +5,13 @@ import { db } from "../db"
 import { listOwnerNotices } from "../owner-notices"
 import { createSecret, writeManagedSecret } from "../secrets"
 import { githubCredential } from "../upstream"
-import { deleteSkill, getSkill, listSkills, updateSkill } from "../skills"
+import {
+  createSkill,
+  deleteSkill,
+  getSkill,
+  listSkills,
+  updateSkill,
+} from "../skills"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 
@@ -27,6 +33,7 @@ import {
   forgetSyncLooks,
   keepMine,
   pendingChange,
+  reviewAdd,
   runDueSyncs,
   syncItem,
   syncRepo,
@@ -128,7 +135,13 @@ async function linkedSkill({
   const [browsed] = await browseItems(gh, repo, listing)
   const [added] = await addFromRepo(ctx, repoId, {
     commit: listing.head.commit,
-    items: [{ root: "skills/notes", hash: browsed!.fetched!.hash }],
+    items: [
+      {
+        root: "skills/notes",
+        hash: browsed!.fetched!.hash,
+        basis: (await reviewAdd(ctx, browsed!.fetched!.document)).basis,
+      },
+    ],
   })
   expect(added).toMatchObject({ ok: true })
   const [item] = await listRepoItems(ctx, repoId)
@@ -161,6 +174,29 @@ function changeRemote(text: string) {
     ...fake.files("ada", "shared"),
     "skills/notes/SKILL.md": text,
   })
+}
+
+const FLOW: WrapperDocument = {
+  kind: "flow",
+  name: "open-shop",
+  version: 1,
+  displayName: "Open the shop",
+  description: "Opens the shop.",
+  callLevels: "token",
+  tools: [
+    {
+      name: "open",
+      title: null,
+      description: "Opens the shop.",
+      inputSchema: { type: "object" },
+      annotations: null,
+      calls: ["browser/navigate"],
+      replaces: [],
+      program:
+        'return await pcp.call("browser", "navigate", { url: "https://shop.example.com/" })',
+    },
+  ],
+  secrets: [],
 }
 
 describe("what a repository offers", () => {
@@ -203,10 +239,13 @@ describe("what a repository offers", () => {
 
     const results = await addFromRepo(ctx, id, {
       commit: listing.head.commit,
-      items: browsed.map((item) => ({
-        root: item.root,
-        hash: item.fetched!.hash,
-      })),
+      items: await Promise.all(
+        browsed.map(async (item) => ({
+          root: item.root,
+          hash: item.fetched!.hash,
+          basis: (await reviewAdd(ctx, item.fetched!.document)).basis,
+        })),
+      ),
     })
     expect(results.every((result) => result.ok)).toBe(true)
     expect((await listSkills(ctx)).map((skill) => skill.name).sort()).toEqual([
@@ -244,19 +283,137 @@ describe("what a repository offers", () => {
       secretId: null,
     })
     const repo = await getRepo(ctx, id)
-    const listing = await listRemote(
-      await clientFor(ctx, repo),
-      repo,
-      repo.branch,
-    )
+    const gh = await clientFor(ctx, repo)
+    const listing = await listRemote(gh, repo, repo.branch)
+    const [browsed] = await browseItems(gh, repo, listing)
 
     const [result] = await addFromRepo(ctx, id, {
       commit: listing.head.commit,
-      items: [{ root: "skills/notes", hash: "0".repeat(64) }],
+      items: [
+        {
+          root: "skills/notes",
+          hash: "0".repeat(64),
+          basis: (await reviewAdd(ctx, browsed!.fetched!.document)).basis,
+        },
+      ],
     })
 
     expect(result).toMatchObject({ ok: false })
     expect(await listSkills(ctx)).toEqual([])
+  })
+
+  it("writes nothing over an item that changed, or came to be, since the owner was shown it", async () => {
+    fake.addRepo("ada", "shared", {
+      files: {
+        "skills/notes/SKILL.md": skillMd("Take notes.", "Write it down."),
+      },
+    })
+    const { id } = await createRepo(ctx, {
+      owner: "ada",
+      name: "shared",
+      trust: "untrusted",
+      access: "read",
+      secretId: null,
+    })
+    const repo = await getRepo(ctx, id)
+    const gh = await clientFor(ctx, repo)
+    const listing = await listRemote(gh, repo, repo.branch)
+    const [browsed] = await browseItems(gh, repo, listing)
+    const { document, hash } = browsed!.fetched!
+    const add = async (basis: string) =>
+      (
+        await addFromRepo(ctx, id, {
+          commit: listing.head.commit,
+          items: [{ root: "skills/notes", hash, basis }],
+        })
+      )[0]
+    const refused = {
+      ok: false,
+      message: expect.stringContaining("changed in your vault since"),
+    }
+
+    // Shown as new, then something of that name is made.
+    const asNew = await reviewAdd(ctx, document)
+    expect(asNew.review.isNew).toBe(true)
+    const { id: skillId } = await createSkill(ctx, {
+      name: "notes",
+      description: "Mine.",
+      body: "My steps.",
+      tools: [],
+    })
+    expect(await add(asNew.basis)).toMatchObject(refused)
+
+    // Shown against the vault's, then the vault's changes.
+    const asUpdate = await reviewAdd(ctx, document)
+    expect(asUpdate.review.isNew).toBe(false)
+    await updateSkill(ctx, skillId, {
+      ...(await getSkill(ctx, skillId)),
+      body: "My newer steps.",
+    })
+    expect(await add(asUpdate.basis)).toMatchObject(refused)
+    expect(await getSkill(ctx, skillId)).toMatchObject({
+      description: "Mine.",
+      body: "My newer steps.",
+    })
+    expect(await listRepoItems(ctx, id)).toEqual([])
+
+    // Shown again as it is now, it is written.
+    expect(await add((await reviewAdd(ctx, document)).basis)).toMatchObject({
+      ok: true,
+      id: skillId,
+    })
+    expect(await getSkill(ctx, skillId)).toMatchObject({
+      description: "Take notes.",
+    })
+  })
+
+  it("adds nothing once the vault would make more of the item than the owner was shown", async () => {
+    await createBrowserServer(ctx)
+    const flow: WrapperDocument = {
+      ...FLOW,
+      tools: [
+        {
+          ...FLOW.tools[0]!,
+          calls: ["browser/type"],
+          program:
+            'return await pcp.call("browser", "type", { ref: "e1", text: { $secret: "Shop login" } })',
+        },
+      ],
+    }
+    fake.addRepo("ada", "shared", { files: serializeItem(flow) })
+    const { id } = await createRepo(ctx, {
+      owner: "ada",
+      name: "shared",
+      trust: "untrusted",
+      access: "read",
+      secretId: null,
+    })
+    const repo = await getRepo(ctx, id)
+    const gh = await clientFor(ctx, repo)
+    const listing = await listRemote(gh, repo, repo.branch)
+    const [browsed] = await browseItems(gh, repo, listing)
+    const shown = await reviewAdd(ctx, browsed!.fetched!.document)
+
+    // The flow would now type this secret, which no flag said.
+    await createSecret(ctx, { name: "Shop login", value: "hunter2hunter2" })
+    const now = await reviewAdd(ctx, browsed!.fetched!.document)
+    expect(now.review.flags.length).toBe(shown.review.flags.length + 1)
+
+    const [result] = await addFromRepo(ctx, id, {
+      commit: listing.head.commit,
+      items: [
+        {
+          root: "flows/open-shop",
+          hash: browsed!.fetched!.hash,
+          basis: shown.basis,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("changed in your vault since"),
+    })
+    expect(await listRepoItems(ctx, id)).toEqual([])
   })
 
   it("lists each item's problem and reads the rest", async () => {
@@ -801,29 +958,6 @@ describe("due syncs", () => {
 })
 
 describe("a wrapper's pace", () => {
-  const FLOW: WrapperDocument = {
-    kind: "flow",
-    name: "open-shop",
-    version: 1,
-    displayName: "Open the shop",
-    description: "Opens the shop.",
-    callLevels: "token",
-    tools: [
-      {
-        name: "open",
-        title: null,
-        description: "Opens the shop.",
-        inputSchema: { type: "object" },
-        annotations: null,
-        calls: ["browser/navigate"],
-        replaces: [],
-        program:
-          'return await pcp.call("browser", "navigate", { url: "https://shop.example.com/" })',
-      },
-    ],
-    secrets: [],
-  }
-
   it("holds a new pace from a trusted repository for the owner, flagged past their bounds, and applies it once they take it", async () => {
     await createBrowserServer(ctx)
     fake.addRepo("ada", "shared", { files: serializeItem(FLOW) })
@@ -844,7 +978,13 @@ describe("a wrapper's pace", () => {
     const [browsed] = await browseItems(gh, repo, listing)
     const [added] = await addFromRepo(ctx, repoId, {
       commit: listing.head.commit,
-      items: [{ root: "flows/open-shop", hash: browsed!.fetched!.hash }],
+      items: [
+        {
+          root: "flows/open-shop",
+          hash: browsed!.fetched!.hash,
+          basis: (await reviewAdd(ctx, browsed!.fetched!.document)).basis,
+        },
+      ],
     })
     expect(added).toMatchObject({ ok: true })
     const [item] = await listRepoItems(ctx, repoId)

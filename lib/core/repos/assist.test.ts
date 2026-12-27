@@ -23,7 +23,7 @@ import {
   getRepoItem,
   listRepoItems,
 } from "./store"
-import { addFromRepo, syncItem } from "./sync"
+import { addFromRepo, reviewAdd, syncItem } from "./sync"
 import { entryCall } from "../test-handles"
 
 // An assistant helping with a conflict: only a token that may manage
@@ -82,7 +82,13 @@ async function conflict(): Promise<{ itemId: string; skillId: string }> {
   const [browsed] = await browseItems(gh, repo, listing)
   await addFromRepo(ctx, repoId, {
     commit: listing.head.commit,
-    items: [{ root: "skills/notes", hash: browsed!.fetched!.hash }],
+    items: [
+      {
+        root: "skills/notes",
+        hash: browsed!.fetched!.hash,
+        basis: (await reviewAdd(ctx, browsed!.fetched!.document)).basis,
+      },
+    ],
   })
   const [item] = await listRepoItems(ctx, repoId)
   await updateSkill(ctx, item!.itemId, {

@@ -10,17 +10,15 @@ import { ButtonLink } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
 import { isPcpError } from "@/lib/core/errors"
 import { resolveItem, type ResolvedItem } from "@/lib/core/repos/apply"
-import type { ItemDocument } from "@/lib/core/repos/documents"
 import { commitAt } from "@/lib/core/repos/github"
-import { findLocalItem, localItem } from "@/lib/core/repos/local"
 import {
   fetchItem,
   listRemote,
   type FetchedItem,
 } from "@/lib/core/repos/remote"
-import { reviewInVault } from "@/lib/core/repos/found-review"
 import type { ItemReview } from "@/lib/core/repos/review"
 import { clientFor, getRepo } from "@/lib/core/repos/store"
+import { reviewAdd } from "@/lib/core/repos/sync"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Add from a repository" }
@@ -31,6 +29,7 @@ type Shown = {
   root: string
   fetched: FetchedItem | null
   review: ItemReview | null
+  basis: string
   resolved: ResolvedItem | null
   problem: string | null
 }
@@ -58,7 +57,8 @@ function listOf(value: string | string[] | undefined): string[] {
  * The items the owner chose, each in full as it would be added (against
  * the vault's item of that name, or nothing), read at the commit they chose
  * them at. The confirm adds exactly these: lib/core/repos/sync.ts
- * addFromRepo reads them again at that commit and checks they hash the same.
+ * addFromRepo reads them again at that commit and checks they hash the same,
+ * and that the vault's side is still the one shown (`basis`).
  */
 export default async function AddPage({
   params,
@@ -103,6 +103,7 @@ export default async function AddPage({
             root,
             fetched: null,
             review: null,
+            basis: "",
             resolved: null,
             problem: "Not an item at that commit.",
           }
@@ -110,31 +111,20 @@ export default async function AddPage({
 
         try {
           const fetched = await fetchItem(gh, repo, remote)
-          const found = await findLocalItem(ctx, remote.ref)
-          let current: ItemDocument | null = null
-
-          if (found?.kind) {
-            current = (await localItem(ctx, found.kind, found.id)).document
-          } else if (found) {
-            throw new Error(
-              `Something in your vault is called ${remote.ref.name} already.`,
-            )
-          }
-
+          const { foundId, review, basis } = await reviewAdd(
+            ctx,
+            fetched.document,
+          )
           const resolved = await resolveItem(ctx, fetched.document, {
-            onto: current !== null,
-            id: found?.kind ? found.id : null,
+            onto: foundId !== null,
+            id: foundId,
           })
 
           return {
             root,
             fetched,
-            review: await reviewInVault(
-              ctx,
-              current,
-              fetched.document,
-              found?.kind ? found.id : null,
-            ),
+            review,
+            basis,
             resolved,
             problem:
               resolved.problems.length > 0 ? resolved.problems.join(" ") : null,
@@ -144,6 +134,7 @@ export default async function AddPage({
             root,
             fetched: null,
             review: null,
+            basis: "",
             resolved: null,
             problem: error instanceof Error ? error.message : String(error),
           }
@@ -259,6 +250,7 @@ export default async function AddPage({
             items={ready.map((entry) => ({
               root: entry.root,
               hash: entry.fetched!.hash,
+              basis: entry.basis,
               alsoAllows: entry.resolved?.alsoAllows ?? [],
             }))}
           />
