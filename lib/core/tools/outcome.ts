@@ -84,6 +84,11 @@ export type ToolErrorCode =
    * pcp.read, view_image, a link, a capability's input).
    */
   | "pass_only"
+  /**
+   * The owner's phone is not in a call, so its own tools cannot run now
+   * (lib/core/voice/device/); nothing ran.
+   */
+  | "device_offline"
   /** A fault in PCP itself. */
   | "internal"
 

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { isIP } from "node:net"
 
+import { checkRateLimit } from "@kaperkunde/security"
 import {
   auth,
   Client,
@@ -30,6 +31,8 @@ import { callEndpointTool, syncEndpointTools } from "./endpoints"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { callCalendarTool, syncCalendarTools } from "./caldav/accounts"
 import { callMailTool, syncMailTools } from "./mail/accounts"
+import { callDeviceTool } from "./voice/device/dispatch"
+import { syncDeviceTools } from "./voice/device/server"
 import type { MailCredential } from "./mail/types"
 import type { GitHubCredential } from "./repos/github"
 import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
@@ -57,7 +60,14 @@ import {
   type StorageConnect,
   type StoreMode,
 } from "./storage/roots"
-import type { FolderPass } from "./storage/folder-levels"
+import {
+  folderNames,
+  loadStoreLevels,
+  namedPass,
+  pathGuard,
+  type FolderPass,
+  type PathGuard,
+} from "./storage/folder-levels"
 import { remoteFs } from "./storage/sftp"
 import {
   makeExitDialer,
@@ -192,6 +202,7 @@ import {
   clearAlertAfterSuccess,
   extraAuthHeaders,
   isCalendarKind,
+  isDeviceKind,
   isMailKind,
   isServiceKind,
   isSshKind,
@@ -200,7 +211,12 @@ import {
   renderAuthValue,
   setServerStatus,
 } from "./servers"
-import { noteExitUsed, noteSecretTyped } from "./request-log"
+import {
+  appendRequestLog,
+  noteExitUsed,
+  noteSecretTyped,
+  VOICE_KEY_LOG_TOOL,
+} from "./request-log"
 import { resolveHandles } from "./result-handles"
 import type { BytesKeeper, ResultKeeper, ResultOpener } from "./tool-results"
 import { TOOL_NAME_SELECT, toolName } from "./tool-rows"
@@ -241,9 +257,24 @@ import {
 } from "./wrappers/placeholders"
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
+import { SETTING_USES } from "./secret-uses"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
 import { storedSigning } from "./signing/rows"
 import { makeSigner, type RequestSigner } from "./signing/signer"
+import {
+  noteVoiceHandoff,
+  requireVoiceProvider,
+  type VoiceProvider,
+} from "./voice/config"
+import type { VoiceScope } from "./voice/device-token"
+import { VoiceError } from "./voice/errors"
+import { KEY_HANDOFF_RATE } from "./voice/limits"
+import {
+  VOICE_KIND_INFO,
+  type VoiceAuth,
+  type VoiceDriver,
+} from "./voice/providers"
+import { voiceTarget, type VoiceTarget } from "./voice/target"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -2042,19 +2073,62 @@ async function searchService(
   key: string | null,
   redact: string[],
 ): Promise<PreparedSearch> {
+  const { name, origin, dial, wake } = await reachOwnService(
+    ctx,
+    id,
+    publicUrl,
+    {
+      gone: "The web search service is gone or turned off. The owner can choose it again on Settings → Web search.",
+      use: "web_search can use it",
+      portFor: "search at",
+    },
+  )
+
+  return {
+    provider: config.provider,
+    host: `service.${id}`,
+    label: name,
+    fingerprint: `${config.provider}\nservice:${id}\n${origin}`,
+    base: origin,
+    key,
+    redact,
+    sendOptions: { dial },
+    wake,
+  }
+}
+
+/** One of the owner's services as PCP itself asks it something. */
+export type OwnService = {
+  name: string
+  /** The origin of its requests, at the port it publishes. */
+  origin: string
+  /** The only way to it: a channel through the SSH connection. */
+  dial: NonNullable<SendOptions["dial"]>
+  /** Starts its container when the owner left it running; whether it did. */
+  wake: () => Promise<boolean>
+}
+
+/**
+ * A service PCP uses for itself (web_search's SearXNG, a self-hosted voice):
+ * the port its definition's health check names, else its first, reached only
+ * through the SSH connection, on a pinned host.
+ */
+async function reachOwnService(
+  ctx: VaultContext,
+  id: string,
+  publicUrl: string,
+  words: { gone: string; use: string; portFor: string },
+): Promise<OwnService> {
   const loaded = await loadService(ctx, id).catch(() => null)
 
   if (!loaded || !loaded.server.enabled) {
-    throw new PcpError(
-      "state",
-      "The web search service is gone or turned off. The owner can choose it again on Settings → Web search.",
-    )
+    throw new PcpError("state", words.gone)
   }
 
   if (loaded.reach !== "tunnel") {
     throw new PcpError(
       "state",
-      `${loaded.server.name} was launched before PCP reached services through SSH. The owner updates it on its page, and web_search can use it.`,
+      `${loaded.server.name} was launched before PCP reached services through SSH. The owner updates it on its page, and ${words.use}.`,
     )
   }
 
@@ -2074,22 +2148,210 @@ async function searchService(
   if (!origin) {
     throw new PcpError(
       "state",
-      `${loaded.server.name} publishes no port PCP can search at. The owner can check its page.`,
+      `${loaded.server.name} publishes no port PCP can ${words.portFor}. The owner can check its page.`,
     )
   }
 
   return {
-    provider: config.provider,
-    host: `service.${loaded.server.id}`,
-    label: loaded.server.name,
-    fingerprint: `${config.provider}\nservice:${loaded.server.id}\n${origin}`,
-    base: origin,
-    key,
-    redact,
-    sendOptions: { dial },
+    name: loaded.server.name,
+    origin,
+    dial,
     wake: async () =>
       (await wakeLoaded(ctx, loaded, publicUrl))?.started === true,
   }
+}
+
+// ---- The owner's voice (lib/core/voice/) ------------------------------------
+
+/** What a voice key may hold: what fits in one header, and no more. */
+const HEADER_SAFE = /^[\x21-\x7e]+$/
+
+/**
+ * The value of a voice provider's key, for the two places below and no
+ * other: found by the secret's name for the voice setting (its scope is
+ * checked there), and only when that is still the secret the setting has.
+ */
+async function voiceKey(
+  ctx: VaultContext,
+  secret: NonNullable<VoiceTarget["secret"]>,
+): Promise<string> {
+  const found = await resolveSecretRef(ctx, secret.name, {
+    kind: "setting",
+    consumer: SETTING_USES.voice,
+  })
+
+  if (found?.id !== secret.id) {
+    throw new PcpError(
+      "forbidden",
+      "That secret is not the voice provider's key.",
+    )
+  }
+
+  const value = (await readSecretValue(ctx, found.id)).trim()
+
+  if (!HEADER_SAFE.test(value)) {
+    throw new PcpError(
+      "state",
+      "The voice provider's API key is empty or has a character a header cannot carry.",
+    )
+  }
+
+  return value
+}
+
+/**
+ * How PCP itself asks a voice provider for its voices: only a preset that
+ * has such a list (ElevenLabs), at the public address PCP names. An address
+ * someone typed, in the app or on Settings, is never requested by PCP.
+ */
+export async function voiceProviderHeader(
+  ctx: VaultContext,
+  provider: VoiceProvider,
+): Promise<{
+  base: string
+  headers: Record<string, string>
+  sendOptions: SendOptions
+}> {
+  const { baseUrl, auth } = VOICE_KIND_INFO[provider.kind]
+  const target = await voiceTarget(ctx, provider)
+
+  if (provider.kind !== "elevenlabs" || !baseUrl || !auth || !target.secret) {
+    throw new PcpError("state", "PCP cannot ask this voice provider itself.")
+  }
+
+  return {
+    base: baseUrl,
+    headers: {
+      [auth.header]: `${auth.prefix}${await voiceKey(ctx, target.secret)}`,
+    },
+    sendOptions: { publicOnly: true },
+  }
+}
+
+/** What a phone is handed (POST /voice/providers/{id}/key). */
+export type VoiceKeyHandoff = {
+  provider_id: string
+  driver: VoiceDriver
+  base_url: string
+  auth: VoiceAuth
+  key: string
+  version: string
+}
+
+/**
+ * The one place PCP gives out a secret's value: a voice provider's API key,
+ * to the owner's own phone, because it speaks to the provider itself. Only
+ * for a live phone whose "Share voice keys" the owner ticked, read again
+ * from its row here; only for a provider of the voice setting that phones
+ * speak to directly; only its text secret, in scope for that setting. Each
+ * is in the request log by the secret's name before the value is answered,
+ * at most VOICE_KEY_HANDOFFS_PER_HOUR an hour for one phone. The value goes
+ * in that one answer: no error or log line here quotes it.
+ */
+export async function voiceKeyForDevice(
+  scope: Pick<VoiceScope, "ctx" | "tokenId">,
+  providerId: string,
+): Promise<VoiceKeyHandoff> {
+  const started = Date.now()
+  const { ctx, tokenId } = scope
+  const phone = await db().apiToken.findFirst({
+    where: { id: tokenId, vaultId: ctx.vaultId },
+    select: {
+      voiceDevice: true,
+      voiceKeys: true,
+      revokedAt: true,
+      expiresAt: true,
+    },
+  })
+
+  if (
+    !phone ||
+    phone.revokedAt ||
+    (phone.expiresAt && phone.expiresAt.getTime() <= started)
+  ) {
+    throw new VoiceError("unauthorized", "This phone is no longer signed in.")
+  }
+
+  if (!phone.voiceDevice) {
+    throw new VoiceError(
+      "not_voice_device",
+      "A voice key goes to the owner's phone only.",
+    )
+  }
+
+  if (!phone.voiceKeys) {
+    throw new VoiceError(
+      "keys_not_shared",
+      "The owner does not share voice keys with this phone.",
+    )
+  }
+
+  if (!checkRateLimit(`voice-key:${tokenId}`, KEY_HANDOFF_RATE).allowed) {
+    throw new VoiceError("paced", "Too many keys asked for in an hour.", {
+      retry_after_ms: KEY_HANDOFF_RATE.windowMs / KEY_HANDOFF_RATE.max,
+    })
+  }
+
+  const provider = await requireVoiceProvider(ctx, providerId)
+  const target = await voiceTarget(ctx, provider)
+
+  if (target.driver === "pcp_relay") {
+    throw new VoiceError(
+      "forbidden",
+      "PCP speaks with this provider itself: it has no key for a phone.",
+    )
+  }
+
+  const { secret, baseUrl, auth, version } = target
+
+  if (target.problem || !secret || !baseUrl || !auth || !version) {
+    throw new PcpError(
+      "state",
+      `This voice provider cannot be used as it is. ${target.problem ?? ""}`.trim(),
+    )
+  }
+
+  const key = await voiceKey(ctx, secret)
+  await appendRequestLog({
+    vaultId: ctx.vaultId,
+    dek: ctx.dek,
+    tokenId,
+    tool: VOICE_KEY_LOG_TOOL,
+    ok: true,
+    ms: Date.now() - started,
+    secret: secret.name,
+  })
+  await noteVoiceHandoff(ctx, {
+    providerId: provider.id,
+    tokenId,
+    at: new Date().toISOString(),
+  })
+
+  return {
+    provider_id: provider.id,
+    driver: target.driver,
+    base_url: baseUrl,
+    auth,
+    key,
+    version,
+  }
+}
+
+/** A self-hosted voice: one of the owner's services, through SSH only. */
+export async function voiceService(
+  ctx: VaultContext,
+  provider: VoiceProvider,
+  publicUrl: string,
+): Promise<OwnService> {
+  if (provider.kind !== "service" || !provider.serviceId) {
+    throw new PcpError("state", "That voice provider is no service.")
+  }
+
+  return reachOwnService(ctx, provider.serviceId, publicUrl, {
+    gone: "The voice's service is gone or turned off. The owner can choose it again on Settings → Voice.",
+    use: "PCP Voice can use it",
+    portFor: "speak with",
+  })
 }
 
 async function basicCredential(
@@ -2421,12 +2683,13 @@ export function storageConnect(
 /**
  * A storage root's folder for the owner's file browser, opened for one
  * request: `run` gets it, and the session is closed after. Refused while
- * the root's SSH server is gone or its host key not pinned.
+ * the root's SSH server is gone or its host key not pinned. What is done
+ * there for a token takes its `guard`; the owner's own pages have none.
  */
 export async function withStorageFolder<T>(
   ctx: VaultContext,
   serverId: string,
-  { publicUrl }: { publicUrl: string },
+  { publicUrl, guard }: { publicUrl: string; guard?: PathGuard },
   run: (folder: StorageFolder, loaded: LoadedStorage) => Promise<T>,
 ): Promise<T> {
   const loaded = await loadStorageRoot(ctx, serverId)
@@ -2436,16 +2699,22 @@ export async function withStorageFolder<T>(
     throw new PcpError("state", unreachable.split("\n")[0]!)
   }
 
-  return withFolder(ctx, loaded, storageConnect(ctx, loaded), (folder) =>
-    run(folder, loaded),
+  return withFolder(
+    ctx,
+    loaded,
+    storageConnect(ctx, loaded),
+    (folder) => run(folder, loaded),
+    guard,
   )
 }
 
 /**
  * Saves files that arrived by upload links made with a store as their
- * destination (store-uploads.ts), each store opened as the owner's file
- * browser opens it, with the key this request holds. Run by check_upload
- * and, after the answer, by any request that brings the vault's key.
+ * destination (store-uploads.ts), each store opened with the key this
+ * request holds, whoever's it is, and at the levels the link's own token has
+ * for its folders now (#238). A folder that asks takes a file only where the
+ * owner's upload page named it. Run by check_upload and, after the answer,
+ * by any request that brings the vault's key.
  */
 export function deliverUploads(
   ctx: VaultContext,
@@ -2461,16 +2730,33 @@ export function deliverUploads(
 ): Promise<Delivery[]> {
   return deliverStoreUploads(ctx, {
     ...options,
-    open: (storeId, run) =>
-      withStorageFolder(ctx, storeId, { publicUrl }, (folder, loaded) => {
-        if (loaded.server.readOnly) {
-          throw new PcpError(
-            "state",
-            `${loaded.server.name} is read-only in PCP now, so nothing is saved there.`,
-          )
-        }
-        return run(folder)
-      }),
+    open: async ({ storeId, tokenId, folder: into, shown }, run) => {
+      const levels = await loadStoreLevels(ctx, tokenId, storeId)
+      const names = folderNames(into)
+      const guard = pathGuard(
+        storeId,
+        levels,
+        shown ? namedPass(storeId, levels, names) : undefined,
+      )
+      // As it is named, before anything connects or is made; the store
+      // checks what the name leads to.
+      guard.reach(names)
+
+      return withStorageFolder(
+        ctx,
+        storeId,
+        { publicUrl, guard },
+        (folder, loaded) => {
+          if (loaded.server.readOnly) {
+            throw new PcpError(
+              "state",
+              `${loaded.server.name} is read-only in PCP now, so nothing is saved there.`,
+            )
+          }
+          return run(folder)
+        },
+      )
+    },
   })
 }
 
@@ -2902,6 +3188,10 @@ async function readServerTools(
 
   if (server.kind === "wrapper") {
     return syncWrapperTools(ctx, server)
+  }
+
+  if (isDeviceKind(server.kind)) {
+    return syncDeviceTools(ctx, server)
   }
 
   if (isSshKind(server.kind)) {
@@ -3409,7 +3699,11 @@ async function placeSecrets(
     return { args, redact: [] }
   }
 
-  if (server.kind === "browser" || server.kind === "wrapper") {
+  if (
+    server.kind === "browser" ||
+    server.kind === "wrapper" ||
+    isDeviceKind(server.kind)
+  ) {
     throw invalid(`A secret cannot go to ${kindNoun(server.kind)}.`)
   }
 
@@ -3564,6 +3858,17 @@ async function dispatchKind(
       runId,
       ...(pace ? { pace } : {}),
     })
+  }
+
+  if (isDeviceKind(server.kind)) {
+    // Nothing a phone's tool takes is a file: a handle stands for its text.
+    return callDeviceTool(
+      ctx,
+      server,
+      toolName,
+      open ? await resolveHandles(args, open) : args,
+      signal ? { signal } : {},
+    )
   }
 
   if (isSshKind(server.kind)) {

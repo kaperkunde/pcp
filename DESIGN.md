@@ -122,6 +122,7 @@ Use a `Card` for what is not rows: a form, a block of text, a code sample.
 | Its tools                                                   | Each tool's description in the owner's words; its groups by argument (Groups, #232)      |
 | An endpoint's read-only and public-only switches            | Schema source, base URL, sign-in kind, JSON Patch edits                                  |
 | What it reaches and the skills it sees; memories, web, code | Expiry, its instructions, every tool's level, web methods and sites, what it may propose |
+| A phone's token: whether it gets your voice keys, its tools | Name, expiry, every tool's level (an assistant's options are not shown at all)           |
 | Connecting an assistant: which app, name, reach             | More options: expiry, memories, web pages and search, code, files, endpoints, wrappers   |
 | Settings: address, updates, sign-in, backup                 | Network (public address, outside access, pcp.gg, DNS, HTTPS), upkeep                     |
 | A request: what will happen, in plain words                 | "Show exactly what will be sent": the raw arguments                                      |
@@ -178,6 +179,15 @@ Reuse these before writing a new one; each settles a question once.
   form that sends the settings it does not show as they are, so each
   section saves alone. A new expiry for an expired token asks for the
   password first, as making one does.
+- **Your phone** (`components/voice-device-fields.tsx`,
+  `components/device-card.tsx`): a phone's sign-in has "This is your phone"
+  where an assistant's has More options, one sentence and one box, never
+  folded: what is handed over is read before it is allowed. Its token's page
+  starts with the same switch; turning it on opens the password under it,
+  turning it off is at once and says what it cannot take back. The phone's
+  server page shows the phone, whether it is in a call, and the state of
+  each part as the phone set it, which PCP shows and never changes. A page
+  of a phone leaves out what is an assistant's rather than greying it.
 - **Adding** (`components/server-add-menu.tsx`, `assistant-connect.tsx`,
   `secret-add-dialog.tsx`, `memory-add-dialog.tsx`): one primary button
   per list, opening a menu of kinds or a sheet; never a form always open at

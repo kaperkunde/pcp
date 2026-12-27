@@ -50,7 +50,8 @@ const DELETE_CHUNK = 500
  * fetched from an address. An uploaded schema changes only when the owner
  * uploads another. A mail account is read again too: whether it may send
  * can change, and reading it checks that it still signs in. A wrapper's
- * tools change only when the owner changes it.
+ * tools change only when the owner changes it, a phone's only when it says
+ * what it offers (voice/device/server.ts).
  */
 export function canRereadTools(server: {
   kind: string
@@ -58,6 +59,7 @@ export function canRereadTools(server: {
 }): boolean {
   return (
     server.kind !== "wrapper" &&
+    server.kind !== "device" &&
     (server.kind !== "openapi" || server.specSource === "url")
   )
 }

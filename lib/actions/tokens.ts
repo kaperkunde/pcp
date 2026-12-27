@@ -11,6 +11,7 @@ import {
   revivesToken,
   revokeApiToken,
   setTokenClientProfile,
+  setVoiceKeys,
   updateApiToken,
 } from "@/lib/core/api-tokens"
 import {
@@ -183,6 +184,38 @@ export async function updateTokenAction(
     await updateApiToken(session.ctx, id, input, { ownerConfirmed: reviving })
 
     return { message: "Saved." }
+  })
+
+  revalidateToken(id)
+
+  return result
+}
+
+/**
+ * "Share voice keys with this phone", the switch on a phone's page. On lets
+ * PCP hand the phone the voice provider's key, so it takes the owner, not
+ * only their session; off is at once.
+ */
+export async function setVoiceKeysAction(
+  _previous: UpdateTokenResult,
+  formData: FormData,
+): Promise<UpdateTokenResult> {
+  const session = await requireSession()
+  const id = field(formData, "id")
+  const on = field(formData, "voiceKeys") === "on"
+
+  const result = await guarded(async () => {
+    if (on) {
+      await confirmOwner(session, formData)
+    }
+
+    await setVoiceKeys(session.ctx, id, on)
+
+    return {
+      message: on
+        ? "This phone gets your voice keys."
+        : "This phone may still hold a copy. To end it for certain, replace the key at the provider.",
+    }
   })
 
   revalidateToken(id)

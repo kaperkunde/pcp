@@ -5,6 +5,8 @@ import { notFound } from "next/navigation"
 
 import { BrowserDescribeForm } from "@/components/browser-describe-form"
 import { CalendarAccountForm } from "@/components/calendar-account-form"
+import { DeviceCard } from "@/components/device-card"
+import { DeviceDescribeForm } from "@/components/device-describe-form"
 import { EndpointForm } from "@/components/endpoint-form"
 import { MailAccountForm } from "@/components/mail-account-form"
 import { PageColumn } from "@kaperkunde/ui/page"
@@ -59,6 +61,8 @@ import {
   type TierInfo,
 } from "@/lib/core/tool-tiers"
 import { loadGroupings, type Grouping } from "@/lib/core/tool-groups/rows"
+import { readDevice } from "@/lib/core/voice/device/server"
+import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
 
@@ -139,6 +143,7 @@ export default async function ServerPage({
       ? storageRootView(await loadStorageRoot(ctx, server.id))
       : null
   const wrapper = kind === "wrapper" ? await getWrapper(ctx, { id }) : null
+  const device = kind === "device" ? await readDevice(ctx, id) : null
   const service = kind === "service" ? await serviceView(ctx, id) : null
   const replaced = await replacedTools(ctx, server.id)
   // Each tool's tier, and whether the owner chose it (tool-tiers.ts).
@@ -283,6 +288,12 @@ export default async function ServerPage({
       />
     ) : browser ? (
       <BrowserDescribeForm
+        name={server.name}
+        description={server.description}
+      />
+    ) : kind === "device" ? (
+      <DeviceDescribeForm
+        id={server.id}
         name={server.name}
         description={server.description}
       />
@@ -515,6 +526,13 @@ export default async function ServerPage({
         limits={limits}
         about={about}
       >
+        {device ? (
+          <DeviceCard
+            device={device}
+            online={deviceOnline(ctx.vaultId, device.tokenId)}
+            tokenHref={`/tokens/${device.tokenId}`}
+          />
+        ) : null}
         {ssh ? <SshAccessCard serverId={server.id} view={ssh} /> : null}
         {storage ? <StorageCard view={storage} /> : null}
         {ssh ? (

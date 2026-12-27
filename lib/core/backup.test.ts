@@ -9,6 +9,7 @@ import {
   deleteApiToken,
   resolveApiToken,
   revokeApiToken,
+  setVoiceKeys,
 } from "./api-tokens"
 import {
   encodeExport,
@@ -117,6 +118,8 @@ import {
 import { tokenName } from "./token-names"
 import { ensureSealed } from "./sealing/convert"
 import { toolNamed, toolsWhere } from "./test-servers"
+import { readDevice } from "./voice/device/server"
+import { announce, signInPhone } from "./voice/fake-phone"
 
 // Export and restore against a scratch database: the file carries the
 // vault's rows as they are, a restore puts them back whole, and every way a
@@ -951,6 +954,67 @@ describe("restoring", { timeout: 60_000 }, () => {
       saved: false,
       base: null,
     })
+  })
+
+  it("carries the owner's phone, never one revoked since, and restores a file from before phones", async () => {
+    const { ctx, token } = await populate()
+    const { tokenId } = (await resolveApiToken(token))!
+    const phone = await signInPhone(ctx, { keys: true })
+    const { server } = await announce(phone)
+    const flags = async (id: string) =>
+      db().apiToken.findUniqueOrThrow({
+        where: { id },
+        select: { voiceDevice: true, voiceKeys: true, deviceServerId: true },
+      })
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const restore = async (from: Buffer) =>
+      restoreExport(
+        (await readExport(from, EXPORT_PASSWORD)).payload,
+        { into: "vault", ctx },
+        { restoreHostSettings: false },
+      )
+
+    await setVoiceKeys(ctx, phone.tokenId, false)
+    await restore(file)
+    expect(await flags(phone.tokenId)).toEqual({
+      voiceDevice: true,
+      voiceKeys: true,
+      deviceServerId: server.id,
+    })
+    expect(await readDevice(ctx, server.id)).toMatchObject({
+      tokenId: phone.tokenId,
+      model: "iPhone 17 Pro",
+    })
+
+    // Revoked since: neither the token nor its tools come back.
+    await revokeApiToken(ctx, phone.tokenId)
+    await restore(file)
+    expect(await flags(phone.tokenId)).toMatchObject({ deviceServerId: null })
+    expect(await db().mcpServer.count({ where: { kind: "device" } })).toBe(0)
+
+    const older = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    for (const row of older.tables.apiTokens as Record<string, unknown>[]) {
+      delete row.voiceDevice
+      delete row.voiceKeys
+      delete row.deviceServerId
+    }
+    await restore(await encodeExport(older, EXPORT_PASSWORD))
+    expect(await flags(tokenId)).toEqual({
+      voiceDevice: false,
+      voiceKeys: false,
+      deviceServerId: null,
+    })
+
+    const dangling = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    for (const row of dangling.tables.apiTokens as Record<string, unknown>[]) {
+      if (row.voiceDevice) row.deviceServerId = "nowhere"
+    }
+    await expect(
+      readExport(
+        await encodeExport(dangling, EXPORT_PASSWORD),
+        EXPORT_PASSWORD,
+      ),
+    ).rejects.toThrow(/not consistent.*phone's server/)
   })
 
   it("carries a wrapper and what it was approved as, and restores a file from before wrappers", async () => {

@@ -92,6 +92,8 @@ function TokenRow({ token, now }: { token: ApiTokenSummary; now: Date }) {
   const features = dead
     ? []
     : [
+        token.voiceDevice ? "Your phone" : null,
+        token.voiceKeys ? "Has voice keys" : null,
         token.manageEndpoints ? "Manages endpoints" : null,
         token.keepMemories ? "Keeps memories" : null,
         token.webFetch ? "Fetches the web" : null,

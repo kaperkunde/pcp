@@ -583,6 +583,55 @@ address. It sends none of your secrets or cookies; it never sends an
 Authorization or Cookie header at all. The sites a token reached are on its
 page, not in the request log.
 
+## Your phone (PCP Voice)
+
+PCP Voice is an app for the iPhone with which you talk to Claude through your
+PCP. In the app you type your PCP's address and sign in on PCP's own page,
+which says **This is your phone**. A phone gets a token of its own, listed
+under **Assistants** with the badge **Your phone**. It works only with the
+app: it cannot be used as an assistant's.
+
+**Share voice keys with this phone** is on that page. With it on, PCP hands
+the phone the key of your voice provider (Settings → Voice), so it can speak
+without sending the sound through PCP; nothing else of your secrets. For
+PCP's own app it is ticked when the page opens, and nothing is shared until
+you press **Allow** and confirm with your password. If the page says PCP does
+not know the app, tick it only if you installed that app yourself. You can
+change it later on the token's page: turning it on asks for your password,
+turning it off is at once. A phone may still hold a copy of a key it got: to
+end it for certain, replace the key at the provider.
+
+**Settings → Voice** is where you choose what the app speaks with. Add
+ElevenLabs, Orq, or any provider that answers OpenAI's `/audio/speech`, and
+pick the secret that holds its key: that pick is what lets your phones have
+it. If one of your API endpoints can speak, press **Use for voice** on it
+there. Or run a voice yourself: launch Kokoro from PCP's common items (it
+speaks no Dutch) and choose it with **As a service**. That one speaks through
+PCP and needs no key. The page also shows which phones share voice keys and
+when each last got a key. A key you type in the app is kept in PCP as a new
+secret, for voice only. Only you change any of this; an assistant cannot even
+propose it.
+
+Your phone's own tools are a server under **Servers**, named after the phone:
+the time where you are, your location, your calendars and your reminders. The
+app asks you on the phone which of them it may use, and only those are there.
+They run on the phone and only while a call is on; at other times an
+assistant is told that your phone is not in a call. Each tool asks you first
+until you give it a level, as any tool does. Mind that all your claude.ai
+chats share one token: with the location on **Allowed**, any of them can read
+it while a call is on.
+
+What you say in a call is never an answer to a permission request. When
+something needs your permission, the app shows a button that opens PCP's page.
+
+PCP keeps no record of a call. Only words that go into something PCP has to
+ask you about, such as a message to a session you left at Ask, stay in that
+request, encrypted, as with any request.
+
+If you lose the phone, revoke its token. A call that is on ends, and the
+phone's tools go with it. If it had a voice key, replace that key at the
+provider too.
+
 ## Reporting a problem with PCP
 
 **Support**, last in the menu, is where you report a problem with PCP or send

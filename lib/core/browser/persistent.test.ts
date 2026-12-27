@@ -14,6 +14,7 @@ import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 import { setFetchPrivate, setFetchRuleShared } from "../web-fetch"
 import { chromiumExecutable } from "./executable"
+import { holdSecret, maskTyped } from "./held"
 import {
   browserOverview,
   forgetPersistentProfile,
@@ -201,12 +202,17 @@ describe.skipIf(!executable)(
       await savePersistentSites(ctx, ["127.0.0.2"])
       const tab = await open(`${api.origin}/first`)
       expect(tab.persistent).toBe(false)
+      holdSecret(tab.page, "Shop", "hunter2-hunter2")
 
       await ownerNavigate(ctx, tab.id, {
         url: `${keptOrigin}/set`,
         publicUrl: PUBLIC_URL,
       })
       expect(tabOf(tab.id)).toBe(tab)
+      // What PCP typed into the tab goes along to its new page.
+      expect(maskTyped(tab.page, "is hunter2-hunter2")).toBe(
+        "is [secret: Shop]",
+      )
       expect(tab.persistent).toBe(true)
       expect(tab.page.context()).toBe(vault().persistent!.context)
 

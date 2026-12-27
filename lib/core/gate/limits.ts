@@ -32,6 +32,7 @@ export const GATE_CLASSES = [
   "ssh",
   "service",
   "storage",
+  "device",
   "browser_site",
   "web_fetch_site",
 ] as const
@@ -127,6 +128,16 @@ export const GATE_DEFAULTS: Record<GateClass, GateLimits> = {
     bytesPerDay: null,
     ...BACKOFF,
   },
+  // The phone answers within DEVICE_CALL_TIMEOUT_MS (voice/limits.ts), or
+  // the call is given up there first.
+  device: {
+    maxConcurrent: 4,
+    minIntervalMs: 0,
+    callsPerMinute: null,
+    timeoutMs: 40 * SECOND,
+    bytesPerDay: null,
+    ...BACKOFF,
+  },
   // The browser's and web fetch's own time limits apply (timeout_ms, and
   // fetch/limits.ts): the gate adds cooling down and counting per site.
   browser_site: {
@@ -165,6 +176,8 @@ export function gateClassOf(kind: string): GateClass | null {
       return "service"
     case "storage":
       return "storage"
+    case "device":
+      return "device"
     // The browser is gated per site (browser/call.ts); a wrapper's tool by
     // the calls its program makes.
     default:
@@ -221,6 +234,8 @@ export const SLOW_DETECTION: Record<
   ssh: "timeouts",
   service: "timeouts",
   storage: "timeouts",
+  // A phone out of reach is offline, not slow.
+  device: "none",
   browser_site: "none",
   web_fetch_site: "none",
 }

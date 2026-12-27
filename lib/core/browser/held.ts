@@ -31,11 +31,12 @@ export { normalised }
  * shows those fields as [secret: name] and the value as that wherever it
  * appears (snapshot.ts, call.ts), and no screenshot is taken.
  *
- * Kept by page, in memory only: a reopened tab has a new page and holds
- * nothing, and nothing of it is saved anywhere.
+ * Kept by page, in memory only, and saved nowhere. A tab whose page PCP
+ * replaces (a reset, a move to another context) takes it all along to the
+ * new page (carrySecrets), as it would keep it through a navigation.
  *
  * Besides what the page holds now, it remembers every secret PCP typed into
- * it for as long as the page lives (typed), by the same keyed hashes: a page
+ * it for as long as the tab lives (typed), by the same keyed hashes: a page
  * that moved on may still repeat the value (a summary page, its console, a
  * response, an address), and every answer about the token's tabs, the logs
  * and evaluate's result mask any word of theirs whose hash is one of these,
@@ -66,14 +67,38 @@ export function holdSecret(page: Page, name: string, value: string): void {
   )
   list.push(held)
   HELD.set(page, list)
-  const typed = (TYPED.get(page) ?? []).filter(
-    (other) => other.digest !== held.digest,
-  )
+  const typed = typedOf(page)
+  const known = typed.findIndex((other) => other.digest === held.digest)
+  if (known >= 0) typed.splice(known, 1)
   typed.push(held)
-  TYPED.set(page, typed)
 }
 
-/** Whether PCP has typed a secret into the page since it opened. */
+/** The page's list of what was typed into it, made on first use. */
+function typedOf(page: Page): Held[] {
+  let typed = TYPED.get(page)
+
+  if (!typed) {
+    typed = []
+    TYPED.set(page, typed)
+  }
+
+  return typed
+}
+
+/**
+ * Hands what PCP typed into a tab's page to the page that takes its place.
+ * Both share one list from then on, so a secret whose typing ends on the
+ * old page while it is replaced counts for the new one too. What the old
+ * page's fields held is looked for in the new one's, and let go when they
+ * do not have it (heldValues).
+ */
+export function carrySecrets(from: Page, to: Page): void {
+  TYPED.set(to, typedOf(from))
+  const held = HELD.get(from)
+  if (held) HELD.set(to, held)
+}
+
+/** Whether PCP has typed a secret into the page's tab since it opened. */
 export function typedInto(page: Page): boolean {
   return (TYPED.get(page)?.length ?? 0) > 0
 }

@@ -11,6 +11,7 @@ import { readDefinition } from "./wrappers/definition"
 import { readRepoState } from "./repos/store"
 import { readEmbeddingsConfig } from "./embeddings/config"
 import { readSupportConfig } from "./support/config"
+import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig } from "./websearch/config"
 import {
   byName,
@@ -94,6 +95,7 @@ export const SETTING_USES = {
     slug: "settings#search",
   },
   support: { id: "setting:support", name: "Support", slug: "support" },
+  voice: { id: "setting:voice", name: "Voice", slug: "settings/voice" },
 } as const
 
 export type SettingWithSecret = keyof typeof SETTING_USES
@@ -105,20 +107,24 @@ function settingUse(setting: SettingWithSecret): SecretUse {
 }
 
 /**
- * The secret each of the owner's settings sends now, by setting: read
+ * The secrets each of the owner's settings sends now, by setting (voice has
+ * one for each provider, the only ones a phone may be handed): read
  * through each area's own reader, so a value that does not read sends
  * nothing.
  */
 async function settingSecrets(
   ctx: VaultContext,
 ): Promise<Array<[SettingWithSecret, string]>> {
-  const [agent, vision, search, embeddings, support] = await Promise.all([
-    readAgentConfig(ctx),
-    readVisionConfig(ctx),
-    readWebSearchConfig(ctx),
-    readEmbeddingsConfig(ctx),
-    readSupportConfig(ctx),
-  ])
+  const [agent, vision, search, embeddings, support, voice] = await Promise.all(
+    [
+      readAgentConfig(ctx),
+      readVisionConfig(ctx),
+      readWebSearchConfig(ctx),
+      readEmbeddingsConfig(ctx),
+      readSupportConfig(ctx),
+      readVoiceProviders(ctx),
+    ],
+  )
   const found: Array<[SettingWithSecret, string | null | undefined]> = [
     ["aiAgent", agent?.secretId],
     ["imageVision", vision?.secretId],
@@ -128,6 +134,10 @@ async function settingSecrets(
       embeddings && "secretId" in embeddings ? embeddings.secretId : null,
     ],
     ["support", support.direct?.secretId],
+    ...voice.map((one): [SettingWithSecret, string | undefined] => [
+      "voice",
+      one.secretId,
+    ]),
   ]
 
   return found.filter((each): each is [SettingWithSecret, string] =>
