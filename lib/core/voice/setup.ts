@@ -10,7 +10,12 @@ import {
 } from "./config"
 import type { VoiceScope } from "./device-token"
 import { SELF_HOSTED_STATE_TIMEOUT_MS } from "./limits"
-import type { VoiceDriver, VoiceKind, VoiceModel } from "./providers"
+import {
+  orqOrigin,
+  type VoiceDriver,
+  type VoiceKind,
+  type VoiceModel,
+} from "./providers"
 import {
   type SpeechEndpoint,
   speechEndpoints,
@@ -186,6 +191,8 @@ export type VoiceOverview = {
     id: string
     kind: VoiceKind
     name: string
+    /** Orq, or an API endpoint at its address: its models are Orq's. */
+    orq: boolean
     baseUrl: string | null
     /** What it speaks with that has a page: an endpoint, a service. */
     server: { id: string; name: string } | null
@@ -206,6 +213,7 @@ export type VoiceOverview = {
   candidates: Array<{
     id: string
     name: string
+    orq: boolean
     baseUrl: string
     secret: { id: string; name: string }
     /** Chosen before, at another address or with another key. */
@@ -247,6 +255,7 @@ export async function voiceOverview(ctx: VaultContext): Promise<VoiceOverview> {
       id: provider.id,
       kind: provider.kind,
       name: provider.name,
+      orq: target.listsAs === "orq",
       baseUrl: target.baseUrl,
       server:
         servers.get(provider.endpointId ?? provider.serviceId ?? "") ?? null,
@@ -270,6 +279,7 @@ export async function voiceOverview(ctx: VaultContext): Promise<VoiceOverview> {
       ({ id, name, baseUrl, secretId }) => ({
         id,
         name,
+        orq: orqOrigin(baseUrl) !== null,
         baseUrl,
         secret: { id: secretId, name: secretNames.get(secretId) ?? "" },
         again: known.some(({ provider }) => provider.endpointId === id),

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { type ReactNode, useActionState, useState } from "react"
+import { type ReactNode, Suspense, useActionState, useState } from "react"
 
 import { Badge } from "@kaperkunde/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@kaperkunde/ui/card"
@@ -11,6 +11,12 @@ import { Field } from "@kaperkunde/ui/label"
 import { ListRow } from "@kaperkunde/ui/list"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
+import {
+  OrqEndpointModel,
+  OrqModelField,
+  OrqVoiceFields,
+  OrqVoiceFieldsPending,
+} from "@/components/orq-voice-fields"
 import { SecretPicker } from "@/components/secret-picker"
 import {
   addVoiceProviderAction,
@@ -19,6 +25,7 @@ import {
   useEndpointForVoiceAction as addEndpoint,
   type VoiceResult,
 } from "@/lib/actions/voice"
+import type { OrqModels } from "@/lib/core/voice/orq-models"
 import {
   type KeyedKind,
   VOICE_KIND_INFO,
@@ -99,9 +106,12 @@ function ModelField({
 /** A provider the owner has: what it is, what it speaks with, its removal. */
 export function VoiceProviderCard({
   provider,
+  orqModels,
   handedOver,
 }: {
   provider: Provider
+  /** Orq's own list, for Orq: it arrives after the page. */
+  orqModels: Promise<OrqModels> | null
   handedOver: ReactNode
 }) {
   const [state, action] = useActionState(changeVoiceProviderAction, IDLE)
@@ -111,12 +121,18 @@ export function VoiceProviderCard({
   const listsVoices =
     provider.kind === "elevenlabs" || provider.kind === "service"
   const field = (name: string) => `voice-${provider.id}-${name}`
+  const orq = {
+    prefix: `voice-${provider.id}`,
+    model: provider.usualModel ?? "",
+    voice: provider.defaultVoice,
+    voices: provider.voices,
+  }
 
   return (
     <Card data-testid="voice-provider">
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
-          <h2>{provider.name}</h2>
+          {provider.name}
           {provider.name === info.title ? null : (
             <Badge variant="secondary">{info.title}</Badge>
           )}
@@ -159,6 +175,10 @@ export function VoiceProviderCard({
 
         <form
           action={action}
+          // React resets a form once its action is done, which would put a
+          // list back to its first choice; what is there is what was saved,
+          // or refused.
+          onReset={(event) => event.preventDefault()}
           className="flex flex-col gap-4"
           aria-label={provider.name}
         >
@@ -172,30 +192,38 @@ export function VoiceProviderCard({
               required
             />
           </Field>
-          <ModelField
-            id={field("model")}
-            models={provider.models}
-            closed={info.closed}
-            value={provider.defaultModel}
-            usual={provider.usualModel}
-          />
-          <Field
-            label="Voice (optional)"
-            htmlFor={field("voice")}
-            hint={
-              provider.usualVoice && !provider.defaultVoice
-                ? `Its id at the provider; you can also choose it in the app. Empty: ${provider.usualVoice}.`
-                : "Its id at the provider; you can also choose it in the app."
-            }
-          >
-            <Input
-              id={field("voice")}
-              name="voice"
-              defaultValue={provider.defaultVoice}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
+          {orqModels ? (
+            <Suspense fallback={<OrqVoiceFieldsPending {...orq} />}>
+              <OrqVoiceFields {...orq} models={orqModels} />
+            </Suspense>
+          ) : (
+            <>
+              <ModelField
+                id={field("model")}
+                models={provider.models}
+                closed={info.closed}
+                value={provider.defaultModel}
+                usual={provider.usualModel}
+              />
+              <Field
+                label="Voice (optional)"
+                htmlFor={field("voice")}
+                hint={
+                  provider.usualVoice && !provider.defaultVoice
+                    ? `Its id at the provider; you can also choose it in the app. Empty: ${provider.usualVoice}.`
+                    : "Its id at the provider; you can also choose it in the app."
+                }
+              >
+                <Input
+                  id={field("voice")}
+                  name="voice"
+                  defaultValue={provider.defaultVoice}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </Field>
+            </>
+          )}
           {listsVoices ? null : (
             <Field
               label="Voices to choose from (optional)"
@@ -246,9 +274,12 @@ export function VoiceProviderCard({
 /** An API endpoint the owner has that can speak: used only by this press. */
 export function UseEndpointForVoice({
   candidate,
+  orqModels,
   asked,
 }: {
   candidate: VoiceOverview["candidates"][number]
+  /** For one at Orq's address: its list, which arrives after the page. */
+  orqModels: Promise<OrqModels> | null
   asked: boolean
 }) {
   const [state, action] = useActionState(addEndpoint, IDLE)
@@ -273,13 +304,29 @@ export function UseEndpointForVoice({
     >
       <form
         action={action}
+        // As on a provider's card: what was chosen stays after a refusal.
+        onReset={(event) => event.preventDefault()}
         className="flex basis-full flex-wrap items-end gap-2"
         aria-label={`Use ${candidate.name} for voice`}
       >
         <input type="hidden" name="endpoint" value={candidate.id} />
         <input type="hidden" name="baseUrl" value={candidate.baseUrl} />
         <input type="hidden" name="secretId" value={candidate.secret.id} />
-        {candidate.again ? null : (
+        {candidate.again ? null : orqModels ? (
+          <div className="flex min-w-0 basis-full flex-col gap-2">
+            <Suspense
+              fallback={
+                <OrqVoiceFieldsPending
+                  prefix={`voice-endpoint-${candidate.id}`}
+                  model={ORQ_MODEL}
+                  voice=""
+                />
+              }
+            >
+              <OrqEndpointModel id={model} models={orqModels} />
+            </Suspense>
+          </div>
+        ) : (
           <Field label="Model" htmlFor={model}>
             <Input
               id={model}
@@ -296,6 +343,8 @@ export function UseEndpointForVoice({
     </ListRow>
   )
 }
+
+const ORQ_MODEL = VOICE_KIND_INFO.orq.defaultModel!
 
 type Choice = KeyedKind | "service"
 
@@ -329,14 +378,13 @@ export function AddVoiceProvider({
   const [state, action] = useActionState(addVoiceProviderAction, IDLE)
   const first: Choice = wantedService ? "service" : "elevenlabs"
   const [kind, setKind] = useState<Choice>(first)
+  const [orqModel, setOrqModel] = useState(ORQ_MODEL)
   const info = VOICE_KIND_INFO[kind]
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>
-          <h2>Add a voice provider</h2>
-        </CardTitle>
+        <CardTitle>Add a voice provider</CardTitle>
       </CardHeader>
       <CardContent>
         <form
@@ -418,14 +466,24 @@ export function AddVoiceProvider({
                   </Field>
                 </>
               ) : null}
-              <ModelField
-                key={kind}
-                id="voice-model"
-                models={info.models}
-                closed={info.closed}
-                value=""
-                usual={info.defaultModel}
-              />
+              {kind === "orq" ? (
+                <OrqModelField
+                  id="voice-model"
+                  value={orqModel}
+                  onValueChange={setOrqModel}
+                  saved={ORQ_MODEL}
+                  list={null}
+                />
+              ) : (
+                <ModelField
+                  key={kind}
+                  id="voice-model"
+                  models={info.models}
+                  closed={info.closed}
+                  value=""
+                  usual={info.defaultModel}
+                />
+              )}
               <Field
                 label="API key"
                 htmlFor="voice-secret"

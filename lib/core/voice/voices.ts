@@ -12,7 +12,7 @@ import {
   MAX_VOICE_LIST_BYTES,
   VOICE_LIST_TIMEOUT_MS,
 } from "./limits"
-import { kokoroLanguages, VOICE_KIND_INFO } from "./providers"
+import { kokoroLanguages, voicesFor } from "./providers"
 import { voiceTarget } from "./target"
 
 /**
@@ -81,7 +81,8 @@ export async function listVoices(
     }
   }
 
-  const kept = provider.voices ?? VOICE_KIND_INFO[provider.kind].voices
+  const kept =
+    provider.voices ?? voicesFor(target.listsAs, target.defaultModel).voices
   const usual = target.defaultVoice
 
   return {
@@ -198,11 +199,13 @@ function isUnreached(error: unknown): boolean {
   return error instanceof Unreached
 }
 
-async function read<T>(
+/** Also orq-models.ts's: every list PCP asks a voice provider for. */
+export async function read<T>(
   url: string,
   init: SendInit,
   options: SendOptions,
   schema: z.ZodType<T>,
+  maxBytes = MAX_VOICE_LIST_BYTES,
 ): Promise<T> {
   const failed = (message: string) => new VoiceError("upstream", message)
   let body: Buffer
@@ -219,10 +222,7 @@ async function read<T>(
       )
     }
 
-    const { bytes, truncated } = await readCapped(
-      response,
-      MAX_VOICE_LIST_BYTES,
-    )
+    const { bytes, truncated } = await readCapped(response, maxBytes)
     if (truncated) throw failed("The voice provider's list is too long.")
     body = bytes
   } catch (error) {

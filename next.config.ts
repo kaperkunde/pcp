@@ -58,7 +58,8 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(__dirname),
   poweredByHeader: false,
   // A build for the e2e suite (PCP_TEST_BUILD=1 pnpm build) may be pointed
-  // at the fake GitHub (lib/core/repos/github.ts fakeGitHubAllowed). The
+  // at the fake GitHub (lib/core/repos/github.ts fakeGitHubAllowed) and a
+  // fake Orq (lib/core/upstream.ts voiceProviderHeader). The
   // value is written into the build here, so a release, built without it,
   // ignores the variable when it runs.
   // The commit and the time of a release's or a build of develop's build

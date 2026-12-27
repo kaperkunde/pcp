@@ -612,6 +612,13 @@ when each last got a key. A key you type in the app is kept in PCP as a new
 secret, for voice only. Only you change any of this; an assistant cannot even
 propose it.
 
+For Orq, once it is added or when it is one of your API endpoints, you choose
+the model from Orq's own list, with each model's provider and price. Those
+turned on in your Orq workspace come first. Orq may refuse the others until you
+turn them on in its Model Garden. A model that acts out tone tags, such as a
+sigh, says so. If Orq does not answer, the page offers the models PCP knows,
+and under **Other…** you can always type one.
+
 Your phone's own tools are a server under **Servers**, named after the phone:
 the time where you are, your location, your calendars and your reminders. The
 app asks you on the phone which of them it may use, and only those are there.

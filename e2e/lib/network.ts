@@ -31,3 +31,11 @@ export const E2E_PCPGG_RELAY_URL = `ws://127.0.0.1:${E2E_PCPGG_RELAY_PORT}/v1/co
  */
 export const E2E_GITHUB_PORT = 18094
 export const E2E_GITHUB_URL = `http://127.0.0.1:${E2E_GITHUB_PORT}`
+
+/**
+ * Where a fake Orq answers with its lists of models (PCP_ORQ_API_URL in
+ * playwright.config.ts): voice-settings.spec.ts starts it on this port, and
+ * nothing answers there otherwise.
+ */
+export const E2E_ORQ_PORT = 18096
+export const E2E_ORQ_URL = `http://127.0.0.1:${E2E_ORQ_PORT}`

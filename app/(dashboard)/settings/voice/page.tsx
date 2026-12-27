@@ -10,6 +10,7 @@ import {
   UseEndpointForVoice,
   VoiceProviderCard,
 } from "@/components/voice-settings"
+import { orqModels } from "@/lib/core/voice/orq-models"
 import { voiceOverview } from "@/lib/core/voice/setup"
 import { requireContext } from "@/lib/server/session"
 
@@ -48,6 +49,10 @@ export default async function VoiceSettingsPage({
         <VoiceProviderCard
           key={provider.id}
           provider={provider}
+          // Not waited for: the page is there while Orq is asked.
+          orqModels={
+            provider.orq ? orqModels(ctx, { provider: provider.id }) : null
+          }
           handedOver={
             provider.handedOver.length > 0 ? (
               <>
@@ -78,6 +83,11 @@ export default async function VoiceSettingsPage({
                 <UseEndpointForVoice
                   key={`${candidate.id}${candidate.baseUrl}${candidate.secret.id}`}
                   candidate={candidate}
+                  orqModels={
+                    candidate.orq && !candidate.again
+                      ? orqModels(ctx, { endpoint: candidate.id })
+                      : null
+                  }
                   asked={candidate.id === use}
                 />
               ))}
