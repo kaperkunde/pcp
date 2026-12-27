@@ -5778,6 +5778,7 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   `check_permission`'s replay, read_result), to a program's and a wrapper's
   `pcp.call` values and errors (`permissions.ts runCodeCall`) and to what a
   program's repeat of a call the owner allowed is handed (`askCodeCall`), to
+  what the duplicate guard quotes of an earlier answer (`guardCall`), to
   `pcp.read` as text and to the `pcp://results` resource. A masking that
   fails answers "Something went wrong inside PCP." rather than the answer
   unmasked, and since it runs after the answer was checked against the
