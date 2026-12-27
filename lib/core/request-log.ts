@@ -62,7 +62,8 @@ export type RequestLogEntry = {
   request?: string
   /**
    * A secret the browser typed for the call (lib/core/browser-secrets.ts):
-   * its name and the site (an origin) it was typed at, never its value.
+   * its name and the site (an origin) it was typed at, never its value. Or
+   * the voice key a phone was handed (VOICE_KEY_LOG_TOOL), by name too.
    */
   secret?: string
   origin?: string
@@ -75,6 +76,9 @@ export type RequestLogEntry = {
    */
   rerun?: boolean
 }
+
+/** A voice provider's key handed to the owner's phone, by its secret's name. */
+export const VOICE_KEY_LOG_TOOL = "voice_key"
 
 const FILE = /^mcp-(\d{4}-\d{2}-\d{2})\.jsonl$/
 /** A day's file being written again (sealRequestLogDay), before its rename. */

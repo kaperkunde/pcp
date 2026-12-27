@@ -25,7 +25,9 @@ import {
   isServerUse,
   namesInWords,
   secretUses,
+  SETTING_USES,
 } from "./secret-uses"
+import { voiceConfigChanged } from "./voice/config"
 import { parseTotpSeed, totpCode, totpSeedProblem } from "./totp"
 import { looksLikeCredential } from "./value-masks"
 
@@ -629,6 +631,11 @@ export async function updateSecret(
       [...new Set(uses.filter(isServerUse).map((use) => use.id))],
       ["auth_required"],
     )
+
+    // A phone holds a copy of a voice key: it hears that there is another.
+    if (uses.some((use) => use.id === SETTING_USES.voice.id)) {
+      voiceConfigChanged(ctx.vaultId)
+    }
   }
 
   return { kind: row.kind }

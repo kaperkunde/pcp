@@ -17,7 +17,7 @@ import {
   type RequestState,
 } from "@/lib/core/activity"
 import { MAX_LOG_SEARCH_CHARS } from "@/lib/core/log-limits"
-import type { LogQuery } from "@/lib/core/request-log"
+import { type LogQuery, VOICE_KEY_LOG_TOOL } from "@/lib/core/request-log"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Log" }
@@ -195,7 +195,10 @@ function LogLine({ entry }: { entry: ActivityEntry }) {
           </span>
           {entry.secret ? (
             <span className="mt-0.5 block">
-              Typed the secret &ldquo;{entry.secret}&rdquo;
+              {entry.tool === VOICE_KEY_LOG_TOOL
+                ? "Gave this phone the voice key"
+                : "Typed the secret"}{" "}
+              &ldquo;{entry.secret}&rdquo;
               {entry.origin ? ` at ${entry.origin}` : ""}
             </span>
           ) : null}

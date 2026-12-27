@@ -59,6 +59,19 @@ export class VoiceError extends Error {
   }
 }
 
+/** The owner has to choose or mend a voice provider, on Settings → Voice. */
+export function voiceSetupNeeded(
+  publicUrl: string,
+  message: string,
+): VoiceError {
+  return new VoiceError("needs_owner", message, {
+    url: `${publicUrl.replace(/\/+$/, "")}/settings/voice`,
+    label: "Open Voice in PCP",
+    request_id: null,
+    kind: "setup",
+  })
+}
+
 const FROM_PCP: Record<PcpErrorCode, VoiceErrorCode> = {
   validation: "validation",
   not_found: "not_found",

@@ -1479,10 +1479,17 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `VOICE_KEY_HANDOFFS_PER_HOUR`. A key typed in the app is stored as a new
   text secret scoped to the voice setting (`handoff.ts storeTypedKey`; never
   over a name PCP holds), and an address typed there is one PCP never
-  requests itself. An API endpoint of the owner's becomes a voice provider
-  only by their press on Settings → Voice (the use is the grant). A
+  requests itself: of the direct providers it asks only ElevenLabs, for its
+  voices, at the address `voice/providers.ts` names (`voiceProviderHeader`).
+  A provider's address is never changed afterwards, and an API endpoint of
+  the owner's becomes one only by their press on Settings → Voice (the use
+  is the grant), for the address and key it had then: `voice/target.ts`,
+  which says what each provider comes to now, asks for the press again once
+  either moved. The setting is the owner's alone (`OWNER_ONLY_SETTINGS`) and
+  each provider's key a use of its secret (`SETTING_USES.voice`). A
   self-hosted voice is reached only through the SSH connection
-  (`upstream.ts voiceService`, as `searchService`). `speak`, `ask` and
+  (`upstream.ts voiceService`, as `searchService`) and re-framed by
+  `voice/speech-relay.ts`, bounded and kept nowhere. `speak`, `ask` and
   `listen` are PCP's own tools behind execute; the `voice_id` the phone made
   is the credential within its vault, pinned to the first token that uses
   it, and only the phone that opened it streams it. What the phone sends as
