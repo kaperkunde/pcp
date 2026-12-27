@@ -24,17 +24,17 @@ importers:
         specifier: 0.5.0
         version: 0.5.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.2.0)(@modelcontextprotocol/server@2.4.0)(turndown@7.2.5)(zod@4.6.7)
       '@kaperkunde/next-kit':
-        specifier: 0.1.2
-        version: 0.1.2(react@19.3.1)
+        specifier: 0.2.1
+        version: 0.2.1(react@19.3.1)
       '@kaperkunde/pcpgg-protocol':
-        specifier: 0.1.2
-        version: 0.1.2
+        specifier: 0.2.3
+        version: 0.2.3
       '@kaperkunde/security':
         specifier: 0.7.0
         version: 0.7.0
       '@kaperkunde/ui':
-        specifier: 0.2.2
-        version: 0.2.2(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7)(@playwright/test@1.63.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
+        specifier: 0.3.1
+        version: 0.3.1(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7)(@playwright/test@1.63.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
       '@mixmark-io/domino':
         specifier: ^2.2.0
         version: 2.2.0
@@ -317,9 +317,8 @@ packages:
     resolution: {integrity: sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg==}
     engines: {node: '>=6.9.0'}
 
-  '@base-ui/react@1.8.0':
-    resolution: {integrity: sha512-P0/1sxo6SBVZOklKMIedvTWqw2s2IQzi9x5bIVsXu980cuSOD4NeuRSs+/L7LZQfDkZP/uRZyGPyfFl/B1oH+Q==}
-    engines: {node: '>=14.0.0'}
+  '@base-ui/react@1.10.0':
+    resolution: {integrity: sha512-2Q9d8oJc8kLosXENpQrEknEKWq21CRn/Ow9IPR1JeCWryZAse3mnfzLnKIhH4qbePSenfFP8rUuSG8lhCknBBg==}
     peerDependencies:
       '@date-fns/tz': ^1.2.0
       '@types/react': ^17 || ^18 || ^19
@@ -334,8 +333,8 @@ packages:
       date-fns:
         optional: true
 
-  '@base-ui/utils@0.4.0':
-    resolution: {integrity: sha512-bO9fz25kKtPf+aZVyfQrC0PDmJdmVni31W2hCS5/Owb+inwdIL3XU26pCPRPlt4LSxZrBgLwubXQXQlKaFEZzw==}
+  '@base-ui/utils@0.6.0':
+    resolution: {integrity: sha512-zLmpsv3so/UFg9AwCFWKUHKQFwltkotaozIlfOYgSqlyIwTyaMwHijpcLZicXcuxiz5hxeeIVBA4IGjoRQ/vhQ==}
     peerDependencies:
       '@types/react': ^17 || ^18 || ^19
       react: ^17 || ^18 || ^19
@@ -538,29 +537,31 @@ packages:
       turndown:
         optional: true
 
-  '@kaperkunde/next-kit@0.1.2':
-    resolution: {integrity: sha512-q3yUIzzVxAoH/31Ej7/XAzlQgDLR8GbK9F4XkHtX4sNo/pAFlGQOVciKseHk4IZXkDr9z2oQ3hg84am39kyAZQ==}
+  '@kaperkunde/next-kit@0.2.1':
+    resolution: {integrity: sha512-weDsUZYZ9fMuVvtd7CS6FxfR/4k5V4qLNSYFFRPy3bXn2q8pK3eM7iQMf5k7f5F6hwelIwXA/dQ4gWrA+0LnYw==}
+    engines: {node: '>=24'}
     peerDependencies:
-      react: ^19.0.0
+      react: ^19.3.1
     peerDependenciesMeta:
       react:
         optional: true
 
-  '@kaperkunde/pcpgg-protocol@0.1.2':
-    resolution: {integrity: sha512-V82L0xw6rzBE09F0DBKs5ln27TvD5ZXeH6CMPkw44VHVv/HjAScKHMtmu5ADyoqiq/XHrwVz4pdpchOYVhZgmg==}
+  '@kaperkunde/pcpgg-protocol@0.2.3':
+    resolution: {integrity: sha512-0LbceMklcHa/ICgcGzfAcBSVDsIJU0+tJ1O6Pr6knJIfJGk4o+JmXzvdcIzipnucPHrwdrhnYyjeFow/Z2CE/w==}
     engines: {node: '>=24'}
 
   '@kaperkunde/security@0.7.0':
     resolution: {integrity: sha512-5Fb7BHWR5dd86/e4jyMhPLDXtgVlJ3lYr4IPd0riDPxxs+K43J5M52v/C3xP9OrOiXPV7oH9obkB5LTW7vh6Lw==}
     engines: {node: '>=24'}
 
-  '@kaperkunde/ui@0.2.2':
-    resolution: {integrity: sha512-Cp1Jj+PWZ1RnCo7lauCjgxo/icw6PRCwzq1B6VuO46q2CS+6uWPaz9oJS+JckI0Clxvtrf/rpA1h5OT3U0vcbQ==}
+  '@kaperkunde/ui@0.3.1':
+    resolution: {integrity: sha512-mlBd0p+/h4T4yXaKzSqcc83cD+fF2b2SAeF/wbOkc5wdR4pN3jxmyhNp9Y00V2k/1dLjZNI6zJWpPtOY+qH4DA==}
+    engines: {node: '>=24'}
     peerDependencies:
-      next: '>=15.0.0'
-      react: ^19.0.0
-      react-dom: ^19.0.0
-      tailwindcss: ^4.1.0
+      next: '>=16.5.3'
+      react: ^19.3.1
+      react-dom: ^19.3.1
+      tailwindcss: ^4.3.5
     peerDependenciesMeta:
       next:
         optional: true
@@ -3522,8 +3523,8 @@ packages:
     os: [darwin, linux, win32, freebsd, openbsd, netbsd, sunos, android]
     hasBin: true
 
-  tailwind-merge@3.7.0:
-    resolution: {integrity: sha512-XPPUyAc+cvspz3lHTcR/QgPfW2A0lv/xQNIjX3HGhLR+Nq2lHaLq5MtTesHn8GUr3W3DguT2KT5x3NVgRtYwmA==}
+  tailwind-merge@3.7.3:
+    resolution: {integrity: sha512-mso1nJGehpi+6B8vjy21KqSBRiH07O2gTohSaf7TjbNTYRtT8CHqKJ+6IykDEhfE8e1UpKX7Cx5WjL3QI7jbrQ==}
 
   tailwindcss@4.3.5:
     resolution: {integrity: sha512-FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==}
@@ -3812,8 +3813,8 @@ packages:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
 
-  ws@8.22.0:
-    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -4065,10 +4066,10 @@ snapshots:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
 
-  '@base-ui/react@1.8.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@base-ui/react@1.10.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@babel/runtime': 7.29.7
-      '@base-ui/utils': 0.4.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@base-ui/utils': 0.6.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@floating-ui/react-dom': 2.1.9(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@floating-ui/utils': 0.2.12
       react: 19.3.1
@@ -4077,7 +4078,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  '@base-ui/utils@0.4.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@base-ui/utils@0.6.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@babel/runtime': 7.29.7
       '@floating-ui/utils': 0.2.12
@@ -4274,13 +4275,14 @@ snapshots:
       '@modelcontextprotocol/server': 2.4.0
       turndown: 7.2.5
 
-  '@kaperkunde/next-kit@0.1.2(react@19.3.1)':
+  '@kaperkunde/next-kit@0.2.1(react@19.3.1)':
     optionalDependencies:
       react: 19.3.1
 
-  '@kaperkunde/pcpgg-protocol@0.1.2':
+  '@kaperkunde/pcpgg-protocol@0.2.3':
     dependencies:
-      ws: 8.22.0
+      '@kaperkunde/security': 0.7.0
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -4289,14 +4291,14 @@ snapshots:
     dependencies:
       undici: 8.14.1
 
-  '@kaperkunde/ui@0.2.2(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7)(@playwright/test@1.63.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
+  '@kaperkunde/ui@0.3.1(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7)(@playwright/test@1.63.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
     dependencies:
-      '@base-ui/react': 1.8.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@base-ui/react': 1.10.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       class-variance-authority: 0.7.1
       clsx: 2.1.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
-      tailwind-merge: 3.7.0
+      tailwind-merge: 3.7.3
       tailwindcss: 4.3.5
     optionalDependencies:
       next: 16.4.6(@babel/core@7.29.7)(@playwright/test@1.63.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -7429,7 +7431,7 @@ snapshots:
 
   systeminformation@5.33.14: {}
 
-  tailwind-merge@3.7.0: {}
+  tailwind-merge@3.7.3: {}
 
   tailwindcss@4.3.5: {}
 
@@ -7704,7 +7706,7 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
-  ws@8.22.0: {}
+  ws@8.23.4: {}
 
   wsl-utils@1.0.0:
     dependencies:
