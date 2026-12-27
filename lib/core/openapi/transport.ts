@@ -330,7 +330,11 @@ function bodyOf(
  * 301 or 302 after a POST, becomes a GET without its body; leaving the origin
  * drops the Authorization and Cookie headers), each hop a request of its own
  * that is checked again, so a redirect cannot lead past the check. Without
- * it, the 3xx comes back to the caller, as from send.
+ * it, the 3xx comes back to the caller, as from send. A request's own
+ * `redirect` counts as it does for fetch: with "manual" the 3xx comes back
+ * whatever `followRedirects` says, and "error" refuses it. The SDK's
+ * transport sends "manual" and follows redirects itself, within the server's
+ * origin only, so the headers a server is signed in to with stay there.
  */
 export function checkedFetch(
   options: SendOptions,
@@ -342,6 +346,7 @@ export function checkedFetch(
     const headers = Object.fromEntries(new Headers(init?.headers))
     let body = bodyOf(init?.body, headers)
     const signal = init?.signal ?? undefined
+    const redirect = init?.redirect ?? "follow"
 
     for (let hops = 0; ; hops++) {
       const response = await send(
@@ -352,14 +357,19 @@ export function checkedFetch(
       const location = response.headers.get("location")
 
       if (
-        !followRedirects ||
         !REDIRECTS.has(response.status) ||
-        location === null
+        location === null ||
+        redirect === "manual" ||
+        (redirect === "follow" && !followRedirects)
       ) {
         return response
       }
 
       await response.body?.cancel().catch(() => {})
+
+      if (redirect === "error") {
+        throw new TypeError("unexpected redirect")
+      }
 
       if (hops >= MAX_REDIRECTS) {
         throw new TypeError("redirect count exceeded")

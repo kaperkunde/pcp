@@ -895,8 +895,10 @@ function publicServerAddress(address: string, port: number): boolean {
  * requests and the OAuth requests of either kind. A public-only server (one
  * an assistant proposed, until the owner allows private addresses) reaches
  * public addresses only, checked as the socket connects (see
- * openapi/transport.ts). An endpoint follows no redirect, like its calls; an
- * MCP server follows them as fetch does, each hop checked again.
+ * openapi/transport.ts). An endpoint follows no redirect, like its calls. An
+ * MCP server's own requests follow one within its origin only, which is the
+ * SDK transport's rule and applies with or without a fetch from here; its
+ * OAuth lookups follow them as fetch does, each hop checked again.
  * Undefined means the SDK's own fetch.
  */
 export function serverFetch(
@@ -2457,10 +2459,28 @@ type Refusal = {
   challenge: string | null
   /** A request to slow down (429, or 503 with Retry-After), for the gate. */
   throttle: Throttle | null
+  /** Where it redirects to, when that was not followed. */
+  movedTo: string | null
 }
 
 /** The refusal behind an error thrown while connecting. */
 const refusals = new WeakMap<object, Refusal>()
+
+/** Where a redirect leads, without its query: plain text of a URL's own. */
+function redirectAddress(response: Response, from: URL): string | null {
+  const location = response.headers.get("location")
+
+  if (response.status < 300 || response.status > 399 || !location) {
+    return null
+  }
+
+  try {
+    const { origin, pathname } = new URL(location, from)
+    return origin === "null" ? null : `${origin}${pathname}`.slice(0, 200)
+  } catch {
+    return null
+  }
+}
 
 /** The secrets of the connection an error was thrown while opening. */
 const connectSecrets = new WeakMap<object, () => Promise<string[]>>()
@@ -2543,6 +2563,7 @@ export async function openUpstream(
             response.headers,
             server.name,
           ),
+          movedTo: redirectAddress(response, endpoint),
         }
       }
 
@@ -4232,6 +4253,13 @@ function describeFailure(
 
     if (status === 401 || status === 403) {
       return { status: "refused", message: refusedMessage(server, said) }
+    }
+
+    if (refusal?.status === status && refusal.movedTo) {
+      return {
+        status: "error",
+        message: `${server.name} redirects to ${refusal.movedTo} (${said}), which PCP does not follow. If that is the server you want, change its address on its page.`,
+      }
     }
 
     return {

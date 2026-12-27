@@ -6783,9 +6783,13 @@ public-only too (`mcp_server.public_only`, as for an endpoint): every request
 PCP makes for it, the MCP transport's and its OAuth discovery, registration
 and token requests, goes through `upstream.ts: serverFetch`, which sends it
 over `openapi/transport.ts` with the address checked as the socket connects,
-refusing private, loopback, link-local and PCP's own addresses. It follows
-redirects as fetch does (`checkedFetch`), each hop a request of its own that
-is checked again, so a redirect cannot lead past the check. The owner clears
+refusing private, loopback, link-local and PCP's own addresses. A redirect
+is followed (`checkedFetch`) with each hop a request of its own that is
+checked again, so it cannot lead past the check. The MCP transport's requests,
+which carry the server's sign-in, follow one within the server's origin only
+(or from http to https on the same host), for every MCP server: the SDK's
+rule, which asks for each redirect back (`redirect: "manual"`). One to
+elsewhere is an error that names the address. The owner clears
 it with the "Public addresses only" switch on the server's page (outside
 Advanced, `#public-only`), for a server on their own network; a server the
 owner adds is not public-only unless they tick it on the add form.
