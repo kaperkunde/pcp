@@ -393,10 +393,11 @@ export const DOWNLOAD_DEADLINE_MS =
  */
 export const BROWSER_LOCK_DEADLINE_MS = 30_000
 /**
- * The frames of a page whose fields and text are read: password fields to
- * mask their values in a snapshot (snapshot.ts), and all of them for the
- * secrets PCP typed (held.ts), where a page with more frames counts as not
- * read in full. More than nearly any page has.
+ * The frames of a page whose fields and text are read for the secrets PCP
+ * typed (held.ts), where a page with more frames counts as not read in
+ * full, and for the sign-in hint's password field (sign-in-hint.ts). More
+ * than nearly any page has. A snapshot's password fields are read in every
+ * frame (snapshot.ts).
  */
 export const MAX_MASKED_FRAMES = 50
 /**

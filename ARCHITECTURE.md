@@ -3738,7 +3738,9 @@ original text it came from. That is arithmetic per character, so it has no
 cap to leave text unmasked past; a value shorter than
 `MIN_NORMALISED_MASK_CHARS` once normalised is masked as a whole word only.
 Every password field's value reads as `[password]` in a snapshot,
-typed by anyone. `upstream.ts` scrubs the value from the answer and any error
+typed by anyone, in every frame however many the page has; where a frame
+could not be read, a field inside a frame whose value no ordinary field that
+was read has reads as `[not read]`. `upstream.ts` scrubs the value from the answer and any error
 too, and the request log notes the secret's name and the origin on the
 call's line (`noteSecretTyped`; a use the owner's answer made gets a line of
 its own), never the value. `request_secret` (name, purpose, origins, kind
