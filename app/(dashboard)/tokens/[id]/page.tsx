@@ -16,6 +16,7 @@ import { TokenOwnTools } from "@/components/token-own-tools"
 import { TokenScriptSites } from "@/components/token-scripts"
 import { TokenSkillsForm } from "@/components/token-skills"
 import { TokenTools } from "@/components/token-tools"
+import { VoiceDeviceSection } from "@/components/voice-device-fields"
 import { Badge } from "@kaperkunde/ui/badge"
 import { ButtonLink } from "@kaperkunde/ui/button"
 import { List, ListRow } from "@kaperkunde/ui/list"
@@ -33,6 +34,7 @@ import { listTokenToolAccess } from "@/lib/core/tool-access"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
 import { listToolRules } from "@/lib/core/agent/tool-rules"
+import { getVault } from "@/lib/core/vault"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
@@ -71,6 +73,7 @@ export default async function TokenPage({
     agent,
     stores,
     folderLevels,
+    vault,
   ] = await Promise.all([
     listTokenToolAccess(ctx, id),
     listOpenPermissions(ctx, id, publicUrl),
@@ -83,6 +86,7 @@ export default async function TokenPage({
     readAgentConfig(ctx),
     listStores(ctx),
     listFolderLevels(ctx),
+    getVault(ctx.vaultId),
   ])
   // Levels per folder that count for this token (#238): its own, and those
   // for all tokens where it has none of its own.
@@ -214,8 +218,20 @@ export default async function TokenPage({
         />
       ) : null}
 
-      {scripts.length > 0 ? (
+      {!token.voiceDevice && scripts.length > 0 ? (
         <TokenScriptSites tokenId={id} sites={scripts} />
+      ) : null}
+
+      {token.voiceDevice ? (
+        <VoiceDeviceSection
+          tokenId={id}
+          shareKeys={token.voiceKeys}
+          server={
+            servers.find((server) => server.id === token.deviceServerId) ?? null
+          }
+          locked={locked}
+          username={vault.name}
+        />
       ) : null}
 
       <TokenReachForm
@@ -227,46 +243,55 @@ export default async function TokenPage({
             ? { href: `${advanced}#web-pages`, count: fetchRules.sites.length }
             : null
         }
+        phone={token.voiceDevice}
       />
 
-      <TokenOwnTools tools={ownTools} />
+      {token.voiceDevice ? null : (
+        <>
+          <TokenOwnTools tools={ownTools} />
 
-      <TokenSkillsForm
-        tokenId={id}
-        skills={skills.map(({ id: skillId, name, description }) => ({
-          id: skillId,
-          name,
-          description,
-        }))}
-        all={seen.all}
-        selected={seen.skillIds}
-        locked={locked}
-      />
+          <TokenSkillsForm
+            tokenId={id}
+            skills={skills.map(({ id: skillId, name, description }) => ({
+              id: skillId,
+              name,
+              description,
+            }))}
+            all={seen.all}
+            selected={seen.skillIds}
+            locked={locked}
+          />
 
-      <TokenFolderLevels
-        tokenId={id}
-        locked={locked}
-        stores={stores.map((store) => ({ id: store.id, name: store.name }))}
-        levels={counted.map((level) => ({
-          storeId: level.storeId,
-          storeName: storeName.get(level.storeId)!,
-          path: level.path,
-          tokenId: level.tokenId,
-          who: level.tokenId === null ? "All tokens" : token.name,
-          access: level.access,
-          effective: folderLevelFor(folderLevels, level.storeId, id, level.path)
-            .access,
-          overrides:
-            level.tokenId === null
-              ? null
-              : (folderLevels.find(
-                  (all) =>
-                    all.tokenId === null &&
-                    all.storeId === level.storeId &&
-                    all.path === level.path,
-                )?.access ?? null),
-        }))}
-      />
+          <TokenFolderLevels
+            tokenId={id}
+            locked={locked}
+            stores={stores.map((store) => ({ id: store.id, name: store.name }))}
+            levels={counted.map((level) => ({
+              storeId: level.storeId,
+              storeName: storeName.get(level.storeId)!,
+              path: level.path,
+              tokenId: level.tokenId,
+              who: level.tokenId === null ? "All tokens" : token.name,
+              access: level.access,
+              effective: folderLevelFor(
+                folderLevels,
+                level.storeId,
+                id,
+                level.path,
+              ).access,
+              overrides:
+                level.tokenId === null
+                  ? null
+                  : (folderLevels.find(
+                      (all) =>
+                        all.tokenId === null &&
+                        all.storeId === level.storeId &&
+                        all.path === level.path,
+                    )?.access ?? null),
+            }))}
+          />
+        </>
+      )}
 
       <TokenTools
         tokenId={id}
@@ -293,7 +318,11 @@ export default async function TokenPage({
         <ListRow
           href={advanced}
           title="Advanced"
-          description="Name, expiry, every tool's level for all tokens, web sites and methods, what it may propose, copying access"
+          description={
+            token.voiceDevice
+              ? "Name, expiry, every tool's level for all tokens"
+              : "Name, expiry, every tool's level for all tokens, web sites and methods, what it may propose, copying access"
+          }
         />
       </List>
 

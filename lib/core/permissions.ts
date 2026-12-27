@@ -375,6 +375,7 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 import {
   applySecretChange,
@@ -3341,10 +3342,16 @@ export async function withPermission(
         )
       : undefined
 
-  const pending = pendingText(
-    await toView(scope.ctx, row!, scope.publicUrl),
-    detail,
-  )
+  const view = await toView(scope.ctx, row!, scope.publicUrl)
+  const pending = pendingText(view, detail)
+  // The owner's phone, in a call, shows the request (voice/link.ts).
+  noteOwnerAskedFor({
+    vaultId: scope.ctx.vaultId,
+    tokenId: scope.tokenId,
+    requestId: id,
+    label: view.title,
+    url: view.url,
+  })
 
   return text(folded ? `${foldedText(id, ask.kind)}\n\n${pending}` : pending)
 }
@@ -4880,6 +4887,8 @@ export async function approveByAgent(
     return false
   }
 
+  noteRequestEnded(row.id, "allowed")
+
   const answered: {
     answer?: CallToolResult
     handles: Array<{ path: string; id: string }>
@@ -5858,7 +5867,11 @@ async function decideMemory(
   publicUrl: string,
   choice: MemoryChoice,
 ): Promise<CallToolResult> {
-  const claimed = await claim(row.id)
+  const claimed = await claim(
+    row.id,
+    "web",
+    decision === "allow_once" ? "allowed" : "declined",
+  )
 
   if (claimed.count !== 1) {
     return outcomeFromRow(ctx, row.id, publicUrl)
@@ -5909,9 +5922,15 @@ async function decideMemory(
 /**
  * Takes a waiting request for one answer: pending to running, once, however
  * many answers race for it (the owner's, a settled one's, the AI agent's).
- * The answer that gets it stops the AI agent's review of it.
+ * The answer that gets it stops the AI agent's review of it. `outcome` is
+ * what the owner's phone is told; the agent's claim can be given back, so
+ * approveByAgent says it once it stands.
  */
-async function claim(id: string, via: "web" | "agent" = "web") {
+async function claim(
+  id: string,
+  via: "web" | "agent" = "web",
+  outcome: "allowed" | "declined" = "allowed",
+) {
   const claimed = await db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
@@ -5919,6 +5938,7 @@ async function claim(id: string, via: "web" | "agent" = "web") {
 
   if (claimed.count === 1) {
     stopReview(id)
+    if (via === "web") noteRequestEnded(id, outcome)
   }
 
   return claimed
@@ -5948,6 +5968,7 @@ async function finishUnrun(
   }
 
   stopReview(row.id)
+  noteRequestEnded(row.id, "declined")
   return text(message)
 }
 

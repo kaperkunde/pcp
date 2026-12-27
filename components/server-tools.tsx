@@ -69,6 +69,8 @@ function about(kind: ServerKind): string {
       return "What an assistant can find with search: the service's status and logs, and starting, stopping and restarting it. The tools the service itself offers are on the server it serves."
     case "browser":
       return "What an assistant can find with search: the browser's own tools. Allow the ones that only read a page, and keep the ones that act on it at ask until you trust the assistant there."
+    case "device":
+      return "What an assistant can find with search, for the parts your phone lets the app use. They run only while the phone is in a call, and ask you first until you set a level."
     case "wrapper":
       return "What an assistant can find with search: each one runs its program. For a token, a tool here is blocked wherever a tool it calls is, and asks you wherever one of them asks."
     default:
@@ -93,6 +95,8 @@ function none(kind: ServerKind): string {
       return "No tools yet: check the folder again."
     case "browser":
       return "No tools yet: check the browser again."
+    case "device":
+      return "No tools: the phone offers none now. Turn on calendars, reminders or location in the app's settings on the phone."
     default:
       return "No tools known yet. Connect the server, or refresh its tools."
   }

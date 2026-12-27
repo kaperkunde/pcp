@@ -501,12 +501,12 @@ export async function revokeRequest(
 
 /**
  * The token behind an access token presented to /mcp, with the key its
- * grant unwraps: null when it is unknown, expired, or its token is
- * revoked or expired.
+ * grant unwraps, and until when it works: null when it is unknown, expired,
+ * or its token is revoked or expired.
  */
 export async function resolveAccessToken(
   value: string,
-): Promise<ResolvedToken | null> {
+): Promise<(ResolvedToken & { accessExpiresAt: Date }) | null> {
   if (!value.startsWith(ACCESS_TOKEN_PREFIX)) {
     return null
   }
@@ -526,7 +526,9 @@ export async function resolveAccessToken(
 
   const dek = await unlock("access", value, row)
 
-  return dek ? liveToken({ id: row.tokenId }, dek) : null
+  const token = dek ? await liveToken({ id: row.tokenId }, dek) : null
+
+  return token ? { ...token, accessExpiresAt: row.expiresAt } : null
 }
 
 /**

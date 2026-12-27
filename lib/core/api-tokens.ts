@@ -17,6 +17,7 @@ import { newTokenInstructions, openInstructions } from "./instructions"
 import { createCredentialGrant, unlockWithCredential } from "./keys"
 import { sealedTokenName, tokenName } from "./token-names"
 import { parseBuiltinTools, storeBuiltinTools } from "./program-tools"
+import { cancelDeviceCalls } from "./voice/link"
 
 /**
  * API tokens: what an MCP client presents to /mcp as a bearer token. Each
@@ -72,6 +73,12 @@ export type ApiTokenSummary = {
   clientProfile: ClientProfileId | null
   /** The client last seen using it, as detected (clients/detect.ts). */
   clientSeen: ClientSeenRecord | null
+  /** The owner's phone, signed in with the voice app (lib/core/voice/). */
+  voiceDevice: boolean
+  /** PCP may hand this phone the voice provider's key ("Share voice keys"). */
+  voiceKeys: boolean
+  /** The server with this phone's own tools, once it announced itself. */
+  deviceServerId: string | null
 }
 
 export type TokenInput = {
@@ -151,6 +158,10 @@ export type ResolvedToken = {
   oauthClientName: string | null
   /** The client last seen using it (clients/detect.ts). */
   clientSeen: ClientSeenRecord | null
+  /** The owner's phone (lib/core/voice/): refused at /mcp. */
+  voiceDevice: boolean
+  /** PCP may hand this phone the voice provider's key. */
+  voiceKeys: boolean
 }
 
 function summaryInclude(now: Date) {
@@ -189,6 +200,9 @@ type SummaryRow = {
   clientMeta: Uint8Array | null
   clientProfile: string | null
   plainClientSeen: string | null
+  voiceDevice: boolean
+  voiceKeys: boolean
+  deviceServerId: string | null
   servers: Array<{ server: Parameters<typeof serverName>[1] }>
   _count: { permissionRequests: number }
 }
@@ -223,6 +237,9 @@ function toSummary(ctx: VaultContext, row: SummaryRow): ApiTokenSummary {
       : null,
     clientProfile: chosenProfile(row.clientProfile),
     clientSeen: parseClientSeen(client.clientSeen),
+    voiceDevice: row.voiceDevice,
+    voiceKeys: row.voiceKeys,
+    deviceServerId: row.deviceServerId,
   }
 }
 
@@ -403,10 +420,18 @@ export async function createApiToken(
  * pcp_ value: its grant is empty from the start (as a revoked token's is),
  * and what unwraps the key are the credentials the authorization server
  * issues for it. Called with the owner's key, after they confirmed.
+ *
+ * `voice` makes it the owner's phone (lib/core/voice/), for good: only a
+ * voice sign-in passes it (oauth-server/authorize.ts), and nothing sets or
+ * clears the mark afterwards.
  */
 export async function createOAuthApiToken(
   ctx: VaultContext,
-  input: TokenInput & { clientId: string; clientName: string },
+  input: TokenInput & {
+    clientId: string
+    clientName: string
+    voice?: { keys: boolean }
+  },
 ): Promise<{ id: string }> {
   const { name, serverIds, builtinTools } = await validateTokenInput(ctx, input)
   const grantId = newId()
@@ -440,6 +465,8 @@ export async function createOAuthApiToken(
         builtinTools: storeBuiltinTools(builtinTools ?? []),
         expiresAt: input.expiresAt ?? null,
         oauthClientId: input.clientId,
+        voiceDevice: input.voice !== undefined,
+        voiceKeys: input.voice?.keys ?? false,
         ...sealedTokenClient(ctx, id, {
           oauthClientName: input.clientName ?? null,
           clientSeen: null,
@@ -552,6 +579,30 @@ export async function setTokenClientProfile(
 }
 
 /**
+ * "Share voice keys with this phone": whether PCP may hand this phone the
+ * voice provider's key. The owner's alone: written by their confirmed
+ * approval of the sign-in and by the token page's switch, whose caller has
+ * confirmed the owner before it turns this on. Refused for any token that
+ * is not a phone.
+ */
+export async function setVoiceKeys(
+  ctx: VaultContext,
+  id: string,
+  on: boolean,
+): Promise<void> {
+  const token = await requireLiveToken(ctx, id)
+
+  if (!token.voiceDevice) {
+    throw new PcpError(
+      "forbidden",
+      "Voice keys are shared with a phone only, and this token is not one.",
+    )
+  }
+
+  await db().apiToken.update({ where: { id }, data: { voiceKeys: on } })
+}
+
+/**
  * The vault behind a bearer token, or null when the token is unknown,
  * revoked or expired. Callers get the data key and the servers the token
  * may reach — nothing about other vaults, which is what lets one endpoint
@@ -645,6 +696,8 @@ function resolved(record: TokenRecord, dek: Buffer): ResolvedToken {
     clientProfile: chosenProfile(record.clientProfile),
     oauthClientName: client.oauthClientName,
     clientSeen: parseClientSeen(client.clientSeen),
+    voiceDevice: record.voiceDevice,
+    voiceKeys: record.voiceDevice && record.voiceKeys,
   }
 }
 
@@ -717,6 +770,7 @@ async function revokeTokenRecord(record: {
     }),
     ...endOAuthSignIns([record.id]),
   ])
+  await removeDeviceServers([record.id])
 }
 
 /**
@@ -744,8 +798,41 @@ export async function revokeAllApiTokens(ctx: VaultContext): Promise<number> {
     }),
     ...endOAuthSignIns(live.map((token) => token.id)),
   ])
+  await removeDeviceServers(live.map((token) => token.id))
 
   return live.length
+}
+
+/**
+ * A phone's own tools go with its token: the server they are on, and the
+ * calls still waiting for the phone. Run once the tokens are revoked, after
+ * which a phone cannot announce itself again (voice/device/server.ts claims
+ * the server on a live token only). Needs no key: rows are deleted by id.
+ */
+async function removeDeviceServers(tokenIds: string[]): Promise<void> {
+  const phones = await db().apiToken.findMany({
+    where: { id: { in: tokenIds }, voiceDevice: true },
+    select: { id: true, vaultId: true, deviceServerId: true },
+  })
+
+  if (phones.length === 0) {
+    return
+  }
+
+  for (const phone of phones) {
+    cancelDeviceCalls(phone.vaultId, phone.id)
+  }
+
+  const servers = phones.flatMap((phone) => phone.deviceServerId ?? [])
+  await db().$transaction([
+    db().apiToken.updateMany({
+      where: { id: { in: phones.map((phone) => phone.id) } },
+      data: { deviceServerId: null },
+    }),
+    db().mcpServer.deleteMany({
+      where: { id: { in: servers }, kind: "device" },
+    }),
+  ])
 }
 
 /**
@@ -788,6 +875,11 @@ export async function deleteApiToken(
 
   if (!record) {
     throw notFound("That token")
+  }
+
+  if (record.voiceDevice) {
+    // Revoked first, so the phone cannot announce itself meanwhile.
+    await revokeTokenRecord(record)
   }
 
   await db().$transaction([

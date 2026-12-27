@@ -13,6 +13,7 @@ import { RunCodeField } from "@/components/run-code-field"
 import { ServerScopeFields } from "@/components/server-scope-fields"
 import { SearchTheWebField, TokenOptionField } from "@/components/token-options"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
+import { VoiceConsentSection } from "@/components/voice-device-fields"
 import { WebFetchField } from "@/components/web-fetch-field"
 import { Button } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
@@ -41,6 +42,7 @@ export function SignInConsent({
   tokens,
   servers,
   username,
+  phone,
 }: {
   /** The sign-in's query, sent back with the answer and checked again. */
   request: string
@@ -50,15 +52,31 @@ export function SignInConsent({
     fromDocument: boolean
     returnHost: string
   }
-  tokens: Array<{ id: string; name: string; createdAt: string }>
+  tokens: Array<{
+    id: string
+    name: string
+    createdAt: string
+    voiceKeys: boolean
+  }>
   servers: Array<{ id: string; name: string; kind?: ServerKind }>
   username: string
+  /**
+   * A voice sign-in: the token is the owner's phone's. `known`: it is PCP's
+   * own app, by its return address. Null for an assistant.
+   */
+  phone: { known: boolean } | null
 }) {
   const [state, action] = useActionState<SignInAnswer, FormData>(
     approveSignInAction,
     { status: "idle" },
   )
   const [connectAs, setConnectAs] = useState(tokens[0]?.id ?? "new")
+  // A phone that signs in again keeps what the owner chose for it before.
+  const sharesKeys = (tokenId: string) =>
+    tokens.find((token) => token.id === tokenId)?.voiceKeys ??
+    phone?.known ??
+    false
+  const [voiceKeys, setVoiceKeys] = useState(sharesKeys(connectAs))
   const [draft, setDraft] = useState<Array<[string, string]> | null>(null)
   const [leaving, setLeaving] = useState(false)
   const [denyError, setDenyError] = useState<string | null>(null)
@@ -72,6 +90,11 @@ export function SignInConsent({
       window.location.assign(answered.redirect)
     }
   }, [answered])
+
+  function choose(tokenId: string) {
+    setConnectAs(tokenId)
+    setVoiceKeys(sharesKeys(tokenId))
+  }
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -144,13 +167,13 @@ export function SignInConsent({
                     key={token.id}
                     value={token.id}
                     checked={connectAs === token.id}
-                    onChoose={() => setConnectAs(token.id)}
+                    onChoose={() => choose(token.id)}
                     title={token.name}
                     description={
                       <>
                         The token it had (made{" "}
                         <LocalDate value={token.createdAt} />
-                        ), with its levels and memories
+                        ), with its levels{phone ? "" : " and memories"}
                       </>
                     }
                   />
@@ -158,7 +181,7 @@ export function SignInConsent({
                 <ChoiceRow
                   value="new"
                   checked={connectAs === "new"}
-                  onChoose={() => setConnectAs("new")}
+                  onChoose={() => choose("new")}
                   title="A new token"
                 />
               </List>
@@ -170,7 +193,11 @@ export function SignInConsent({
             <>
               <ListSection
                 title="What it can reach"
-                footer="Until you set a tool's level on the token's page, the assistant asks you before it runs it."
+                footer={
+                  phone
+                    ? "Calls start and reach Claude sessions through these. Until you set a tool's level on the token's page, PCP asks you before it runs."
+                    : "Until you set a tool's level on the token's page, the assistant asks you before it runs it."
+                }
               >
                 <Card>
                   <Field label="Token name" htmlFor="consent-name">
@@ -186,19 +213,28 @@ export function SignInConsent({
                   <ServerScopeFields servers={servers} />
                 </Card>
               </ListSection>
-              <Disclosure
-                title="More options"
-                description="Memories, web pages and search, running code, files, API endpoints, wrappers"
-              >
-                <ManageEndpointsField id="consent-manage" />
-                <KeepMemoriesField id="consent-memories" />
-                <WebFetchField id="consent-fetch" />
-                <SearchTheWebField id="consent-search" />
-                <RunCodeField id="consent-code" />
-                <TokenOptionField option="shareFiles" id="consent-files" />
-                <ManageWrappersField id="consent-wrappers" />
-              </Disclosure>
+              {phone ? null : (
+                <Disclosure
+                  title="More options"
+                  description="Memories, web pages and search, running code, files, API endpoints, wrappers"
+                >
+                  <ManageEndpointsField id="consent-manage" />
+                  <KeepMemoriesField id="consent-memories" />
+                  <WebFetchField id="consent-fetch" />
+                  <SearchTheWebField id="consent-search" />
+                  <RunCodeField id="consent-code" />
+                  <TokenOptionField option="shareFiles" id="consent-files" />
+                  <ManageWrappersField id="consent-wrappers" />
+                </Disclosure>
+              )}
             </>
+          ) : null}
+          {phone ? (
+            <VoiceConsentSection
+              known={phone.known}
+              checked={voiceKeys}
+              onChange={setVoiceKeys}
+            />
           ) : null}
           {draft === null ? (
             <div className="flex gap-3">
@@ -224,8 +260,8 @@ export function SignInConsent({
         <form action={action}>
           <Card>
             <p className="text-muted-foreground">
-              The assistant gets a lasting way into your vault, so PCP asks for
-              your password first.
+              {phone ? "Your phone" : "The assistant"} gets a lasting way into
+              your vault, so PCP asks for your password first.
             </p>
             <input type="hidden" name="request" value={request} />
             {draft.map(([key, value], index) => (

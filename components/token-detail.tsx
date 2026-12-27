@@ -266,37 +266,49 @@ export function TokenAllowances({
  * besides running tools, saved together with one button. "Search the web"
  * is the `builtinTools` field (api_token.builtin_tools). Under "Keep
  * memories", once that is saved on, the memory migration switch: the
- * assistant turns it off when it is done, and only this turns it on.
+ * assistant turns it off when it is done, and only this turns it on. A
+ * phone's token has the servers alone: the rest is an assistant's.
  */
 export function TokenReachForm({
   token,
   servers,
   locked,
   sites,
+  phone = false,
 }: {
   token: TokenSettings & { memoryMigration: boolean }
   servers: Array<{ id: string; name: string; kind?: ServerKind }>
   locked: boolean
   /** Where its web sites are listed, and how many; null when it has none. */
   sites: { href: string; count: number } | null
+  /** The token is the owner's phone's (lib/core/voice/). */
+  phone?: boolean
 }) {
   return (
     <TokenSettingsForm
       token={token}
-      shows={[
-        "scope",
-        "builtin",
-        "keepMemories",
-        "webFetch",
-        "runCode",
-        "shareFiles",
-      ]}
+      shows={
+        phone
+          ? ["scope"]
+          : [
+              "scope",
+              "builtin",
+              "keepMemories",
+              "webFetch",
+              "runCode",
+              "shareFiles",
+            ]
+      }
       locked={locked}
       className="gap-8"
     >
       <ListSection
         title="Reaches"
-        description="Its servers' tools, and PCP's own tools that work through them: files in the stores it reaches; reading, converting and making images and PDFs through the servers that do it."
+        description={
+          phone
+            ? "The servers a call from this phone goes through, to start and reach Claude sessions."
+            : "Its servers' tools, and PCP's own tools that work through them: files in the stores it reaches; reading, converting and making images and PDFs through the servers that do it."
+        }
       >
         <List>
           <ServerScopeFields
@@ -307,65 +319,67 @@ export function TokenReachForm({
           />
         </List>
       </ListSection>
-      <ListSection title="Can also">
-        <List>
-          <TokenOptionRow
-            option="keepMemories"
-            id="token-memories"
-            defaultChecked={token.keepMemories}
-          />
-          {token.keepMemories ? (
-            <>
-              {/* What it was: the save changes it only if you did. */}
-              <input
-                type="hidden"
-                name="memoryMigrationWas"
-                value={token.memoryMigration ? "on" : "off"}
-              />
-              <SwitchRow
-                id="token-memory-migration"
-                name="memoryMigration"
-                label="Memory migration"
-                description="While on, its assistant offers to move the memories and skills it keeps elsewhere into PCP, asking you before it moves them and again before it deletes the originals, then turns this off. Turn it on to have it look again."
-                defaultChecked={token.memoryMigration}
-              />
-            </>
-          ) : null}
-          <TokenOptionRow
-            option="webFetch"
-            id="token-fetch"
-            defaultChecked={token.webFetch}
-            trailing={
-              sites ? (
-                <Link
-                  href={sites.href}
-                  className="shrink-0 text-[13px] text-primary"
-                >
-                  {sites.count === 0
-                    ? "Sites"
-                    : sites.count === 1
-                      ? "1 site"
-                      : `${sites.count} sites`}
-                </Link>
-              ) : null
-            }
-          />
-          <SearchTheWebRow
-            id="token-search"
-            defaultChecked={token.builtinTools.includes("web_search")}
-          />
-          <TokenOptionRow
-            option="runCode"
-            id="token-code"
-            defaultChecked={token.runCode}
-          />
-          <TokenOptionRow
-            option="shareFiles"
-            id="token-files"
-            defaultChecked={token.shareFiles}
-          />
-        </List>
-      </ListSection>
+      {phone ? null : (
+        <ListSection title="Can also">
+          <List>
+            <TokenOptionRow
+              option="keepMemories"
+              id="token-memories"
+              defaultChecked={token.keepMemories}
+            />
+            {token.keepMemories ? (
+              <>
+                {/* What it was: the save changes it only if you did. */}
+                <input
+                  type="hidden"
+                  name="memoryMigrationWas"
+                  value={token.memoryMigration ? "on" : "off"}
+                />
+                <SwitchRow
+                  id="token-memory-migration"
+                  name="memoryMigration"
+                  label="Memory migration"
+                  description="While on, its assistant offers to move the memories and skills it keeps elsewhere into PCP, asking you before it moves them and again before it deletes the originals, then turns this off. Turn it on to have it look again."
+                  defaultChecked={token.memoryMigration}
+                />
+              </>
+            ) : null}
+            <TokenOptionRow
+              option="webFetch"
+              id="token-fetch"
+              defaultChecked={token.webFetch}
+              trailing={
+                sites ? (
+                  <Link
+                    href={sites.href}
+                    className="shrink-0 text-[13px] text-primary"
+                  >
+                    {sites.count === 0
+                      ? "Sites"
+                      : sites.count === 1
+                        ? "1 site"
+                        : `${sites.count} sites`}
+                  </Link>
+                ) : null
+              }
+            />
+            <SearchTheWebRow
+              id="token-search"
+              defaultChecked={token.builtinTools.includes("web_search")}
+            />
+            <TokenOptionRow
+              option="runCode"
+              id="token-code"
+              defaultChecked={token.runCode}
+            />
+            <TokenOptionRow
+              option="shareFiles"
+              id="token-files"
+              defaultChecked={token.shareFiles}
+            />
+          </List>
+        </ListSection>
+      )}
     </TokenSettingsForm>
   )
 }

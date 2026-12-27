@@ -577,7 +577,11 @@ async function writeExport(
         // blanks it, whether it was revoked before the export or since.
         const apiTokens = tables.apiTokens.map((token) =>
           carried.has(token.id)
-            ? { ...token, revokedAt: carried.get(token.id)! }
+            ? {
+                ...token,
+                revokedAt: carried.get(token.id)!,
+                deviceServerId: null,
+              }
             : token,
         )
         const revokedGrants = new Set(
@@ -719,6 +723,18 @@ async function writeExport(
         await inChunks(tables.settings, (data) =>
           tx.setting.createMany({ data }),
         )
+        // A phone revoked since the export stays without its tools, as
+        // revoking it left them.
+        await tx.mcpServer.deleteMany({
+          where: {
+            kind: "device",
+            id: {
+              in: tables.apiTokens.flatMap((token) =>
+                carried.has(token.id) ? (token.deviceServerId ?? []) : [],
+              ),
+            },
+          },
+        })
         // One row of up to MAX_PROFILE_BYTES of ciphertext.
         await inChunks(
           tables.browserProfiles,

@@ -1074,6 +1074,8 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         manageWrappers: true,
         shareFiles: true,
         builtinTools: [...PROGRAM_TOOL_NAMES],
+        voiceDevice: false,
+        voiceKeys: false,
         instructions: null,
         clientProfile: null,
         oauthClientName: null,

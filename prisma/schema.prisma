@@ -202,6 +202,18 @@ model ApiToken {
   /// header's value but the client's own label; not the request log.
   /// From before it was sealed (#96): null once in `clientMeta`.
   plainClientSeen      String?   @map("client_seen")
+  /// Made by a sign-in that asked for the `voice` scope: the owner's phone
+  /// (lib/core/voice/), which works on /api/voice/v1/ alone and is refused at
+  /// /mcp. Set once, when the consent page makes the token.
+  voiceDevice          Boolean   @default(false) @map("voice_device")
+  /// "Share voice keys with this phone": whether PCP may hand this phone the
+  /// key of the owner's voice provider, and no other secret. Written only by
+  /// the owner's confirmed approval of the sign-in or the switch on the
+  /// token's page.
+  voiceKeys            Boolean   @default(false) @map("voice_keys")
+  /// The server (mcp_server, kind `device`) with this phone's own tools; null
+  /// until it announced itself. A plain id: a relation would rebuild the table.
+  deviceServerId       String?   @map("device_server_id")
 
   servers            ApiTokenServer[]
   skills             ApiTokenSkill[]
@@ -890,7 +902,8 @@ model McpServer {
   /// from (https://caldav.icloud.com/). browser: the fixed "pcp:browser", which no request is
   /// ever sent to. wrapper: the fixed "pcp:wrapper", likewise. service: the
   /// fixed "pcp:service": where it runs is in service_spec. storage: the
-  /// fixed "pcp:storage": where its files are is in storage_root.
+  /// fixed "pcp:storage": where its files are is in storage_root. device:
+  /// the fixed "pcp:device": its tools run on the phone, over its stream.
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 
@@ -963,7 +976,7 @@ model McpServer {
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
   /// mcp | openapi | jmap | imap | ssh | caldav | browser | wrapper |
-  /// service | storage. An openapi
+  /// service | storage | device. An openapi
   /// server is an HTTP API described by an OpenAPI schema; its tools are the
   /// schema's operations and PCP calls them directly (lib/core/endpoints.ts).
   /// jmap and imap are mail accounts with a fixed set of mail tools
@@ -977,6 +990,8 @@ model McpServer {
   /// SSH servers (lib/core/services/), with tools to see and run it. A
   /// storage root is a folder on one of their SSH servers that assistants
   /// read and write files in over SFTP, confined to it (lib/core/storage/).
+  /// A device is the owner's phone with the voice app, with a fixed set of
+  /// tools that run on it (lib/core/voice/device/).
   kind                 String  @default("mcp")
   /// openapi: where the schema came from, url | upload.
   specSource           String? @map("spec_source")

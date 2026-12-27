@@ -4,6 +4,7 @@ import {
   deleteApiToken,
   endOAuthSignIns,
   requireLiveToken,
+  setVoiceKeys,
   type TokenInput,
 } from "../api-tokens"
 import type { VaultContext } from "../context"
@@ -20,6 +21,7 @@ import { MAX_PARAM_LENGTH } from "./limits"
 import { isOwnResource, oauthUrls } from "./metadata"
 import { issueCode } from "./tokens"
 import { TOKEN_NAME_SELECT, tokenName } from "../token-names"
+import { isVoiceSignIn } from "../voice/app-identity"
 
 /**
  * The authorization endpoint's logic (RFC 6749 §4.1.1, OAuth 2.1): what a
@@ -268,19 +270,43 @@ export async function recheckAuthorization(
 /** Where the owner's choice goes: a new token, or one this client had. */
 export type AuthorizationChoice = { tokenId: string } | { token: TokenInput }
 
+/** What the owner chose for a phone; ignored in any other sign-in. */
+export type VoiceChoice = {
+  /** "Share voice keys with this phone", as they left the box. */
+  keys: boolean
+}
+
+/** A phone is no assistant: whatever a form says, it gets none of these. */
+const NO_ASSISTANT_OPTIONS = {
+  manageEndpoints: false,
+  keepMemories: false,
+  webFetch: false,
+  runCode: false,
+  manageWrappers: false,
+  shareFiles: false,
+  builtinTools: [],
+} satisfies Partial<TokenInput>
+
 /**
  * The owner approved: a new API token for the assistant (or the one it had
  * before, which keeps its levels and memories and loses its earlier
  * sign-ins), and a code that carries the vault key to the token endpoint.
  * Returns where to send the owner: the client's redirect URI with the code.
  * The caller has confirmed the owner (confirmOwner).
+ *
+ * Whether the token is a phone's follows from the request alone (its scope),
+ * never from the form: a voice sign-in makes a phone's token or signs a
+ * phone in again, any other makes or keeps an assistant's, and neither
+ * takes over the other's. `voice` is read only for a phone.
  */
 export async function approveAuthorization(
   ctx: VaultContext,
   request: AuthorizationRequest,
   choice: AuthorizationChoice,
   publicUrl: string,
+  voice: VoiceChoice = { keys: false },
 ): Promise<{ tokenId: string; redirect: string }> {
+  const phone = isVoiceSignIn(request)
   let tokenId: string
   let made = false
 
@@ -294,7 +320,19 @@ export async function approveAuthorization(
       )
     }
 
+    if (token.voiceDevice !== phone) {
+      throw new PcpError(
+        "forbidden",
+        phone
+          ? "That token is an assistant's, not a phone's; pick a new one instead."
+          : "That token is your phone's, not an assistant's; pick a new one instead.",
+      )
+    }
+
     tokenId = token.id
+    if (phone) {
+      await setVoiceKeys(ctx, tokenId, voice.keys)
+    }
     await db().$transaction([...endOAuthSignIns([tokenId])])
     await writeTokenClient(ctx, tokenId, {
       oauthClientName: request.client.name,
@@ -302,8 +340,10 @@ export async function approveAuthorization(
   } else {
     ;({ id: tokenId } = await createOAuthApiToken(ctx, {
       ...choice.token,
+      ...(phone ? NO_ASSISTANT_OPTIONS : {}),
       clientId: request.client.id,
       clientName: request.client.name,
+      ...(phone ? { voice: { keys: voice.keys } } : {}),
     }))
     made = true
   }
@@ -368,11 +408,20 @@ export async function errorGoesBack(
   return (await tokensForClient(ctx, clientId)).length > 0
 }
 
+export type ClientToken = {
+  id: string
+  name: string
+  createdAt: Date
+  /** The owner's phone, which only a voice sign-in signs in again. */
+  voiceDevice: boolean
+  voiceKeys: boolean
+}
+
 /** Live tokens this client was given before, to sign in to again. */
 export async function tokensForClient(
   ctx: VaultContext,
   clientId: string,
-): Promise<Array<{ id: string; name: string; createdAt: Date }>> {
+): Promise<ClientToken[]> {
   const rows = await db().apiToken.findMany({
     where: {
       vaultId: ctx.vaultId,
@@ -380,7 +429,12 @@ export async function tokensForClient(
       revokedAt: null,
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
     },
-    select: { ...TOKEN_NAME_SELECT, createdAt: true },
+    select: {
+      ...TOKEN_NAME_SELECT,
+      createdAt: true,
+      voiceDevice: true,
+      voiceKeys: true,
+    },
     orderBy: { createdAt: "desc" },
   })
 
@@ -388,5 +442,7 @@ export async function tokensForClient(
     id: row.id,
     name: tokenName(ctx, row),
     createdAt: row.createdAt,
+    voiceDevice: row.voiceDevice,
+    voiceKeys: row.voiceKeys,
   }))
 }

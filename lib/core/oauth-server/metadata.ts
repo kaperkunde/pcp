@@ -1,3 +1,5 @@
+import { VOICE_SCOPE } from "../voice/app-identity"
+
 /**
  * Where PCP's authorization server lives and what it says about itself.
  * Everything is derived from PCP's public URL, which differs per install
@@ -7,8 +9,13 @@
 
 export const MCP_PATH = "/mcp"
 
-/** Scopes a client may ask for. Nothing depends on them: PCP's levels are per token. */
-export const SUPPORTED_SCOPES = ["offline_access"] as const
+/**
+ * Scopes a client may ask for. No tool or level depends on them: PCP's
+ * levels are per token. `voice` says the sign-in is the owner's phone with
+ * the voice app (lib/core/voice/app-identity.ts), whose token works on
+ * /api/voice/v1/ alone.
+ */
+export const SUPPORTED_SCOPES = ["offline_access", VOICE_SCOPE] as const
 
 export type OAuthUrls = {
   issuer: string

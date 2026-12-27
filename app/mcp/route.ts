@@ -2,7 +2,6 @@ import { createMcpHandler, INVALID_REQUEST } from "@modelcontextprotocol/server"
 import { after } from "next/server"
 
 import { afterAnswerScope } from "@/lib/core/after-answer"
-import { reviewWaiting } from "@/lib/core/agent/trigger"
 import { resolveApiToken } from "@/lib/core/api-tokens"
 import { clientHello, clientSeen, requestClient } from "@/lib/core/client-hello"
 import { detectClient, noteClientSeen } from "@/lib/core/clients/detect"
@@ -24,12 +23,8 @@ import {
 import { checkRateLimit } from "@kaperkunde/security"
 import { publicUrlFor, publicUrlWithoutSession } from "@/lib/server/public-url"
 import { loadResourceLimits } from "@/lib/core/resources/state"
-import { runDueSyncs } from "@/lib/core/repos/sync"
-import { ensureSealed } from "@/lib/core/sealing/convert"
-import { catchUpVault } from "@/lib/core/vault-upkeep"
-import { settleIdleBrowser } from "@/lib/core/browser/runtime"
-import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
+import { requestUpkeep } from "@/lib/server/upkeep"
 
 /**
  * The gateway endpoint: https://<pcp>/mcp
@@ -163,6 +158,13 @@ async function handle(request: Request): Promise<Response> {
     )
   }
 
+  // The owner's phone is not an assistant (lib/core/voice/): its token works
+  // on /api/voice/v1/ alone, which keeps the voice key it may be handed out
+  // of reach of every MCP tool.
+  if (resolved.voiceDevice) {
+    return withCors(Response.json({ error: "voice_device" }, { status: 403 }))
+  }
+
   if (!checkRateLimit(`mcp:${resolved.tokenId}`, RATE_LIMIT).allowed) {
     return withCors(
       jsonRpcError(429, "Too many requests; slow down.", {
@@ -235,36 +237,7 @@ async function handle(request: Request): Promise<Response> {
   )
   after(() => later.drain())
 
-  // Linked repositories due a sync are synced once this answer is sent,
-  // with the key this request brought: nothing holds one in between.
-  after(() => runDueSyncs(resolved.ctx))
-  // What an older PCP kept in plain text is sealed, a batch at a time;
-  // and what once ran at boot (endpoints another version built, the
-  // browser's tools) runs once per process, now that a key is here.
-  after(() =>
-    Promise.all([
-      ensureSealed(resolved.ctx).catch((error) =>
-        console.error("[sealing] could not seal the vault's rows", error),
-      ),
-      catchUpVault(resolved.ctx),
-    ]),
-  )
-  // A browser the idle close left open for its persistent profile's
-  // unsaved changes is saved and closed with this request's key (#205).
-  after(() => settleIdleBrowser(resolved.ctx))
-  // Services the owner left running whose container stopped are started
-  // again the same way, throttled: never on a timer.
-  after(() => reconcileServices(resolved.ctx, { publicUrl: scope.publicUrl }))
-  // Requests the owner's AI agent has not reviewed yet (none could be
-  // handed on when they were made) are reviewed the same way (#237).
-  after(() => reviewWaiting(resolved.ctx, { publicUrl: scope.publicUrl }))
-  // Files that arrived by an upload link for a store are saved there the
-  // same way: the link holds no key that opens the store.
-  after(() =>
-    deliverUploads(resolved.ctx, { publicUrl: scope.publicUrl }).catch(
-      (error) => console.error("[uploads] saving into a store failed", error),
-    ),
-  )
+  requestUpkeep(resolved.ctx, scope.publicUrl)
 
   return withCors(response)
 }

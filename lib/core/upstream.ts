@@ -30,6 +30,8 @@ import { callEndpointTool, syncEndpointTools } from "./endpoints"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { callCalendarTool, syncCalendarTools } from "./caldav/accounts"
 import { callMailTool, syncMailTools } from "./mail/accounts"
+import { callDeviceTool } from "./voice/device/dispatch"
+import { syncDeviceTools } from "./voice/device/server"
 import type { MailCredential } from "./mail/types"
 import type { GitHubCredential } from "./repos/github"
 import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
@@ -192,6 +194,7 @@ import {
   clearAlertAfterSuccess,
   extraAuthHeaders,
   isCalendarKind,
+  isDeviceKind,
   isMailKind,
   isServiceKind,
   isSshKind,
@@ -2904,6 +2907,10 @@ async function readServerTools(
     return syncWrapperTools(ctx, server)
   }
 
+  if (isDeviceKind(server.kind)) {
+    return syncDeviceTools(ctx, server)
+  }
+
   if (isSshKind(server.kind)) {
     return syncSshTools(ctx, server, await sshIdentity(ctx, server), {
       publicUrl,
@@ -3409,7 +3416,11 @@ async function placeSecrets(
     return { args, redact: [] }
   }
 
-  if (server.kind === "browser" || server.kind === "wrapper") {
+  if (
+    server.kind === "browser" ||
+    server.kind === "wrapper" ||
+    isDeviceKind(server.kind)
+  ) {
     throw invalid(`A secret cannot go to ${kindNoun(server.kind)}.`)
   }
 
@@ -3564,6 +3575,17 @@ async function dispatchKind(
       runId,
       ...(pace ? { pace } : {}),
     })
+  }
+
+  if (isDeviceKind(server.kind)) {
+    // Nothing a phone's tool takes is a file: a handle stands for its text.
+    return callDeviceTool(
+      ctx,
+      server,
+      toolName,
+      open ? await resolveHandles(args, open) : args,
+      signal ? { signal } : {},
+    )
   }
 
   if (isSshKind(server.kind)) {
