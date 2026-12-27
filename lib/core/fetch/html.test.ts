@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 
-import { decodeBody, htmlToMarkdown, looksLikeHtml, sliceText } from "./html"
+import {
+  decodeBody,
+  htmlToMarkdown,
+  looksLikeHtml,
+  sliceText,
+} from "@kaperkunde/mcp/web"
 
 // What web_fetch makes of a page before an assistant reads it.
 

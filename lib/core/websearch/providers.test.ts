@@ -1,14 +1,14 @@
-import { describe, expect, it } from "vitest"
-
 import {
   authOf,
-  buildRequest,
-  plain,
-  readResults,
+  buildSearchRequest as buildRequest,
+  FRESHNESS as PACKAGE_FRESHNESS,
+  readSearchResults as readResults,
   searxngSearchUrl,
-  WEB_SEARCH_PROVIDERS,
-  type SearchParams,
-} from "./providers"
+  WEB_SEARCH_PROVIDERS as PACKAGE_PROVIDERS,
+} from "@kaperkunde/mcp/web"
+import { describe, expect, it } from "vitest"
+
+import { FRESHNESS, WEB_SEARCH_PROVIDERS, type SearchParams } from "./providers"
 
 const PARAMS: SearchParams = {
   query: "pcp gateway",
@@ -182,8 +182,46 @@ describe("the results read from an answer", () => {
   })
 
   it("cleans a text: no hidden characters, one line, bounded", () => {
-    expect(plain("a​b‮c\n\n  d\u0007", 50)).toBe("abc d")
-    expect(plain("x".repeat(30), 10)).toBe(`${"x".repeat(9)}…`)
-    expect(plain(42, 10)).toBe("")
+    const [row] = readResults(
+      "tavily",
+      {
+        results: [
+          {
+            title: "a\u200bb\u202ec\n\n  d\u0007",
+            url: "https://a.example/",
+            content: "x".repeat(700),
+          },
+        ],
+      },
+      1,
+    )!
+
+    expect(row!.title).toBe("abc d")
+    expect(row!.snippet).toBe(`${"x".repeat(599)}…`)
+    expect(
+      readResults(
+        "tavily",
+        {
+          results: [
+            { title: "t".repeat(400), url: "https://a.example/", content: 42 },
+            { title: "long", url: `https://a.example/${"p".repeat(2000)}` },
+          ],
+        },
+        5,
+      ),
+    ).toEqual([
+      {
+        title: `${"t".repeat(299)}…`,
+        url: "https://a.example/",
+        snippet: "",
+      },
+    ])
+  })
+})
+
+describe("the lists this file keeps", () => {
+  it("are the package's", () => {
+    expect(WEB_SEARCH_PROVIDERS).toEqual(PACKAGE_PROVIDERS)
+    expect(FRESHNESS).toEqual(PACKAGE_FRESHNESS)
   })
 })
