@@ -589,6 +589,85 @@ describe("levels per folder (#238)", () => {
     )
   })
 
+  describe("on a server that ignores case", () => {
+    beforeEach(async () => {
+      await fake.close()
+      fake = await startFakeSsh({
+        authorizedKey: () => authorized,
+        run: () => ({}),
+        sftp: true,
+        sftpIgnoresCase: true,
+      })
+    })
+
+    it("holds a level under every spelling of the folder's name", async () => {
+      const id = await levelled("plain")
+
+      for (const [tool, args] of [
+        ["delete", { path: "Kevin/Private", recursive: true }],
+        ["delete", { path: "kevin", recursive: true }],
+        ["delete", { path: "KEVIN/PRIVATE/sig.pdf" }],
+        ["move", { from: "Kevin/PRIVATE", to: "mine" }],
+        ["move", { from: "kevin", to: "mine" }],
+        ["move", { from: "Kevin/notes.pdf", to: "kevin/Private/n.pdf" }],
+        ["list_folder", { path: "kevin/Private" }],
+        ["find_files", { path: "Kevin/Private", name: "*" }],
+        ["get_file", { path: "Kevin/Private/sig.pdf" }],
+        ["save_file", { path: "Kevin/Private/new.txt", text: "x" }],
+        ["make_folder", { path: "Kevin/Private/sub" }],
+      ] as const) {
+        expect(
+          refusal(await call(id, tool, args)),
+          `${tool} ${JSON.stringify(args)}`,
+        ).toMatch(/does not open/)
+      }
+
+      expect(
+        refusal(await call(id, "get_file", { path: "Kevin/Ask/stamp.pdf" })),
+      ).toMatch(/Kevin\/ask.* asked about first/)
+      expect(fs.readdirSync(path.join(top, "Kevin", "private"))).toEqual([
+        "sig.pdf",
+      ])
+
+      // What it holds is left out under another spelling of the folder too.
+      const listed = data(await call(id, "list_folder", { path: "kevin" }))
+      expect(
+        (listed.entries as Array<{ name: string }>).map((entry) => entry.name),
+      ).toEqual(["ask", "notes.pdf"])
+    })
+
+    it("leaves everything else reachable", async () => {
+      const id = await levelled("plain")
+
+      data(await call(id, "get_file", { path: "KEVIN/Notes.pdf" }))
+      data(await call(id, "save_file", { path: "kevin/new.txt", text: "x" }))
+      data(
+        await call(id, "move", {
+          from: "Kevin/new.txt",
+          to: "Kevin/Other.txt",
+        }),
+      )
+      data(await call(id, "delete", { path: "kevin/OTHER.txt" }))
+      expect(fs.readdirSync(path.join(top, "Kevin")).sort()).toEqual([
+        "ask",
+        "notes.pdf",
+        "private",
+      ])
+    })
+  })
+
+  it("keeps names that differ only in case apart where the server does", async () => {
+    const id = await levelled("plain")
+    fs.mkdirSync(path.join(top, "Kevin", "Private"))
+    fs.writeFileSync(path.join(top, "Kevin", "Private", "open.txt"), "open")
+
+    data(await call(id, "get_file", { path: "Kevin/Private/open.txt" }))
+    data(await call(id, "delete", { path: "Kevin/Private", recursive: true }))
+    expect(fs.existsSync(path.join(top, "Kevin", "private", "sig.pdf"))).toBe(
+      true,
+    )
+  })
+
   it("reaches a folder that asks only with the owner's pass, and keeps where the file came from", async () => {
     const id = await levelled("plain")
 

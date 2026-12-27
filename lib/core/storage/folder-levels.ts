@@ -30,6 +30,8 @@ import { joinRelative, splitPath } from "./paths"
  *   real path each name resolves to, so a link or a moved file is no way
  *   past a level: what the call may reach, what a listing or a find shows
  *   (never a blocked folder's entries, nor the folder itself) and enters.
+ *   On a server whose file system takes other spellings of a name (it
+ *   ignores case), the name as the server lists it is the one that counts.
  * - every opening of a kept file that came from a store (tool-results.ts
  *   openResult), as a last line: a use the gate did not pass, a read of
  *   one the owner did not allow, are refused.
@@ -658,6 +660,11 @@ export type PathGuard = {
   reach(names: readonly string[]): void
   /** reach, and everything under the path too (a move, a delete). */
   reachAll(names: readonly string[]): void
+  /**
+   * Whether the level here depends on how the last name is spelled: one is
+   * set beside it in the same folder, and none at or under it as given.
+   */
+  spellingCounts(names: readonly string[]): boolean
   /** Whether a listing or a find shows an entry at this path. */
   shows(names: readonly string[]): boolean
   /** Whether a find looks inside this folder; one that asks is noted. */
@@ -672,6 +679,7 @@ export type PathGuard = {
 export const OPEN_GUARD: PathGuard = {
   reach: () => {},
   reachAll: () => {},
+  spellingCounts: () => false,
   shows: () => true,
   enters: () => true,
   passedOver: () => [],
@@ -724,6 +732,13 @@ export function pathGuard(
           )
         }
       }
+    },
+    spellingCounts(names) {
+      return (
+        !levels.has(joinRelative(names).normalize("NFC")) &&
+        levelsUnder(levels, names).length === 0 &&
+        levelsUnder(levels, names.slice(0, -1)).length > 0
+      )
     },
     shows(names) {
       return levelAt(levels, names).access !== "blocked"
