@@ -10,5 +10,8 @@ nodeLinker: hoisted
 # Same supply-chain guard as the root: wait a day before taking a release.
 minimumReleaseAge: 1440
 
+# electron-winstaller comes with electron-builder for Squirrel installers,
+# which PCP does not make: its build script is not run.
 allowBuilds:
   electron: true
+  electron-winstaller: false

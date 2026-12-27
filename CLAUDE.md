@@ -597,7 +597,7 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   forgets it; a new address forgets it too. An assistant's call or the
   gateway's re-read never pins one and never connects to a server with
   none: it answers with a link to the server's page. The protocol is `ssh2`'s, pure
-  JavaScript (its native parts stay out of `allowBuilds`), narrowed to the
+  JavaScript (its native parts stay `false` in `allowBuilds`), narrowed to the
   algorithms in `client.ts`; no child process, no `ssh` binary. One tool,
   `run_command` (`ssh/tools.ts`), its arguments checked before anything
   connects: `exec` only, never a terminal, an agent or a file transfer.

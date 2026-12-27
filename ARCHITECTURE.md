@@ -1154,7 +1154,7 @@ everything when the lines cut them short), with `stdin_base64` read as text
 too when it is UTF-8; a kept result's handle is described, not shown.
 
 The protocol is `ssh2`'s (`lib/core/ssh/client.ts`), in pure JavaScript: pnpm
-does not build its optional native parts (it is not in `allowBuilds`), so the
+does not build its optional native parts (`allowBuilds` says `false` for it), so the
 desktop app gains no native code, and Next keeps it out of the bundle
 (`serverExternalPackages`). PCP narrows it to modern algorithms (curve25519 or
 ECDH and SHA-2 group exchange, Ed25519, ECDSA and RSA-SHA2 host keys,

@@ -1,6 +1,15 @@
 packages:
   - .
 
+# An older Node than package.json's "engines" stops the install.
+engineStrict: true
+
+# `pnpm <script>` runs with node_modules as installed. By default pnpm installs
+# again first when a setting differs, which would undo the flat install the
+# desktop apps are built from (`--config.node-linker=hoisted`,
+# desktop/README.md).
+verifyDepsBeforeRun: false
+
 # Delay installs of packages published within the last 24 hours (supply-chain
 # guard: a hijacked release is usually pulled within a day).
 minimumReleaseAge: 1440
@@ -24,10 +33,18 @@ overrides:
 # read the installed Visual Studio (GitHub's Windows runner, the Windows app).
 # So it is not built; `pnpm rebuild better-sqlite3` compiles it on a platform
 # without one.
+#
+# pnpm refuses an install while a package with a build script is not named
+# here. Not built, as before: ssh2 and its optional cpu-features (PCP uses
+# ssh2's JavaScript, ARCHITECTURE.md) and unrs-resolver (ESLint's; its binary
+# comes as a package of its own).
 allowBuilds:
   "@prisma/engines": true
   better-sqlite3: false
+  cpu-features: false
   prisma: true
+  ssh2: false
+  unrs-resolver: false
 
 # sharp (run_code's pcp.image, lib/core/code/media.ts) runs as WebAssembly
 # (@img/sharp-wasm32) in every install: in the container, a checkout and the
