@@ -299,7 +299,7 @@ daily update to Podman's own `podman-auto-update.timer`, which starts
 whatever the tag names with nothing checked. That goes on until the
 installer runs again: run the install line once more, or use **Install and
 restart**, and it takes PCP's unit off that timer (the timer itself stays
-on, since other containers may use it).
+on, since other containers may use it) and sets up its own instead.
 
 **Install and restart** works through a second timer, `pcp-update-request.timer`,
 which runs a copy of the installer every 30 seconds. It looks into the
@@ -312,8 +312,9 @@ and the button away; a pinned `PCP_VERSION` has no button.
 Both timers run the installer that comes with the new image: after pulling
 it, the copy reads `install.sh` out of that image (never out of the running
 PCP) and, when it differs, takes it as the copy and lets it finish the
-update, so what a newer installer sets up (the graphics card, say) reaches
-an existing install without running the line again. If you added drop-ins of your own in
+update, so what a newer installer sets up (the graphics card, or a change to
+the timers themselves) reaches an existing install without running the line
+again. If you added drop-ins of your own in
 `~/.config/containers/systemd/pcp.container.d/`, the installer keeps them and
 lists them when it writes the unit, so you can check they are still needed.
 

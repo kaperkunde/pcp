@@ -813,6 +813,48 @@ describe("install.sh updating PCP by itself", () => {
     )
   })
 
+  // The unit loses the label in an update too, so without this the install
+  // would stop updating by itself while it still says it does.
+  it.each(["update", "watch"])(
+    "sets up its own timer when `%s` takes that label away",
+    (command) => {
+      const machine = host({
+        podman: "5.2.2",
+        signal: `0f8a4f6e-3c1b-4d2a-9e5f-7b6c5d4e3f21 ${Math.floor(Date.now() / 1000)}`,
+      })
+      expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+      // As an older installer left it: the label, and no timer of PCP's own.
+      writeFileSync(
+        machine.unit,
+        UNIT.replace(
+          "Volume=pcp-data:/data\n",
+          "Volume=pcp-data:/data\nEnvironment=PCP_AUTO_UPDATE=1\nLabel=io.containers.autoupdate=registry\n",
+        ),
+      )
+      rmSync(machine.timer)
+      rmSync(machine.service)
+
+      const result = machine.run([command])
+      expect(result.status).toBe(0)
+      const unit = readFileSync(machine.unit, "utf8")
+      expect(unit).not.toContain("io.containers.autoupdate")
+      expect(unit).toContain("Environment=PCP_AUTO_UPDATE=1\n")
+      expect(readFileSync(machine.service, "utf8")).toContain(
+        `ExecStart=/bin/sh "${machine.updater}" update`,
+      )
+      expect(existsSync(machine.timer)).toBe(true)
+      expect(result.calls).toContain(
+        "systemctl --user enable --now pcp-update.timer",
+      )
+      // Never the service this run may be.
+      expect(
+        result.calls.filter((call) =>
+          /systemctl .*(stop|restart) pcp-update/.test(call),
+        ),
+      ).toEqual([])
+    },
+  )
+
   it("gives the crontab line when there is no systemd session", () => {
     const machine = host({ podman: "5.2.2", session: false })
     const result = machine.run([], { PCP_AUTO_UPDATE: "1" })
@@ -902,6 +944,67 @@ describe("install.sh update", () => {
 // GitHub's OIDC), on main or develop, before anything runs it or reads the
 // installer out of it. From then on it is run by that digest, so the tag
 // moving in the meantime changes nothing (#98).
+describe("install.sh update keeping the timers as the settings have them", () => {
+  it("writes a timer an older installer wrote again, and keeps the copy", () => {
+    const machine = host({ docker: "works" })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+    const timers = [machine.timer, machine.watchTimer]
+    const written = timers.map((file) => readFileSync(file, "utf8"))
+    for (const file of timers) {
+      writeFileSync(file, "# An older installer's\n")
+    }
+    const copy = `${readFileSync(machine.updater, "utf8")}# The image's\n`
+    writeFileSync(machine.updater, copy)
+
+    // Run from another file than the copy.
+    const result = machine.run(["update"], { PCP_UPDATER_REEXEC: "1" })
+    expect(result.status).toBe(0)
+    expect(timers.map((file) => readFileSync(file, "utf8"))).toEqual(written)
+    expect(readFileSync(machine.updater, "utf8")).toBe(copy)
+  })
+
+  it("starts watching for a request where an older installer did not", () => {
+    const machine = host({ docker: "works" })
+    expect(
+      machine.run([], { PCP_AUTO_UPDATE: "1", PCP_UPDATE_BUTTON: "0" }).status,
+    ).toBe(0)
+    // Its settings had no line for it, which reads as on.
+    writeFileSync(
+      machine.conf,
+      readFileSync(machine.conf, "utf8").replace("PCP_UPDATE_BUTTON=0\n", ""),
+    )
+
+    const result = machine.run(["update"])
+    expect(result.status).toBe(0)
+    expect(result.calls).toContain(
+      "systemctl --user enable --now pcp-update-request.timer",
+    )
+    expect(existsSync(machine.watchTimer)).toBe(true)
+  })
+
+  it("takes the daily timer away when the settings have it off", () => {
+    const machine = host({ docker: "works" })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const result = machine.run(["update"], { PCP_AUTO_UPDATE: "0" })
+    expect(result.status).toBe(0)
+    expect(existsSync(machine.timer)).toBe(false)
+    expect(existsSync(machine.watchTimer)).toBe(true)
+    expect(existsSync(machine.updater)).toBe(true)
+  })
+
+  it("does not repeat the crontab lines without a systemd session", () => {
+    const machine = host({ podman: "5.2.2", session: false })
+    expect(machine.run([], { PCP_AUTO_UPDATE: "1" }).status).toBe(0)
+
+    const result = machine.run(["update"])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain("PCP is updated")
+    expect(result.stderr).not.toContain("crontab")
+    expect(existsSync(machine.timer)).toBe(false)
+  })
+})
+
 describe("install.sh checking the image's signature", () => {
   it("checks it after the pull and before anything is replaced, then runs that digest", () => {
     const result = host({ docker: "works" }).run()
@@ -1423,8 +1526,11 @@ describe("install.sh as root", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain(`docker ${RUN}`)
     expect(result.stderr).not.toContain(machine.conf)
-    expect(existsSync(machine.sys.updater)).toBe(false)
-    expect(readFileSync(machine.sys.conf, "utf8")).toContain("PCP_PORT=3000\n")
+    // HOME's PCP_AUTO_UPDATE=1 sets up no daily timer.
+    expect(existsSync(machine.sys.timer)).toBe(false)
+    const conf = readFileSync(machine.sys.conf, "utf8")
+    expect(conf).toContain("PCP_PORT=3000\n")
+    expect(conf).toContain("PCP_AUTO_UPDATE=0\n")
   })
 
   it("does not carry settings over on uninstall", () => {
