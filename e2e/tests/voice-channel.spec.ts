@@ -18,13 +18,14 @@ test.describe.configure({ mode: "serial" })
 
 const RUN = Date.now().toString(36)
 const PHONE_NAME = `Call phone ${RUN}`
+// The phone's own server, by the slug of its name.
+const SERVER = `call-phone-${RUN}`
 const APP_REDIRECT = "gg.pcp.voice:/oauth/callback"
 const VOICE_ID = `vc_${randomBytes(20).toString("hex").slice(0, 26)}`
 
 let phoneToken: string
 let sessionToken: string
 let stream: Stream
-let serverSlug: string
 
 type Event = { event: string; data: Record<string, unknown> }
 type Stream = {
@@ -212,9 +213,6 @@ test("the phone signs in, announces itself and opens its stream", async ({
     },
   })
   expect(announced.status).toBe(200)
-  serverSlug = new URL((await announced.json()).server.url).pathname
-    .split("/")
-    .pop()!
 
   stream = await openStream(baseURL!)
   expect(await stream.next("hello")).toMatchObject({
@@ -256,7 +254,7 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
   baseURL,
 }) => {
   const asked = await session(baseURL!, "execute_read", {
-    server: serverSlug,
+    server: SERVER,
     tool: "get_time",
     arguments: {},
   })
@@ -276,7 +274,16 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
     baseURL!,
     `/device/results/${call.call_id}`,
     "POST",
-    { ok: true, result: { now: "2026-12-27T12:00:00+01:00" } },
+    {
+      ok: true,
+      result: {
+        now: "2026-12-27T12:00:00+01:00",
+        time_zone: "Europe/Amsterdam",
+        utc_offset_minutes: 60,
+        locale: "en-GB",
+        uses_24_hour: true,
+      },
+    },
   )
   expect(answered.status).toBe(204)
   await allowed

@@ -609,19 +609,34 @@ export async function answerPermissionPrompt(
 
 /**
  * A turn's message to a session that is not listening (contract 5.4). A
- * message already sent or possibly sent is never sent again.
+ * message already sent, or possibly sent, is never sent again; one that
+ * only waits for the owner's answer is not sent yet, and one the service
+ * answered with an error is tried again. The duplicate guard says which in
+ * its own words (calls/guard.ts).
  */
 export async function sendTurn(
   scope: VoiceScope,
   sessionId: string,
   message: string,
 ): Promise<void> {
-  const outcome = await call(scope, "send_message", {
-    session_id: sessionId,
-    message,
-  })
+  const send = (rerun: boolean) =>
+    call(scope, "send_message", { session_id: sessionId, message }, { rerun })
+  let outcome = await send(false)
 
-  if (outcome.type === "error" && outcome.code === "duplicate_call") return
+  if (outcome.type === "error" && outcome.code === "duplicate_call") {
+    const said = outcome.message
+
+    if (/waiting for their answer|is running now/.test(said)) {
+      throw new VoiceError(
+        "conflict",
+        "The message still waits for your answer to its request.",
+      )
+    }
+
+    if (!/answered with an error|and it failed/.test(said)) return
+
+    outcome = await send(true)
+  }
 
   fromOutcome(outcome)
 }
