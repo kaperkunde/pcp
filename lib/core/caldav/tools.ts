@@ -9,6 +9,7 @@ import {
   type ArgumentRule,
   type InnerTool,
 } from "../tools/family"
+import { isObjectName } from "./addresses"
 import {
   DEFAULT_EVENT_LIMIT,
   DEFAULT_RANGE_DAYS,
@@ -87,12 +88,9 @@ const eventId = z
   .regex(OBJECT_ID, {
     message: "An id as list_events gives it: calendar/event.",
   })
-  .refine(
-    (value) => !value.split("/").some((part) => part === "." || part === ".."),
-    {
-      message: "An id as list_events gives it.",
-    },
-  )
+  .refine((value) => value.split("/").every(isObjectName), {
+    message: "An id as list_events gives it.",
+  })
   .describe("The event's id, from list_events.")
 const reminderId = eventId.describe("The reminder's id, from list_reminders.")
 const occurrence = z
