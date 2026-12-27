@@ -1422,7 +1422,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through `pcp_request_tools` (#251), which grants nothing: the request's
   page offers the ask unticked and only the owner's save there
   (`agent/grant.ts`) adds a tool, then it reviews again; a review that
-  asked never approves. The owner's instructions per tool (#252,
+  asked never approves, nor one of a request longer than it reads
+  (`requestCut`). The owner's instructions per tool (#252,
   `agent/tool-rules.ts`, sealed under `agent_tool_rule:<id>`, written only
   from the owner's pages) go into every review of the tool's calls as the
   owner's, outside the fences; instructions a review suggests

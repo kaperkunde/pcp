@@ -48,7 +48,7 @@ export const AGENT_MAX_REQUEST_BYTES = 400 * 1024
 /** The largest answer read from the provider. */
 export const AGENT_MAX_RESPONSE_BYTES = 1024 * 1024
 
-/** Characters of the request's text the agent reads; the rest is cut. */
+/** Characters of the request's text the agent reads; past it, it only advises. */
 export const AGENT_MAX_REQUEST_TEXT_CHARS = 60_000
 
 /** Characters of one tool answer the agent reads. */

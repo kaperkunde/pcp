@@ -407,7 +407,8 @@ other Read tools it could use and ask you for one, with its reason, on the
 request's page, where you tick what to give it and it reviews again. On a token's
 page, a tool can be set to **Agent** (Agent approves): a call of it runs
 once when your agent recommends approving, and asks you as **Ask** does
-otherwise. Proposals (a new server, levels, a memory to share) always wait
+otherwise, also when the call is too long for your agent to read whole.
+Proposals (a new server, levels, a memory to share) always wait
 for you. Give Agent approves to tools whose mistakes you can live with.
 
 The review comes first on the request's page, above the request's details,
