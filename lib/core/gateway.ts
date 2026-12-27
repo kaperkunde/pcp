@@ -98,6 +98,7 @@ import {
   type MemoryOutcome,
 } from "./memories"
 import { registerNotificationTools } from "./gateway/notifications"
+import { registerVoiceTools } from "./gateway/voice"
 import { PROPOSES, READS } from "./gateway/own-tools"
 import { progressFor } from "./gateway/progress"
 import {
@@ -1303,6 +1304,43 @@ export function gatewayIcons(publicUrl: string): Icon[] {
 }
 
 export { markedReadOnly }
+
+/** How callAsToken reaches into a gateway built by buildGatewayServer. */
+const CALLERS = new WeakMap<McpServer, (call: TokenCall) => Promise<Outcome>>()
+
+type TokenCall = {
+  serverId: string
+  tool: string
+  args: Record<string, unknown>
+  signal?: AbortSignal
+  rerun?: boolean
+}
+
+/**
+ * Runs one tool of a server the token reaches exactly as execute_<tier>
+ * would, for PCP's own callers that act as a token (the voice app's API,
+ * lib/core/voice/sessions.ts): its levels, groups, folders and tiers
+ * (Destructive allowed), the one validator, the duplicate guard (`rerun`
+ * repeats a call on purpose), pacing, the request log, and a request to
+ * the owner where a level asks, as a needs_owner answer. No second
+ * implementation: this is forwardCall of a gateway built for the token.
+ */
+export function callAsToken(
+  scope: GatewayScope,
+  servers: GatewayServer[],
+  call: {
+    serverId: string
+    tool: string
+    arguments: Record<string, unknown>
+    signal?: AbortSignal
+    rerun?: boolean
+  },
+): Promise<Outcome> {
+  const gateway = buildGatewayServer(scope, servers)
+  const { arguments: args, ...rest } = call
+
+  return CALLERS.get(gateway)!({ ...rest, args })
+}
 
 /** PCP's own tools each built gateway registered, for ownToolsOf. */
 const OWN_TOOLS = new WeakMap<McpServer, Tool[]>()
@@ -6305,6 +6343,7 @@ export function buildGatewayServer(
   })
 
   registerNotificationTools(register, scope)
+  registerVoiceTools(register, scope)
 
   // PCP's own version and its update (lib/core/updates/tools.ts): read from
   // what the update check already holds, never a request to GitHub; the
@@ -10215,6 +10254,77 @@ export function buildGatewayServer(
       },
     })
   }
+
+  CALLERS.set(server, async ({ serverId, tool, args, signal, rerun }) => {
+    const entry = servers.find((each) => each.id === serverId)
+
+    if (!entry) {
+      return toolError("That server is not among this token's.", {
+        code: "not_found",
+      })
+    }
+
+    const found = await resolveCall(entry.slug, tool, args)
+
+    if ("refused" in found) {
+      return toolError(found.refused, { code: "forbidden" })
+    }
+
+    const at = Date.now()
+    const { outcome, note } = await withLogNote(async (note) => ({
+      outcome: await forwardCall(entry.slug, tool, args, {
+        tier: "destructive",
+        refusal: (named, upstream) => tierRefusal(named.slug, upstream),
+        fix: () => "Its arguments do not fit what the tool takes.",
+        guard: { rerun: rerun === true },
+        ...(signal ? { signal } : {}),
+      }),
+      note,
+    }))
+    const owner = "owner" in outcome
+
+    if (note.asked) {
+      noteOwnerAsked(note.request)
+    }
+
+    void appendRequestLog({
+      vaultId: scope.ctx.vaultId,
+      dek: scope.ctx.dek,
+      tokenId: scope.tokenId,
+      tool: callEntryFor(found.tool.tier),
+      server: entry.slug,
+      upstreamTool: tool,
+      ok: owner || outcome.ok,
+      ms: Date.now() - at,
+      ...(!owner && !outcome.ok ? { error: "The call failed." } : {}),
+      ...(owner || note.asked ? { asked: true } : {}),
+      ...(note.request ? { request: note.request } : {}),
+    })
+
+    if ("owner" in outcome) {
+      const link = permissionLinkIn(outcome.owner, scope.publicUrl)
+
+      return passOn(
+        link && !outcome.owner.structuredContent
+          ? { ...outcome.owner, structuredContent: link }
+          : outcome.owner,
+      )
+    }
+
+    if (outcome.ok) {
+      return ok(outcome.value as object)
+    }
+
+    return toolError(outcome.error, {
+      code:
+        (outcome.code as ToolErrorCode | undefined) ??
+        (outcome.refused
+          ? /block/i.test(outcome.error)
+            ? "forbidden"
+            : "invalid_arguments"
+          : "upstream"),
+    })
+  })
 
   OWN_TOOLS.set(server, ownTools)
   // Only the entries are listed, search first, then execute and run by

@@ -17,6 +17,8 @@ export type VoiceScope = {
   /** Until when the access token this request came with works. */
   expiresAt: Date
   publicUrl: string
+  /** The token as resolved, for what runs through the gateway as it. */
+  token: ResolvedToken
 }
 
 /** The scope of a phone's token; null for an assistant's. */
@@ -36,5 +38,6 @@ export function voiceScope(
     shareKeys: token.voiceKeys,
     expiresAt: token.accessExpiresAt,
     publicUrl,
+    token,
   }
 }
