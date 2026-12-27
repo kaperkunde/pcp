@@ -311,6 +311,7 @@ helper, and change it there.
 | `lib/browser-keyboard.ts`            | A phone's keyboard as input: edits of a hidden box into keys          |
 | `lib/core/catalogue.ts`              | Writing a server's tool list into the catalogue                       |
 | `lib/core/search.ts`, `gateway.ts`   | Ranking tools, skills and memories; the MCP server the gateway serves |
+| `lib/core/gateway/`                  | PCP's own tools by family, each module registering its own            |
 | `lib/core/tool-access.ts`            | Tool levels per token and for all tokens; copying them                |
 | `lib/core/tool-groups/`              | A tool's groups by argument value, their levels, the programs (#232)  |
 | `lib/core/access-requests.ts`        | Tool levels an assistant proposes; the owner's save                   |
