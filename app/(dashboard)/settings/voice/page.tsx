@@ -1,0 +1,132 @@
+import type { Metadata } from "next"
+import Link from "next/link"
+
+import { Badge } from "@kaperkunde/ui/badge"
+import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
+import { PageColumn, PageHeader } from "@kaperkunde/ui/page"
+import { LocalDate } from "@/components/local-date"
+import {
+  AddVoiceProvider,
+  UseEndpointForVoice,
+  VoiceProviderCard,
+} from "@/components/voice-settings"
+import { voiceOverview } from "@/lib/core/voice/setup"
+import { requireContext } from "@/lib/server/session"
+
+export const metadata: Metadata = { title: "Voice" }
+
+export const dynamic = "force-dynamic"
+
+/**
+ * Settings → Voice: what PCP Voice speaks with, and which of the owner's
+ * phones are handed its keys. The phone links here with `?use=<id>`: an API
+ * endpoint or a service of the owner's it could speak with.
+ */
+export default async function VoiceSettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const ctx = await requireContext()
+  const [{ use }, overview] = await Promise.all([
+    searchParams,
+    voiceOverview(ctx),
+  ])
+  const { providers, candidates, services, phones, secrets } = overview
+  const wantedService = services.find((one) => one.id === use)?.id
+  const sharing = phones.filter((phone) => phone.shares)
+
+  return (
+    <PageColumn width="narrow">
+      <PageHeader
+        back={{ href: "/settings", label: "Settings" }}
+        title="Voice"
+        description="What the PCP Voice app on your phone speaks with. Your phone talks to a provider itself, so PCP hands it that provider's key, if you share voice keys with it. A voice you run yourself speaks through PCP and needs no key."
+      />
+
+      {providers.map((provider) => (
+        <VoiceProviderCard
+          key={provider.id}
+          provider={provider}
+          handedOver={
+            provider.handedOver.length > 0 ? (
+              <>
+                {provider.handedOver.map(({ phone, at }) => (
+                  <span key={`${phone}${at}`} className="block">
+                    {phone} last got this key on <LocalDate value={at} />
+                  </span>
+                ))}
+                <span className="block">
+                  A phone keeps its copy, also after you remove the provider
+                  here: make a new key at the provider to end it.
+                </span>
+              </>
+            ) : null
+          }
+        />
+      ))}
+
+      {candidates.length > 0 ? (
+        <ListSection
+          title="API endpoints you have"
+          description="These can speak. Using one hands its key to the phones you share voice keys with; an assistant's levels for it do not count there."
+        >
+          <List as="ul">
+            {[...candidates]
+              .sort((a, b) => Number(b.id === use) - Number(a.id === use))
+              .map((candidate) => (
+                <UseEndpointForVoice
+                  key={`${candidate.id}${candidate.baseUrl}${candidate.secret.id}`}
+                  candidate={candidate}
+                  asked={candidate.id === use}
+                />
+              ))}
+          </List>
+        </ListSection>
+      ) : null}
+
+      <AddVoiceProvider
+        key={providers.length}
+        services={services}
+        secrets={secrets}
+        wantedService={wantedService}
+      />
+
+      <ListSection
+        title="Your phones"
+        description={
+          sharing.length > 0
+            ? "The phones that share voice keys get the key of every provider above that takes one, and no other secret."
+            : "No phone gets a voice key at the moment."
+        }
+      >
+        <List as="ul">
+          {phones.length === 0 ? (
+            <ListRow
+              as="li"
+              title="None yet"
+              description="Sign in to PCP in the PCP Voice app, and your phone shows here."
+            />
+          ) : (
+            phones.map((phone) => (
+              <ListRow
+                as="li"
+                key={phone.id}
+                title={
+                  <Link href={`/tokens/${phone.id}`} className="underline">
+                    {phone.name}
+                  </Link>
+                }
+                trailing={
+                  <Badge variant={phone.shares ? "default" : "secondary"}>
+                    {phone.shares ? "Shares voice keys" : "No voice keys"}
+                  </Badge>
+                }
+              />
+            ))
+          )}
+        </List>
+      </ListSection>
+    </PageColumn>
+  )
+}

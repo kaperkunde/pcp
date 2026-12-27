@@ -2,6 +2,7 @@ import type { Prisma } from "@/lib/generated/prisma/client"
 
 import { stopReview } from "./agent/stop"
 import { db } from "./db"
+import { noteRequestEnded } from "./voice/link"
 
 /**
  * How a request still waiting for the owner ends without their answer:
@@ -31,6 +32,7 @@ export async function closePendingRequests(
 
   for (const { id } of closed) {
     stopReview(id)
+    noteRequestEnded(id, "withdrawn")
   }
 
   return closed.length

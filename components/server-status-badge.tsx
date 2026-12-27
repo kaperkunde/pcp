@@ -57,6 +57,12 @@ export function serverStatus({
     return status === "error" ? error("Broken") : ok("Ready")
   }
 
+  // A phone's tools are PCP's own list; whether it is in a call shows on its
+  // page, as it changes by the minute.
+  if (kind === "device") {
+    return ok("Ready")
+  }
+
   // The browser is checked by finding Chromium on this machine.
   if (kind === "browser") {
     switch (status) {

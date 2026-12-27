@@ -225,6 +225,11 @@ const ApiTokenRow = renamedFrom(
     // file has neither: the token detects its client again.
     clientProfile: str.nullable().default(null),
     plainClientSeen: str.nullable().default(null),
+    // The owner's phones (lib/core/voice/), added after 0.7.2: an older file
+    // has none. The phone signs in again after a restore, as every app does.
+    voiceDevice: z.boolean().default(false),
+    voiceKeys: z.boolean().default(false),
+    deviceServerId: id.nullable().default(null),
   }),
 )
 
@@ -1124,6 +1129,7 @@ export function checkReferences(payload: ExportPayload): void {
 
   for (const token of tables.apiTokens) {
     pointsAt(token.grantId, tokenKeys, "a token's key")
+    pointsAt(token.deviceServerId, servers, "a phone's server")
   }
 
   for (const link of tables.apiTokenServers) {

@@ -105,6 +105,16 @@ export function sealFields<
 }
 
 /**
+ * The plain columns a row must have for its values to be read: an optional
+ * value may be one that never had a column (`sealedOnly`).
+ */
+type PlainColumns<M extends Record<string, unknown>> = {
+  [
+    K in keyof M & string as object extends Pick<M, K> ? never : PlainKey<K>
+  ]: unknown
+}
+
+/**
  * Every value of the group from a row that selected all of them: the
  * sealed ones when there are, else the plain columns'.
  */
@@ -115,9 +125,7 @@ export function readFields<
 >(
   dek: Buffer,
   group: SealedGroup<M, C, I>,
-  row: { [K in C]: Uint8Array | null } & { [K in I]: string } & {
-    [K in PlainKey<keyof M & string>]: unknown
-  },
+  row: { [K in C]: Uint8Array | null } & { [K in I]: string } & PlainColumns<M>,
 ): M {
   return openFields(dek, group, row as Record<string, unknown>) as M
 }

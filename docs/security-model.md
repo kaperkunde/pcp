@@ -30,6 +30,14 @@ Consequences worth knowing:
   gets a signature PCP works out from the secret, never the secret; how it
   signs (a recipe or a standard scheme) is data with no code in it, and a
   token PCP fetches for it lives in memory only.
+- The one value PCP hands out is your voice provider's key, to a phone you
+  marked as yours with "Share voice keys" ticked; a phone keeps its copy
+  until you replace the key at the provider. A phone's token is not an
+  assistant's: it works only with the voice app's part of PCP, and what you
+  say in a call never answers a permission request. A call's words pass
+  through PCP's memory and are not stored there, except those a tool call has
+  to ask you about: they are kept, encrypted, in that request, as any
+  call's arguments are.
 - A report about PCP itself (Support) leaves your PCP only on your press,
   after you read all of it: by default you carry it to the public support page
   yourself, and PCP sends one only to an address and with a key you filled in.

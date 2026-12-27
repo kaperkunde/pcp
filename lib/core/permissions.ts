@@ -176,6 +176,7 @@ import {
   previewArgs,
   requestHash,
   REUSE_EXECUTED_MS,
+  RUNNING_CALL_WAIT_MS,
   REUSE_VALUE_MAX_CHARS,
   reusedNote,
   storedResultText,
@@ -379,6 +380,7 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 import {
   applySecretChange,
@@ -3194,6 +3196,12 @@ export async function withPermission(
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
   if (ask.kind === "call") {
+    const running = await stillRunning(scope, argsHash)
+
+    if (running) {
+      return text(runningText(running), true)
+    }
+
     const reused = await reuseExecuted(scope, argsHash, now)
 
     if (reused) {
@@ -3363,10 +3371,20 @@ export async function withPermission(
         )
       : undefined
 
-  const pending = pendingText(
-    await toView(scope.ctx, row!, scope.publicUrl),
-    detail,
-  )
+  const view = await toView(scope.ctx, row!, scope.publicUrl)
+  const pending = pendingText(view, detail)
+  // The owner's phone, in a call, shows the request (voice/link.ts), unless
+  // it was answered while this got here.
+  if (view.status === "pending") {
+    noteOwnerAskedFor({
+      vaultId: scope.ctx.vaultId,
+      tokenId: scope.tokenId,
+      requestId: id,
+      label: view.title,
+      url: view.url,
+      expiresAt: view.expiresAt.getTime(),
+    })
+  }
 
   return text(folded ? `${foldedText(id, ask.kind)}\n\n${pending}` : pending)
 }
@@ -3445,11 +3463,14 @@ export async function askCodeCall(
 ): Promise<CodeCallOutcome> {
   const { target, args } = describeAsk(ask)
   const now = new Date()
-  const reused = await reuseExecuted(
-    scope,
-    requestHash(scope.ctx.dek, ask.kind, target, args),
-    now,
-  )
+  const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
+  const running = await stillRunning(scope, argsHash)
+
+  if (running) {
+    return { ok: false, error: runningText(running), code: "state" }
+  }
+
+  const reused = await reuseExecuted(scope, argsHash, now)
 
   if (reused) {
     // Too long to keep as a value: the text the assistant would read. As
@@ -3465,6 +3486,43 @@ export async function askCodeCall(
 
   return { owner: await withPermission(scope, ask) }
 }
+
+/**
+ * The request of this same call that the owner allowed and that is running
+ * now, waited for up to RUNNING_CALL_WAIT_MS: null once none runs, its id
+ * when it still does. Made again meanwhile (the owner's phone does, as soon
+ * as it hears of the yes) the call is not one to ask about anew.
+ */
+async function stillRunning(
+  { ctx, tokenId }: PermissionScope,
+  argsHash: string,
+): Promise<string | null> {
+  const until = Date.now() + RUNNING_CALL_WAIT_MS
+
+  for (;;) {
+    const found = await db().permissionRequest.findFirst({
+      where: {
+        vaultId: ctx.vaultId,
+        tokenId,
+        kind: "call",
+        argsHash,
+        status: "running",
+        // One from long ago is of a PCP that stopped under it.
+        decidedAt: { gt: new Date(Date.now() - REUSE_EXECUTED_MS) },
+      },
+      select: { id: true },
+    })
+
+    if (!found || Date.now() >= until) {
+      return found?.id ?? null
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
+const runningText = (id: string) =>
+  `The owner allowed this same call and it is running now, so PCP did not make it again. check_permission with id "${id}" gives its answer.`
 
 type Reused = {
   ranAt: Date
@@ -3518,6 +3576,52 @@ async function reuseExecuted(
     text: readResult(ctx, found) ?? "",
     outcome: readResultJson(ctx, found),
   }
+}
+
+/**
+ * How a call this token asked the owner about went, by its request, for the
+ * voice app's API (voice/sessions.ts): the phone makes the same call again
+ * once they answered, whichever way (once, for a while, always). A run
+ * under way is waited for, at most `waitMs`. Null when nothing ran: it still
+ * waits, was declined, or is unknown. Reading it takes it, as
+ * reuseExecuted does.
+ */
+export async function answeredCall(
+  { ctx, tokenId }: PermissionScope,
+  id: string,
+  waitMs: number,
+): Promise<Extract<CodeCallOutcome, { ok: boolean }> | "running" | null> {
+  const until = Date.now() + waitMs
+  const look = () =>
+    db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId, tokenId, kind: "call" },
+    })
+  let row = await look()
+
+  while (row?.status === "running") {
+    if (Date.now() >= until) return "running"
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    row = await look()
+  }
+
+  if (row?.status !== "executed" && row?.status !== "failed") {
+    return null
+  }
+
+  await db().permissionRequest.updateMany({
+    where: { id, reuseUntil: { not: null } },
+    data: { reuseUntil: null, resultJsonCiphertext: null },
+  })
+  const said = readResult(ctx, row) ?? ""
+
+  return maskedOutcome(
+    ctx,
+    tokenId,
+    null,
+    row.status === "failed"
+      ? { ok: false, error: said || "The call failed." }
+      : (readResultJson(ctx, row) ?? { ok: true, value: said }),
+  )
 }
 
 /**
@@ -4920,6 +5024,8 @@ export async function approveByAgent(
     return false
   }
 
+  noteRequestEnded(row.id, "allowed")
+
   const answered: {
     answer?: CallToolResult
     handles: Array<{ path: string; id: string }>
@@ -5924,7 +6030,11 @@ async function decideMemory(
   publicUrl: string,
   choice: MemoryChoice,
 ): Promise<CallToolResult> {
-  const claimed = await claim(row.id)
+  const claimed = await claim(
+    row.id,
+    "web",
+    decision === "allow_once" ? "allowed" : "declined",
+  )
 
   if (claimed.count !== 1) {
     return outcomeFromRow(ctx, row.id, publicUrl)
@@ -5977,9 +6087,15 @@ async function decideMemory(
 /**
  * Takes a waiting request for one answer: pending to running, once, however
  * many answers race for it (the owner's, a settled one's, the AI agent's).
- * The answer that gets it stops the AI agent's review of it.
+ * The answer that gets it stops the AI agent's review of it. `outcome` is
+ * what the owner's phone is told; the agent's claim can be given back, so
+ * approveByAgent says it once it stands.
  */
-async function claim(id: string, via: "web" | "agent" = "web") {
+async function claim(
+  id: string,
+  via: "web" | "agent" = "web",
+  outcome: "allowed" | "declined" = "allowed",
+) {
   const claimed = await db().permissionRequest.updateMany({
     where: { id, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
@@ -5987,6 +6103,7 @@ async function claim(id: string, via: "web" | "agent" = "web") {
 
   if (claimed.count === 1) {
     stopReview(id)
+    if (via === "web") noteRequestEnded(id, outcome)
   }
 
   return claimed
@@ -6016,6 +6133,7 @@ async function finishUnrun(
   }
 
   stopReview(row.id)
+  noteRequestEnded(row.id, "declined")
   return text(message)
 }
 

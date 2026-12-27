@@ -56,6 +56,24 @@ export type ServerMeta = {
   sshPublicKey: string | null
   sshHostKey: string | null
   davHomeUrl: string | null
+  /** device: the owner's phone, as it last announced itself. */
+  device?: DeviceMeta | null
+}
+
+/**
+ * The phone a server of kind "device" is (lib/core/voice/device/): what it
+ * said of itself, and which groups of its tools it offers.
+ */
+export type DeviceMeta = {
+  /** The phone's token (api_token.device_server_id points back). */
+  tokenId: string
+  model: string
+  os: string
+  appVersion: string
+  /** The catalogue its app knows (voice/device/catalogue.ts). */
+  catalogue: number
+  /** Each group's state: only "granted" ones have tools. */
+  capabilities: Record<string, string>
 }
 
 export type ServerMetaKey = keyof ServerMeta
@@ -102,6 +120,7 @@ const BLANK: ServerMeta = {
   sshPublicKey: null,
   sshHostKey: null,
   davHomeUrl: null,
+  device: null,
 }
 
 export const SERVER_META_KEYS = Object.keys(BLANK) as ServerMetaKey[]
@@ -111,6 +130,7 @@ export const SERVER_META: SealedGroup<ServerMeta, "meta"> = {
   idKey: "id",
   aad: (id) => `mcp_server:${id}:meta`,
   blank: BLANK,
+  sealedOnly: ["device"],
 }
 
 /** The columns a reader selects to read every sealed value of a server. */

@@ -10,6 +10,7 @@ import {
 } from "./masked-placeholders"
 import {
   isCalendarKind,
+  isDeviceKind,
   isMailKind,
   isServiceKind,
   isSshKind,
@@ -25,6 +26,7 @@ import { handlesAtPaths, PATH_HINT, pathProblem } from "./tools/path-arguments"
 import { validate } from "./tools/validate"
 import type { OpenServer } from "./server-meta"
 import { describeResults } from "./tool-results"
+import { deviceTool } from "./voice/device/catalogue"
 
 /**
  * The one check of a call's arguments before anything runs or the owner is
@@ -32,7 +34,7 @@ import { describeResults } from "./tool-results"
  * run_<tier>'s pcp.call, a wrapper's program and a
  * browser flow (wrappers/run.ts). A tool of PCP's own families (the
  * browser, mail and calendar accounts, SSH servers, services, storage
- * roots) is checked by
+ * roots, the owner's phone) is checked by
  * its definition (tools/family.ts): old argument names renamed, its rules,
  * what only zod can say. Any other tool (an MCP server's, an API
  * endpoint's, a wrapper's) against the inputSchema its catalogue row
@@ -159,6 +161,10 @@ export function familyTool(
 
   if (isStorageKind(server.kind)) {
     return storageTool(toolName)
+  }
+
+  if (isDeviceKind(server.kind)) {
+    return deviceTool(toolName)
   }
 
   return undefined

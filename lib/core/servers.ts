@@ -63,8 +63,9 @@ import {
  * authenticated to. A server is an MCP server, an API endpoint (kind
  * "openapi", lib/core/endpoints.ts), a mail account (kinds "jmap" and
  * "imap", lib/core/mail/), a calendar account (kind "caldav",
- * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/) or a storage
- * root, a folder on an SSH server (kind "storage", lib/core/storage/).
+ * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
+ * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
+ * the owner's phone (kind "device", lib/core/voice/device/).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -88,6 +89,7 @@ export type ServerKind =
   | "wrapper"
   | "service"
   | "storage"
+  | "device"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -102,6 +104,7 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "wrapper",
   "service",
   "storage",
+  "device",
 ]
 
 /**
@@ -135,6 +138,17 @@ export const STORAGE_URL = "pcp:storage"
 /** A folder on one of the owner's SSH servers, read and written over SFTP. */
 export function isStorageKind(kind: string): kind is "storage" {
   return kind === "storage"
+}
+
+/**
+ * A phone's url: its tools run on the phone, over the stream it opens to
+ * PCP (lib/core/voice/), so nothing is reached at an address.
+ */
+export const DEVICE_URL = "pcp:device"
+
+/** The owner's phone with the voice app, whose own tools are its server's. */
+export function isDeviceKind(kind: string): kind is "device" {
+  return kind === "device"
 }
 
 /** A mail account rather than an MCP server or an API endpoint. */
@@ -173,6 +187,8 @@ export function kindNoun(kind: string): string {
       return "the browser"
     case "wrapper":
       return "a wrapper"
+    case "device":
+      return "your phone"
     case "service":
       return "a service"
     case "storage":
@@ -1556,6 +1572,13 @@ export async function deleteServer(ctx: VaultContext, id: string) {
         kind: "exit",
         key: { in: exits.map((exit) => exit.id) },
       },
+    })
+  }
+  // The phone keeps its token: it makes a server anew when it next calls.
+  if (isDeviceKind(existing.kind)) {
+    await db().apiToken.updateMany({
+      where: { vaultId: ctx.vaultId, deviceServerId: id },
+      data: { deviceServerId: null },
     })
   }
   await db().mcpServer.delete({ where: { id } })

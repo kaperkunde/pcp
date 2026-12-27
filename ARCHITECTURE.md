@@ -3658,7 +3658,7 @@ are masked, in the entry and in `Referer`, `Location` and `Origin`.
 `NETWORK_BUFFER_BYTES` a tab) as results of the token's and answers with
 their handles, never inline. Every text there, and `evaluate`'s result,
 shows a secret PCP typed into the tab as `[secret: name]`: `held.ts`
-remembers the keyed hash of each for the page's life (`typedInto`), and
+remembers the keyed hash of each for the tab's life (`typedInto`), and
 `maskTyped` hashes each word (and its URL-decoded form) against them, then
 looks for it as a page may write it its own way (below). A
 request a page sent after PCP typed a secret into it gives no body, since
@@ -3707,7 +3707,8 @@ PCP typed into one of the token's tabs (`held.ts typedShown`: each frame's
 own world; a frame that cannot be read refuses as well): an answer's text
 is masked, a picture or a PDF's text layer could not be. It lets go when no field has the value any more: the field changed,
 or a new document does not have it. For as long as the tab lives, whatever
-document it shows, every answer to the token (`callBrowserTool`'s
+document it shows and also once PCP replaced its page (a reset, a move
+between contexts: `carrySecrets`), every answer to the token (`callBrowserTool`'s
 `maskHeld`, so the snapshot, `find`, `read_page`, the logs and `evaluate`
 alike) also masks each secret PCP typed into any of its tabs wherever the
 text has it once normalised, within a word or across several (a summary
@@ -5322,6 +5323,141 @@ can revoke itself at `/oauth/revoke` (RFC 7009): its refresh token stands for
 the sign-in and revokes the token, an access token only itself. `/mcp`
 checks the token on every request, so a revoked one stops at once.
 
+## Voice
+
+PCP Voice is an iPhone app that lets the owner talk with a Claude Code cloud
+session. PCP is what stands between the two: the app never signs in to
+Claude, and the session never reaches the phone.
+
+```
+iPhone app ── OAuth, scope "voice" ──► PCP /oauth/*        consent page: "This is your phone"
+iPhone app ── /api/voice/v1/* ───────► PCP                 one stream (SSE) out, small posts in
+iPhone app ── text to speech ────────► the voice provider  with the key PCP handed it, or through PCP
+PCP ── the sessions service ─────────► Claude              starts a session, sends it messages
+the session ── its PCP connector ────► PCP /mcp            speak, ask, listen; the phone's own tools
+```
+
+Recognising speech, taking turns and playing sound happen on the phone. PCP
+passes text both ways and hands out one key, or none.
+
+**The phone's token.** The app is an OAuth client of PCP's own authorization
+server like any other. What makes its sign-in a voice sign-in is the scope
+`voice` (`lib/core/voice/app-identity.ts`), and the token it makes is marked
+for good (`api_token.voice_device`): the consent page writes the mark, no
+tool, form or later edit does, and a sign-in of one sort never takes over a
+token of the other. A phone's token is no assistant's. `/mcp` refuses it with
+a 403 before the gateway is built, and it works only on `/api/voice/v1/`,
+whose routes are all made by one wrapper (`lib/server/voice-route.ts`): the
+access token of a live phone, the protocol it speaks, how often it asks, its
+body's size and shape, then the route. An assistant's token is refused there
+in turn, so nothing the API does can be reached with an MCP tool.
+
+**The voice key.** The app speaks through a voice provider (ElevenLabs, say)
+and needs its key to do so without sending every sentence's sound through
+PCP. Handing it out is the one exception to "nothing returns a secret's
+value", and it is kept as small as it can be:
+
+- Only the key of a provider in the vault's `voice` setting, never another
+  secret and never a managed one (a one-time code's seed, an OAuth token).
+- Only to a phone's token, while "Share voice keys with this phone"
+  (`api_token.voice_keys`) is on. The box is on the consent page and on the
+  token's page. Any client can call itself PCP Voice, so the name counts for
+  nothing: the box starts ticked only when the sign-in returns to the app's
+  own address, `gg.pcp.voice:/oauth/callback`, which is the only place PCP
+  then sends the code. Any other voice sign-in shows it unticked, with a
+  warning. A tick is only where the box starts: it is written by the owner's
+  approval, confirmed with their password, and turning it on later asks for
+  the password again (`confirmOwner`). Turning it off is at once.
+- From one function in `upstream.ts`, over one route of the phone's API, at
+  most ten times an hour, each with a line in the request log that names the
+  secret and never holds the value.
+- With the address the owner saw beside it. A provider's address is PCP's own
+  (ElevenLabs, Orq) or typed once and never changed. One of the owner's API
+  endpoints becomes a provider only by "Use for voice" on Settings → Voice,
+  and once its address or key moves, that press is asked again before the key
+  goes out.
+
+A phone that has a key keeps its copy. Turning the box off, or revoking the
+token, stops the next hand-off only, so the page says so: to end it for
+certain, replace the key at the provider.
+
+A key can also be typed in the app. It becomes a new text secret that only
+the voice setting may use, never over one PCP holds, so the owner's next
+phone gets it too. PCP sends nothing to an address typed there. The phone
+learns that a key's value changed from its `version`, a keyed hash of the
+stored form that says nothing of the value.
+
+**A voice the owner runs** (PCP's common item Kokoro, or another service with
+OpenAI's `/v1/audio/speech`) needs no key on the phone: the phone asks PCP
+(`POST /api/voice/v1/voice/speech`), PCP asks the service through the SSH
+connection and passes its sound on as it is made, one JSON object a line
+(`voice/speech-relay.ts`). The voice is read no faster than the phone takes
+it, two at once per phone, for at most a minute, and nothing is kept. Kokoro
+also says when each word was spoken, of the text as it reads it aloud;
+`voice/word-times.ts` puts those times on the words as they were written.
+
+**The phone's own tools.** After signing in, the app says what it is and
+which of four groups it may use: time, location, calendars and reminders
+(`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`
+(`lib/core/voice/device/`), one per phone, named by `api_token.device_server_id`
+and removed with the token. The phone sends states only. Every tool's name,
+description, input and output is PCP's own fixed catalogue
+(`device/catalogue.ts`), so a phone, or something posing as one, cannot put
+words in front of an assistant as a tool's text. Otherwise it is an ordinary
+server: found by `search`, each tool at the owner's levels (asking to start
+with), watched by the duplicate guard, paced and gated.
+
+A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
+by vault and token) and waits at most thirty seconds for the phone's answer,
+which is checked against the tool's output: fields the catalogue does not
+know are dropped, and an answer of another shape is left out. With no stream
+the call fails at once as `device_offline`; nothing is stored to run later.
+A stream that drops leaves its calls waiting until their time is up, and a
+phone that is back in time is sent them again with the time they have left. A
+call given up meanwhile is not: its caller was told that it did not come
+through, so the phone must not make the event after all.
+
+**The conversation.** `speak`, `ask` and `listen` are PCP's own tools, behind
+`execute_<tier>` as the others are. A conversation is found by its
+`voice_id`, which the phone makes and the session is told: a random id that
+is the credential within its vault, pinned to the first token that uses it,
+and only the phone that opened it streams it. What is being said, what the
+owner said and has not been read yet, and the events a reconnecting phone is
+sent again are in memory only, bounded in `voice/limits.ts`; a restart
+forgets them, and none of it is logged or exported. What is kept is what any
+tool call keeps: a turn, a session's first message or an answer whose call has
+to ask the owner is stored, sealed, in that permission request until it is
+pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
+keyed hash of its arguments for its window. The session's own transcript is
+Claude's.
+
+A held `listen` or `ask` takes the owner's words only when it can answer with
+them: PCP looks at its token first, and a call whose token was revoked or
+whose client went away leaves them for the next one, so the phone is never
+told that a turn arrived that nobody read. Revoking or deleting a phone's
+token ends its stream and forgets its conversations; revoking a session's
+releases what it holds, and no other token takes its place in that
+conversation. A stream also ends once the sign-in it was opened with does.
+
+The owner's yes to a request of the phone's (start this session, answer that
+prompt) runs the call there and then. The phone makes the same request again
+once it hears of the yes, and gets what that run answered
+(`permissions.ts answeredCall`), so a yes never starts a second session.
+
+What the phone sends as the owner's words reaches the session as recognised
+speech from their phone, said to be so, and it never answers a permission
+request. When a call needs the owner, the phone is told of the request
+(`permissions.ts` says so through `voice/link.ts`) and shows a button that
+opens PCP's page, where they answer signed in. No route of the voice API
+decides one.
+
+**What remains.** All of the owner's claude.ai chats reach PCP with one
+connector, so one token: a phone's tool set to Allowed for it can be called
+from any of them while a call is on, not only from the one the owner is
+talking to. The phone's page says so. And a `voice_id` is in the session's
+transcript; someone who has it, and a token of this vault, could speak to the
+phone during that call. Pinning narrows that to the token that used it first.
+
 ## The gateway's tools
 
 Every one of PCP's own tools is written to one interface
@@ -5787,6 +5923,7 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   `check_permission`'s replay, read_result), to a program's and a wrapper's
   `pcp.call` values and errors (`permissions.ts runCodeCall`) and to what a
   program's repeat of a call the owner allowed is handed (`askCodeCall`), to
+  what the duplicate guard quotes of an earlier answer (`guardCall`), to
   `pcp.read` as text and to the `pcp://results` resource. A masking that
   fails answers "Something went wrong inside PCP." rather than the answer
   unmasked, and since it runs after the answer was checked against the
@@ -6019,7 +6156,12 @@ a taken name gets " (2)" and so on. Then the slot keeps the path it got
 (encrypted) for `check_upload` until its day is up; a slot that is both
 kept and saved drops its bytes, and `claimUploads` marks such a slot
 `claimed_at` instead of deleting it. Nothing is saved on a timer, and a
-store made read-only since gets nothing.
+store made read-only since gets nothing. The link's token's folder levels
+apply as they are when a file is saved, whoever's request saves it, on the
+real path the folder comes to (`pathGuard`): a folder blocked since, or a
+link into one, gets nothing, and `check_upload` says why. A folder that
+asks takes files only from an upload page, which named it to the owner
+(`namedPass`); `receive_file` refuses one, and `save_file` asks.
 
 Kept results themselves stay what they were: `tool_result` rows for a day.
 A file meant to last goes into a store with `save_file`.

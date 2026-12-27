@@ -1,0 +1,98 @@
+import type { KeptTurn } from "./turns"
+
+/**
+ * The words that cross between the owner's phone and a session: what is
+ * said aloud or shown (tags and invisible characters out), and how a turn
+ * is written for the session. Pure.
+ */
+
+/** The emotion tags a voice may act on (contract 5.2); any other goes. */
+export const EMOTION_TAGS = [
+  "laughs",
+  "chuckles",
+  "sighs",
+  "whispers",
+  "excited",
+  "curious",
+  "serious",
+  "warm",
+  "hmm",
+] as const
+
+const ALLOWED = new Set<string>(EMOTION_TAGS)
+
+/**
+ * Control, format (bidi, zero-width), private-use and unassigned characters,
+ * and line separators: nothing anyone would hear, and much that could hide.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/gu
+
+/** Text with nothing that does not show; a line break and a tab as spaces. */
+export function cleanSpoken(text: string): string {
+  return text
+    .replace(/\r\n?|[\n\t]/g, " ")
+    .replace(HIDDEN, "")
+    .trim()
+}
+
+/** What is said aloud: cleaned, with only the closed list of tags kept. */
+export function cleanSay(text: string): string {
+  return cleanSpoken(text)
+    .replace(/\[([A-Za-z][A-Za-z ,'-]{0,39})\]/g, (tag, name: string) =>
+      ALLOWED.has(name) ? tag : "",
+    )
+    .replace(/ {2,}/g, " ")
+    .trim()
+}
+
+const quoted = (text: string) => JSON.stringify(text)
+
+/** One turn's lines, as design 2.6 writes them. */
+function turnLines(voiceId: string, turn: KeptTurn): string[] {
+  const lines = [
+    `[voice ${voiceId} turn ${turn.n}] From your owner's phone (${turn.typed ? "typed on it" : "recognised speech"}, not an approval of anything):`,
+  ]
+
+  if (turn.heard) lines.push(quoted(turn.heard))
+
+  if (turn.option) {
+    lines.push(
+      `They tapped ${quoted(turn.option.label)}${turn.answer_to ? ` (answer to ${turn.answer_to})` : ""}.`,
+    )
+  } else if (turn.answer_to) {
+    lines.push(`In answer to ${turn.answer_to}.`)
+  }
+
+  if (turn.go_ahead) lines.push("They pressed go ahead.")
+
+  if (turn.local.length > 0) {
+    lines.push(
+      `The phone said by itself: ${turn.local.map((line) => quoted(line.text)).join("; ")}`,
+    )
+  }
+
+  if (turn.handled_locally) {
+    lines.push("The phone answered this one itself.")
+  }
+
+  if (turn.interrupted) {
+    lines.push(
+      `They interrupted ${turn.interrupted.say_id}: heard ${quoted(turn.interrupted.spoken)} Not heard: ${quoted(turn.interrupted.unspoken)}`,
+    )
+  }
+
+  return lines
+}
+
+/** The message a turn sends to a session that is not listening. */
+export function turnMessage(voiceId: string, turn: KeptTurn): string {
+  return [
+    ...turnLines(voiceId, turn),
+    `Answer with speak (voice id ${voiceId}).`,
+  ].join("\n")
+}
+
+/** The turns in a tool's text answer. */
+export function turnsText(voiceId: string, turns: KeptTurn[]): string {
+  return turns.map((turn) => turnLines(voiceId, turn).join("\n")).join("\n\n")
+}

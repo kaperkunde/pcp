@@ -3,6 +3,7 @@ import type { Page } from "patchright-core"
 import { describe, expect, it } from "vitest"
 
 import {
+  carrySecrets,
   holdSecret,
   maskTyped,
   maskTypedIn,
@@ -115,5 +116,20 @@ describe("a typed secret written back reformatted", () => {
     // About a million and a half characters, two lengths: arithmetic, with
     // a hash only where a fingerprint matched.
     expect(took).toBeLessThan(5_000)
+  })
+})
+
+describe("a tab's page replaced by another", () => {
+  it("takes along what was typed, also what the old page notes afterwards", () => {
+    const old = page()
+    const next = page()
+    holdSecret(old, "Bank", IBAN)
+    carrySecrets(old, next)
+    holdSecret(old, "Pin", "4321")
+    holdSecret(next, "Shop", "hunter2-very-secret")
+
+    expect(maskTyped(next, `${IBAN}, 4321, hunter2-very-secret`)).toBe(
+      "[secret: Bank], [secret: Pin], [secret: Shop]",
+    )
   })
 })

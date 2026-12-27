@@ -174,6 +174,19 @@ async function EntryPage({ entry }: { entry: CatalogueEntry }) {
         )}
       </Card>
 
+      {entry.id === "voice" ? (
+        <Card className="items-start gap-3 sm:p-6">
+          <p className="font-medium">Choose the voice</p>
+          <p className="text-muted-foreground">
+            A provider with your own key, or a voice you run: PCP Voice speaks
+            with what you choose there.
+          </p>
+          <ButtonLink href="/settings/voice" variant="secondary" size="sm">
+            Open Settings → Voice
+          </ButtonLink>
+        </Card>
+      ) : null}
+
       {entry.item ? null : (
         <Card className="items-start gap-3 sm:p-6" data-testid="plugin-none">
           <p className="font-medium">Not available as a common item yet</p>

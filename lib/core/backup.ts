@@ -40,6 +40,7 @@ import { withBrowserClosed } from "./browser/runtime"
 import { scrubFreedPages } from "./cleanup/runtime"
 import { forgetSealedVault } from "./sealing/state"
 import { forgetVaultUpkeep } from "./vault-upkeep"
+import { endVaultChannels } from "./voice/channel"
 import { db } from "./db"
 import { backfillDefinitions } from "./definition-rows"
 import { invalid, isPcpError, PcpError } from "./errors"
@@ -514,6 +515,7 @@ export async function restoreExport(
   forgetSealedVault(target.ctx.vaultId)
   forgetSealedVault(payload.vault.id)
   forgetVaultUpkeep(target.ctx.vaultId)
+  endVaultChannels(target.ctx.vaultId)
   forgetVaultUpkeep(payload.vault.id)
   // The replaced vault's rows were zeroed as they went; the log's older
   // pages and anything freed before secure_delete go with a rebuild.
@@ -578,7 +580,11 @@ async function writeExport(
         // blanks it, whether it was revoked before the export or since.
         const apiTokens = tables.apiTokens.map((token) =>
           carried.has(token.id)
-            ? { ...token, revokedAt: carried.get(token.id)! }
+            ? {
+                ...token,
+                revokedAt: carried.get(token.id)!,
+                deviceServerId: null,
+              }
             : token,
         )
         const revokedGrants = new Set(
@@ -722,6 +728,18 @@ async function writeExport(
         await inChunks(tables.settings, (data) =>
           tx.setting.createMany({ data }),
         )
+        // A phone revoked since the export stays without its tools, as
+        // revoking it left them.
+        await tx.mcpServer.deleteMany({
+          where: {
+            kind: "device",
+            id: {
+              in: tables.apiTokens.flatMap((token) =>
+                carried.has(token.id) ? (token.deviceServerId ?? []) : [],
+              ),
+            },
+          },
+        })
         // One row of up to MAX_PROFILE_BYTES of ciphertext.
         await inChunks(
           tables.browserProfiles,

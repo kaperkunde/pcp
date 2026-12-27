@@ -31,6 +31,7 @@ import {
 import { entryCall } from "./test-handles"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig, writeWebSearchConfig } from "./websearch/config"
 
 // An assistant's proposal of the owner's settings (#264):
@@ -530,6 +531,28 @@ describe("get_settings", () => {
     ).toMatchObject({ value: null, proposable: false })
     expect(value.owner_only.join(" ")).toContain("persistent profile")
     expect(textOf(read)).not.toContain("sk-agent-0123456789")
+  })
+})
+
+describe("PCP Voice, the owner's alone", () => {
+  it("is named as such, and no proposal reaches it", async () => {
+    await connect({ manageEndpoints: true })
+    const read = await client.callTool(entryCall("get_settings", {}))
+    const value = read.structuredContent as {
+      settings: Array<{ key: string }>
+      owner_only: string[]
+    }
+    expect(value.owner_only.join(" ")).toContain("PCP Voice's providers")
+    expect(value.settings.some(({ key }) => /voice/.test(key))).toBe(false)
+
+    for (const change of [
+      { voice: "elevenlabs" },
+      { voice_provider: "elevenlabs" },
+      { voice_key: "OpenAI key" },
+    ]) {
+      expect((await propose(change)).isError, JSON.stringify(change)).toBe(true)
+    }
+    expect(await readVoiceProviders(ctx)).toEqual([])
   })
 })
 

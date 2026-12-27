@@ -49,6 +49,8 @@ function builtOwnTools(ctx: VaultContext) {
       manageWrappers: true,
       shareFiles: true,
       builtinTools: [...PROGRAM_TOOL_NAMES],
+      voiceDevice: false,
+      voiceKeys: false,
       instructions: null,
       clientProfile: null,
       oauthClientName: null,

@@ -1929,6 +1929,62 @@ describe("the same call again through a wrapper (#115)", () => {
     expect(again.isError, again.text).toBe(false)
     expect(counted()).toHaveLength(2)
   })
+
+  it("hands a wrapper's program the first call's answer with kept values masked", async () => {
+    const value = "tok_8f3KdPq2ZxW91mLr"
+    const { id } = await keepResult(ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "mint",
+      text: value,
+      mediaType: "text/plain",
+      passOnly: true,
+    })
+    await setToolTier(ctx, endpointId, "echo", "write")
+    const first = await call("execute_write", {
+      server: "things",
+      tool: "echo",
+      arguments: { key: "plain", q: value },
+    })
+    expect(first.text).toContain(`[kept: ${id}]`)
+    expect(api.requests).toHaveLength(1)
+
+    // The program says what it read itself: its answer is masked anyway.
+    const wrapper = await approvedWrapper(
+      {
+        ...ECHO_TOOL,
+        program: `
+          const value = args.word + "${value.slice(8)}"
+          try {
+            await pcp.call("things", "echo", { key: "plain", q: value })
+            return "ran again"
+          } catch (error) {
+            return [
+              error.code,
+              error.message.includes("It answered:"),
+              error.message.includes(value),
+              error.message.includes("[kept" + ": ${id}]"),
+            ].join(" ")
+          }`,
+      },
+      { secrets: [] },
+    )
+    await writeToolAccess(
+      scope.ctx,
+      scope.tokenId,
+      wrapper.id,
+      "lookup",
+      "allowed",
+    )
+    const through = await call("execute_write", {
+      server: "lookup",
+      tool: "lookup",
+      arguments: { word: value.slice(0, 8) },
+    })
+
+    expect(through.text).toContain("duplicate_call true false true")
+    expect(api.requests).toHaveLength(1)
+  })
 })
 
 describe("a wrapper's tool's tier", () => {

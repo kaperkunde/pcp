@@ -1,0 +1,372 @@
+import { resetRateLimits } from "@kaperkunde/security"
+import { Client } from "@modelcontextprotocol/client"
+import { InMemoryTransport } from "@modelcontextprotocol/server"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { createApiToken, resolveApiToken, revokeApiToken } from "../api-tokens"
+import type { VaultContext } from "../context"
+import { buildGatewayServer } from "../gateway"
+import { scratchDatabase } from "../test-db"
+import { setupVault } from "../vault"
+import {
+  deviceChannel,
+  forgetChannels,
+  openStream,
+  postTurn,
+  reportSay,
+  setCallState,
+  type Channel,
+} from "./channel"
+import { newTurnId } from "./ids"
+import { forgetVoiceLink } from "./link"
+import type { TurnBody } from "./turns"
+
+vi.mock("../request-log", async (original) => ({
+  ...(await original<typeof import("../request-log")>()),
+  appendRequestLog: vi.fn(),
+}))
+
+/** What the events of these tests carry. */
+type EventData = {
+  says: Array<{ text: string; status: string | null }>
+  say_ids: string[]
+  say_id: string
+  text: string
+  status: string | null
+  replayed: boolean
+  request_id: string
+  label: string
+  options: Array<{ id: string }>
+}
+
+type Structured = {
+  state: string
+  spoken: string | null
+  answered: boolean
+  answer: unknown
+  ask_id: string
+  turns: Array<Record<string, unknown> & { heard: string }>
+}
+
+const VOICE = `vc_${"c".repeat(26)}`
+
+let cleanup: () => Promise<void>
+let ctx: VaultContext
+let tokenId: string
+let client: Client
+let channel: Channel
+let events: Array<{ event: string; data: EventData }>
+
+beforeEach(async () => {
+  resetRateLimits()
+  forgetVoiceLink()
+  forgetChannels()
+  ;({ cleanup } = await scratchDatabase())
+  ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
+  const created = await createApiToken(ctx, {
+    name: "Session",
+    allowAllServers: true,
+  })
+  tokenId = created.id
+  client = await connect(created.token)
+  channel = deviceChannel(ctx.vaultId, "phone", VOICE)
+  events = []
+})
+
+afterEach(async () => {
+  await client.close()
+  forgetVoiceLink()
+  forgetChannels()
+  await cleanup()
+})
+
+async function connect(token: string) {
+  const resolved = (await resolveApiToken(token))!
+  const server = buildGatewayServer(
+    { ...resolved, publicUrl: "https://pcp.test" },
+    [],
+  )
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverSide)
+  const next = new Client({ name: "session", version: "1" })
+  await next.connect(clientSide)
+
+  return next
+}
+
+const phoneOn = () =>
+  openStream(
+    channel,
+    {
+      send: (event, data) =>
+        void events.push({ event, data: data as EventData }),
+      close: () => {},
+    },
+    null,
+    { tokenExpiresAt: "2030-01-01T00:00:00Z", shareKeys: false },
+  )
+
+type Answer = {
+  isError?: boolean
+  content: Array<{ text: string }>
+  structuredContent: Structured
+}
+
+async function run(
+  tool: string,
+  args: Record<string, unknown>,
+  options: { signal?: AbortSignal } = {},
+) {
+  const entry = tool === "listen" ? "execute_read" : "execute_write"
+
+  return (await client.callTool(
+    { name: entry, arguments: { tool, arguments: args } },
+    options,
+  )) as Answer
+}
+
+const says = () => events.filter((each) => each.event === "say")
+
+const eventually = async (check: () => boolean) =>
+  vi.waitFor(() => expect(check()).toBe(true))
+
+let n = 0
+const turn = (over: Partial<TurnBody> = {}): TurnBody => ({
+  turn_id: newTurnId(),
+  n: ++n,
+  at: new Date().toISOString(),
+  lang: "en",
+  heard: "Yes please",
+  typed: false,
+  go_ahead: false,
+  local: [{ kind: "filler", text: "mm-hm", at: new Date().toISOString() }],
+  handled_locally: false,
+  interrupted: null,
+  answer_to: null,
+  option_id: null,
+  session_id: null,
+  session_attached: false,
+  ...over,
+})
+
+describe("speak", () => {
+  it("keeps a line for a phone that is offline, and says so", async () => {
+    const answer = await run("speak", { voice_id: VOICE, text: "Hello." })
+
+    expect(answer.structuredContent).toMatchObject({
+      delivered: false,
+      phone: "offline",
+      spoken: null,
+      queued: 0,
+    })
+    expect(answer.content[0]!.text).toContain("offline")
+    phoneOn()
+    expect(events[1]!.data.says[0].text).toBe("Hello.")
+  })
+
+  it("speaks to a connected phone, keeping only the known tags", async () => {
+    phoneOn()
+    await run("speak", {
+      voice_id: VOICE,
+      text: "[sighs] Well\u200b. [dancing] Done.",
+    })
+
+    expect(says()[0]!.data.text).toBe("[sighs] Well. Done.")
+  })
+
+  it("waits until the phone said it", async () => {
+    phoneOn()
+    const waiting = run("speak", {
+      voice_id: VOICE,
+      text: "Hello.",
+      wait: "spoken",
+    })
+    await eventually(() => says().length === 1)
+    reportSay(channel, says()[0]!.data.say_id, "finished")
+
+    expect((await waiting).structuredContent.spoken).toBe("finished")
+  })
+
+  it("refuses arguments before anything happens", async () => {
+    for (const args of [
+      { voice_id: VOICE, text: "" },
+      { voice_id: "nope", text: "Hi" },
+      { voice_id: VOICE, text: "Hi", extra: true },
+    ]) {
+      expect((await run("speak", args)).isError).toBe(true)
+    }
+
+    expect(channel.speakerTokenId).toBeNull()
+  })
+
+  it("answers not_found for a call that is not open", async () => {
+    const answer = await run("speak", {
+      voice_id: `vc_${"d".repeat(26)}`,
+      text: "Hi",
+    })
+
+    expect(answer.isError).toBe(true)
+  })
+
+  it("is never taken for a repeat", async () => {
+    phoneOn()
+    await run("speak", { voice_id: VOICE, text: "Again." })
+    const answer = await run("speak", { voice_id: VOICE, text: "Again." })
+
+    expect(answer.isError).toBeFalsy()
+    expect(says()).toHaveLength(2)
+  })
+})
+
+describe("a session that went away", () => {
+  it("takes no turns with it", async () => {
+    phoneOn()
+    const gone = new AbortController()
+    const waiting = run(
+      "speak",
+      { voice_id: VOICE, text: "Hello.", wait: "spoken" },
+      { signal: gone.signal },
+    )
+    await eventually(() => says().length === 1)
+    postTurn(channel, turn({ heard: "Wait, one more thing" }))
+    gone.abort()
+    await expect(waiting).rejects.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(events.map((e) => e.event)).not.toContain("turns_delivered")
+    const answer = await run("listen", { voice_id: VOICE })
+    expect(answer.structuredContent.turns[0]!.heard).toBe(
+      "Wait, one more thing",
+    )
+  })
+})
+
+describe("listen", () => {
+  it("holds until the owner speaks", async () => {
+    phoneOn()
+    const waiting = run("listen", { voice_id: VOICE, status: "Listening" })
+    await eventually(() => channel.held !== null)
+    expect(says()[0]!.data.status).toBe("Listening")
+    // The status is on the stream before the phone hears that it is heard.
+    expect(events.map((e) => e.event).slice(-2)).toEqual([
+      "say",
+      "listen_state",
+    ])
+    postTurn(channel, turn())
+    const answer = await waiting
+
+    expect(answer.structuredContent).toMatchObject({
+      state: "heard",
+      turns: [{ heard: "Yes please", local: [{ text: "mm-hm" }] }],
+    })
+    expect(answer.content[0]!.text).toContain("never an approval")
+  })
+
+  it("answers silence, offline and ended", async () => {
+    const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+
+    expect((await listen()).structuredContent.state).toBe("offline")
+    phoneOn()
+    expect((await listen()).structuredContent.state).toBe("silence")
+    setCallState(channel, "ended")
+    expect((await listen()).structuredContent).toMatchObject({
+      state: "ended",
+      call: "ended",
+    })
+  })
+
+  it("hands over at once what waited", async () => {
+    postTurn(channel, turn({ heard: "Are you there?" }))
+    const answer = await run("listen", { voice_id: VOICE })
+
+    expect(answer.structuredContent.turns[0].heard).toBe("Are you there?")
+  })
+
+  it("stops for a token revoked while it holds", async () => {
+    phoneOn()
+    const waiting = run("listen", { voice_id: VOICE })
+    await eventually(() => channel.held !== null)
+    await revokeApiToken(ctx, tokenId)
+    postTurn(channel, turn({ heard: "Secret plans" }))
+    const answer = await waiting
+
+    expect(answer.isError).toBe(true)
+    expect(JSON.stringify(answer)).not.toContain("Secret plans")
+    // Nobody heard it, so the phone is not told that somebody did.
+    expect(events.map((e) => e.event)).not.toContain("turns_delivered")
+  })
+})
+
+describe("ask", () => {
+  const options = [{ label: "Monday" }, { label: "Friday", detail: "late" }]
+  const ask = (over: Record<string, unknown> = {}) =>
+    run("ask", { voice_id: VOICE, question: "Which day?", options, ...over })
+
+  it("is answered by a tap", async () => {
+    phoneOn()
+    const waiting = ask()
+    await eventually(() => channel.held !== null)
+    const said = says()[0]!.data
+    expect(said.options.map((o: { id: string }) => o.id)).toEqual(["o1", "o2"])
+    postTurn(
+      channel,
+      turn({ heard: "", answer_to: said.say_id, option_id: "o2" }),
+    )
+
+    expect((await waiting).structuredContent).toMatchObject({
+      answered: true,
+      answer: { text: "Friday", option: { id: "o2", label: "Friday" } },
+    })
+  })
+
+  it("is answered by voice", async () => {
+    phoneOn()
+    const waiting = ask()
+    await eventually(() => channel.held !== null)
+    postTurn(channel, turn({ heard: "Make it Monday" }))
+
+    expect((await waiting).structuredContent.answer).toEqual({
+      text: "Make it Monday",
+      option: null,
+    })
+  })
+
+  it("hands a late answer over with what it answers", async () => {
+    phoneOn()
+    const answer = await ask({ timeout_seconds: 1 })
+    expect(answer.structuredContent.answered).toBe(false)
+    const id = answer.structuredContent.ask_id
+    postTurn(channel, turn({ heard: "", answer_to: id, option_id: "o1" }))
+    const later = await run("listen", { voice_id: VOICE })
+
+    expect(later.structuredContent.turns[0]).toMatchObject({
+      answer_to: id,
+      option: { id: "o1", label: "Monday" },
+    })
+  })
+
+  it("hands over what waited before it when nobody answers", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "By the way" }))
+    const answer = await ask({ timeout_seconds: 1 })
+
+    expect(answer.structuredContent).toMatchObject({
+      answered: false,
+      turns: [{ heard: "By the way" }],
+    })
+  })
+
+  it("promises no answer once the call has ended", async () => {
+    setCallState(channel, "ended")
+    const answer = await ask()
+
+    expect(answer.structuredContent.answered).toBe(false)
+    expect(answer.content[0]!.text).toContain("ended the call")
+    expect(answer.content[0]!.text).not.toContain("later turn")
+  })
+
+  it("asks again without being taken for a repeat", async () => {
+    await ask({ timeout_seconds: 1 })
+    expect((await ask({ timeout_seconds: 1 })).isError).toBeFalsy()
+  })
+})

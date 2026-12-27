@@ -7,6 +7,7 @@ import { db } from "./db"
 import { receiveFile, uploadByLink } from "./file-links"
 import { buildGatewayServer, loadGatewayServers } from "./gateway"
 import { getServer } from "./servers"
+import { writeFolderLevel } from "./storage/folder-levels"
 import { ensureOwnStore } from "./storage/roots"
 import { nameTry, savedPlaces } from "./store-uploads"
 import { scratchDatabase } from "./test-db"
@@ -168,6 +169,104 @@ describe("an upload page with a store", () => {
     expect(await readOwn("scan.pdf")).toBe(PDF.toString())
   })
 
+  /** A file sent by a receive_file link, or an upload page's, for a folder. */
+  async function arrived(folder: string, by: "link" | "page" = "link") {
+    const sent = { contentType: null, contentLength: null }
+    const destination = { storeId: own, storeName: "PCP files", folder }
+
+    if (by === "link") {
+      const link = await receiveFile(ctx, {
+        tokenId,
+        ...PUBLIC,
+        name: "scan.pdf",
+        destination,
+      })
+      await uploadByLink(secretOf(link.url), body(PDF), sent)
+      return
+    }
+
+    const link = await createUploadLink(ctx, {
+      tokenId,
+      ...PUBLIC,
+      purpose: "scans",
+      destination,
+    })
+    await uploadToPage(secretOf(link.url), body(PDF), {
+      ...sent,
+      name: "scan.pdf",
+    })
+  }
+
+  async function level(
+    path: string,
+    access: "allowed" | "ask" | "blocked" | null,
+    of: string | null = tokenId,
+  ) {
+    await writeFolderLevel(ctx, { storeId: own, path, tokenId: of, access })
+  }
+
+  it("saves nothing in a folder blocked since for the link's token, and says why", async () => {
+    await arrived("inbox")
+    await arrived("open")
+    await level("inbox", "blocked")
+
+    const done = await deliverUploads(ctx, { ...PUBLIC, tokenId })
+    expect(done).toEqual([
+      expect.objectContaining({
+        error: "PCP does not open inbox for this token.",
+      }),
+      expect.objectContaining({ path: "open/scan.pdf" }),
+    ])
+    await expect(readOwn("inbox/scan.pdf")).rejects.toThrow(/not there/)
+
+    // Open again: saved by the next try.
+    await level("inbox", null)
+    expect(
+      await deliverUploads(ctx, { ...PUBLIC, retryNow: true }),
+    ).toMatchObject([{ path: "inbox/scan.pdf" }])
+  })
+
+  it("goes by the levels of each link's own token", async () => {
+    const other = await createApiToken(ctx, {
+      name: "Other",
+      allowAllServers: true,
+      shareFiles: true,
+    })
+    await arrived("inbox")
+    await level("inbox", "blocked", other.id)
+
+    expect(await deliverUploads(ctx, PUBLIC)).toMatchObject([
+      { path: "inbox/scan.pdf" },
+    ])
+  })
+
+  it("saves in an open folder that is there, under one that is blocked", async () => {
+    await withStorageFolder(ctx, own, PUBLIC, (folder) =>
+      folder.makeFolder("team/inbox", { parents: true }),
+    )
+    await level("team", "blocked")
+    await level("team/inbox", "allowed")
+    await arrived("team/inbox")
+
+    expect(await deliverUploads(ctx, PUBLIC)).toMatchObject([
+      { path: "team/inbox/scan.pdf" },
+    ])
+  })
+
+  it("saves in a folder that asks only from the page that named it to the owner", async () => {
+    await level("inbox", "ask")
+    await level("inbox/2026", "ask")
+    await arrived("inbox/2026", "page")
+    expect(await deliverUploads(ctx, PUBLIC)).toMatchObject([
+      { path: "inbox/2026/scan.pdf" },
+    ])
+
+    await arrived("inbox/2026", "link")
+    expect(await deliverUploads(ctx, PUBLIC)).toMatchObject([
+      { error: expect.stringMatching(/asked about first/) },
+    ])
+  })
+
   it("names a taken name's next tries", () => {
     expect(nameTry("a.pdf", 1)).toBe("a.pdf")
     expect(nameTry("a.pdf", 3)).toBe("a (3).pdf")
@@ -238,6 +337,29 @@ describe("the upload tools with a store", () => {
     expect(textOf(checked)).toMatch(/saved in pcp-files as scans\/page\.pdf/)
     expect(await readOwn("scans/page.pdf")).toBe(PDF.toString())
     expect(scope.tokenId).toBeTruthy()
+    await client.close()
+  })
+
+  it("send a file for a folder that asks through save_file or the owner's page", async () => {
+    const { client, scope } = await connect()
+    await writeFolderLevel(ctx, {
+      storeId: own,
+      path: "inbox",
+      tokenId: scope.tokenId,
+      access: "ask",
+    })
+
+    const sent = await client.callTool(
+      entryCall("receive_file", { folder: "inbox" }),
+    )
+    expect(sent.isError).toBe(true)
+    expect(textOf(sent)).toMatch(/then save_file with the file's handle/)
+    expect(await db().fileLink.count()).toBe(0)
+
+    const page = await client.callTool(
+      entryCall("create_upload_link", { purpose: "scans", folder: "inbox" }),
+    )
+    expect(page.isError).toBeFalsy()
     await client.close()
   })
 
