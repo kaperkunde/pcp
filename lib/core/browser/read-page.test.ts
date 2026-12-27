@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { htmlToMarkdown } from "../fetch/html"
+import { htmlToMarkdown } from "@kaperkunde/mcp/web"
 import {
   isJsonData,
   leftOutNote,

@@ -2522,9 +2522,9 @@ token's page (or its create form or consent page). The provider is the vault's s
 Web search, `lib/actions/web-search.ts`, which tries one search before it
 saves). With none set the tool answers `needs_owner` reason `setup` with a
 link to `/settings#web-search`. Each provider is an adapter of two pure
-functions (`websearch/providers.ts`: the request, and the results read from an
+functions (`@kaperkunde/mcp/web`: the request, and the results read from an
 untrusted answer: http(s) addresses only, hidden characters out, texts
-bounded); the HTTP is `websearch/request.ts`, which is handed its finished
+bounded); `websearch/providers.ts` says what each provider is. The HTTP is `websearch/request.ts`, which is handed its finished
 header by `upstream.ts webSearchProvider` (the only place the key is read)
 and follows no redirect. `websearch/search.ts` keeps a bounded in-memory
 answer for five minutes under a hash, takes pacing (`paceSite`, class
@@ -2628,8 +2628,8 @@ points, so that site gets its own decision when the assistant fetches it. A
 303 (and a 301 or 302 after a POST) becomes a GET without the body, as in a
 browser.
 
-**What comes back** (`fetch/html.ts`). The bytes are decoded with the
-charset the answer declares (a byte order mark, the content type, a
+**What comes back** (`htmlToMarkdown`, `@kaperkunde/mcp/web`). The bytes are
+decoded with the charset the answer declares (a byte order mark, the content type, a
 `<meta charset>`, then UTF-8). HTML is parsed into a document that is never
 rendered (domino), stripped of scripts, styles, frames and embedded objects,
 its links and images made absolute, and converted to Markdown (turndown);
