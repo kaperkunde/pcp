@@ -52,6 +52,33 @@ export const MAX_TURN_CHARS = 8_000
 export const START_SESSION_TIMEOUT_MS = 120 * SECOND
 export const RELAY_SPEECH_TIMEOUT_MS = 60 * SECOND
 
+/** One sentence to say, and how much sound a self-hosted voice may answer. */
+export const MAX_RELAY_CHARS = 1_200
+export const MAX_RELAY_AUDIO_BYTES = 24 * 1024 * 1024
+/** One line of a service's streamed answer: a sentence's sound as base64. */
+export const MAX_RELAY_LINE_BYTES = 12 * 1024 * 1024
+/** One `audio` line to the phone, decoded. */
+export const RELAY_AUDIO_CHUNK_BYTES = 48 * 1024
+/** How many one phone may have PCP pass on at once. */
+export const RELAY_SPEECH_AT_ONCE = 2
+
+/** The vault's voice providers (Settings → Voice). */
+export const MAX_VOICE_PROVIDERS = 20
+export const MAX_VOICE_NAME_CHARS = 60
+export const MAX_VOICE_MODEL_CHARS = 100
+export const MAX_VOICE_ID_CHARS = 200
+export const MAX_VOICE_URL_CHARS = 500
+/** The voices the owner types for a provider that has no list of its own. */
+export const MAX_TYPED_VOICES = 100
+/** What a provider's own list of voices may hold, and how long it may take. */
+export const MAX_LISTED_VOICES = 500
+export const VOICE_LIST_TIMEOUT_MS = 15 * SECOND
+export const MAX_VOICE_LIST_BYTES = 4 * 1024 * 1024
+/** How long GET /voice waits to read a self-hosted voice's state. */
+export const SELF_HOSTED_STATE_TIMEOUT_MS = 5 * SECOND
+/** When a key was last handed over, one entry per phone and provider. */
+export const MAX_REMEMBERED_HANDOFFS = 200
+
 /** How often one phone may ask for the key of a voice provider. */
 export const VOICE_KEY_HANDOFFS_PER_HOUR = 10
 
@@ -66,6 +93,11 @@ export const KEY_HANDOFF_RATE: RateLimit = {
   max: VOICE_KEY_HANDOFFS_PER_HOUR,
   windowMs: HOUR,
 }
+
+/** GET /voice/providers/{id}/voices. */
+export const VOICE_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
+/** POST /voice/providers: a key typed in the app. */
+export const TYPED_KEY_RATE: RateLimit = { max: 10, windowMs: HOUR }
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60

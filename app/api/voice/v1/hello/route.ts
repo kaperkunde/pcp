@@ -1,4 +1,3 @@
-import { voiceSummary } from "@/lib/core/voice/config"
 import { deviceSummary } from "@/lib/core/voice/device/server"
 import {
   MAX_HOLD_SECONDS,
@@ -9,6 +8,7 @@ import {
   VOICE_PROTOCOL,
 } from "@/lib/core/voice/limits"
 import { sessionsSetup } from "@/lib/core/voice/sessions"
+import { voiceSummary } from "@/lib/core/voice/setup"
 import { PCP_VERSION } from "@/lib/core/version"
 import { voiceRoute } from "@/lib/server/voice-route"
 
