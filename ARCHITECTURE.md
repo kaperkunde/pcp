@@ -1282,8 +1282,9 @@ once it is empty; making it plain writes each file back under its name
 go, and removes `.pcp-store` with the last. While `storage_root.converting`
 is set every tool and the file browser refuse the store, so nothing changes
 it between batches; a batch cut short is picked up where it stopped, and a
-file a cut-short batch had already put in the index is recognised by name
-and size. Links and anything else that is not a file or folder stay where
+file a cut-short batch had already carried over is recognised by name, size
+and content (both copies are read). Another file under that name, even of
+the same size, is never taken for it: both stay, and it is named. Links and anything else that is not a file or folder stay where
 they are and are named. An encrypted store with files cannot be removed
 until it is made plain or emptied: its files go with its keys.
 
