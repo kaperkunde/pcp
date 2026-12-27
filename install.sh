@@ -838,12 +838,28 @@ http_bind() {
 # shared memory for a few tabs a few hundred more, and 1 GB leaves room.
 TMPFS="/tmp:rw,nosuid,nodev,noexec,mode=1777,size=1g"
 
+# PCP runs as an ordinary user in its container, on ports above 1024: it
+# needs none of root's capabilities, nor a program that would give it more
+# rights. The unit says the same (write_unit), and docker-compose.yaml.
+# Docker from the snap store starts no container with no-new-privileges (its
+# AppArmor profile cannot change to the container's then), so it goes without.
+docker_is_snap() {
+  case "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" in
+    /var/snap/*) return 0 ;;
+  esac
+  return 1
+}
+
 # Docker, or Podman without Quadlet: one container the runtime restarts.
 install_container() {
   pull_image
   "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
   set -- -d --name "$CONTAINER" --restart unless-stopped --tmpfs "$TMPFS" \
-    -p "$(http_bind)$PCP_PORT:3000"
+    --cap-drop ALL
+  if [ "$RUNTIME" != docker ] || ! docker_is_snap; then
+    set -- "$@" --security-opt no-new-privileges
+  fi
+  set -- "$@" -p "$(http_bind)$PCP_PORT:3000"
   if [ "$PCP_HTTPS" = 1 ]; then
     set -- "$@" -p 80:8080 -p 443:8443
   fi
@@ -907,6 +923,7 @@ write_unit() {
     else
       printf 'VolatileTmp=yes\n'
     fi
+    printf 'DropCapability=all\nNoNewPrivileges=true\n'
     # No io.containers.autoupdate label: podman-auto-update.timer would
     # pull and start whatever the tag names, with no signature checked, and
     # it cannot follow an image pinned by its digest. The daily update is
