@@ -15,6 +15,7 @@ import {
 } from "./secret-uses"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { addVoiceProvider, removeVoiceProvider } from "./voice/config"
 import { writeWebSearchConfig } from "./websearch/config"
 
 // What uses a secret (#162) counts the owner's settings that send one as a
@@ -192,5 +193,35 @@ describe("a setting that sends a secret", () => {
     await expect(
       updateSecret(ctx, search, { value: "brave-new-0123456789" }),
     ).resolves.toEqual({ kind: "text" })
+  })
+
+  it("is one use for each of voice's providers, whose key a deletion waits for", async () => {
+    const eleven = await key("Eleven")
+    const orq = await key("Orq")
+    const { id } = await addVoiceProvider(
+      ctx,
+      { kind: "elevenlabs", addedBy: "owner" },
+      async () => eleven,
+    )
+    await addVoiceProvider(
+      ctx,
+      { kind: "orq", addedBy: "owner" },
+      async () => orq,
+    )
+
+    for (const secret of [eleven, orq]) {
+      expect((await secretUses(ctx, [secret])).get(secret)?.uses).toEqual([
+        {
+          id: "setting:voice",
+          name: "Voice",
+          slug: "settings/voice",
+          kind: "setting",
+          via: "setting",
+        },
+      ])
+    }
+    expect(await refusal(deleteSecret(ctx, eleven))).toMatch(/used by Voice/)
+    await removeVoiceProvider(ctx, id)
+    await deleteSecret(ctx, eleven)
   })
 })

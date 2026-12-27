@@ -29,6 +29,7 @@ import { serverCreateData } from "./server-meta"
 import { createServer } from "./servers"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { addVoiceProvider } from "./voice/config"
 import { writeWebSearchConfig } from "./websearch/config"
 
 // A secret's scope (#162): where it may be used, worked out for secrets
@@ -578,6 +579,25 @@ describe("a setting as a consumer of a secret (#264)", () => {
     // Once the setting sends another key, the first is out of its scope.
     await writeWebSearchConfig(ctx, { provider: "brave", secretId: spare.id })
     expect(await scopeCovers(ctx, sent.id, webSearch.id)).toBe(false)
+  })
+
+  it("covers the voice setting for the keys of its providers, and no other secret", async () => {
+    const consumer = { id: SETTING_USES.voice.id, name: "Voice" }
+    const sent = await createSecret(ctx, { name: "Sent", value: "a" })
+    await createSecret(ctx, { name: "Spare", value: "b" })
+    await addVoiceProvider(
+      ctx,
+      { kind: "elevenlabs", addedBy: "owner" },
+      async () => sent.id,
+    )
+
+    expect(await scopeCovers(ctx, sent.id, consumer.id)).toBe(true)
+    expect(await scopeCovers(ctx, sent.id, webSearch.id)).toBe(false)
+    expect(
+      await refusal(
+        resolveSecretRef(ctx, "Spare", { kind: "setting", consumer }),
+      ),
+    ).toMatch(/has not allowed the secret "Spare" for Voice/)
   })
 
   it("keeps a secret from before that only a setting sends to that setting, with no row", async () => {

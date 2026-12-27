@@ -7,6 +7,8 @@ import { createApiToken, resolveApiToken } from "../api-tokens"
 import { chromiumExecutable } from "../browser/executable"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { createSecret } from "../secrets"
+import { addVoiceProvider } from "../voice/config"
 import { writeWebSearchConfig } from "../websearch/config"
 import { writeEmbeddingsConfig } from "../embeddings/config"
 import {
@@ -410,6 +412,24 @@ describe("what a token has", () => {
       embed: { tools: true, skills: false, memories: false },
     })
     expect((await tokenHas()).has("embeddings")).toBe(true)
+  })
+
+  it("has a voice only when the owner chose one, not by a Kokoro that runs", async () => {
+    expect(CATALOGUE.find((item) => item.id === "voice")).toMatchObject({
+      page: "/plugins/voice",
+      item: { name: "kokoro-tts" },
+      ownerOnly: true,
+    })
+    await serviceOf(`ghcr.io/remsky/kokoro-fastapi-cpu@${DIGEST}`)
+    expect((await tokenHas()).has("voice")).toBe(false)
+
+    const { id } = await createSecret(ctx, { name: "Voice", value: "k" })
+    await addVoiceProvider(
+      ctx,
+      { kind: "elevenlabs", addedBy: "owner" },
+      async () => id,
+    )
+    expect((await tokenHas()).has("voice")).toBe(true)
   })
 
   it("has web search only when the owner chose a provider, and an assistant never proposes it", async () => {

@@ -5,7 +5,7 @@ import { PcpError } from "../errors"
 import { voiceService, type OwnService } from "../upstream"
 import { requireVoiceProvider } from "./config"
 import type { VoiceScope } from "./device-token"
-import { VoiceError, voiceSetupNeeded } from "./errors"
+import { asVoiceError, VoiceError, voiceSetupNeeded } from "./errors"
 import {
   MAX_RELAY_AUDIO_BYTES,
   MAX_RELAY_CHARS,
@@ -99,9 +99,8 @@ export async function relaySpeech(
   const asRefusal = (error: unknown) =>
     late.aborted
       ? new VoiceError("timeout", "The voice took too long.")
-      : error instanceof VoiceError
-        ? error
-        : upstream("The voice stopped before it was done.")
+      : (asVoiceError(error) ??
+        upstream("The voice stopped before it was done."))
 
   const lines = speak(scope, body, signal)
   let first: IteratorResult<SpeechLine>

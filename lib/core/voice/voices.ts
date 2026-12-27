@@ -71,7 +71,7 @@ export async function listVoices(
           typeof voice === "string" ? { id: voice, name: undefined } : voice
         return {
           id,
-          name: name || spokenName(id),
+          name: name && name !== id ? name : spokenName(id),
           description: null,
           languages: kokoroLanguages(id),
           preview_url: null,
