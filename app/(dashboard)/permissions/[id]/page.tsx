@@ -162,7 +162,7 @@ export default async function PermissionPage({
   // A memory's outcome says what was done, whichever answer it was. Saved
   // levels' outcome is written for the assistant; the status says it here.
   const showOutcome =
-    !access &&
+    (!access || view.interrupted) &&
     (view.status === "executed" ||
       view.status === "failed" ||
       (memory && view.status === "declined")) &&
@@ -401,11 +401,13 @@ export default async function PermissionPage({
             status={
               memory && showOutcome
                 ? null
-                : ((access
-                    ? ACCESS_STATUS
-                    : view.kind === "run"
-                      ? RUN_STATUS
-                      : STATUS)[view.status] ?? view.status)
+                : view.interrupted
+                  ? "You allowed this, but how it ended was not recorded."
+                  : ((access
+                      ? ACCESS_STATUS
+                      : view.kind === "run"
+                        ? RUN_STATUS
+                        : STATUS)[view.status] ?? view.status)
             }
             tone={STATUS_TONE[view.status] ?? "off"}
             outcome={showOutcome ? view.outcome : null}
