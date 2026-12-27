@@ -1033,6 +1033,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
 - `lib/core/openapi` never fetches a remote `$ref`, never follows a redirect
   on a call, and never lets an argument set a header or leave the base URL.
   A schema is untrusted input: new limits go in `openapi/limits.ts`.
+  An MCP server's requests follow a redirect within its origin only, the
+  SDK's rule (`redirect: "manual"`, which `checkedFetch` honours): never set
+  the transport's `redirectPolicy` to `follow`.
   The size of a schema is the owner's limit (`resourceLimits().specBytes`,
   Settings → Resources), never a constant; YAML is read by js-yaml in a worker
   thread (`prepareSpecText`, `openapi/yaml-worker.cjs`) and kept as JSON text
