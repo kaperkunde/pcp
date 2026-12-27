@@ -2742,7 +2742,8 @@ three parts:
   PCP wrote into an answer is made bare (`{"$result"}`) before a call, so a
   program passes on what it was handed as it is. Limits are in
   `code/limits.ts`: 3 minutes in all, 100 calls with 5 under way at once,
-  50 reads and 50 keeps, 4 million characters of JSON per answer, and 4
+  50 reads and 50 keeps, 620 requests of every kind together (counted in the
+  bridge, for either executor), 4 million characters of JSON per answer, and 4
   runs at once per process; the gateway allows a token 60 runs in ten
   minutes.
 - **The caller** is the gateway's: `resolveCall` looks the tool up among

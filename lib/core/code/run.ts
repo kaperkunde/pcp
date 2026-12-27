@@ -34,12 +34,14 @@ import {
   MAX_MEDIA_PER_RUN,
   MAX_PARALLEL_CALLS,
   MAX_READS_PER_RUN,
+  MAX_REQUESTS_PER_RUN,
   MAX_SLEEP_MS,
   MAX_STEP_NAME_CHARS,
   MAX_WAITS_PER_RUN,
   RUN_ANSWER_MS,
   RUN_PROGRESS_MS,
   RUN_TIMEOUT_MS,
+  TOO_MANY_REQUESTS,
 } from "./limits"
 import { DUPLICATE_WINDOW_WORDS, MAX_RERUN_REASON_CHARS } from "../calls/limits"
 import {
@@ -845,8 +847,10 @@ export async function runProgram(
   /** Notes already printed, each once a run. */
   const noted = new Set<string>()
   let calls = 0
-  /** A call was refused for being past MAX_CALLS_PER_RUN. */
+  /** Refused for being past MAX_CALLS_PER_RUN or MAX_REQUESTS_PER_RUN. */
   let overCalls = false
+  /** Everything the program asked the bridge for, of every kind. */
+  let requests = 0
   let reads = 0
   let keeps = 0
   let media = 0
@@ -1644,6 +1648,11 @@ export async function runProgram(
   }
 
   const bridge: Bridge = async (op, payload) => {
+    if (++requests > MAX_REQUESTS_PER_RUN) {
+      overCalls = true
+      return refuse(TOO_MANY_REQUESTS)
+    }
+
     if (
       bare &&
       op !== "call" &&
