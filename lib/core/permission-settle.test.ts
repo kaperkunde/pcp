@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import { writeScriptAccess } from "./browser-scripts"
 import { createBrowserServer } from "./browser/server"
+import { OwnerNeeded } from "./browser/types"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { prepareFetch } from "./fetch/request"
@@ -442,6 +443,61 @@ describe("an answer that leaves a standing rule for a site", () => {
       "shop.example",
       "shop.example",
     ])
+  })
+
+  it("a page call always allowed settles the token's other ones, each site still asked about", async () => {
+    const claude = await token("Claude")
+    const browser = await createBrowserServer(ctx)
+    await writeToolAccess(ctx, claude.tokenId, browser.id, "navigate", "ask")
+    const opened: string[] = []
+    const executor: PermissionExecutor = {
+      ...stub().executor,
+      // As the browser does for a site the token has no line for.
+      callTool: async (_ctx, _server, _tool, args) => {
+        throw new OwnerNeeded({
+          kind: "browse",
+          input: {
+            serverId: browser.id,
+            tabId: null,
+            url: args.url as string,
+            toolName: "navigate",
+          },
+        })
+      },
+      browse: async (_scope, { url }) => {
+        opened.push(url)
+        return { content: [{ type: "text", text: "opened" }] }
+      },
+    }
+    const server = (await loadGatewayServers(claude)).find(
+      (entry) => entry.id === browser.id,
+    )!
+    const navigate = (url: string) =>
+      withPermission(claude, {
+        kind: "call",
+        server,
+        tool: { name: "navigate" },
+        args: { url },
+      }).then(idIn)
+    const first = await navigate("https://shop.example/")
+    const second = await navigate("https://other.example/")
+
+    await answer(first, "always", executor)
+
+    // The owner read the first call's address, not the second's.
+    expect(opened).toEqual(["https://shop.example/"])
+    expect(await statusOf(second)).toBe("executed")
+    const waiting = await db().permissionRequest.findMany({
+      where: { status: "pending" },
+    })
+    expect(waiting.map((row) => row.kind)).toEqual(["browse"])
+    const told = textOf(await checkPermission(claude, second))
+    expect(told).toContain("Not done yet")
+    expect(told).toContain(`/permissions/${waiting[0]!.id}`)
+
+    // Their answer about that site opens it.
+    await answer(waiting[0]!.id, "allow_once", executor)
+    expect(opened).toEqual(["https://shop.example/", "https://other.example/"])
   })
 
   it("scripts allowed at a site settle the scripts waiting there, not one that reaches further", async () => {

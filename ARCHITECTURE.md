@@ -6360,7 +6360,10 @@ with allowances, the site lines, the exit's level, scripts and the hosts they
 reach, the secret's lasting allowance), never by comparing names, claims each
 as allow-once does (one winner, however many answers race) and runs it as
 allow-once runs it, after the answer has gone (`after-answer.ts`), its
-outcome led by the id of the answer that allowed it. A call that puts kept
+outcome led by the id of the answer that allowed it. The owner did not read
+a settled call, though, so it runs as one at Always allow does: a browser
+site the token has no line for is still asked about, and a wrapper's run is
+not an approved one. A call that puts kept
 values back (#208), a hand-over, a tab's pace and every proposal stay
 waiting, as does another token's request (an answer writes this token's
 level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
