@@ -108,6 +108,61 @@ describe("a lane", () => {
     expect(Date.now() - started).toBeLessThan(200)
   })
 
+  it("keeps the turn of work that asks to until it ends, though its caller gave up", async () => {
+    const lane = newLane()
+    const gaveUp = new AbortController()
+    const order: string[] = []
+    let end!: () => void
+
+    const held = inLane(
+      lane,
+      async () => {
+        await new Promise<void>((resolve) => (end = resolve))
+        order.push("held ends")
+      },
+      {
+        deadlineMs: 60_000,
+        signal: gaveUp.signal,
+        keepTurn: true,
+        onDeadline: async () => {},
+      },
+    )
+    const next = inLane(lane, async () => void order.push("next"), {
+      deadlineMs: 60_000,
+      onDeadline: async () => {},
+    })
+
+    await pause(10)
+    gaveUp.abort(new Error("gave up"))
+    await expect(held).rejects.toThrow("gave up")
+    await pause(10)
+    expect(order).toEqual([])
+    end()
+    await next
+    expect(order).toEqual(["held ends", "next"])
+  })
+
+  it("passes on a kept turn at its deadline", async () => {
+    const lane = newLane()
+    const gaveUp = new AbortController()
+    const held = inLane(lane, never, {
+      deadlineMs: 50,
+      signal: gaveUp.signal,
+      keepTurn: true,
+      onDeadline: async () => "late",
+    })
+
+    await pause(10)
+    gaveUp.abort(new Error("gave up"))
+    await expect(held).rejects.toThrow("gave up")
+    expect(
+      await inLane(lane, async () => "next", {
+        deadlineMs: 1_000,
+        onDeadline: async () => "late",
+      }),
+    ).toBe("next")
+  })
+
   it("refuses a caller that had already given up, without queueing it", async () => {
     const lane = newLane()
     const gone = new AbortController()

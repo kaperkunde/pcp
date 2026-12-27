@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 
 import { requireLiveToken } from "./api-tokens"
-import { registrableDomain } from "./browser-secrets"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { invalid } from "./errors"
+import { registrableDomain } from "./registrable-domain"
 import { siteKey } from "./fetch/rules"
 import {
   openRuleKey,

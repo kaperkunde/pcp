@@ -22,6 +22,7 @@ import { decidePermission } from "../permissions"
 import { appendRequestLog } from "../request-log"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { setFetchSite } from "../web-fetch"
 import { undescribedProperties, type Tool } from "./define"
 import { ERROR_META_KEY } from "./outcome"
 import { entryCall } from "../test-handles"
@@ -641,6 +642,29 @@ describe("PCP's own tools", () => {
     expect(
       JSON.stringify(vi.mocked(appendRequestLog).mock.calls),
     ).not.toContain("colour")
+  })
+
+  it("keep the site out of the request log when web_fetch cannot reach it", async () => {
+    const { id } = await db().apiToken.findFirstOrThrow()
+    await setFetchSite(ctx, id, "127.0.0.1:9", "allowed")
+    const result = await client.callTool(
+      entryCall("web_fetch", { url: "http://127.0.0.1:9/page" }),
+    )
+
+    expect(result.isError).toBe(true)
+    expect((result.content as Array<{ text: string }>)[0]!.text).toContain(
+      "127.0.0.1 is, or resolves to, a private or local address",
+    )
+    expect(appendRequestLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: "web_fetch",
+        ok: false,
+        error: "The tool reported an error.",
+      }),
+    )
+    expect(
+      JSON.stringify(vi.mocked(appendRequestLog).mock.calls),
+    ).not.toContain("127.0.0.1")
   })
 
   it("answer check_permission and check_server in the shapes they declare", async () => {

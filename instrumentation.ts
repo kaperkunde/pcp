@@ -12,6 +12,13 @@ export async function register() {
       )
     }
 
+    // A request the owner allowed whose run ended with the last process
+    // would say it is running for good (lib/core/permission-close.ts).
+    const { endInterruptedRuns } = await import("@/lib/core/permission-close")
+    await endInterruptedRuns().catch((error) =>
+      console.error("[permissions] could not end interrupted runs", error),
+    )
+
     // How much of the machine PCP may use (lib/core/resources/): read once
     // now, so what reads it synchronously starts from the owner's settings.
     const { loadResourceLimits } = await import("@/lib/core/resources/state")

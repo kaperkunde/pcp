@@ -245,7 +245,11 @@ import {
 } from "./permission-files"
 import { applyTabPace, finishHandover, performNavigate } from "./browser/call"
 import { noteHandoverRequest } from "./browser/runtime"
-import { closePendingRequests } from "./permission-close"
+import {
+  closePendingRequests,
+  endInterruptedRuns,
+  INTERRUPTED_OUTCOME,
+} from "./permission-close"
 import { RUN_COMMAND, stdinAsText } from "./ssh/tools"
 import { familyError, textAnswer } from "./tools/family"
 import {
@@ -740,6 +744,8 @@ export type PermissionView = {
   decidedBy: "owner" | "agent" | null
   outcome: string | null
   outcomeIsError: boolean
+  /** Its run ended with nothing recorded: it may have run. */
+  interrupted: boolean
   decisions: Array<{ value: PermissionDecision; label: string }>
   /** Set once an allowed request left an OAuth server needing connecting. */
   connect: ConnectLinks | null
@@ -1720,6 +1726,11 @@ function readResult(ctx: VaultContext, row: PermissionRequest): string | null {
   return readOutcome(ctx, row)?.text ?? null
 }
 
+/** Whether its run ended with no outcome stored (endInterruptedRuns). */
+function isInterrupted(row: PermissionRequest): boolean {
+  return row.status === "failed" && row.resultCiphertext === null
+}
+
 /**
  * A request's stored outcome: its text and, for a call the owner allowed,
  * the handles its answer made. Those are sealed with the text under their
@@ -1731,7 +1742,9 @@ function readOutcome(
   row: PermissionRequest,
 ): { text: string; handles: Array<{ path: string; id: string }> } | null {
   if (!row.resultCiphertext) {
-    return null
+    return isInterrupted(row)
+      ? { text: INTERRUPTED_OUTCOME, handles: [] }
+      : null
   }
 
   const sealed = Buffer.from(row.resultCiphertext)
@@ -2681,6 +2694,7 @@ async function toView(
     decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
+    interrupted: isInterrupted(row),
     decisions: row.restoreKept
       ? restoreKeptDecisions()
       : kind === "call" && readFolderAsk(ctx, row)
@@ -3046,6 +3060,14 @@ async function secretToEnter(
 
 /** What the assistant is told about a request that is no longer pending. */
 function outcomeOf(view: PermissionView): CallToolResult {
+  // Before anything that says it did not go through: it may have.
+  if (view.interrupted) {
+    return text(
+      `${view.decidedBy === "agent" ? "The owner's AI agent" : "The owner"} ${isMemoryKind(view.kind) ? "answered" : "allowed"} it. ${INTERRUPTED_OUTCOME}`,
+      true,
+    )
+  }
+
   // A memory's or proposed levels' outcome says in full what the owner chose
   // and what happened.
   if (
@@ -3892,10 +3914,7 @@ export async function decidePermission(
   }
 
   if (revision !== undefined && revision !== row.argsHash) {
-    return text(
-      "The assistant added to this request while you had it open, so nothing was done. Read it again, then answer.",
-      true,
-    )
+    return changedSinceRead()
   }
 
   const kind = row.kind as PermissionKind
@@ -4347,10 +4366,10 @@ export async function decidePermission(
   }
 
   // One winner, however many answers race for it.
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   let result: CallToolResult
@@ -4643,26 +4662,28 @@ export async function decidePermission(
   // What the owner's yes also allowed, and nothing more, stays in each
   // secret's scope (secret-scope-asks.ts).
   if (result.isError !== true && allowing) {
-    // A new server's id is the request's own once it is added.
-    const added =
-      kind === "register"
-        ? (
-            await db().permissionRequest.findUnique({
-              where: { id: row.id },
-              select: { serverId: true },
-            })
-          )?.serverId
-        : null
+    try {
+      // A new server's id is the request's own once it is added.
+      const added =
+        kind === "register"
+          ? (
+              await db().permissionRequest.findUnique({
+                where: { id: row.id },
+                select: { serverId: true },
+              })
+            )?.serverId
+          : null
 
-    await keepAllowed(ctx, allowing, alsoAllow, [
-      ...made.ids,
-      ...(added ? [added] : []),
-    ]).catch((error) => {
+      await keepAllowed(ctx, allowing, alsoAllow, [
+        ...made.ids,
+        ...(added ? [added] : []),
+      ])
+    } catch (error) {
       console.error("[permissions] keeping a secret's scope failed", {
         id: row.id,
         error,
       })
-    })
+    }
   }
 
   // A value PCP made for a new secret (not request_secret's, whose answer
@@ -4781,26 +4802,35 @@ async function settleCovered(
   let left = 0
 
   for (const loaded of waiting) {
-    const row = named(ctx, loaded)
+    // One that cannot be checked waits on for the owner, and never keeps
+    // those claimed before it from running.
+    try {
+      const row = named(ctx, loaded)
 
-    if (
-      !tokenIsLive(row.token, now) ||
-      !(await covers({
-        ...row,
-        args: readArgs(ctx, row),
-        canonical: readGroupAsk(ctx, row)?.canonical || null,
-      }))
-    ) {
-      continue
-    }
+      if (
+        !tokenIsLive(row.token, now) ||
+        !(await covers({
+          ...row,
+          args: readArgs(ctx, row),
+          canonical: readGroupAsk(ctx, row)?.canonical || null,
+        }))
+      ) {
+        continue
+      }
 
-    if (claimed.length >= MAX_SETTLED_WITH) {
-      left += 1
-      continue
-    }
+      if (claimed.length >= MAX_SETTLED_WITH) {
+        left += 1
+        continue
+      }
 
-    if ((await claim(row.id)).count === 1) {
-      claimed.push(row)
+      if ((await claim(row)).count === 1) {
+        claimed.push(row)
+      }
+    } catch (error) {
+      console.error("[permissions] checking a waiting request failed", {
+        id: loaded.id,
+        error,
+      })
     }
   }
 
@@ -4893,21 +4923,14 @@ async function runSettled(
     )
   }
 
-  try {
-    await recordRun(
-      ctx,
-      row,
-      kind,
-      "allow_once",
-      withLeadNote(result, settledNote(by)),
-      answered,
-    )
-  } catch (error) {
-    console.error("[permissions] storing a covered request's outcome failed", {
-      id: row.id,
-      error,
-    })
-  }
+  await recordRun(
+    ctx,
+    row,
+    kind,
+    "allow_once",
+    withLeadNote(result, settledNote(by)),
+    answered,
+  )
 }
 
 /** How an outcome the owner's AI agent allowed starts (#237). */
@@ -4964,20 +4987,29 @@ export async function approveByAgent(
     return false
   }
 
-  if ((await claim(row.id, "agent")).count !== 1) {
+  if ((await claim(row, "agent")).count !== 1) {
     return false
   }
 
   // The token's approvals this hour, this one included, counted from the
   // requests themselves; over the cap the claim is given back, so two
   // racing for the last one both give it back rather than both run.
-  const approvedThisHour = await db().permissionRequest.count({
-    where: {
-      tokenId: row.tokenId,
-      via: "agent",
-      decidedAt: { gt: new Date(Date.now() - AGENT_APPROVALS_WINDOW_MS) },
-    },
-  })
+  // One that cannot be counted is given back too.
+  const approvedThisHour = await db()
+    .permissionRequest.count({
+      where: {
+        tokenId: row.tokenId,
+        via: "agent",
+        decidedAt: { gt: new Date(Date.now() - AGENT_APPROVALS_WINDOW_MS) },
+      },
+    })
+    .catch((error) => {
+      console.error("[permissions] counting the AI agent's approvals failed", {
+        id: row.id,
+        error,
+      })
+      return Infinity
+    })
 
   if (approvedThisHour > AGENT_APPROVALS_PER_TOKEN) {
     await db().permissionRequest.updateMany({
@@ -5022,11 +5054,33 @@ export async function approveByAgent(
 }
 
 /**
+ * Stores how a claimed request ended. The run is over by now, so a failure
+ * here is not its failure: it is logged, and the request reads as
+ * interrupted rather than running for good. Never throws.
+ */
+async function storeOutcome(
+  id: string,
+  store: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await store()
+  } catch (error) {
+    console.error("[permissions] storing a request's outcome failed", {
+      id,
+      error,
+    })
+    await endInterruptedRuns({ id }).catch((error) =>
+      console.error("[permissions] ending a request failed", { id, error }),
+    )
+  }
+}
+
+/**
  * What a request the owner allowed came to, stored on it: executed or
  * failed, its outcome sealed (with the handles a call made), and a call
  * allowed once that went through kept a while for the same call made again
  * (reuseExecuted). The request was claimed first (claim), so one run writes
- * this, however many answers raced for it.
+ * this, however many answers raced for it. Never throws (storeOutcome).
  */
 async function recordRun(
   ctx: VaultContext,
@@ -5040,64 +5094,66 @@ async function recordRun(
     tracked?: PassOnlyTracker
   },
 ): Promise<void> {
-  // A call that reached an unconnected server did not run; a new server that
-  // now needs connecting was added, which is what the owner agreed to.
-  const failed =
-    result.isError === true || (kind === "call" && isConnectResult(result))
-  const texts = result.content.flatMap((part) =>
-    part.type === "text" ? [part.text] : [],
-  )
-  // A call that ran says how: failed (isError), or an answer that reports a
-  // failure itself (#160). Not one that never reached the tool.
-  const lead =
-    kind === "call" && answered.answer && !isConnectResult(result)
-      ? ranOutcomeLead(result)
+  await storeOutcome(row.id, async () => {
+    // A call that reached an unconnected server did not run; a new server that
+    // now needs connecting was added, which is what the owner agreed to.
+    const failed =
+      result.isError === true || (kind === "call" && isConnectResult(result))
+    const texts = result.content.flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    )
+    // A call that ran says how: failed (isError), or an answer that reports a
+    // failure itself (#160). Not one that never reached the tool.
+    const lead =
+      kind === "call" && answered.answer && !isConnectResult(result)
+        ? ranOutcomeLead(result)
+        : null
+    const stored = storedResultText(
+      lead ? [lead, ...texts] : texts,
+      undefined,
+      resultNotices(texts),
+    )
+    // Allowed once and through: the same token's identical call is answered
+    // with this run for a while (reuseExecuted), a program's with its value.
+    const reusable = kind === "call" && choice === "allow_once" && !failed
+    // A run's yes waits for the run it is for, which takes it once.
+    const approvedRun = kind === "run" && choice === "allow_once" && !failed
+    const json = reusable
+      ? await programAnswer(ctx, row, answered.answer, answered.tracked)
       : null
-  const stored = storedResultText(
-    lead ? [lead, ...texts] : texts,
-    undefined,
-    resultNotices(texts),
-  )
-  // Allowed once and through: the same token's identical call is answered
-  // with this run for a while (reuseExecuted), a program's with its value.
-  const reusable = kind === "call" && choice === "allow_once" && !failed
-  // A run's yes waits for the run it is for, which takes it once.
-  const approvedRun = kind === "run" && choice === "allow_once" && !failed
-  const json = reusable
-    ? await programAnswer(ctx, row, answered.answer, answered.tracked)
-    : null
 
-  await db().permissionRequest.update({
-    where: { id: row.id },
-    data: {
-      status: failed ? "failed" : "executed",
-      resultIsError: failed,
-      // With the handles the call made, the outcome is sealed as one with
-      // them, under a label of its own: what names them is PCP's, never
-      // the answer's text (#149).
-      resultCiphertext: asBytes(
-        kind === "call" && !failed && answered.handles.length > 0
-          ? encryptString(
-              ctx.dek,
-              JSON.stringify({ text: stored, handles: answered.handles }),
-              `${aad(row.id)}:result_handles`,
-            )
-          : encryptString(ctx.dek, stored, `${aad(row.id)}:result`),
-      ),
-      ...(approvedRun
-        ? { reuseUntil: new Date(Date.now() + RUN_APPROVAL_MS) }
-        : {}),
-      ...(reusable
-        ? {
-            reuseUntil: new Date(Date.now() + REUSE_EXECUTED_MS),
-            resultJsonCiphertext: json
-              ? asBytes(
-                  encryptString(ctx.dek, json, `${aad(row.id)}:result_json`),
-                )
-              : null,
-          }
-        : {}),
-    },
+    await db().permissionRequest.update({
+      where: { id: row.id },
+      data: {
+        status: failed ? "failed" : "executed",
+        resultIsError: failed,
+        // With the handles the call made, the outcome is sealed as one with
+        // them, under a label of its own: what names them is PCP's, never
+        // the answer's text (#149).
+        resultCiphertext: asBytes(
+          kind === "call" && !failed && answered.handles.length > 0
+            ? encryptString(
+                ctx.dek,
+                JSON.stringify({ text: stored, handles: answered.handles }),
+                `${aad(row.id)}:result_handles`,
+              )
+            : encryptString(ctx.dek, stored, `${aad(row.id)}:result`),
+        ),
+        ...(approvedRun
+          ? { reuseUntil: new Date(Date.now() + RUN_APPROVAL_MS) }
+          : {}),
+        ...(reusable
+          ? {
+              reuseUntil: new Date(Date.now() + REUSE_EXECUTED_MS),
+              resultJsonCiphertext: json
+                ? asBytes(
+                    encryptString(ctx.dek, json, `${aad(row.id)}:result_json`),
+                  )
+                : null,
+            }
+          : {}),
+      },
+    })
   })
 }
 
@@ -5970,13 +6026,13 @@ async function decideMemory(
   choice: MemoryChoice,
 ): Promise<CallToolResult> {
   const claimed = await claim(
-    row.id,
+    row,
     "web",
     decision === "allow_once" ? "allowed" : "declined",
   )
 
   if (claimed.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   let outcome: { status: "executed" | "declined" | "failed"; text: string }
@@ -6007,34 +6063,38 @@ async function decideMemory(
 
   const failed = outcome.status === "failed"
 
-  await db().permissionRequest.update({
-    where: { id: row.id },
-    data: {
-      status: outcome.status,
-      resultIsError: failed,
-      resultCiphertext: asBytes(
-        encryptString(ctx.dek, outcome.text, `${aad(row.id)}:result`),
-      ),
-    },
-  })
+  await storeOutcome(row.id, () =>
+    db().permissionRequest.update({
+      where: { id: row.id },
+      data: {
+        status: outcome.status,
+        resultIsError: failed,
+        resultCiphertext: asBytes(
+          encryptString(ctx.dek, outcome.text, `${aad(row.id)}:result`),
+        ),
+      },
+    }),
+  )
 
   return text(outcome.text, failed)
 }
 
 /**
  * Takes a waiting request for one answer: pending to running, once, however
- * many answers race for it (the owner's, a settled one's, the AI agent's).
- * The answer that gets it stops the AI agent's review of it. `outcome` is
- * what the owner's phone is told; the agent's claim can be given back, so
- * approveByAgent says it once it stands.
+ * many answers race for it (the owner's, a settled one's, the AI agent's),
+ * and only as `row` was loaded: what runs is the row's own arguments, so a
+ * change folded in since leaves it waiting. The answer that gets it stops
+ * the AI agent's review of it. `outcome` is what the owner's phone is told;
+ * the agent's claim can be given back, so approveByAgent says it once it
+ * stands.
  */
 async function claim(
-  id: string,
+  { id, argsHash }: Pick<Row, "id" | "argsHash">,
   via: "web" | "agent" = "web",
   outcome: "allowed" | "declined" = "allowed",
 ) {
   const claimed = await db().permissionRequest.updateMany({
-    where: { id, status: "pending", expiresAt: { gt: new Date() } },
+    where: { id, argsHash, status: "pending", expiresAt: { gt: new Date() } },
     data: { status: "running", via, decidedAt: new Date() },
   })
 
@@ -6046,7 +6106,31 @@ async function claim(
   return claimed
 }
 
-/** Closes a request without running it. */
+/** The owner's answer to a request an assistant changed since they read it. */
+function changedSinceRead(): CallToolResult {
+  return text(
+    "The assistant added to this request while you had it open, so nothing was done. Read it again, then answer.",
+    true,
+  )
+}
+
+/**
+ * What an answer that did not get its request comes to: the request was
+ * changed under it and still waits, or it was answered or ended first.
+ */
+async function missedAnswer(
+  ctx: VaultContext,
+  row: Row,
+  publicUrl: string,
+): Promise<CallToolResult> {
+  const now = await loadRow(ctx, { id: row.id, vaultId: ctx.vaultId })
+
+  return now && isOpen(now) && now.argsHash !== row.argsHash
+    ? changedSinceRead()
+    : outcomeFromRow(ctx, row.id, publicUrl)
+}
+
+/** Closes a request without running it, as `row` was loaded (`claim`). */
 async function finishUnrun(
   ctx: VaultContext,
   row: Row,
@@ -6054,7 +6138,7 @@ async function finishUnrun(
   message: string,
 ): Promise<CallToolResult> {
   const updated = await db().permissionRequest.updateMany({
-    where: { id: row.id, status: "pending" },
+    where: { id: row.id, argsHash: row.argsHash, status: "pending" },
     data: {
       status: "declined",
       via: "web",
@@ -6066,7 +6150,7 @@ async function finishUnrun(
   })
 
   if (updated.count !== 1) {
-    return outcomeFromRow(ctx, row.id, publicUrl)
+    return missedAnswer(ctx, row, publicUrl)
   }
 
   stopReview(row.id)
@@ -6906,23 +6990,25 @@ export async function confirmProposedShare(
     publicUrl,
     proposer: { by: "assistant", tokenName: row.token.name },
   })
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count === 1) {
     const told = result.commit
       ? `The owner reviewed it and pushed ${ask.root} to ${ask.repo}, as commit ${result.commit.slice(0, 12)}.`
       : `The owner reviewed it; ${ask.root} in ${ask.repo} was the same already, so nothing new was pushed.`
 
-    await db().permissionRequest.update({
-      where: { id: row.id },
-      data: {
-        status: "executed",
-        resultIsError: false,
-        resultCiphertext: asBytes(
-          encryptString(ctx.dek, told, `${aad(row.id)}:result`),
-        ),
-      },
-    })
+    await storeOutcome(row.id, () =>
+      db().permissionRequest.update({
+        where: { id: row.id },
+        data: {
+          status: "executed",
+          resultIsError: false,
+          resultCiphertext: asBytes(
+            encryptString(ctx.dek, told, `${aad(row.id)}:result`),
+          ),
+        },
+      }),
+    )
   }
 
   return result
@@ -6986,7 +7072,7 @@ export async function applyAccessRequest(
     rules,
     asked.rules ?? [],
   )
-  const claimed = await claim(row.id)
+  const claimed = await claim(row)
 
   if (claimed.count !== 1) {
     throw new PcpError(
@@ -7030,16 +7116,18 @@ export async function applyAccessRequest(
     }
   }
 
-  await db().permissionRequest.update({
-    where: { id: row.id },
-    data: {
-      status: outcome.failed ? "failed" : "executed",
-      resultIsError: outcome.failed,
-      resultCiphertext: asBytes(
-        encryptString(ctx.dek, outcome.text, `${aad(row.id)}:result`),
-      ),
-    },
-  })
+  await storeOutcome(row.id, () =>
+    db().permissionRequest.update({
+      where: { id: row.id },
+      data: {
+        status: outcome.failed ? "failed" : "executed",
+        resultIsError: outcome.failed,
+        resultCiphertext: asBytes(
+          encryptString(ctx.dek, outcome.text, `${aad(row.id)}:result`),
+        ),
+      },
+    }),
+  )
 
   return text(outcome.text, outcome.failed)
 }

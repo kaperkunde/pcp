@@ -482,9 +482,18 @@ export async function syncMailTools(
 /**
  * What makes a pooled IMAP connection another one: the address and the
  * login it was made with. An HMAC under a key made for this run (never a bare
- * hash of the password), kept in memory only, never shown.
+ * hash of the password), kept in memory only, never shown. The key is on
+ * globalThis, as the pool is (imap-pool.ts): the gateway and the Server
+ * Actions are bundled apart, and with a key each they would take the other's
+ * sessions for another login's and close them.
  */
-const FINGERPRINT_KEY = randomBytes(32)
+const FINGERPRINT_KEY = Symbol.for("pcp.mail.imap-fingerprint-key")
+
+function fingerprintKey(): Buffer {
+  const holder = globalThis as unknown as { [FINGERPRINT_KEY]?: Buffer }
+
+  return (holder[FINGERPRINT_KEY] ??= randomBytes(32))
+}
 
 function sessionFingerprint(
   config: ImapConfig,
@@ -498,7 +507,7 @@ function sessionFingerprint(
       ? [timeoutMs]
       : []
 
-  return createHmac("sha256", FINGERPRINT_KEY)
+  return createHmac("sha256", fingerprintKey())
     .update(
       JSON.stringify([
         config.imap.host,

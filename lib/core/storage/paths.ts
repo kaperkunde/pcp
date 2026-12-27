@@ -3,6 +3,7 @@ import {
   MAX_GLOB_CHARS,
   MAX_NAME_BYTES,
   MAX_PATH_CHARS,
+  PART_FILE_AGE_MS,
   PART_SUFFIX,
 } from "./limits"
 
@@ -75,6 +76,27 @@ export function relativeTo(rootReal: string, real: string): string[] {
 /** A name a file is written under while it is not whole yet. */
 export function isPartName(name: string): boolean {
   return name.endsWith(PART_SUFFIX)
+}
+
+/** A part name as PCP makes one (sftp.ts partSuffix), so never another app's. */
+const OWN_PART_NAME = /\.[0-9a-f]{8}\.pcp-part$/
+
+/**
+ * Whether what a listing shows is a part file of PCP's whose write was cut
+ * off: older than any write in progress. A server that gives no time
+ * (`mtime` 0) says nothing about its age.
+ */
+export function isLeftoverPart(
+  name: string,
+  stat: { type: string; mtime: number },
+  now = Date.now(),
+): boolean {
+  return (
+    stat.type === "file" &&
+    OWN_PART_NAME.test(name) &&
+    stat.mtime > 0 &&
+    now - stat.mtime * 1000 > PART_FILE_AGE_MS
+  )
 }
 
 /**
