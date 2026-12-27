@@ -133,11 +133,35 @@ function pageMediaType(name: string, bytes: Buffer): string {
     : type
 }
 
+/**
+ * Where the page's doctype ends, or 0 without one. Only white space (a byte
+ * order mark is some) and comments may come before it; each is read once, a
+ * comment to its first end as a browser reads it.
+ */
+function doctypeEnd(html: string): number {
+  const space = /\s*/y
+  let at = 0
+
+  for (;;) {
+    space.lastIndex = at
+    space.test(html)
+    at = space.lastIndex
+    if (!html.startsWith("<!--", at)) break
+
+    const end = html.indexOf("-->", at + 4)
+    if (end < 0) return 0
+    at = end + 3
+  }
+
+  const doctype = /<!doctype[^>]*>/iy
+  doctype.lastIndex = at
+  return doctype.test(html) ? doctype.lastIndex : 0
+}
+
 /** The page's HTML with PCP's location bridge before any script of its own. */
 export function withBridge(html: string): string {
   // After the doctype, or the browser would lay the page out in quirks mode.
-  const doctype = /^\uFEFF?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(html)
-  const at = doctype ? doctype[0].length : 0
+  const at = doctypeEnd(html)
   return html.slice(0, at) + BRIDGE + html.slice(at)
 }
 
