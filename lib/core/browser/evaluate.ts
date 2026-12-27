@@ -172,6 +172,8 @@ async function keptAtSite<T>(
   const reaches = (host: string) =>
     scriptReaches(site, host, extras) &&
     !isPcpSite(new URL(`https://${host}`), publicUrl)
+  // The session it began with: a tab reopened meanwhile has another.
+  const { cdp } = tab
   let finish = () => {}
   const reached = new Set<string>()
   const script: ScriptRun = {
@@ -198,11 +200,11 @@ async function keptAtSite<T>(
     if (host) reached.add(host)
     void (
       host
-        ? tab.cdp.send("Fetch.failRequest", {
+        ? cdp.send("Fetch.failRequest", {
             requestId: event.requestId,
             errorReason: "BlockedByClient",
           })
-        : tab.cdp.send("Fetch.continueRequest", { requestId: event.requestId })
+        : cdp.send("Fetch.continueRequest", { requestId: event.requestId })
     ).catch(() => {})
   }
   const onSocket = ({ url }: { url: string }) => {
@@ -215,12 +217,12 @@ async function keptAtSite<T>(
   const popupsBefore = tab.popups.length
 
   tab.script = script
-  tab.cdp.on("Fetch.requestPaused", onPaused)
-  tab.cdp.on("Network.webSocketCreated", onSocket)
+  cdp.on("Fetch.requestPaused", onPaused)
+  cdp.on("Network.webSocketCreated", onSocket)
 
   try {
     await bounded(
-      tab.cdp.send("Fetch.enable", {
+      cdp.send("Fetch.enable", {
         patterns: [{ urlPattern: "*", requestStage: "Request" }],
       }),
       EVALUATE_TIMEOUT_MS,
@@ -228,14 +230,14 @@ async function keptAtSite<T>(
     )
     return { value: await work(), reached: [...reached] }
   } finally {
-    await tab.cdp.send("Fetch.disable").catch(() => {})
+    await cdp.send("Fetch.disable").catch(() => {})
     // A moment for what it opened elsewhere to close before the proxies
     // let held connections go.
     if (reached.size > 0) await new Promise((r) => setTimeout(r, 100))
-    tab.cdp.off("Fetch.requestPaused", onPaused)
-    tab.cdp.off("Network.webSocketCreated", onSocket)
+    cdp.off("Fetch.requestPaused", onPaused)
+    cdp.off("Network.webSocketCreated", onSocket)
     await closePopupsSince(vaultId, tab, popupsBefore)
-    tab.script = null
+    if (tab.script === script) tab.script = null
     finish()
   }
 }
