@@ -105,8 +105,12 @@ export const REPOSITORY_PATH =
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 /** A volume's own name; on the host it is `<container>-<name>`. */
 export const VOLUME_NAME = /^[a-z0-9][a-z0-9_.-]{0,62}$/
-/** An absolute path in the container: no `..`, no `:` or `,` (they split -v). */
-const CONTAINER_PATH = /^\/(?:[A-Za-z0-9._@+-]+\/?)*$/
+/**
+ * An absolute path in the container: no `:` or `,` (they split -v), no empty
+ * part. A slash is required between parts, so there is one way to match a
+ * path and the check stays linear. `..` is refused by the schemas below.
+ */
+const CONTAINER_PATH = /^\/(?:[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*\/?)?$/
 /** A path on the service's HTTP side, without a query. */
 const HTTP_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/
 /** A tool's name, as the server a service registers names it. */
@@ -126,7 +130,9 @@ export function imageRepository(reference: string): string {
 
 /** A container path without its trailing slashes ("/" stays "/"). */
 export function trimPath(path: string): string {
-  return path.replace(/\/+$/, "") || "/"
+  let end = path.length
+  while (end > 0 && path[end - 1] === "/") end--
+  return path.slice(0, end) || "/"
 }
 
 /** Whether `path` is `folder` or inside it, by their words alone. */

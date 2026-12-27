@@ -7,6 +7,7 @@ import {
   parseServiceDefinition,
   reachUrl,
   serviceOrigin,
+  trimPath,
   tunnelAddress,
   type ServiceDefinitionInput,
 } from "./definition"
@@ -138,6 +139,53 @@ describe("parseServiceDefinition", () => {
     expect(() => parseServiceDefinition(withChange(change))).toThrow(
       /definition/,
     )
+  })
+})
+
+describe("a path in the container", () => {
+  const withPath = (path: string) =>
+    withChange({
+      volumes: [{ name: "v", path }],
+      files: { volume: "v", path },
+    })
+
+  it.each(["/", "/data", "/data/", "/opt/app-root/src/.cache", "/a@1/b+c_d"])(
+    "takes %s",
+    (path) => {
+      const definition = parseServiceDefinition(withPath(path))
+      expect(definition.volumes[0].path).toBe(path)
+      expect(definition.files?.path).toBe(path)
+    },
+  )
+
+  it.each(["", "//", "/a//b", "/a//", "/a b", "/a,b", "/.", "/a/.."])(
+    "refuses %j",
+    (path) => {
+      expect(() => parseServiceDefinition(withPath(path))).toThrow()
+    },
+  )
+
+  it.each([
+    ["letters", `/${"a".repeat(398)}!`],
+    ["parts", `/${"a/".repeat(199)}!`],
+    ["letters past the limit", `/${"a".repeat(100_000)}!`],
+    ["slashes past the limit", `${"/".repeat(100_000)}!`],
+  ])("refuses a long path of %s at once", (_what, path) => {
+    const started = performance.now()
+    expect(() => parseServiceDefinition(withPath(path))).toThrow(
+      /absolute path/,
+    )
+    expect(performance.now() - started).toBeLessThan(100)
+  })
+
+  it("trims only the slashes at its end", () => {
+    expect(["/", "//", "/a", "/a//", "/a/b/"].map(trimPath)).toEqual([
+      "/",
+      "/",
+      "/a",
+      "/a",
+      "/a/b",
+    ])
   })
 })
 
