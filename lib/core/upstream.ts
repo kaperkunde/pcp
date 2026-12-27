@@ -179,7 +179,7 @@ import {
   type EmbeddingsRequest,
 } from "./embeddings/provider"
 import { checkedFetch, type SendOptions } from "./openapi/transport"
-import { markdownLink } from "./owner-link"
+import { linkLastText, markdownLink } from "./owner-link"
 import { PublicOnlyRefusal, withPublicOnlyLink } from "./public-only"
 import {
   applyAuthorizeParams,
@@ -1098,10 +1098,19 @@ export async function forgetOAuthTokens(
  * secret, read here and nowhere else, and the client's secret is the one
  * the owner picked on the Google page. Every Google server bound to the
  * account sends its access token as a bearer header; the token is renewed
- * here, one renewal at a time, and a refusal of the refresh token (revoked,
- * or the client changed) marks the account as needing the owner and the
- * bound servers as not connected.
+ * here, one renewal at a time, and a refusal of the refresh token
+ * (`invalid_grant`) marks the account as needing the owner and the bound
+ * servers as not connected. A refusal of the client (`invalid_client`: its
+ * secret was changed at Google, say) leaves the tokens alone: they are good
+ * again once the owner corrects the client.
  */
+
+/** Google refused the client ID or secret, not the sign-in made with them. */
+class GoogleClientRefusal extends PcpError {
+  constructor(message: string) {
+    super("upstream", message)
+  }
+}
 
 type GoogleTokens = {
   access_token: string
@@ -1253,10 +1262,19 @@ async function googleTokenRequest(
       typeof body.error_description === "string" ? body.error_description : ""
     const throttle = httpThrottle(response.status, response.headers, "Google")
 
+    // The client is wrong, which says nothing about the refresh token.
+    if (code === "invalid_client") {
+      throw new GoogleClientRefusal(
+        redact.text(
+          `Google refused the client ID or secret PCP sent (${code}${description ? `: ${description.slice(0, 200)}` : ""}). Check both on the Google page in PCP.`,
+        ),
+      )
+    }
+
     // The refresh token or the code is no longer good: nothing the owner
     // did not do, or a code used twice. Not a throttle, not a failure to
     // reach Google.
-    if (code === "invalid_grant" || code === "invalid_client") {
+    if (code === "invalid_grant") {
       throw Object.assign(
         new PcpError(
           "unauthorized",
@@ -1370,7 +1388,8 @@ export async function exchangeGoogleCode(
  * about to run out, or when a call was refused with it (`renew`); concurrent
  * renewals share one request, and a token Google gave a moment ago is not
  * renewed again for a refusal. Without a sign-in, or one Google no longer
- * honours, the account needs connecting (UnauthorizedError).
+ * honours, the account needs connecting (UnauthorizedError); a client Google
+ * refuses keeps the sign-in (GoogleClientRefusal).
  */
 export async function googleAccessToken(
   ctx: VaultContext,
@@ -4156,7 +4175,9 @@ async function dispatchKind(
           : "upstream",
         addressBlocked(error)
           ? withPublicOnlyLink(failure.message, server, publicUrl)
-          : failure.message,
+          : error instanceof GoogleClientRefusal && publicUrl
+            ? `${failure.message}\n${linkLastText(`${publicUrl.replace(/\/+$/, "")}/servers/google`, "Check the Google client in PCP")}`
+            : failure.message,
       ),
       (
         connection?.refusal() ??
@@ -4265,6 +4286,13 @@ function describeFailure(
           : server.authType === "oauth"
             ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
             : `${server.name} rejected the credentials PCP sent.`,
+    }
+  }
+
+  if (error instanceof GoogleClientRefusal) {
+    return {
+      status: "refused",
+      message: `${error.message} The sign-in is kept: with the right secret saved, calls work again.`,
     }
   }
 

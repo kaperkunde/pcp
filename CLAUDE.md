@@ -1366,7 +1366,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   and every address PCP reaches is `google/endpoints.ts` (public addresses
   only). A refused refresh token (`invalid_grant`) marks the account
   `needs_reconnect`, deletes its tokens and makes the servers read as not
-  connected; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
+  connected; a refused client (`invalid_client`) keeps the tokens and asks the
+  owner to check it; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
   levels (nothing is allowed by connecting). Google's servers ask per call
   (form elicitation, `approval_choice`): PCP declares form elicitation for
   them only (revision 2026-07-28 where a server offers it, negotiated:
