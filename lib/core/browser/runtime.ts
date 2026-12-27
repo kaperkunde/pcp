@@ -912,7 +912,37 @@ async function preparePersistent(
   }
 }
 
+/** What a start has opened so far, each as the way to take it back. */
+type Undo = (() => unknown)[]
+
+/**
+ * Starts the vault's browser, or leaves nothing of it: until the browser is
+ * the vault's, nothing else would close Chromium or its proxies, or remove
+ * its folders (the persistent profile's is plaintext).
+ */
 async function start(
+  ctx: VaultContext,
+  publicUrl: string | null,
+): Promise<VaultBrowser> {
+  const undo: Undo = []
+
+  try {
+    return await startInto(undo, ctx, publicUrl)
+  } catch (error) {
+    // The newest first: Chromium closes before the folders it writes to go.
+    for (const step of undo.reverse()) {
+      try {
+        await step()
+      } catch {
+        // The rest is taken back all the same.
+      }
+    }
+    throw error
+  }
+}
+
+async function startInto(
+  undo: Undo,
   ctx: VaultContext,
   publicUrl: string | null,
 ): Promise<VaultBrowser> {
@@ -939,16 +969,20 @@ async function start(
   const launchProxy = await startProxy(
     () => vault?.persistent?.privateAllowed ?? false,
   )
+  undo.push(() => launchProxy.close())
 
   const scratchDir = await makeScratchDir("chromium")
+  undo.push(() => removeScratchDir(scratchDir))
   const wanted = wantedMode()
   const screen = wanted === "virtual" ? await acquireDisplay() : null
+  undo.push(() => screen?.release())
   const display = screen?.display ?? null
   // The machine's GPU on the virtual display, when the container has one.
   const renderer: Renderer = display ? await displayRenderer() : "software"
   const region = resolveRegion(await readBrowserRegion(ctx))
   // The persistent profile's folder, in memory, filled from its archive.
   const profile = await preparePersistent(ctx)
+  if (profile) undo.push(() => removeScratchDir(profile.scratchDir))
   const modes = modesToTry(
     // A virtual display that did not start leaves the browser headless.
     wanted === "virtual" && !display ? "headless" : wanted,
@@ -989,10 +1023,6 @@ async function start(
       )
     }
   } catch (error) {
-    screen?.release()
-    await launchProxy.close()
-    removeScratch(scratchDir)
-    if (profile) removeScratch(profile.scratchDir)
     console.error("[browser] Chromium did not start", error)
     throw new PcpError(
       "state",
@@ -1001,6 +1031,7 @@ async function start(
   }
 
   const { browser, mode, sandbox } = launched
+  undo.push(() => browser.close())
   const persistentContext =
     profile && !profile.failed ? launched.persistent : null
 
@@ -1011,45 +1042,35 @@ async function start(
     if (profile) removeScratch(profile.scratchDir)
   })
 
-  let downloads: Downloads
-  let proxy: BrowserProxy | null = null
-
-  try {
-    proxy = await startProxy(() => false)
-    await startGate(browser, () => vault)
-    downloads = await openDownloads(
-      browser,
-      path.join(scratchDir, "downloads"),
-      (frameId, name) => {
-        // The tab's, or the tab whose window offered it.
-        const tab = vault
-          ? (tabOfFrame(vault, frameId) ?? findPopup(vault, frameId)?.parent)
-          : undefined
-        if (tab) tab.offeredFile = name
+  const proxy = await startProxy(() => false)
+  undo.push(() => proxy.close())
+  await startGate(browser, () => vault)
+  const downloads = await openDownloads(
+    browser,
+    path.join(scratchDir, "downloads"),
+    (frameId, name) => {
+      // The tab's, or the tab whose window offered it.
+      const tab = vault
+        ? (tabOfFrame(vault, frameId) ?? findPopup(vault, frameId)?.parent)
+        : undefined
+      if (tab) tab.offeredFile = name
+    },
+    {
+      // Its address only once the gate let it through (startGate), or
+      // as it shows it (moved): never one it was refused.
+      opened: (targetId, openerId) => {
+        if (vault) notePopup(vault, targetId, openerId)
       },
-      {
-        // Its address only once the gate let it through (startGate), or
-        // as it shows it (moved): never one it was refused.
-        opened: (targetId, openerId) => {
-          if (vault) notePopup(vault, targetId, openerId)
-        },
-        moved: (targetId, url) => {
-          const note = vault && findPopup(vault, targetId)?.note
-          if (note && isShownUrl(url)) note.url = url
-        },
-        gone: (targetId) => {
-          const note = vault && findPopup(vault, targetId)?.note
-          if (note) note.ended ??= { by: "itself" }
-        },
+      moved: (targetId, url) => {
+        const note = vault && findPopup(vault, targetId)?.note
+        if (note && isShownUrl(url)) note.url = url
       },
-    )
-  } catch (error) {
-    await browser.close().catch(() => {})
-    await launchProxy.close()
-    await proxy?.close()
-    removeScratch(scratchDir)
-    throw error
-  }
+      gone: (targetId) => {
+        const note = vault && findPopup(vault, targetId)?.note
+        if (note) note.ended ??= { by: "itself" }
+      },
+    },
+  )
 
   const baseOptions = proxiedContextOptions(
     browser.version(),
