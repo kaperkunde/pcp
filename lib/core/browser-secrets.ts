@@ -2,8 +2,6 @@ import { createHash } from "node:crypto"
 
 import type { Prisma } from "@/lib/generated/prisma/client"
 
-import { parse as parseHost } from "tldts"
-
 import { requireToken } from "./api-tokens"
 import {
   MAX_SECRET_PURPOSE_CHARS,
@@ -27,6 +25,7 @@ import { invalid, notFound, PcpError } from "./errors"
 import { checkPasswordRecipe } from "./generate-password"
 import { lookalikeReason } from "./lookalike-sites"
 import { hiddenCharacter, withoutPresentation } from "./memories"
+import { registrableDomain } from "./registrable-domain"
 import {
   byName,
   SECRET_META_SELECT,
@@ -174,19 +173,6 @@ export function parseOrigins(list: readonly string[]): string[] {
 }
 
 // ---- Subdomains ----------------------------------------------------------------
-
-/**
- * A host's registrable domain by the public suffix list, its private part
- * too (github.io's users, a cloud's buckets are each their own): example.com
- * for login.example.com, example.co.uk for www.example.co.uk. Null for an
- * IP address, a name with no registrable domain (localhost) or a public
- * suffix itself (co.uk, github.io).
- */
-export function registrableDomain(host: string): string | null {
-  const parsed = parseHost(host, { allowPrivateDomains: true })
-
-  return parsed.isIp ? null : (parsed.domain ?? null)
-}
 
 function originParts(origin: string): URL | null {
   try {
