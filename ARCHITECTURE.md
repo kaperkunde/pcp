@@ -379,7 +379,7 @@ It is read up to its own cap, the smaller of `MAX_FILE_RESPONSE_BYTES`
 (`openapi/limits.ts`) and the largest file PCP keeps (`resourceLimits()`),
 and a larger one is refused, never cut (a `Content-Length` past it is refused
 before any of it is read). Its bytes are not text to scrub: a file that holds
-the credential as it was sent is refused, the type is kept only as a plain
+the credential, in any form the redactor takes out of text, is refused, the type is kept only as a plain
 `type/subtype` without it, and the name is scrubbed; text declared as a file
 is scrubbed like any text and kept as UTF-8. Without a keeper (no token), a
 file is described, not dumped, as before.
@@ -3001,7 +3001,8 @@ checkSyntax`), nothing has a character that does not show on screen
   it in. The values
   are taken out of the answer (`scrubResult`, `openapi/redact.ts`: text,
   structured content, text resources, and an endpoint's or a mail account's
-  own redaction), out of errors and out of the status the server page shows,
+  own redaction; each value as it is, JSON-escaped, percent-encoded and with
+  HTML's entities), out of errors and out of the status the server page shows,
   before the program or the assistant sees them. A placeholder in an
   assistant's own call is refused by `resolveCall`, but as the browser's
   `type` text (Browser, Secrets in pages). Scrubbing cannot catch a
