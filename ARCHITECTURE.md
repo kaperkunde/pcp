@@ -5981,7 +5981,12 @@ a taken name gets " (2)" and so on. Then the slot keeps the path it got
 (encrypted) for `check_upload` until its day is up; a slot that is both
 kept and saved drops its bytes, and `claimUploads` marks such a slot
 `claimed_at` instead of deleting it. Nothing is saved on a timer, and a
-store made read-only since gets nothing.
+store made read-only since gets nothing. The link's token's folder levels
+apply as they are when a file is saved, whoever's request saves it, on the
+real path the folder comes to (`pathGuard`): a folder blocked since, or a
+link into one, gets nothing, and `check_upload` says why. A folder that
+asks takes files only from an upload page, which named it to the owner
+(`namedPass`); `receive_file` refuses one, and `save_file` asks.
 
 Kept results themselves stay what they were: `tool_result` rows for a day.
 A file meant to last goes into a store with `save_file`.

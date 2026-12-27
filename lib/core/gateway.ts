@@ -5144,7 +5144,13 @@ export function buildGatewayServer(
     store: string | undefined,
     folder: string | undefined,
   ): Promise<
-    | { storeId: string; storeName: string; folder: string }
+    | {
+        storeId: string
+        storeName: string
+        folder: string
+        /** The owner is asked before this token saves in the folder. */
+        asks: boolean
+      }
     | { refused: string }
     | null
   > {
@@ -5175,13 +5181,14 @@ export function buildGatewayServer(
 
       // A folder blocked for the token (#238) takes nothing from it; one
       // that asks is the owner's to fill on their own upload page, which
-      // names it.
-      if (
-        levelAt(
-          await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
-          folderNames(clean),
-        ).access === "blocked"
-      ) {
+      // names it. Checked again when a file is saved there (upstream.ts
+      // deliverUploads), with what the name leads to.
+      const { access } = levelAt(
+        await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
+        folderNames(clean),
+      )
+
+      if (access === "blocked") {
         return { refused: notOpenMessage(clean) }
       }
 
@@ -5189,6 +5196,7 @@ export function buildGatewayServer(
         storeId: target.id,
         storeName: target.name,
         folder: clean,
+        asks: access === "ask",
       }
     } catch (error) {
       if (isPcpError(error)) return { refused: error.message }
@@ -6982,6 +6990,15 @@ export function buildGatewayServer(
 
         if (destination && "refused" in destination) {
           return failure(destination.refused, "forbidden")
+        }
+
+        // No page of PCP's shows the owner this folder: one that asks takes
+        // the file through save_file, whose call asks them.
+        if (destination?.asks) {
+          return failure(
+            `The owner is asked before a file is saved in ${destination.folder || "that store's top"}: call receive_file without store and folder, then save_file with the file's handle, which asks them.`,
+            "forbidden",
+          )
         }
 
         const link = await receiveFile(scope.ctx, {
