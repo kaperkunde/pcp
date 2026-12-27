@@ -434,6 +434,7 @@ document.title = JSON.stringify({
         tokenId: null,
         rules: null,
         privateAllowed: true,
+        private: true,
       })
       await tab.page.goto(api.origin)
       const seen = JSON.parse(await tab.page.title()) as {
@@ -476,6 +477,7 @@ document.title = JSON.stringify({
         tokenId: null,
         rules: null,
         privateAllowed: true,
+        private: true,
       })
       const hints = async (page: typeof tab.page) => {
         await page.goto(`${api.origin}/hints`)
@@ -529,6 +531,7 @@ document.title = JSON.stringify({
           tokenId: null,
           rules: null,
           privateAllowed: true,
+          private: true,
         })
         const where = async (cdp: typeof tab.cdp) => {
           const { bounds } = await cdp.send("Browser.getWindowForTarget")
@@ -609,6 +612,7 @@ document.title = JSON.stringify({
           tokenId: null,
           rules: null,
           privateAllowed: true,
+          private: true,
         }
         const first = await openTab(vault, meta)
         const second = await openTab(vault, meta)

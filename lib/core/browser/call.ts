@@ -130,8 +130,10 @@ import {
   mayOpen,
   notePersistentUse,
   openTab,
+  placementOf,
   placeTab,
   recomputePrivate,
+  refusalFor,
   renewExit,
   reopenTab,
   runningBrowser,
@@ -140,10 +142,10 @@ import {
   tabTitle,
   tabView,
   touch,
-  wantsPersistent,
   withVault,
   type PopupNote,
   type Reopened,
+  type Placement,
   type Tab,
   type VaultBrowser,
 } from "./runtime"
@@ -902,10 +904,14 @@ function navigationFailure(
     return `${host} answered with a file to download, not a page, so the tab stayed where it was. Call download with that address to keep the file; then convert_document reads a document, read_image a picture or scan.`
   }
 
-  const refusal = vault.proxy.refusal(url.hostname, since)
+  const refusal = refusalFor(vault, tab, url.hostname, since)
 
   if (refusal === "own") {
     return `${host} is, or resolves to, PCP's own address, which the browser never opens.`
+  }
+
+  if (refusal === "private" && tab.privateAllowed) {
+    return `${host} is, or resolves to, a private or local address. This token may reach those, but not from tab ${tab.id} now: a tab that may not is open in the same part of the browser. Try again once that tab has closed.`
   }
 
   if (refusal === "private") {
@@ -996,7 +1002,9 @@ async function newTab(
   vault: VaultBrowser,
   exit?: Awaited<ReturnType<BrowserExits["open"]>>,
   notes: string[] = [],
-  persistent = false,
+  reach: { privateAllowed: boolean } & Partial<Placement> = {
+    privateAllowed: false,
+  },
 ): Promise<Tab | CallToolResult> {
   if (vault.tabs.size >= MAX_TABS) {
     notes.push(
@@ -1024,9 +1032,8 @@ async function newTab(
       openedBy: await openerName(scope.ctx, scope.tokenId),
       tokenId: scope.tokenId,
       rules: null,
-      privateAllowed: false,
       run: callRun(scope.runId, scope.signal),
-      persistent,
+      ...reach,
     },
     exit,
   )
@@ -1518,6 +1525,14 @@ export async function performNavigate(
       }
     }
 
+    const privateAllowed = resolvePrivateAccess(
+      await loadFetchRules(scope.ctx, scope.tokenId),
+    )
+    const reach = {
+      privateAllowed,
+      ...(exit ? {} : await placementOf(vault, url, privateAllowed)),
+    }
+
     atStep(scope.clock, "waiting to open a new tab")
     const swept: string[] = []
     let opened: Tab | CallToolResult
@@ -1525,14 +1540,7 @@ export async function performNavigate(
     try {
       opened = await withVault(
         vault,
-        () =>
-          newTab(
-            scope,
-            vault,
-            exit,
-            swept,
-            !exit && wantsPersistent(vault, url),
-          ),
+        () => newTab(scope, vault, exit, swept, reach),
         waitBounds(scope),
       )
     } catch (error) {
@@ -1619,7 +1627,7 @@ export async function performNavigate(
     }
 
     current.lastBlocked = null
-    // The address decides the tab's context (#205): a tab in the other one
+    // The address decides the tab's context (placementOf): a tab in the other one
     // moves first, its page blank in the right one.
     const moved = await placeTab(vault, current, url)
 
@@ -1627,7 +1635,9 @@ export async function performNavigate(
       first.push(
         moved === "persistent"
           ? `Tab ${current.id} moved into the browser's persistent profile, which the owner keeps for ${siteKey(url)}: its earlier page and history are gone.`
-          : `Tab ${current.id} moved out of the browser's persistent profile, which the owner keeps for other sites: its earlier page and history are gone.`,
+          : moved === "snapshot"
+            ? `Tab ${current.id} moved out of the browser's persistent profile, which the owner keeps for other sites: its earlier page and history are gone.`
+            : `Tab ${current.id} was opened again, since private addresses and public ones are kept in separate parts of the browser: its earlier page and history are gone.`,
       )
     }
 

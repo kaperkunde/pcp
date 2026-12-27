@@ -3343,7 +3343,7 @@ real Chromium profile instead. The browser is then started with
 `launchPersistentContext` on that profile's folder: Chromium's own default
 context is the persistent one, and the snapshot context, the exits' and
 web_fetch's are made beside it as before, in the same Chromium, behind the
-same proxy, gate, address checks and downloads policy. The blank page
+same gate, address checks and downloads policy. The blank page
 Chromium opens there stays as PCP's own (never a tab): without a window,
 Chromium quits with its last tab.
 
@@ -3441,10 +3441,32 @@ a forward proxy on 127.0.0.1 (`--proxy-server`, with loopback not
 bypassed; QUIC off and WebRTC kept to the proxy, since UDP would go around
 it). PCP resolves each name, checks every address, and dials the one it
 checked, for pages, redirects, scripts and images alike, as web fetch's
-transport does. Public addresses pass; private ones pass while an open tab
-belongs to a token whose `private` line allows them (the proxy cannot tell
-which tab a connection is for, so this is per browser; tabs the owner opens
-follow the line for all tokens); PCP's own address never. Refusals are
+transport does. Public addresses pass; private ones only for a tab whose
+token's `private` line allows them (tabs the owner opens follow the line for
+all tokens); PCP's own address never. A proxy knows which context a
+connection is for, not which tab, so each context has its own proxy, and
+where a tab is decides what it reaches:
+
+- The snapshot context reaches public addresses only.
+- A private address PCP opens in a tab that may reach it opens in the
+  private context, made on first use; a tab elsewhere moves there, and back
+  for a public address, as with the persistent profile (`placementOf`,
+  `placeTab`). The look-up only places the tab: the proxy checks again. What
+  a page does itself stays in its tab's context, so a public page's link to
+  a private address is refused until `navigate` opens it. The private
+  context starts from the snapshot's sign-ins and shares them
+  (`shared-sign-ins.ts`): cookies both ways as tabs are placed and at each
+  save, local storage and IndexedDB put together in the saved profile (per
+  origin, from the context that opened a page there last), so the other
+  context has those once the browser starts again.
+- The persistent profile is one context for every token: it reaches private
+  addresses only while every tab in it may.
+- An exit has one context for the tabs that may (on the exit's side) and one
+  for the others, and so has web_fetch.
+
+A context's reach is worked out again whenever a tab comes, goes or changes
+hands or its token's line is read (`recomputePrivate`); when it ends, the
+connections open to private addresses there are closed. Refusals are
 remembered for half a minute so an answer can say why a page did not open.
 Hosts are never logged.
 

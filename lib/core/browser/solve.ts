@@ -208,7 +208,6 @@ function fit(text: string): { text: string; truncated: boolean } {
 
 /** Why the page did not open, in web_fetch's words. */
 function notOpened(
-  vault: VaultBrowser,
   solve: Solve,
   url: URL,
   error: unknown,
@@ -226,7 +225,7 @@ function notOpened(
     )
   }
 
-  const refusal = vault.proxy.refusal(url.hostname, since)
+  const refusal = solve.proxy.refusal(url.hostname, since)
 
   if (refusal === "own") {
     return decided(
@@ -355,7 +354,7 @@ export async function fetchThroughBrowser(
     // A redirect elsewhere is stopped by the gate, which may leave goto
     // settled either way.
     if (failed || solve.refused !== null) {
-      return notOpened(vault, solve, url, failure, since, redirect)
+      return notOpened(solve, url, failure, since, redirect)
     }
 
     let met = false

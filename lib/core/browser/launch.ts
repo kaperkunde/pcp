@@ -284,12 +284,13 @@ export function contextOptions(
 }
 
 /**
- * The options of a context whose tabs go out through an exit
- * (lib/core/exits/): the tabs' own, with a proxy of its own (PCP's, for
- * that exit, on loopback) in place of the browser's, and no storage state:
- * it starts from none of the vault's sign-ins, and nothing of it is saved.
+ * The options of a context with a proxy of its own (PCP's, on loopback) in
+ * place of the browser's: every context but the persistent profile's, since
+ * a proxy knows only which context a connection is for. No storage state:
+ * a context that starts from the vault's sign-ins is given them by its
+ * maker, and an exit's (lib/core/exits/) and web_fetch's never are.
  */
-export function exitContextOptions(
+export function proxiedContextOptions(
   browserVersion: string,
   mode: BrowserMode,
   proxyPort: number,
