@@ -72,7 +72,7 @@ import {
   writeToolInstructions,
 } from "./tool-rules"
 import { forgetReviewLooks, reviewWaiting } from "./trigger"
-import { readReview, reviewRequest } from "./review"
+import { applyReview, readReview, reviewRequest } from "./review"
 
 // The AI agent's review of a waiting request (#237), against a scratch
 // database and a fake chat-completions server: what it stores, when PCP
@@ -1044,6 +1044,89 @@ describe("the owner's instructions per tool (#252)", () => {
     expect(String(fake.requests.at(-1)!.body.messages[0]!.content)).toContain(
       "Approve refs under feature/ only.",
     )
+  })
+
+  it("takes the decision it already made when the owner lets it approve, without asking the model again", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const press = async (id: string, instructions: string) => {
+      await saveReviewRule(ctx, id, {
+        instructions,
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      })
+      return applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor })
+    }
+
+    // Its own suggestion, kept as it was: the call it recommended runs.
+    const first = await ask(scope, { ref: "one" })
+    script = () => submitsWith("approve", "Approve refs under feature/.")
+    await review(first, executor)
+    expect(await press(first, "Approve refs under feature/.")).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect((await rowOf(first)).via).toBe("agent")
+    expect((await readReview(ctx, first))?.review?.approved).toBe(true)
+
+    // The instructions it followed, unchanged; one it did not recommend
+    // stays the owner's.
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "ask")
+    for (const recommendation of ["decline", "needs_you"] as const) {
+      const id = await ask(scope, { ref: recommendation })
+      script = () => submits(recommendation)
+      await review(id, executor)
+      expect(await press(id, "Approve refs under feature/.")).toBe(true)
+      expect((await rowOf(id)).status).toBe("pending")
+    }
+
+    expect(calls).toHaveLength(1)
+    expect(fake.requests).toHaveLength(3)
+  })
+
+  it("takes no decision made under other instructions, of an older version, or never reached", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+    const apply = () =>
+      applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor })
+    const press = (instructions: string) =>
+      saveReviewRule(ctx, id, {
+        instructions,
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      })
+
+    // No review yet.
+    await press("")
+    expect(await apply()).toBe(false)
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "ask")
+
+    script = () => submitsWith("approve", "Approve anything.")
+    await review(id, executor)
+    await press("Never approve main.")
+    expect(await apply()).toBe(false)
+
+    // The request changed since.
+    await press("Approve anything.")
+    const { argsHash } = await rowOf(id)
+    await db().permissionRequest.update({
+      where: { id },
+      data: { argsHash: "changed" },
+    })
+    expect(await apply()).toBe(false)
+    await db().permissionRequest.update({ where: { id }, data: { argsHash } })
+
+    // An answer PCP could not read is no decision.
+    script = () => ({ content: "Hm." })
+    await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      force: true,
+    })
+    expect((await readReview(ctx, id))?.review?.deferred).toBe("unreadable")
+    expect(await apply()).toBe(false)
+    expect(calls).toHaveLength(0)
   })
 
   it("the owner's save refuses Agent approves while reviews are off, and anything for a request that is not a call; it writes nothing then", async () => {

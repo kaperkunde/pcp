@@ -416,8 +416,10 @@ approve it from now on**, beside a box with your instructions for that tool:
 what your agent should approve and what it should flag. When it recommends
 approving, it fills the box with instructions of its own for you to read and
 change; nothing is saved, and no level changes, until you press the button
-(or **Save instructions** alone), and the request is then reviewed again with
-them. Every review of that tool's calls follows your instructions, whichever
+(or **Save instructions** alone). The button takes the decision your agent
+already made: a call it recommended approving runs at once, and any other
+stays yours to decide. If you changed the instructions, or save only those,
+the request is reviewed again with them. Every review of that tool's calls follows your instructions, whichever
 token asks. You can also write them on a token's page, under a tool at Ask or
 Agent, and see them all on Settings → AI agent.
 

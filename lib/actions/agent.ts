@@ -30,6 +30,7 @@ import {
 } from "@/lib/core/agent/request-rule"
 import { writeToolRule } from "@/lib/core/agent/tool-rules"
 import {
+  applyReview,
   readReview,
   reviewRequest,
   reviewUnderWay,
@@ -324,8 +325,10 @@ export type RuleResult = ActionState<{ state: ReviewState }>
  * the tool's instructions to their agent as they left them in the box (a
  * review may have filled it in), and with `agentApproves` the asking
  * token's own level for the tool at Agent approves. While the request
- * waits, it is reviewed again with them once this answer is sent, so a
- * call now at Agent approves may be approved by it.
+ * waits, a decision the agent already made under these instructions is
+ * taken as it is when the owner lets it approve (review.ts applyReview);
+ * otherwise the request is reviewed again with them once this answer is
+ * sent, so a call now at Agent approves may be approved by it.
  */
 export async function saveReviewRuleAction(
   id: string,
@@ -344,7 +347,8 @@ export async function saveReviewRuleAction(
     const again =
       pending &&
       reviewsOn(await readAgentConfig(ctx)) &&
-      !reviewUnderWay(ctx, id)
+      !reviewUnderWay(ctx, id) &&
+      !(agentApproves === true && (await applyReview(ctx, id, { publicUrl })))
 
     if (again) {
       after(() => reviewRequest(ctx, id, { publicUrl, force: true }))
