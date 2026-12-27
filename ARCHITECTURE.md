@@ -5031,7 +5031,10 @@ installer with `update`, which pulls the image, checks its signature, and
 starts PCP again only when the container runs another image. Under Quadlet too: Podman's
 own `podman-auto-update.timer`, which an older installer turned on with the
 unit's autoupdate label, checks no signature and cannot follow an image
-pinned by digest, so the unit no longer carries the label.
+pinned by digest, so the unit no longer carries the label. A run that pins a
+version (`PCP_VERSION`, not remembered) removes the timer, which would run
+without the pin and undo it, and keeps the setting, so the next run without
+a pin sets it up again.
 
 **Every image the installer runs is one PCP's workflow signed** (#98).
 `build-images.yml` signs each image's digest with cosign, keyless (GitHub's
@@ -5058,8 +5061,8 @@ skips the check for one run, with a warning, and is not remembered. A
 written: Podman reads one policy file per user (or the system's), so a rule
 for PCP's image would mean rewriting the host's policy for every other
 image. Compose checks nothing; the guide pins digests instead. The
-installer passes `PCP_AUTO_UPDATE=1` into the container, so Settings says
-there is nothing to do. PCP itself still pulls and restarts nothing.
+installer passes `PCP_AUTO_UPDATE=1` into the container while the daily
+update is set up, so Settings says there is nothing to do. PCP itself still pulls and restarts nothing.
 
 **The Linux installer also installs it when the owner asks** (on unless
 `PCP_UPDATE_BUTTON=0`, and only for a channel's tag, `latest` or `develop`,
