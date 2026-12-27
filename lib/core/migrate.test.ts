@@ -15,6 +15,19 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import { applyMigrations, listMigrations, migrationsDir } from "./migrate"
 
+/**
+ * Migrations that may drop a table: each one read by a person who made sure
+ * that no row PCP still needs points at the table it drops.
+ */
+const REVIEWED_DROPS: string[] = []
+
+/** Whether a migration drops a table, its comments and texts left out. */
+function dropsTable(sql: string): boolean {
+  return /\bDROP\s+TABLE\b/i.test(
+    sql.replace(/'(?:[^']|'')*'|--.*|\/\*[\s\S]*?\*\//g, " "),
+  )
+}
+
 let scratch: string
 
 afterEach(() => {
@@ -139,6 +152,48 @@ describe("applyMigrations", () => {
     } finally {
       sqlite.close()
     }
+  })
+
+  it("drops no table, which would delete every row that points at it", () => {
+    // The test above has rows in a few early tables only; this one covers
+    // every table, whatever a migration rebuilds.
+    const dropping = listMigrations().filter(
+      (name) =>
+        !REVIEWED_DROPS.includes(name) &&
+        dropsTable(
+          readFileSync(
+            path.join(migrationsDir(), name, "migration.sql"),
+            "utf8",
+          ),
+        ),
+    )
+
+    expect(
+      dropping,
+      "These migrations drop a table (Prisma's rebuild does), which deletes every row that points at it on every install. Write them with ALTER TABLE instead: see Database in CLAUDE.md. A drop that loses nothing goes in REVIEWED_DROPS.",
+    ).toEqual([])
+  })
+
+  it("knows a table rebuild from a comment about one", () => {
+    expect(
+      dropsTable(`
+        PRAGMA foreign_keys=OFF;
+        CREATE TABLE "new_secret" ("id" TEXT NOT NULL PRIMARY KEY);
+        INSERT INTO "new_secret" ("id") SELECT "id" FROM "secret";
+        DROP TABLE "secret";
+        ALTER TABLE "new_secret" RENAME TO "secret";
+      `),
+    ).toBe(true)
+    expect(dropsTable(`-- it's gone\ndrop table if exists secret;`)).toBe(true)
+    expect(
+      dropsTable(`
+        -- Not the rebuild's DROP TABLE "secret".
+        /* DROP TABLE
+           "secret"; */
+        ALTER TABLE "secret" DROP COLUMN "note";
+        UPDATE "secret" SET "name" = 'DROP TABLE';
+      `),
+    ).toBe(false)
   })
 
   it("leaves every secret from before with no scope yet, for the first request to work out, and a new one in its scope only (#162)", () => {
