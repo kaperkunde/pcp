@@ -37,3 +37,30 @@ export async function closePendingRequests(
 
   return closed.length
 }
+
+/**
+ * What a request reads as when nothing recorded how its run ended: it may
+ * have run, so neither the owner nor the assistant is told it did not.
+ */
+export const INTERRUPTED_OUTCOME =
+  "PCP stopped, or could not save the outcome, before this was finished, so how it went is not known: it may have run, in whole or in part. Check what it changed before doing it again."
+
+/**
+ * Ends the requests `where` picks that are still marked running though
+ * nothing runs them any more: failed, with no outcome stored, which reads
+ * as INTERRUPTED_OUTCOME. PCP is one process and a run lives in it, so as
+ * it starts (instrumentation.ts) that is every one of them; after that only
+ * one whose outcome could not be stored. Never by age: a run may wait long
+ * for its turn. Needs no key.
+ */
+export async function endInterruptedRuns(
+  where: Prisma.PermissionRequestWhereInput = {},
+  client: Prisma.TransactionClient = db(),
+): Promise<number> {
+  const { count } = await client.permissionRequest.updateMany({
+    where: { ...where, status: "running" },
+    data: { status: "failed", resultIsError: true, resultCiphertext: null },
+  })
+
+  return count
+}

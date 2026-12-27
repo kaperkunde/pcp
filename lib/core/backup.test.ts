@@ -786,6 +786,39 @@ describe("restoring", { timeout: 60_000 }, () => {
     })
   })
 
+  it("restores a request that ran as the file was made as ended, not running", async () => {
+    const { ctx } = await populate()
+    const { id: tokenId } = await db().apiToken.findFirstOrThrow()
+    await db().permissionRequest.create({
+      data: {
+        id: "ran",
+        vaultId: ctx.vaultId,
+        tokenId,
+        kind: "call",
+        toolName: "alpha",
+        argsCiphertext: asBytes(
+          encryptString(ctx.dek, "{}", "permission_request:ran"),
+        ),
+        argsHash: "h1:ran",
+        status: "running",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    })
+    const { payload } = await readExport(
+      await exportVault(ctx, EXPORT_PASSWORD),
+      EXPORT_PASSWORD,
+    )
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+
+    expect(
+      await db().permissionRequest.findUniqueOrThrow({ where: { id: "ran" } }),
+    ).toMatchObject({ status: "failed", resultCiphertext: null })
+  })
+
   it("carries what a tool declares it answers and its icons, and restores a file from before them as none", async () => {
     const { ctx, serverId } = await populate()
     const outputSchema = {

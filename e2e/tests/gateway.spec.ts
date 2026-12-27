@@ -117,9 +117,6 @@ test("issues an API token and describes the servers behind it", async ({
     [
       "search",
       "list_tools",
-      "speak",
-      "listen",
-      "ask",
       "execute_read",
       "execute_write",
       "execute_destructive",
@@ -162,10 +159,18 @@ test("issues an API token and describes the servers behind it", async ({
       "create_notification",
       "notify",
       "wait_for_notification",
+      // Talking with the owner on a voice call.
+      "ask",
+      "listen",
+      "speak",
       "report_problem",
       "request_secret",
       "rotate_secret",
       "update_pcp",
+      // A Claude session talking with the owner's phone (PCP Voice).
+      "speak",
+      "listen",
+      "ask",
     ].sort(),
   )
   expect(instructions).toContain(
