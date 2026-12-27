@@ -584,6 +584,10 @@ export async function decideCallFolders(
     : combine(decideStorePaths(levels, server, toolName, args), handles)
 }
 
+/** What the request log keeps of a refusal by a folder's level: no path. */
+export const FOLDER_NOT_OPEN =
+  "The level of a store folder does not allow this call."
+
 /**
  * The refusal of a call a folder's level blocks: the paths it names, or
  * that it hands on a file from such a folder; never which folder, nor
