@@ -6,7 +6,7 @@ import { db } from "../db"
 import { maskKeptText } from "../kept-masks"
 import { openRequestTool } from "../level-names"
 import { agentCovers } from "../permission-cover"
-import { ANSWERED_STATUSES, isOpen } from "../permission-rules"
+import { ANSWERED_STATUSES, isOpen, tokenIsLive } from "../permission-rules"
 import {
   approveByAgent,
   defaultExecutor,
@@ -628,10 +628,11 @@ async function runReview(
       argsHash: true,
       status: true,
       expiresAt: true,
+      token: { select: { revokedAt: true, expiresAt: true } },
     },
   })
 
-  if (!row || !isOpen(row)) {
+  if (!row || !waits(row)) {
     return null
   }
 
@@ -1051,17 +1052,33 @@ async function noteTroubles(
   }
 }
 
-/** Whether the request a review reads still waits for an answer. */
-async function stillWaits(
+/** Whether a request waits for an answer that could still run something. */
+function waits(row: {
+  status: string
+  expiresAt: Date
+  token: { revokedAt: Date | null; expiresAt: Date | null }
+}): boolean {
+  return isOpen(row) && tokenIsLive(row.token)
+}
+
+/**
+ * Whether the request still waits for an answer, its token live: only then
+ * is it reviewed, and a review under way goes on.
+ */
+export async function stillWaits(
   ctx: VaultContext,
   requestId: string,
 ): Promise<boolean> {
   const row = await db().permissionRequest.findFirst({
     where: { id: requestId, vaultId: ctx.vaultId },
-    select: { status: true, expiresAt: true },
+    select: {
+      status: true,
+      expiresAt: true,
+      token: { select: { revokedAt: true, expiresAt: true } },
+    },
   })
 
-  return row !== null && isOpen(row)
+  return row !== null && waits(row)
 }
 
 /** What a review spent so far, filled in as it goes (#263). */
@@ -1426,9 +1443,13 @@ function readSubmit(
   }
 }
 
-/** Why a review stopped, from how its request ended. */
-function stoppedText(requestStatus: string): string {
-  return (ANSWERED_STATUSES as readonly string[]).includes(requestStatus)
+/** Why a review stopped, from how its request ended or its token did. */
+function stoppedText(request: Parameters<typeof waits>[0]): string {
+  if (isOpen(request) && !tokenIsLive(request.token)) {
+    return "The token that asked is no longer valid, so the review stopped."
+  }
+
+  return (ANSWERED_STATUSES as readonly string[]).includes(request.status)
     ? "The request was answered before the review was done, so it stopped."
     : "The request ended before the review was done, so it stopped."
 }
@@ -1495,7 +1516,14 @@ export async function readReview(
   const row = await db().permissionReview.findFirst({
     where: { requestId, vaultId: ctx.vaultId },
     include: {
-      request: { select: { argsHash: true, status: true, expiresAt: true } },
+      request: {
+        select: {
+          argsHash: true,
+          status: true,
+          expiresAt: true,
+          token: { select: { revokedAt: true, expiresAt: true } },
+        },
+      },
     },
   })
 
@@ -1509,7 +1537,7 @@ export async function readReview(
   // or was cut off with PCP: the page has nothing left to wait for.
   const stopped =
     row.status === "stopped" ||
-    (row.status === "running" && !isOpen(row.request))
+    (row.status === "running" && !waits(row.request))
 
   return shownOf(
     stored,
@@ -1519,6 +1547,6 @@ export async function readReview(
       startedAt: row.startedAt,
       finishedAt: row.finishedAt,
     },
-    stopped ? stoppedText(row.request.status) : null,
+    stopped ? stoppedText(row.request) : null,
   )
 }

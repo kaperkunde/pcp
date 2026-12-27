@@ -1620,6 +1620,78 @@ describe("a request that stops waiting mid-review", () => {
   })
 })
 
+describe("a request whose token is no longer valid", () => {
+  const ends = [
+    ["revoked", (id: string) => revokeApiToken(ctx, id)],
+    [
+      "expired",
+      (id: string) =>
+        db().apiToken.update({
+          where: { id },
+          data: { expiresAt: new Date(Date.now() - 1_000) },
+        }),
+    ],
+  ] as const
+
+  it.each(ends)("is not reviewed: %s", async (_how, end) => {
+    await agentOn()
+    const dead = await token("Dead")
+    const live = await token("Live")
+    const { executor } = stub()
+    const id = await ask(dead)
+    const other = await ask(live)
+    await end(dead.tokenId)
+
+    expect(await review(id, executor)).toBeNull()
+    expect(fake.requests).toHaveLength(0)
+
+    // The catch-up takes the live token's request only.
+    forgetReviewLooks()
+    expect(await reviewWaiting(ctx, { publicUrl: PUBLIC_URL })).toBe(1)
+    expect(await readReview(ctx, id)).toBeNull()
+    expect(await readReview(ctx, other)).not.toBeNull()
+    expect(fake.requests).toHaveLength(1)
+  })
+
+  it.each(ends)(
+    "stops before its next tool call or turn: %s",
+    async (_how, end) => {
+      await agentOn([{ serverId, tool: "get_ref" }])
+      const scope = await token()
+      const { calls, executor } = stub()
+      const id = await ask(scope)
+      const model = modelOf(async () => {
+        await end(scope.tokenId)
+        return {
+          content: null,
+          toolCalls: [
+            {
+              id: "call_1",
+              type: "function" as const,
+              function: {
+                name: "github__get_ref",
+                arguments: JSON.stringify({ ref: "main" }),
+              },
+            },
+          ],
+        }
+      })
+      const shown = await reviewRequest(ctx, id, {
+        publicUrl: PUBLIC_URL,
+        executor,
+        model,
+      })
+
+      expect(shown).toMatchObject({
+        status: "stopped",
+        stopped: expect.stringContaining("no longer valid"),
+        stats: { turns: 1, toolCalls: 0 },
+      })
+      expect(calls).toHaveLength(0)
+    },
+  )
+})
+
 describe("switched off mid-review", () => {
   it("allows nothing once the owner turned reviews off", async () => {
     await agentOn()

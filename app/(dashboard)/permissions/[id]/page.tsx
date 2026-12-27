@@ -48,7 +48,7 @@ import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { reviewToolChoices } from "@/lib/core/agent/grant"
-import { readReview, reviewRequest } from "@/lib/core/agent/review"
+import { readReview, reviewRequest, stillWaits } from "@/lib/core/agent/review"
 import { tabFor } from "@/lib/core/browser/owner"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
 import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
@@ -150,7 +150,12 @@ export default async function PermissionPage({
     (pending && reviewsOn(agent)) || review
       ? await reviewRuleFor(ctx, view)
       : null
-  const reviewing = pending && reviewsOn(agent) && agentRule?.review !== false
+  // A revoked or expired token's request is not reviewed.
+  const reviewing =
+    pending &&
+    reviewsOn(agent) &&
+    agentRule?.review !== false &&
+    (await stillWaits(ctx, id))
 
   if (reviewing && (!review || review.stale)) {
     after(() => reviewRequest(ctx, id, { publicUrl }))
