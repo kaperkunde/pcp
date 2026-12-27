@@ -614,7 +614,12 @@ export function AddItemsButton({
 }: {
   repoId: string
   commit: string
-  items: Array<{ root: string; hash: string; alsoAllows?: AlsoAllow[] }>
+  items: Array<{
+    root: string
+    hash: string
+    basis: string
+    alsoAllows?: AlsoAllow[]
+  }>
 }) {
   const shown = items.flatMap((item) => item.alsoAllows ?? [])
   const [alsoKeep, setAlsoKeep] = useState<string[]>(() =>
@@ -640,6 +645,7 @@ export function AddItemsButton({
             items.map((item) => ({
               root: item.root,
               hash: item.hash,
+              basis: item.basis,
               alsoAllow: (item.alsoAllows ?? [])
                 .map((also) => also.key)
                 .filter((key) => alsoKeep.includes(key)),

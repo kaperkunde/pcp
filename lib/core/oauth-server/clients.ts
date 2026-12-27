@@ -521,6 +521,22 @@ export async function fetchClientMetadata(
   return checkClientMetadata(clientId, document)
 }
 
+/**
+ * Whether a document's client can go without a secret or key, the one way
+ * PCP takes such a client. `token_endpoint_auth_method` is what it prefers;
+ * ChatGPT's prefers private_key_jwt and lists every method it can use in
+ * `token_endpoint_auth_methods_supported`, `none` among them. It then uses
+ * one that PCP's own metadata offers too, which leaves `none`.
+ */
+function takesNoClientAuth(metadata: Record<string, unknown>): boolean {
+  const supported = metadata.token_endpoint_auth_methods_supported
+
+  return (
+    (metadata.token_endpoint_auth_method ?? "none") === "none" ||
+    (Array.isArray(supported) && supported.includes("none"))
+  )
+}
+
 /** The checks on a metadata document, apart from reading it. */
 export function checkClientMetadata(
   clientId: string,
@@ -544,9 +560,7 @@ export function checkClientMetadata(
     }
   }
 
-  const method = metadata.token_endpoint_auth_method ?? "none"
-
-  if (method !== "none") {
+  if (!takesNoClientAuth(metadata)) {
     throw invalidClient(
       "PCP supports clients with a metadata document only without a secret or key (token_endpoint_auth_method none).",
     )

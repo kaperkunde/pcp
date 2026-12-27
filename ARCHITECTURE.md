@@ -2389,7 +2389,8 @@ items at once.
   Adding one shows the owner every file and flag first (`reviewItem`
   against the vault's item of that name, or none) and applies only on their
   confirm, read again at the commit they were shown and only if it hashes
-  the same.
+  the same, and while the vault's side is as they were shown it (`basis`,
+  `reviewAdd`: the vault's item, or none, and the flags).
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
@@ -5309,8 +5310,11 @@ The authorization response carries `iss` (RFC 9207).
   when the signed-in owner opens the sign-in page and again when they
   approve: public addresses only (the pinned transport API endpoints use),
   no redirect followed, 5 KB at most, JSON. Its `client_id` must be its own
-  URL, it must list its `redirect_uris`, and it must not claim a secret or a
-  key (`token_endpoint_auth_method` `none`). Nothing about it is stored; no
+  URL, it must list its `redirect_uris`, and it must be able to go without a
+  secret or a key: `token_endpoint_auth_method` is `none`, or
+  `token_endpoint_auth_methods_supported` lists it (ChatGPT's prefers
+  `private_key_jwt` and lists both; PCP's metadata does not offer that one, so
+  it uses `none`, with PKCE as every client). Nothing about it is stored; no
   one who has not signed in can make PCP fetch anything.
 - **Dynamic registration** (RFC 7591) at `/oauth/register`, for the others.
   It is open, so it is rate-limited per address, registrations that no

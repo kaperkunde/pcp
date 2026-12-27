@@ -278,6 +278,7 @@ export async function addItemsAction(
       items: items.map((item) => ({
         root: String(item.root),
         hash: String(item.hash),
+        basis: String(item.basis),
         ...(Array.isArray(item.alsoAllow)
           ? { alsoAllow: item.alsoAllow.map(String) }
           : {}),
@@ -468,7 +469,7 @@ export async function setExcludedAction(
  */
 export async function importItemAction(
   repoId: string,
-  choice: { commit: string; root: string; hash: string },
+  choice: { commit: string; root: string; hash: string; basis: string },
   _previous: RepoActionResult,
   formData: FormData,
 ): Promise<RepoActionResult> {
@@ -480,6 +481,7 @@ export async function importItemAction(
         {
           root: String(choice.root),
           hash: String(choice.hash),
+          basis: String(choice.basis),
           instance: {
             ...instanceInputFrom(formData),
             // Only where the form showed them (an endpoint's); otherwise
@@ -525,7 +527,7 @@ export async function importItemAction(
  */
 export async function importServiceAction(
   repoId: string,
-  choice: { commit: string; root: string; hash: string },
+  choice: { commit: string; root: string; hash: string; basis: string },
   _previous: RepoActionResult,
   formData: FormData,
 ): Promise<RepoActionResult> {
@@ -545,6 +547,7 @@ export async function importServiceAction(
             {
               root: String(choice.root),
               hash: String(choice.hash),
+              basis: String(choice.basis),
               service: {
                 input: { ...input, env },
                 launch: (launchCtx, launchInput) =>

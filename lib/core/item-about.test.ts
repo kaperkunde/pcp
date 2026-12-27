@@ -8,7 +8,7 @@ import { startFakeGitHub, type FakeGitHub } from "./repos/fake-github"
 import { listRemote, browseItems } from "./repos/remote"
 import { confirmShare, shareReview } from "./repos/share-review"
 import { clientFor, createRepo, getRepo } from "./repos/store"
-import { addFromRepo, syncItem } from "./repos/sync"
+import { addFromRepo, reviewAdd, syncItem } from "./repos/sync"
 import { PETS_SPEC } from "./repos/test-vault"
 import { createSecret } from "./secrets"
 import { createSkill, getSkill, updateSkill } from "./skills"
@@ -124,7 +124,13 @@ describe("the About card", () => {
     const [browsed] = await browseItems(gh, stored, listing)
     const [added] = await addFromRepo(ctx, theirs, {
       commit: listing.head.commit,
-      items: [{ root: "skills/notes", hash: browsed!.fetched!.hash }],
+      items: [
+        {
+          root: "skills/notes",
+          hash: browsed!.fetched!.hash,
+          basis: (await reviewAdd(ctx, browsed!.fetched!.document)).basis,
+        },
+      ],
     })
     const id = added!.id!
 

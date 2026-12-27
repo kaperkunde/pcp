@@ -20,7 +20,13 @@ import { serializeItem, type ServiceDocument } from "./documents"
 import { startFakeGitHub, type FakeGitHub } from "./fake-github"
 import { fetchItem, listRemote } from "./remote"
 import { clientFor, getRepo, getRepoItem, listRepoItems } from "./store"
-import { addFromRepo, approveChange, forgetSyncLooks, syncItem } from "./sync"
+import {
+  addFromRepo,
+  reviewAdd,
+  approveChange,
+  forgetSyncLooks,
+  syncItem,
+} from "./sync"
 import { addService, DOCLING } from "./test-vault"
 
 // PCP's common items: kaperkunde/pcp-gg-common linked in one step, read
@@ -116,6 +122,7 @@ describe("PCP's common items", () => {
         {
           root: remote.root,
           hash: fetched.hash,
+          basis: (await reviewAdd(ctx, fetched.document)).basis,
           service: {
             input: {
               name: "",
