@@ -87,3 +87,26 @@ describe("read_page's text", () => {
     expect(isJsonData(`{${"x".repeat(MIN_JSON_BLOCK_CHARS)}}`)).toBe(false)
   })
 })
+
+describe("what a page hides, however deep it is", () => {
+  const HIDDEN =
+    '<p hidden>SECRET</p><p style="display:none">SECRET</p><p aria-hidden="true">SECRET</p>'
+
+  it.each([
+    ["div", 5],
+    ["div", 99],
+    ["div", 150],
+    ["li", 20],
+    ["blockquote", 40],
+  ])("stays out inside nested <%s>, %i deep", (tag, depth) => {
+    const [open, close] =
+      tag === "li" ? ["<ul><li>", "</li></ul>"] : [`<${tag}>`, `</${tag}>`]
+    const { markdown } = readableMarkdown(
+      `<body>${open.repeat(depth)}<p>seen</p>${HIDDEN}${close.repeat(depth)}</body>`,
+      "https://example.com/",
+    )
+
+    expect(markdown).toContain("seen")
+    expect(markdown).not.toContain("SECRET")
+  })
+})
