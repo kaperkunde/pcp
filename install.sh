@@ -27,6 +27,11 @@
 # as this run has them; the daily timer runs with systemd's environment, so
 # set them there too (systemctl [--user] set-environment, or a drop-in).
 #
+# The PCP that was running is kept until the new one answers. One that does
+# not start or does not answer is taken away again and the previous one
+# started, unless the new one already changed PCP's database, which an older
+# PCP may not be able to use: then the new one stays, and the run says so.
+#
 #   install.sh verify-image <repository>@sha256:<digest>
 #
 # runs that check alone, on an image by its digest, and changes nothing: the
@@ -124,6 +129,8 @@ COSIGN_IMAGE="ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a
 IMAGE_SIGNER='^https://github\.com/kaperkunde/pcp/\.github/workflows/build-images\.yml@refs/heads/(main|develop)$'
 IMAGE_ISSUER="https://token.actions.githubusercontent.com"
 CONTAINER="pcp"
+# The container that ran before this run, until the new one answers.
+PREVIOUS_CONTAINER="pcp-previous"
 PORT_FILE="/proc/sys/net/ipv4/ip_unprivileged_port_start"
 
 # Each argument is a line.
@@ -815,8 +822,149 @@ pull_image() {
 }
 
 start_failed() {
-  die "PCP did not start. If the message above names a port, another program on this computer uses it: choose another port with PCP_PORT=…, or leave PCP_HTTPS off and let a proxy of your own handle HTTPS." "" \
-    "  $1"
+  PROBLEM="PCP did not start. If the message above names a port, another program on this computer uses it: choose another port with PCP_PORT=…, or leave PCP_HTTPS off and let a proxy of your own handle HTTPS."
+  give_up
+}
+
+# Stops the running PCP to make room for the new one ($1: the container or
+# quadlet it runs as), and keeps what brings it back: the container under
+# another name, or the unit's text, since systemd removes a unit's container
+# as it stops. A PCP that was not running is nothing to go back to.
+set_previous_aside() {
+  NEW=$1
+  "$RUNTIME" rm -f "$PREVIOUS_CONTAINER" >/dev/null 2>&1 || true
+  if container_running; then
+    PREVIOUS_IMAGE=$(running_image_id)
+    PREVIOUS_VOLUME=$("$RUNTIME" inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null) || true
+    if [ "$NEW" = quadlet ] && [ -f "$UNIT" ]; then
+      PREVIOUS_UNIT=$(cat "$UNIT")
+      PREVIOUS=quadlet
+    elif "$RUNTIME" stop "$CONTAINER" >/dev/null 2>&1 &&
+      "$RUNTIME" rename "$CONTAINER" "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+      PREVIOUS=container
+    fi
+  fi
+  if [ "$NEW" = quadlet ]; then
+    unit_ctl stop "$CONTAINER.service" >/dev/null 2>&1 || true
+  fi
+  "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+}
+
+drop_previous() {
+  case "$PREVIOUS" in
+    container) "$RUNTIME" rm -f "$PREVIOUS_CONTAINER" >/dev/null 2>&1 || true ;;
+    # The name an earlier run may have given it (restore_previous), which
+    # would keep it from `podman image prune`.
+    quadlet) podman untag "$PCP_IMAGE:previous" "$PCP_IMAGE:previous" >/dev/null 2>&1 || true ;;
+  esac
+}
+
+# Whether the previous PCP can use the database as it is now. PCP applies its
+# migrations as it starts (lib/core/migrate.ts), and they are not undone; one
+# cut short leaves a line that no PCP starts on. So this asks the previous
+# image, which is known to run here: "same" when every migration in the
+# database finished and is one it carries, "changed" when not, and nothing
+# when that could not be found out.
+MIGRATION_CHECK='
+const { existsSync } = require("node:fs")
+const { DatabaseSync } = require("node:sqlite")
+const db = new DatabaseSync("/data/pcp.db", { readOnly: true })
+const rows = db
+  .prepare("SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations")
+  .all()
+const known = (row) =>
+  row.finished_at && existsSync("/app/prisma/migrations/" + row.migration_name)
+console.log(rows.every((row) => row.rolled_back_at || known(row)) ? "same" : "changed")
+'
+database_state() {
+  [ -n "$PREVIOUS_IMAGE" ] && [ -n "$PREVIOUS_VOLUME" ] || return 0
+  "$RUNTIME" run --rm --network none --no-healthcheck -v "$PREVIOUS_VOLUME:/data" \
+    --entrypoint node "$PREVIOUS_IMAGE" -e "$MIGRATION_CHECK" 2>/dev/null || true
+}
+
+stop_new() {
+  if [ "$NEW" = quadlet ]; then
+    unit_ctl stop "$CONTAINER.service"
+  else
+    "$RUNTIME" stop "$CONTAINER"
+  fi >/dev/null 2>&1 || true
+}
+
+start_new() {
+  if [ "$NEW" = quadlet ]; then
+    unit_ctl start "$CONTAINER.service"
+  else
+    "$RUNTIME" start "$CONTAINER"
+  fi >/dev/null 2>&1 || true
+}
+
+# Puts back what set_previous_aside kept, on the port it had.
+restore_previous() {
+  stop_new
+  "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  PCP_PORT=${conf_port:-3000}
+  if [ "$PREVIOUS" = quadlet ]; then
+    # The pull took the tag from the previous image, and Podman finds an
+    # image by its digest only under a name of its repository: without one
+    # it would download the image again.
+    podman tag "$PREVIOUS_IMAGE" "$PCP_IMAGE:previous" >/dev/null 2>&1 || true
+    printf '%s\n' "$PREVIOUS_UNIT" >"$UNIT" &&
+      unit_ctl daemon-reload &&
+      unit_ctl restart "$CONTAINER.service"
+    return
+  fi
+  if [ "$NEW" = quadlet ]; then
+    rm -f "$UNIT"
+    unit_ctl daemon-reload || true
+  fi
+  LOGS="$RUNTIME logs -f $CONTAINER"
+  "$RUNTIME" rename "$PREVIOUS_CONTAINER" "$CONTAINER" >/dev/null &&
+    "$RUNTIME" start "$CONTAINER" >/dev/null
+}
+
+# The new PCP failed (PROBLEM says how): goes back to the previous one where
+# there is one and the database is still as it knows it, and ends the run.
+# The database is looked at before the new PCP is stopped, so one that is
+# only slow is not stopped in the middle of a migration, and again after,
+# for what it did in between. A container that was never started (RAN=0)
+# changed nothing.
+give_up() {
+  if [ -z "$PREVIOUS" ]; then
+    # Started, so its settings are the ones the next run goes on from.
+    [ -z "$MODE" ] || save_conf
+    die "$PROBLEM See why with:" "" "  $LOGS"
+  fi
+  warn "$PROBLEM"
+  if [ "$RAN" = 1 ]; then
+    state=$(database_state)
+    if [ "$state" = same ]; then
+      stop_new
+      state=$(database_state)
+      [ "$state" = same ] || start_new
+    fi
+    if [ "$state" != same ]; then
+      save_conf
+      drop_previous
+      if [ "$state" = changed ]; then
+        reason="The new version has already changed PCP's database, and the previous version may not be able to use it, so this installer did not go back to it."
+      else
+        reason="This installer could not find out whether the new version has already changed PCP's database, so it did not go back to the previous version."
+      fi
+      die "" "$reason PCP stays on the new version, which goes on trying to start; your vault is still in its volume. See what it is doing with:" "" \
+        "  $LOGS" "" \
+        "If it does not come up, run this installer again once there is a newer version."
+    fi
+    # Its log goes with its container; under Quadlet the journal keeps it.
+    if [ "$NEW" = container ]; then
+      warn "" "The last lines it wrote:" ""
+      "$RUNTIME" logs --tail 20 "$CONTAINER" >&2 2>&1 || true
+    fi
+  fi
+  if restore_previous && wait_for_health; then
+    die "" "The update did not work, so the previous version of PCP is running again, with its settings and your vault as they were."
+  fi
+  die "" "The update did not work, and the previous version of PCP was put back but does not answer either. See why with:" "" \
+    "  $LOGS"
 }
 
 # Where PCP's plain-HTTP port is published. With PCP's own HTTPS on, people
@@ -853,7 +1001,7 @@ docker_is_snap() {
 # Docker, or Podman without Quadlet: one container the runtime restarts.
 install_container() {
   pull_image
-  "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  set_previous_aside container
   set -- -d --name "$CONTAINER" --restart unless-stopped --tmpfs "$TMPFS" \
     --cap-drop ALL
   if [ "$RUNTIME" != docker ] || ! docker_is_snap; then
@@ -889,7 +1037,8 @@ install_container() {
   if [ -n "$GPU_GROUP" ]; then
     set -- "$@" --group-add "$GPU_GROUP"
   fi
-  "$RUNTIME" run "$@" -v "$PCP_DATA_VOLUME:/data" "$IMAGE_REF" >/dev/null || start_failed "$LOGS"
+  "$RUNTIME" run "$@" -v "$PCP_DATA_VOLUME:/data" "$IMAGE_REF" >/dev/null || start_failed
+  RAN=1
   MODE=container
 }
 
@@ -973,12 +1122,11 @@ dropin_note() {
 # Podman 4.4 or newer with systemd: a Quadlet unit, started now and at boot.
 install_quadlet() {
   pull_image
-  unit_ctl stop "$CONTAINER.service" >/dev/null 2>&1 || true
-  podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  write_unit
-  unit_ctl daemon-reload
-  unit_ctl restart "$CONTAINER.service" || start_failed "$JOURNAL"
+  set_previous_aside quadlet
   LOGS=$JOURNAL
+  # systemd may have run the container, and more than once, before it says no.
+  RAN=1
+  { write_unit && unit_ctl daemon-reload && unit_ctl restart "$CONTAINER.service"; } || start_failed
   MODE=quadlet
   if [ "$ROOT" = 0 ]; then
     ensure_linger ||
@@ -1331,6 +1479,7 @@ container_running() {
   [ "$("$RUNTIME" inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" = running ]
 }
 
+# Whether PCP answers within 90 seconds; PROBLEM says what went wrong.
 wait_for_health() {
   url="http://127.0.0.1:$PCP_PORT/api/health"
   if ! has curl && ! has wget; then
@@ -1342,11 +1491,15 @@ wait_for_health() {
     if fetch_ok "$url" 2>/dev/null; then
       return 0
     fi
-    container_running || die "PCP stopped right after starting. See why with:" "" "  $LOGS"
+    if ! container_running; then
+      PROBLEM="PCP stopped right after starting."
+      return 1
+    fi
     sleep 1
     i=$((i + 1))
   done
-  die "PCP did not answer at $url within 90 seconds. See what it is doing with:" "" "  $LOGS"
+  PROBLEM="PCP did not answer at $url within 90 seconds."
+  return 1
 }
 
 lan_address() {
@@ -1425,8 +1578,9 @@ install() {
   else
     install_podman
   fi
+  wait_for_health || give_up
+  drop_previous
   save_conf
-  wait_for_health
   gpu_note
   if [ "$MODE" = quadlet ]; then
     dropin_note
@@ -1460,6 +1614,8 @@ uninstall() {
     unit_ctl daemon-reload >/dev/null 2>&1 || true
   fi
   "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  # Left by a run that was cut off.
+  "$RUNTIME" rm -f "$PREVIOUS_CONTAINER" >/dev/null 2>&1 || true
   disable_auto_update
   disable_request_watch
   rm -f "$CONF"
@@ -1515,6 +1671,13 @@ main() {
   AUTO=
   BUTTON=
   IMAGE_REF=
+  NEW=
+  RAN=0
+  PROBLEM=
+  PREVIOUS=
+  PREVIOUS_IMAGE=
+  PREVIOUS_VOLUME=
+  PREVIOUS_UNIT=
   UPDATING=0
   UPDATER_SAVED=0
   NEEDS_UPDATER=0

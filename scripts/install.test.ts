@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url"
 
 import { afterEach, describe, expect, it } from "vitest"
 
+import { applyMigrations, openDatabase } from "../lib/core/migrate"
+
 const INSTALL_SH = fileURLToPath(new URL("../install.sh", import.meta.url))
 const IMAGE = "ghcr.io/kaperkunde/pcp:latest"
 /** What the registry says the pulled image is: every fake image has it. */
@@ -247,8 +249,29 @@ function host({
     signature === "good"
       ? 'echo "[{}]"; echo "Verification for $last --" >&2'
       : 'echo "Error: no matching signatures: none of the expected identities matched" >&2; exit 1'
+  // `run --rm … --entrypoint node <previous image>`: what the previous PCP
+  // makes of the database (SHIM_DATABASE). `run -d` starts the new PCP, which
+  // fails as SHIM_BROKEN says: to start at all, or to answer (the `broken`
+  // file stands for that until the previous one is back).
+  const broken = join(root, "broken")
   const run = `run) for arg; do last=$arg; done
-    case "$*" in *--entrypoint*) ${carried} ;; *" verify "*) ${verify} ;; esac ;;`
+    case "$*" in
+      *"--entrypoint node"*) echo "$SHIM_DATABASE" ;;
+      *--entrypoint*) ${carried} ;;
+      *" verify "*) ${verify} ;;
+      *) case "$SHIM_BROKEN" in
+        start) echo "bind: address already in use" >&2; exit 125 ;;
+        health) echo >"${broken}" ;;
+      esac ;;
+    esac ;;
+  rename) [ "$2" = pcp ] || rm -f "${broken}" ;;
+  logs) echo "its last words" ;;`
+  const status = `if [ -f "${broken}" ]; then echo exited; else echo "${state}"; fi`
+  const inspect = `inspect) case "$*" in
+    *.Image*) echo "${runningImage ?? image ?? ""}" ;;
+    *.Mounts*) echo vault-volume ;;
+    *) ${status} ;;
+  esac ;;`
   // `image inspect -f '{{range .RepoDigests}}…'`: the digests the image was
   // pulled by, as repository@sha256:…; `{{.Id}}`, its id.
   const digests = digest
@@ -273,7 +296,7 @@ function host({
       `case "$1" in
   --version) echo "${version}" ;;
   info) case "$*" in *DockerRootDir*) echo "${dockerSnap ? "/var/snap/docker/common/var-lib-docker" : "/var/lib/docker"}"; exit 0 ;; esac; ${dockerRootless ? 'echo "[name=seccomp,profile=builtin name=rootless name=cgroupns]"; ' : ""}${info} ;;
-  inspect) case "$*" in *.Image*) echo "${runningImage ?? image ?? ""}" ;; *) echo "${state}" ;; esac ;;
+  ${inspect}
   ${image_}
   exec) ${request} ;;
   ps) ${ps} ;;
@@ -287,7 +310,7 @@ esac`,
       `case "$1" in
   --version) echo "podman version ${podman}" ;;
   info) echo "${ociRuntime}" ;;
-  inspect) case "$*" in *.Image*) echo "${runningImage ?? image ?? ""}" ;; *) echo "${state}" ;; esac ;;
+  ${inspect}
   ${image_}
   exec) ${request} ;;
   ps) ${ps} ;;
@@ -299,6 +322,14 @@ esac`,
     "systemctl",
     `case "$*" in
   *show-environment*) exit ${session ? 0 : 1} ;;
+  *" restart pcp.service")
+    rm -f "${broken}"
+    if grep -q "${DIGEST}" "${join(home, ".config", "containers", "systemd", "pcp.container")}"; then
+      case "$SHIM_BROKEN" in
+        start) exit 1 ;;
+        health) echo >"${broken}" ;;
+      esac
+    fi ;;
 esac`,
   )
   shim(
@@ -308,7 +339,7 @@ esac`,
   enable-linger) ${linger === "stuck" ? "exit 1" : "exit 0"} ;;
 esac`,
   )
-  shim("curl", `exit ${healthy ? 0 : 22}`)
+  shim("curl", `[ ! -f "${broken}" ] || exit 22; exit ${healthy ? 0 : 22}`)
   answer("uname", `echo "${system}"`)
   answer(
     "id",
@@ -406,6 +437,8 @@ esac`,
           HOME: home,
           PCP_ROOT_PREFIX: sys,
           SHIM_LOG: log,
+          SHIM_BROKEN: "",
+          SHIM_DATABASE: "",
           ...env,
         },
         encoding: "utf8",
@@ -914,6 +947,207 @@ describe("install.sh update", () => {
     )
     expect(result.stdout).toContain("PCP is updated")
     expect(result.stdout).not.toContain("Open it now")
+  })
+})
+
+// A new version that does not start leaves the previous one running, unless
+// it already changed the database.
+describe("install.sh when the new PCP does not start", () => {
+  const OLD = `sha256:${"0d".repeat(32)}`
+  const CHECK = "--rm --network none --no-healthcheck -v vault-volume:/data"
+
+  const order = (calls: string[], ...expected: string[]) => {
+    const at = expected.map((call) => calls.indexOf(call))
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  }
+
+  describe.each([
+    ["Docker", { docker: "works", image: OLD }, "docker"],
+    ["Podman without Quadlet", { podman: "4.3.1", image: OLD }, "podman"],
+  ] as const)("with %s", (_, machineOf, runtime) => {
+    const installed = () => {
+      const machine = host(machineOf)
+      expect(machine.run([], { PCP_PORT: "8080" }).status).toBe(0)
+      return { machine, conf: readFileSync(machine.conf, "utf8") }
+    }
+
+    it("starts the previous container again when the new one cannot be started", () => {
+      const { machine, conf } = installed()
+      const result = machine.run([], { PCP_PORT: "9090", SHIM_BROKEN: "start" })
+      expect(result.status).toBe(1)
+      order(
+        result.calls,
+        `${runtime} stop pcp`,
+        `${runtime} rename pcp pcp-previous`,
+        `${runtime} ${RUN.replace("3000:3000", "9090:3000")}`,
+        `${runtime} rename pcp-previous pcp`,
+        `${runtime} start pcp`,
+        // It is checked on the port it had, not the one that failed.
+        "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:8080/api/health",
+      )
+      expect(result.stderr).toContain("names a port")
+      expect(result.stderr).toContain("previous version of PCP is running")
+      expect(readFileSync(machine.conf, "utf8")).toBe(conf)
+    })
+
+    it("starts it again when the new one does not answer and left the database alone", () => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: "same",
+      })
+      expect(result.status).toBe(1)
+      expect(result.calls.join("\n")).toContain(
+        `${runtime} run ${CHECK} --entrypoint node ${OLD.slice(7)} -e`,
+      )
+      order(
+        result.calls,
+        `${runtime} rename pcp pcp-previous`,
+        `${runtime} rename pcp-previous pcp`,
+        `${runtime} start pcp`,
+      )
+      expect(result.stderr).toContain("its last words")
+      expect(result.stderr).toContain("previous version of PCP is running")
+    })
+
+    it.each([
+      ["changed the database", "changed", "has already changed"],
+      ["may have", "", "could not find out"],
+    ])("stays on the new one when it %s, and says so", (_, database, says) => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: database,
+      })
+      expect(result.status).toBe(1)
+      expect(result.calls).not.toContain(`${runtime} rename pcp-previous pcp`)
+      // Never stopped, which could cut a migration short.
+      expect(result.calls.filter((c) => c === `${runtime} stop pcp`)).toEqual([
+        `${runtime} stop pcp`,
+      ])
+      expect(result.stderr).toContain(says)
+      expect(result.stderr).toContain(`${runtime} logs -f pcp`)
+    })
+
+    it("removes the previous container once the new one answers", () => {
+      const { machine } = installed()
+      const result = machine.run()
+      expect(result.status).toBe(0)
+      expect(result.calls.lastIndexOf(`${runtime} rm -f pcp-previous`)).toBe(
+        result.calls.findIndex((call) => call.includes("/api/health")) + 1,
+      )
+    })
+  })
+
+  describe("with Quadlet", () => {
+    const installed = () => {
+      const machine = host({ podman: "5.2.2", image: OLD })
+      expect(machine.run().status).toBe(0)
+      const unit = readFileSync(machine.unit, "utf8").replace(DIGEST, OLD)
+      writeFileSync(machine.unit, unit)
+      return { machine, unit }
+    }
+
+    it.each([
+      ["cannot be started", "start"],
+      ["does not answer", "health"],
+    ])("puts the previous unit back when the new one %s", (_, broken) => {
+      const { machine, unit } = installed()
+      const result = machine.run([], {
+        PCP_PORT: "9090",
+        SHIM_BROKEN: broken,
+        SHIM_DATABASE: "same",
+      })
+      expect(result.status).toBe(1)
+      expect(readFileSync(machine.unit, "utf8")).toBe(unit)
+      const restart = "systemctl --user restart pcp.service"
+      expect(result.calls.filter((call) => call === restart)).toHaveLength(2)
+      // Podman finds the image by its digest only under a name.
+      order(
+        result.calls,
+        `podman tag ${OLD.slice(7)} ghcr.io/kaperkunde/pcp:previous`,
+        "curl -fs -o /dev/null --max-time 3 http://127.0.0.1:3000/api/health",
+      )
+      expect(result.stderr).toContain("previous version of PCP is running")
+      expect(readFileSync(machine.conf, "utf8")).toContain("PCP_PORT=3000\n")
+    })
+
+    it("stays on the new unit when the database was changed, and says so", () => {
+      const { machine } = installed()
+      const result = machine.run([], {
+        SHIM_BROKEN: "health",
+        SHIM_DATABASE: "changed",
+      })
+      expect(result.status).toBe(1)
+      expect(readFileSync(machine.unit, "utf8")).toBe(UNIT)
+      expect(result.stderr).toContain("has already changed")
+      expect(result.stderr).toContain("journalctl --user -u pcp -f")
+    })
+  })
+
+  it("has nothing to go back to on a first install", () => {
+    const machine = host({ docker: "works", state: "exited" })
+    const result = machine.run([], { SHIM_BROKEN: "start" })
+    expect(result.status).toBe(1)
+    expect(result.calls.join("\n")).not.toContain("docker rename")
+    expect(result.stderr).toContain("docker logs -f pcp")
+  })
+})
+
+// The program install.sh hands the previous image, on a real database: what
+// PCP's own bookkeeping (lib/core/migrate.ts) says to it.
+describe("install.sh's look at the database", () => {
+  const program = /MIGRATION_CHECK='([^']+)'/.exec(
+    readFileSync(INSTALL_SH, "utf8"),
+  )?.[1]
+
+  it.each([
+    [
+      "same",
+      "every migration is one it has",
+      "UPDATE _prisma_migrations SET logs = NULL",
+    ],
+    [
+      "changed",
+      "one is newer",
+      "UPDATE _prisma_migrations SET migration_name = 'later' WHERE migration_name = 'b'",
+    ],
+    [
+      "changed",
+      "one did not finish",
+      "UPDATE _prisma_migrations SET finished_at = NULL WHERE migration_name = 'b'",
+    ],
+  ])("says %s when %s", (answer, _, sql) => {
+    const root = mkdtempSync(join(tmpdir(), "pcp-install-"))
+    roots.push(root)
+    for (const name of ["a", "b"]) {
+      mkdirSync(join(root, "migrations", name), { recursive: true })
+      writeFileSync(
+        join(root, "migrations", name, "migration.sql"),
+        `CREATE TABLE ${name} (id TEXT);`,
+      )
+    }
+    const file = join(root, "pcp.db")
+    applyMigrations({ file, dir: join(root, "migrations") })
+    // Left open, as PCP has it.
+    const sqlite = openDatabase(file)
+    try {
+      sqlite.exec(sql)
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          program!
+            .replace("/data/pcp.db", file)
+            .replace("/app/prisma/migrations/", join(root, "migrations/")),
+        ],
+        { encoding: "utf8" },
+      )
+      expect(result.stdout.trim()).toBe(answer)
+    } finally {
+      sqlite.close()
+    }
   })
 })
 

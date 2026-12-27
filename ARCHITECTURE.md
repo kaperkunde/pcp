@@ -5081,6 +5081,23 @@ update to the copy with a note. With no copy (no timer of PCP's) nothing is
 read, and the unit changes when the installer next runs. `write_unit` leaves drop-ins in `pcp.container.d/` alone
 and names them, since one may do what the unit now does itself.
 
+**A new version that does not start is taken back.** Before it starts the
+new container the installer sets the running one aside
+(`set_previous_aside`): stopped and renamed to `pcp-previous`, or, under
+Quadlet, where systemd removes a unit's container as it stops, the unit's
+text. It is dropped only once `/api/health` answers;
+otherwise `give_up` puts it back on the port it had and the run fails. A
+rollback must not start an older PCP on a migrated database (migrations apply
+at boot and are not undone, and one cut short leaves a line no PCP starts
+on), so where the new PCP ran, `database_state` first asks the previous
+image, in a container with no network and the volume mounted, whether every
+migration in `_prisma_migrations` finished and is one it carries: before the
+new PCP is stopped, so a slow migration is not interrupted, and again after.
+Anything but a clear yes leaves the new PCP in place and says so. Podman
+finds an image by its digest only while it has a name of its repository,
+which the pull moved to the new image, so the previous one is tagged
+`:previous` before its unit starts again.
+
 **Assistants read the version and ask for an install** (#161). Two of
 PCP's own tools, behind `execute_read` and `execute_write`
 (`updates/tools.ts`): `get_version` answers the version, the commit and the
