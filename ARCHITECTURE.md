@@ -3841,7 +3841,8 @@ a tab does not wait behind a call that hangs on it: that call ends with
 the page. `tabs` list and the owner's own input wait for nothing. A caller
 that gives up (an `AbortSignal` on the call, which run_code passes) stops
 waiting at once and passes its turn on; what Playwright was already doing
-finishes alone. One call waits for a download at a time, whichever its
+finishes alone. Only `evaluate` keeps its turn then (`keepTurn`), until the
+script has ended: what the tab may reach is that script's while it runs. One call waits for a download at a time, whichever its
 tab; another meanwhile is told to try again. Profile saves run one at a
 time, and none once the browser has closed, so a call that finished past
 its deadline cannot write over a restore.
