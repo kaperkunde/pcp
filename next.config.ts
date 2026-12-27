@@ -71,7 +71,8 @@ const nextConfig: NextConfig = {
   },
   // Required at runtime, not bundled: better-sqlite3 is a native module;
   // acme-client (HTTPS, lib/core/network/tls.ts) brings axios and
-  // node-forge, which are happier required than bundled; the mail libraries
+  // node-forge, which are happier required than bundled, and @peculiar/x509,
+  // which PCP makes its challenge certificate with; the mail libraries
   // (lib/core/mail/imap.ts) load parts of themselves dynamically and only
   // ever run on the server; patchright-core drives the browser's Chromium
   // (lib/core/browser/) and is never bundled; QuickJS (run_code,
@@ -89,6 +90,7 @@ const nextConfig: NextConfig = {
     "better-sqlite3",
     "@prisma/adapter-better-sqlite3",
     "acme-client",
+    "@peculiar/x509",
     "imapflow",
     "nodemailer",
     "patchright-core",

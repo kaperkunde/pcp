@@ -44,6 +44,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: ^2.4.0
         version: 2.4.0
+      '@peculiar/x509':
+        specifier: ^1.14.3
+        version: 1.14.3
       '@prisma/adapter-better-sqlite3':
         specifier: 7.10.1
         version: 7.10.1
