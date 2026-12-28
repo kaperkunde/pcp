@@ -110,3 +110,22 @@ describe("what a page hides, however deep it is", () => {
     expect(markdown).not.toContain("SECRET")
   })
 })
+
+describe("a page made to be slow", () => {
+  // Each took from seconds to minutes; the bound leaves room for a busy machine.
+  it.each([
+    ["spaces in a block of code", `<pre>a${" ".repeat(500_000)}b</pre>`],
+    ["non-breaking spaces", `<p>a${"\u00a0".repeat(500_000)}b</p>`],
+    ["many hidden elements", "<p hidden>x</p>".repeat(30_000)],
+    [
+      "code inside code",
+      `${"<code>".repeat(300)}[${"1,".repeat(200_000)}x]${"</code>".repeat(300)}`,
+    ],
+  ])("reads %s within a few seconds", (_name, html) => {
+    const started = performance.now()
+
+    readableMarkdown(html, "https://example.com/")
+
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+})
