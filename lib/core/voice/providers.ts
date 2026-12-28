@@ -293,6 +293,16 @@ export function orqOrigin(baseUrl: string | undefined): string | null {
     : null
 }
 
+/** Whose models and voices a provider has: an API endpoint at Orq's has Orq's. */
+export function listsAsOf(provider: {
+  kind: VoiceKind
+  baseUrl?: string
+}): VoiceKind {
+  return provider.kind === "endpoint" && orqOrigin(provider.baseUrl)
+    ? "orq"
+    : provider.kind
+}
+
 /** The path an OpenAI-compatible API speaks at, from its base address. */
 export const SPEECH_PATH = "/audio/speech"
 

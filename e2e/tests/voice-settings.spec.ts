@@ -74,6 +74,18 @@ test("its name, voice and voices are the owner's to change", async ({
   )
 })
 
+test("an assistant's tools for the model and voice are a server, which stays", async ({
+  page,
+}) => {
+  await page.goto("/settings/voice")
+  await page.getByRole("link", { name: "its tools" }).click()
+  await expect(
+    page.getByRole("heading", { name: "PCP Voice", level: 1 }),
+  ).toBeVisible()
+  await expect(page.getByText("change_voice").first()).toBeVisible()
+  await expect(page.getByText("list_voices").first()).toBeVisible()
+})
+
 test("the secret shows its use, until the provider is removed", async ({
   page,
 }) => {

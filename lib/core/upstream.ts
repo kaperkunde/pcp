@@ -34,6 +34,10 @@ import { callCalendarTool, syncCalendarTools } from "./caldav/accounts"
 import { callMailTool, syncMailTools } from "./mail/accounts"
 import { callDeviceTool } from "./voice/device/dispatch"
 import { syncDeviceTools } from "./voice/device/server"
+import {
+  callVoiceSettingsTool,
+  syncVoiceSettingsTools,
+} from "./voice/settings-server"
 import type { MailCredential } from "./mail/types"
 import { fakeGitHubAllowed, type GitHubCredential } from "./repos/github"
 import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
@@ -208,6 +212,7 @@ import {
   isServiceKind,
   isSshKind,
   isStorageKind,
+  isVoiceKind,
   kindNoun,
   renderAuthValue,
   setServerStatus,
@@ -3287,6 +3292,10 @@ async function readServerTools(
     return syncDeviceTools(ctx, server)
   }
 
+  if (isVoiceKind(server.kind)) {
+    return syncVoiceSettingsTools(ctx, server)
+  }
+
   if (isSshKind(server.kind)) {
     return syncSshTools(ctx, server, await sshIdentity(ctx, server), {
       publicUrl,
@@ -3795,7 +3804,8 @@ async function placeSecrets(
   if (
     server.kind === "browser" ||
     server.kind === "wrapper" ||
-    isDeviceKind(server.kind)
+    isDeviceKind(server.kind) ||
+    isVoiceKind(server.kind)
   ) {
     throw invalid(`A secret cannot go to ${kindNoun(server.kind)}.`)
   }
@@ -3961,6 +3971,16 @@ async function dispatchKind(
       toolName,
       open ? await resolveHandles(args, open) : args,
       signal ? { signal } : {},
+    )
+  }
+
+  if (isVoiceKind(server.kind)) {
+    return callVoiceSettingsTool(
+      ctx,
+      server,
+      toolName,
+      open ? await resolveHandles(args, open) : args,
+      { publicUrl },
     )
   }
 

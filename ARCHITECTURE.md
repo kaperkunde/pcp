@@ -5449,6 +5449,19 @@ it, two at once per phone, for at most a minute, and nothing is kept. Kokoro
 also says when each word was spoken, of the text as it reads it aloud;
 `voice/word-times.ts` puts those times on the words as they were written.
 
+**Changing the voice from a conversation.** Once the vault has a voice
+provider it has one server of kind `voice`, "PCP Voice"
+(`voice/settings-server.ts`), made on its next request as PCP's own store is.
+It is a server, and not two more of PCP's own tools, because those have no
+levels: here `list_voices` (Read) and `change_voice` (Write) ask to start with
+and take any level the owner sets, with a line in the request log for each
+call. `change_voice` takes a provider that is there, a model and a voice, and
+nothing else, through `config.ts chooseVoice` and the page's own checks. As on
+the page, a voice is not kept with another maker's model at Orq's. A change
+reaches a phone in a call as `config_changed`; what was chosen in the app is
+not known to PCP, and the answer says so. The duplicate guard leaves these
+tools alone: going back to a voice tried before is no repeat.
+
 **The phone's own tools.** After signing in, the app says what it is and
 which of four groups it may use: time, location, calendars and reminders
 (`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`

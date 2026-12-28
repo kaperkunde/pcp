@@ -197,6 +197,14 @@ export default async function ServerPage({
         </Link>
         , not here.
       </p>
+    ) : kind === "voice" ? (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        The voice providers, their keys and which phones get them are set on{" "}
+        <Link href="/settings/voice" className="text-primary hover:underline">
+          Settings → Voice
+        </Link>
+        , not here.
+      </p>
     ) : storage?.backend === "local" ? null : storage ? (
       <StorageFolderForm
         initial={{
@@ -438,10 +446,11 @@ export default async function ServerPage({
       />
     )
 
-  // A wrapper's tool is paced by the calls its program makes.
+  // A wrapper's tool is paced by the calls its program makes; PCP Voice's
+  // reach no place to pace.
   const pace = await serverPacing(ctx, server.id)
   const pacing =
-    kind === "wrapper" ? null : (
+    kind === "wrapper" || kind === "voice" ? null : (
       <ServerPacingForm
         key={JSON.stringify(pace)}
         serverId={server.id}

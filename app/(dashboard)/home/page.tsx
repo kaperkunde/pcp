@@ -37,10 +37,13 @@ export default async function HomePage() {
     listServers(ctx),
     findOwnStore(ctx),
   ])
-  // Only what PCP comes with (its own store, the browser): the first steps
+  // Only what PCP comes with (its own store, the browser, its voice): the first steps
   // end here, with what to say to an assistant (#163).
   const onlyOwn = servers.every(
-    (server) => server.id === ownStore || server.kind === "browser",
+    (server) =>
+      server.id === ownStore ||
+      server.kind === "browser" ||
+      server.kind === "voice",
   )
   const now = new Date()
   const live = tokens

@@ -11,6 +11,7 @@ import {
   VoiceProviderCard,
 } from "@/components/voice-settings"
 import { orqModels } from "@/lib/core/voice/orq-models"
+import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { voiceOverview } from "@/lib/core/voice/setup"
 import { requireContext } from "@/lib/server/session"
 
@@ -33,6 +34,7 @@ export default async function VoiceSettingsPage({
     searchParams,
     voiceOverview(ctx),
   ])
+  const voiceServer = await ensureVoiceServer(ctx)
   const { providers, candidates, services, phones, secrets } = overview
   const wantedService = services.find((one) => one.id === use)?.id
   const sharing = phones.filter((phone) => phone.shares)
@@ -70,6 +72,17 @@ export default async function VoiceSettingsPage({
           }
         />
       ))}
+
+      {voiceServer ? (
+        <p className="px-1 text-[13px] leading-relaxed text-muted-foreground">
+          An assistant can change the model and voice of a provider here when
+          you ask it to, nothing else. It asks you first until you give{" "}
+          <Link href={`/servers/${voiceServer}`} className="underline">
+            its tools
+          </Link>{" "}
+          another level on the assistant&apos;s page.
+        </p>
+      ) : null}
 
       {candidates.length > 0 ? (
         <ListSection

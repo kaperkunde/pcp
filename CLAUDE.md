@@ -1504,7 +1504,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   over a name PCP holds), and an address typed there is one PCP never
   requests itself: of the direct providers it asks only ElevenLabs, for its
   voices, and Orq, for its models as Settings → Voice opens, at the address
-  `voice/providers.ts` names (`voiceProviderHeader`). An API endpoint of the
+  `voice/providers.ts` names (`voiceProviderHeader`); an assistant's
+  `list_voices` asks the same lists, no more often than `VOICE_LIST_RATE`. An API endpoint of the
   owner's at Orq's router (`orqOrigin`) has Orq's models and voices too, asked
   with its own secret at its own origin (`orqEndpointHeader`). Orq's catalog is
   read without a key, both its lists as untrusted text, bounded and in memory
@@ -1513,7 +1514,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   the owner's becomes one only by their press on Settings → Voice (the use
   is the grant), for the address and key it had then: `voice/target.ts`,
   which says what each provider comes to now, asks for the press again once
-  either moved. The setting is the owner's alone (`OWNER_ONLY_SETTINGS`) and
+  either moved. The setting is the owner's alone (`OWNER_ONLY_SETTINGS`), but
+  for a provider's model and voice: `change_voice`, a tool at the owner's
+  levels of the vault's server of kind `voice` (`voice/settings-server.ts`),
+  sets those two through `config.ts chooseVoice` and never takes a provider,
+  address, key or phone; and
   each provider's key a use of its secret (`SETTING_USES.voice`). A
   self-hosted voice is reached only through the SSH connection
   (`upstream.ts voiceService`, as `searchService`) and re-framed by

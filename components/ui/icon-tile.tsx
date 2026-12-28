@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Box,
   Braces,
   CalendarDays,
@@ -73,6 +74,11 @@ const KINDS: Record<
     icon: Smartphone,
     className: "bg-tile-calendar text-tile-calendar-foreground",
     label: "Your phone",
+  },
+  voice: {
+    icon: AudioLines,
+    className: "bg-tile-calendar text-tile-calendar-foreground",
+    label: "PCP's own",
   },
 }
 

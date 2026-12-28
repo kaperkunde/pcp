@@ -15,6 +15,7 @@ import {
   isServiceKind,
   isSshKind,
   isStorageKind,
+  isVoiceKind,
 } from "./servers"
 import { serviceTool } from "./services/tools"
 import { runCommandTool, RUN_COMMAND } from "./ssh/tools"
@@ -27,6 +28,7 @@ import { validate } from "./tools/validate"
 import type { OpenServer } from "./server-meta"
 import { describeResults } from "./tool-results"
 import { deviceTool } from "./voice/device/catalogue"
+import { voiceSettingsTool } from "./voice/settings-tools"
 
 /**
  * The one check of a call's arguments before anything runs or the owner is
@@ -165,6 +167,10 @@ export function familyTool(
 
   if (isDeviceKind(server.kind)) {
     return deviceTool(toolName)
+  }
+
+  if (isVoiceKind(server.kind)) {
+    return voiceSettingsTool(toolName)
   }
 
   return undefined

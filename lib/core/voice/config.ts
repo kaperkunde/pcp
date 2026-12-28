@@ -20,8 +20,10 @@ import {
   checkedModel,
   cleanLine,
   isKeyedKind,
+  listsAsOf,
   VOICE_KIND_INFO,
   VOICE_KINDS,
+  voiceFamily,
   type VoiceKind,
   type VoiceOption,
 } from "./providers"
@@ -480,6 +482,53 @@ export async function changeVoiceProvider(
       answer,
     }
   })
+}
+
+/** Null is PCP's own choice for the provider; left out, it stays as it is. */
+export type VoiceChoice = { model?: string | null; voice?: string | null }
+
+/**
+ * The model, the voice or both of a provider that is there, and nothing
+ * else of it (an assistant's change, settings-server.ts), by the checks of
+ * the page's own save. As there, a voice does not stay with another maker's
+ * model at Orq's: it could not speak with it.
+ */
+export async function chooseVoice(
+  ctx: VaultContext,
+  id: string,
+  { model, voice }: VoiceChoice,
+): Promise<{ was: VoiceProvider; now: VoiceProvider; voiceDropped: boolean }> {
+  return changeProviders(ctx, async (providers) => {
+    const was = providers.find((one) => one.id === id)
+    if (!was) throw notFound("That voice provider")
+
+    const now: VoiceProvider = { ...was }
+    if (model === null) delete now.defaultModel
+    else if (model !== undefined) now.defaultModel = checkModel(was.kind, model)
+    if (voice === null) delete now.defaultVoice
+    else if (voice !== undefined) now.defaultVoice = checkVoice(voice)
+
+    const voiceDropped =
+      voice === undefined &&
+      was.defaultVoice !== undefined &&
+      makerOf(was) !== makerOf(now)
+    if (voiceDropped) delete now.defaultVoice
+
+    return {
+      providers: providers.map((one) => (one.id === id ? now : one)),
+      answer: { was, now, voiceDropped },
+    }
+  })
+}
+
+/** Whose voices an Orq provider's model speaks with; one maker elsewhere. */
+function makerOf(provider: VoiceProvider): string {
+  const listsAs = listsAsOf(provider)
+  return listsAs === "orq"
+    ? voiceFamily(
+        provider.defaultModel ?? VOICE_KIND_INFO[listsAs].defaultModel ?? "",
+      )
+    : ""
 }
 
 /** Its secret stays under Secrets: the owner's, and maybe used elsewhere. */
