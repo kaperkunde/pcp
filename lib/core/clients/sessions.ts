@@ -4,12 +4,16 @@
  * rules repeated for an app that does not show them (profiles.ts), and the
  * owner's answers to the token's requests, each told once.
  *
- * /mcp is stateless: no request carries a session id, in either protocol
- * era. A session here is a token and the client it came from (its name, or
- * its profile without one), begun again by an initialize and forgotten
- * after SESSION_IDLE_MS without a request. Two conversations of one app on
- * one token at once share a session, and one picked up after a long pause
- * gets the reminder again: both are accepted. In memory only, bounded, and
+ * /mcp is stateless: MCP gives a request no session id, in either protocol
+ * era. Where the client names the conversation itself (ChatGPT's
+ * `openai/session` on a tool call, client-hello.ts), a session is a token
+ * and that conversation. Otherwise it is a token and the client it came from
+ * (its name, or its profile without one), begun again by an initialize; two
+ * conversations of such an app on one token at once share a session, which
+ * is accepted. Either is forgotten after SESSION_IDLE_MS without a request,
+ * so one picked up after a long pause gets the reminder again. The id is the
+ * client's own word and no credential: it decides only what is said once,
+ * never what a token may do or read. In memory only, bounded, and
  * nothing of a request's content: three flags, a time, and the ids of the
  * owner's answers told lately with when they were given.
  */
@@ -67,6 +71,16 @@ const sessions = new Map<string, SessionState>()
 /** The key of a token's session with one client. */
 export function sessionKey(tokenId: string, client: string): string {
   return `${tokenId}\n${client}`
+}
+
+/**
+ * The key of one conversation of a token, by the hash of the id its client
+ * gave it. The client's name is left out: a tool call under the older
+ * protocol does not carry it, and what PCP remembers instead changes when
+ * another app uses the token, which must not start the conversation over.
+ */
+export function conversationKey(tokenId: string, conversation: string): string {
+  return `${tokenId}\nconversation\n${conversation}`
 }
 
 function fresh(now: number): SessionState {

@@ -209,7 +209,11 @@ so in the summary; the bump itself waits for the request.
   `search` (a query; a `ref`, which is what `describe` was; neither, the
   owner's standing rules), `execute_read`, `execute_write`,
   `execute_destructive` and, for a token that runs code, `run_read`,
-  `run_write`, `run_destructive`. Every other tool of PCP's is not registered
+  `run_write`, `run_destructive`, and for a token with `shareFiles`
+  `import_file` (`client-files.ts`: ChatGPT fills in an attachment only in a
+  top-level argument of a listed tool, named in `_meta["openai/fileParams"]`;
+  downloaded from OpenAI's file host alone, its address never repeated or
+  logged). Every other tool of PCP's is not registered
   under its name, found by `search` (kind `pcp`) and run by name through the
   `execute_<tier>` of its own tier (`tool`, with only `arguments` beside
   it), served as its own call (its validator, its log line, the lead); an
@@ -218,6 +222,11 @@ so in the summary; the bump itself waits for the request.
   `call_tool_<tier>`, `run_code_<tier>`, and each of PCP's own tools by
   its name) are retired: refused as unknown tools, and PCP's own tools
   answer only through execute (docs/breaking-changes.md).
+  An entry's description and schema are in every conversation, once per
+  tier: they hold its purpose, tier, how the owner is asked and what a
+  repeated call does; the reference to its options and programs goes in
+  `tools/entry-guides.ts`, which `search` answers for the entry's name as
+  ref (`gateway-tools.test.ts` bounds the whole list).
 - `execute_read`, `execute_write` and `execute_destructive` take one of
   the owner's tools only as a `call_handle` from `search`'s ref
   (`lib/core/call-handles.ts`: an HMAC under the vault key over the token,
@@ -529,10 +538,12 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
   field gets a test in `settings-changes.test.ts`.
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
-  for a support system. By default the owner carries a report to the public
-  page (`support/limits.ts DEFAULT_SUPPORT_PAGE`); PCP sends one only with an
-  address and text secret of the owner's (the vault's `support` setting, the
-  owner's alone; the header from `upstream.ts supportEndpoint`). Every text
+  for a support system. On the owner's press a report goes without one to the
+  app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts
+pageReportsUrl`), with an email address only if they fill it in, or they
+  carry it there; or with an address and text secret of the owner's (the
+  vault's `support` setting, the owner's alone; the header from `upstream.ts
+supportEndpoint`), without which nothing goes by itself. Every text
   goes through `scrub.ts`, and leaves only as the owner was shown it
   (`basis`). `report_problem` (an assistant's) only writes one down and links
   the page; called again with the same text it says what came of it. The AI
