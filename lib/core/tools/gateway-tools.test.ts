@@ -46,6 +46,7 @@ const LISTED = [
   "run_read",
   "run_write",
   "run_destructive",
+  "import_file",
 ]
 
 /**
@@ -211,7 +212,7 @@ afterEach(async () => {
 })
 
 describe("PCP's own tools", () => {
-  it("are listed as the seven entries alone, search first, the rest behind them (#113)", async () => {
+  it("are listed as the entries alone, search first, the rest behind them (#113)", async () => {
     const { tools } = await client.listTools()
 
     expect(tools.map((tool) => tool.name)).toEqual(LISTED)
@@ -229,6 +230,7 @@ describe("PCP's own tools", () => {
       ["run_read", true],
       ["run_write", false],
       ["run_destructive", false],
+      ["import_file", false],
     ])
     expect(
       tools
@@ -314,6 +316,7 @@ describe("PCP's own tools", () => {
         "get_settings",
         "get_version",
         "get_wrapper",
+        "import_file",
         "list_secrets",
         "notify",
         "speak",
@@ -439,7 +442,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -478,6 +481,7 @@ describe("PCP's own tools", () => {
       read_result: /result/,
       share_result: /file/,
       receive_file: /file/,
+      import_file: /^Import a file attached/,
       create_upload_link: /files/,
       check_upload: /upload/,
       register_server: /^Install a container/,

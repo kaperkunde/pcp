@@ -68,6 +68,12 @@ import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import { instructionsBlock } from "./instructions-block"
 import { receiveFile, shareResult } from "./file-links"
 import {
+  CLIENT_FILE_FALLBACK,
+  FILE_PARAMS_META,
+  importClientFile,
+  type ClientFile,
+} from "./client-files"
+import {
   createUploadLink,
   DEFAULT_UPLOAD_FILES,
   MAX_PURPOSE_CHARS,
@@ -742,7 +748,7 @@ const CODE_INSTRUCTIONS =
   "This token can also run code with run_read, run_write or run_destructive: a JavaScript program (an async function's body) that calls the owner's tools with await pcp.call(server, tool, args) and works on what they answer, so a large answer can be filtered, joined or passed from one tool to another without passing through you; console.log prints and return hands back a value. Each runs tools of its tier and below (run_read only Read tools); a call above it is refused, and the program may catch that. Each call follows this token's levels as execute_* does: one the owner has not allowed yet stops the program with their link, handed over as a tool's is. A program that makes several calls the owner has not allowed yet can name them in requires (server, tool, fixed arguments, how many times): the owner answers for all of them on one page, before anything runs, for that one run. Files come back as handles, {\"$result\": …}, to pass on as they are; with keep, so does a secret one tool makes for another, unread by you or the program. The program reaches nothing else: no network, no files, no timers of its own; await pcp.sleep(ms) and pcp.withTimeout(ms, fn) wait on PCP's clock, within the run's time. Every run has an id (run_…); a program still going after about 45 seconds keeps running, and the answer says so: call check_run with its id for how it ends, and don't start it again. A run that failed or is still running may have done part of its work: check it (check_run) before running it again; to run the same program again on purpose pass rerun: true. Inside a program, a Write or Destructive call made again with the same arguments within a while (30 minutes unless the owner set otherwise) is not made twice: pcp.call throws an Error with code \"duplicate_call\" saying how the first one went; { rerun: true, reason } in its options makes it again on purpose."
 
 const FILES_INSTRUCTIONS =
-  "This token can also move files between PCP and your own computer (a sandbox or terminal you run commands in) by link, so a file's bytes never pass through you: share_result gives a link to download a file PCP keeps for you (a browser download, a mail attachment, any handle {\"$result\": …}) with curl, and receive_file gives a link to send a file to with curl -T, and the handle it becomes, to pass to upload_file, send_email's attachments or any tool that takes a file. Such a link is for one file, works for an hour, and anyone holding it can use it: run it, do not repeat it to the owner or put it anywhere else. create_upload_link is the one link for the owner: a page where they upload files from their phone or computer (one they dropped into the chat, a photo, a scan) that you cannot reach yourself; hand it to them as the answer says, and on their next message, whatever it says, call check_upload for the files' handles before you send the link again or assume nothing has arrived."
+  "This token can also move files between PCP and your own computer (a sandbox or terminal you run commands in) by link, so a file's bytes never pass through you: share_result gives a link to download a file PCP keeps for you (a browser download, a mail attachment, any handle {\"$result\": …}) with curl, and receive_file gives a link to send a file to with curl -T, and the handle it becomes, to pass to upload_file, send_email's attachments or any tool that takes a file. Such a link is for one file, works for an hour, and anyone holding it can use it: run it, do not repeat it to the owner or put it anywhere else. create_upload_link is the one link for the owner: a page where they upload files from their phone or computer (one they dropped into the chat, a photo, a scan) that you cannot reach yourself; hand it to them as the answer says, and on their next message, whatever it says, call check_upload for the files' handles before you send the link again or assume nothing has arrived. In ChatGPT, import_file (a tool of its own in your list, not run through execute) takes a file attached to the conversation straight into PCP and answers with its handle: try it before you ask the owner to upload the file again."
 
 const WRAPPER_INSTRUCTIONS =
   'This token can also propose wrappers with create_wrapper: a server whose tools are short JavaScript programs over the owner\'s other tools, for a cleaner way to use a server (fewer arguments, several calls made one, an answer cut to what matters, a secret put where an API wants it, as {"$secret": "<name>"} in a call, where the owner allowed it). Each tool calls only the tools it lists, and can stand in for them in search; it can declare the shape of its answer (output_schema). By default the calls it lists run on the owner\'s approval of the wrapper, so a token needs a level only for the wrapper\'s tool and the server behind it can be hidden from search; call_levels "token" holds them to the calling token\'s own levels instead. The owner reads every program and decides; get_wrapper reads one, update_wrapper and delete_wrapper propose changes.'
@@ -1752,16 +1758,16 @@ export function buildGatewayServer(
   }
 
   /**
-   * The tools a client lists (#113): search, execute_<tier> and
-   * run_<tier>. Everything else of PCP's is reached through them, and a
-   * call by its own name, or by an old entry's name, is refused as an
-   * unknown tool (docs/breaking-changes.md).
+   * The tools a client lists (#113): search, execute_<tier>,
+   * run_<tier> and import_file. Everything else of PCP's is reached
+   * through them, and a call by its own name, or by an old entry's name, is
+   * refused as an unknown tool (docs/breaking-changes.md).
    */
   const entries: Tool[] = []
 
   /**
    * One of PCP's own tools, on the common interface (lib/core/tools/).
-   * An entry is listed, and keeps the tier its name says; any
+   * An entry is listed, and keeps the tier it was made with; any
    * other is one of PCP's own tools, run through execute_<tier> by its
    * name, and found by search (kind pcp), never registered under its name.
    */
@@ -3853,6 +3859,7 @@ export function buildGatewayServer(
   /** The names of the entries, which execute does not run by name. */
   const ENTRY_NAMES = new Set([
     "search",
+    "import_file",
     ...TOOL_TIERS.flatMap((tier) => [callEntryFor(tier), runEntryFor(tier)]),
   ])
 
@@ -7070,6 +7077,67 @@ export function buildGatewayServer(
         })
       },
     })
+
+    // An entry, unlike the rest (#113): ChatGPT fills in an attachment only
+    // in a top-level argument of a tool it lists, named in that tool's _meta
+    // (lib/core/client-files.ts). Listed for every app, since what a token
+    // lists never differs by app. The file argument's shape is OpenAI's.
+    register(
+      {
+        name: "import_file",
+        title: "Import a ChatGPT attachment",
+        description: `Import a file attached in ChatGPT into PCP, without its bytes passing through you: pass the attachment as file, and ChatGPT fills in where PCP downloads it from. Answers with the handle {"$result": id} it is kept under for a day, to pass where a tool wants a file (upload_file, a send_email attachment, save_file). Only for ChatGPT; in any other app, or if it does not work, use create_upload_link (the owner uploads the file) or receive_file (your own computer sends it), through execute_write.`,
+        input: z.object({
+          file: z
+            .object({
+              download_url: z
+                .string()
+                .describe(
+                  "The attachment's temporary address, filled in by ChatGPT.",
+                ),
+              file_id: z
+                .string()
+                .describe("The attachment's id, filled in by ChatGPT."),
+              mime_type: z.string().optional().describe("Its media type."),
+              file_name: z.string().optional().describe("Its name."),
+            })
+            .describe("The file attached to the conversation."),
+        }),
+        output: z.object({
+          result: z.object({ $result: z.string() }),
+          name: z.string().nullable(),
+          type: z.string(),
+          size: z.number(),
+          readableUntil: z.string(),
+        }),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+        meta: { [FILE_PARAMS_META]: ["file"] },
+        quiet: true,
+        invalidHint: () =>
+          `ChatGPT fills in file from an attachment: call import_file again with the attached file itself. ${CLIENT_FILE_FALLBACK}`,
+        async run(args: { file: ClientFile }, ctx) {
+          const kept = await importClientFile(scope.ctx, {
+            tokenId: scope.tokenId,
+            file: args.file,
+            signal: ctx.signal,
+          })
+
+          return ok({
+            result: { $result: kept.id },
+            name: kept.name,
+            type: kept.mediaType,
+            size: kept.length,
+            readableUntil: kept.expiresAt.toISOString(),
+          })
+        },
+      },
+      { entry: true },
+    )
 
     // A page the owner opens on their phone or computer to hand over files
     // the assistant cannot reach (lib/core/upload-links.ts, app/upload/).
@@ -10340,9 +10408,15 @@ export function buildGatewayServer(
 
   OWN_TOOLS.set(server, ownTools)
   // Only the entries are listed, search first, then execute and run by
-  // tier; everything else answers by name, unlisted.
+  // tier, then import_file; everything else answers by name, unlisted.
   const order = (tool: Tool) =>
-    tool.name === "search" ? 0 : tool.name.startsWith("execute_") ? 1 : 2
+    tool.name === "search"
+      ? 0
+      : tool.name.startsWith("execute_")
+        ? 1
+        : tool.name.startsWith("run_")
+          ? 2
+          : 3
   listOnly(
     server,
     [...entries].sort(

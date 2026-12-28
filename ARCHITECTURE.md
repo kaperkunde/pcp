@@ -5560,10 +5560,11 @@ proposes for `update_endpoint`.
 
 An MCP client that connects to `/mcp` receives an `instructions` string
 listing the servers its token can reach, each with the owner's one-line
-description and the number of tools it may see, and a list of seven tools at
+description and the number of tools it may see, and a list of eight tools at
 most (#113): `search`, `execute_read`, `execute_write` and
 `execute_destructive`, and for a token that runs code `run_read`,
-`run_write` and `run_destructive`. Every other tool of PCP's (below, and
+`run_write` and `run_destructive`, and for a token that moves files by link
+`import_file` (File links, below). Every other tool of PCP's (below, and
 two more for a token with the right to manage endpoints, `memory` and
 `read_memory` for a token that keeps memories, `web_fetch` for a token that
 fetches web pages, `check_run` for a token that runs code, and four for a
@@ -5571,7 +5572,7 @@ token that proposes wrappers, all above) is registered on the same server
 but left out of `tools/list` (`tools/serve.ts listOnly`): `search` finds it
 (kind `pcp`) and `execute_<tier>` runs it by name. A list of forty tools
 cost every conversation its definitions and every client's tool picker its
-room, and clients cut long descriptions short; seven entries with honest
+room, and clients cut long descriptions short; a few entries with honest
 annotations keep what a client asks about to the tier a call can do, and
 the longer guidance travels in what `search` answers. A request without a
 valid token is answered 401, and a token makes at most 240 requests a
@@ -6081,6 +6082,23 @@ the route is rate-limited per address, and a download is served as an
 attachment with `nosniff` and a `sandbox` CSP, so nothing in it runs under
 PCP's address. Links are not exported, are wiped with the vault, go with
 their token, and the cleanup removes them with the kept results.
+
+**ChatGPT attachments** (`lib/core/client-files.ts`, `import_file`, the same
+token option). ChatGPT hands a tool an attached file only in a top-level
+argument of a tool it lists, one the tool names in
+`_meta["openai/fileParams"]`, as `{download_url, file_id, mime_type?,
+file_name?}`; `execute_<tier>`'s nested `arguments` cannot carry it. So
+`import_file` is an entry, the one tool besides search, execute and run that a
+client lists, and listed for every app, since a token's list never differs by
+app. PCP downloads the file and keeps it as the token's own result, and
+answers with the handle. The reference came through the model, so the address
+is untrusted: https under `oaiusercontent.com` only, each redirect held to the
+same rule, public addresses only (checked as the socket connects), the
+largest-file limit, 45 seconds. The address is a credential: no answer, error
+or log line repeats it. `file_id` is never used. Anything that fails points to
+`create_upload_link`. The other way there is only `share_result`: OpenAI
+documents file references out of a tool for its widgets, none for a server's
+plain answer.
 
 **Upload links** (`lib/core/upload-links.ts`, `app/upload/[secret]/`) go the
 other way, for files the owner has and the assistant cannot reach: a file
