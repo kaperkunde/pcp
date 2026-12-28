@@ -568,7 +568,10 @@ describe("PCP's own tools", () => {
     // 48,800 characters before the guides moved behind search's ref.
     expect(JSON.stringify(tools).length).toBeLessThan(26_000)
 
-    for (const tool of tools.filter((entry) => entry.name !== "search")) {
+    // import_file runs no tool: it has no guide, and never asks the owner.
+    for (const tool of tools.filter(
+      (entry) => !["search", "import_file"].includes(entry.name),
+    )) {
       const said = JSON.stringify(tool)
 
       // Its guide, asking the owner, and handles.
@@ -683,7 +686,7 @@ describe("PCP's own tools", () => {
       '"limit" is 500, but the inputSchema says at most 50.',
     )
     expect(text).toContain(
-      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit).',
+      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit, schemas, searches).',
     )
     expect(appendRequestLog).toHaveBeenCalledWith(
       expect.objectContaining({
