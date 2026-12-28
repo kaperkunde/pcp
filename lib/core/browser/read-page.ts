@@ -62,37 +62,24 @@ export function isJsonData(text: string): boolean {
   }
 }
 
-function remove(node: Node): void {
-  node.parentNode?.removeChild(node)
-}
+/** An element's text without what is hidden inside it. */
+function shownText(element: Element): string {
+  const parts: string[] = []
 
-/** Takes what the page does not show out of its parsed HTML, and counts it. */
-export function pruneUnshown(doc: Document): LeftOut {
-  const left: LeftOut = { hidden: 0, json: 0, jsonChars: 0 }
-
-  for (const element of Array.from(
-    doc.querySelectorAll("[hidden], [aria-hidden], [style], dialog"),
-  )) {
-    // One inside another already taken out goes with it.
-    if (isHidden(element) && element.isConnected) {
-      left.hidden += 1
-      remove(element)
+  // Never deep enough to matter: htmlToMarkdown reads a page only so deep.
+  const read = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) {
+        parts.push(child.nodeValue ?? "")
+      } else if (child.nodeType === 1 && !isHidden(child as Element)) {
+        read(child)
+      }
     }
   }
 
-  for (const block of Array.from(doc.querySelectorAll("pre, code"))) {
-    if (!block.isConnected) continue
+  read(element)
 
-    const text = block.textContent ?? ""
-
-    if (isJsonData(text)) {
-      left.json += 1
-      left.jsonChars += text.trim().length
-      remove(block)
-    }
-  }
-
-  return left
+  return parts.join("")
 }
 
 /** A page's HTML (or an element's), as read_page gives it. */
@@ -100,10 +87,36 @@ export function readableMarkdown(
   html: string,
   baseUrl: string,
 ): { title: string | null; markdown: string; left: LeftOut } {
-  let left: LeftOut = { hidden: 0, json: 0, jsonChars: 0 }
+  const left: LeftOut = { hidden: 0, json: 0, jsonChars: 0 }
+  // The last block's text that was words: a block that only wraps another has
+  // the same text, and parsing it again at every level takes seconds.
+  let words: string | null = null
   const { title, markdown } = htmlToMarkdown(html, baseUrl, {
-    prune: (doc) => {
-      left = pruneUnshown(doc)
+    // Asked of each element in turn, and never inside one it took out.
+    drop: (element, { cut }) => {
+      if (isHidden(element)) {
+        left.hidden += 1
+        return true
+      }
+
+      if (element.localName !== "pre" && element.localName !== "code") {
+        return false
+      }
+
+      const text = shownText(element)
+
+      if (text === words && !cut) return false
+
+      // A page read only in part can end inside a block of data: half of a
+      // JSON text does not parse, and is no more words than the whole.
+      if (!isJsonData(text) && !(cut && /^\s*[[{]/.test(text))) {
+        words = text
+        return false
+      }
+
+      left.json += 1
+      left.jsonChars += text.trim().length
+      return true
     },
   })
 
