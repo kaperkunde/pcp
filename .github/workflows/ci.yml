@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      # Read-only access to the org's runners, for pick-mac.
+      RUNNER_STATUS_TOKEN:
+        required: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -198,14 +202,43 @@ jobs:
             echo "windows=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # The Mac that builds: kaperkunde-mac (the org's own runner, group "mac")
+  # whenever it is online, otherwise GitHub's image. A fork's pull request
+  # gets no secrets, so it always builds on GitHub's image. When this job
+  # cannot run at all (no GitHub minutes left), the Mac job falls back to
+  # kaperkunde-mac, which needs no minutes.
+  pick-mac:
+    name: Pick the Mac
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          HOSTED: macos-latest
+        run: |
+          runner="$HOSTED"
+          if [ -n "$GH_TOKEN" ]; then
+            status=$(gh api "orgs/$OWNER/actions/runners" \
+              --jq '.runners[] | select(.name == "kaperkunde-mac") | .status' 2>/dev/null || true)
+            if [ "$status" = "online" ]; then runner=kaperkunde-mac; fi
+          fi
+          echo "Building on $runner"
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+
   keychain:
     # The Touch ID keychain module (desktop/native/keychain) compiles only
     # on macOS, so it runs only for a pull request that changes desktop/.
     # The Mac app builds (build-desktop.yml) build it again, for the app.
     name: Touch ID keychain module
-    needs: desktop-changes
-    if: needs.desktop-changes.outputs.desktop == 'true'
-    runs-on: macos-latest
+    needs: [desktop-changes, pick-mac]
+    if: ${{ !cancelled() && needs.desktop-changes.outputs.desktop == 'true' }}
+    runs-on: ${{ needs.pick-mac.outputs.runner || 'kaperkunde-mac' }}
     timeout-minutes: 15
     defaults:
       run:
