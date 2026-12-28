@@ -11,6 +11,9 @@ export const SUPPORT_MAX_URL_CHARS = 500
  */
 export const SUPPORT_MAX_TEXT_CHARS = 8_000
 
+/** The longest email address Kaido takes. */
+export const SUPPORT_MAX_EMAIL_CHARS = 254
+
 /** What the AI agent may add in its own words. */
 export const SUPPORT_MAX_DETAILS_CHARS = 1_000
 

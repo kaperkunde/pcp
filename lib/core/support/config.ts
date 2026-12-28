@@ -10,10 +10,11 @@ import { DEFAULT_SUPPORT_PAGE, SUPPORT_MAX_URL_CHARS } from "./limits"
 
 /**
  * Where reports about PCP go, kept as the vault's setting SETTING_SUPPORT
- * and the owner's alone to change. PCP ships no key: by default the owner
- * takes a report to the public support page themselves. With an address and
- * a key of the owner's own (a Kaido they run or have an app on), PCP can
- * send it, and only then may the AI agent's reports go by themselves.
+ * and the owner's alone to change. PCP ships no key: on the owner's press a
+ * report goes to the support page's app without one (`send.ts
+ * pageReportsUrl`), or they take it there themselves. With an address and a
+ * key of the owner's own (a Kaido they run or have an app on), PCP sends it
+ * there instead, and only then may the AI agent's reports go by themselves.
  */
 
 export const SETTING_SUPPORT = "support"
@@ -25,7 +26,7 @@ export type AgentReports = (typeof AGENT_REPORTS)[number]
 
 export type SupportConfig = {
   on: boolean
-  /** The page the owner takes a report to. */
+  /** The page of the app reports go to, sent by PCP or taken by the owner. */
   page: string
   /** Sends a report from PCP: Kaido's address and the key, a text secret. */
   direct: { url: string; secretId: string } | null
@@ -151,7 +152,7 @@ export async function saveSupportConfig(
 
   if (agent === "auto" && !direct) {
     throw invalid(
-      "Reports can only go by themselves when PCP can send them: fill in the support system's address and key too.",
+      "Reports can only go by themselves with a key of yours: fill in the support system's address and key too.",
     )
   }
 

@@ -39,8 +39,9 @@ Consequences worth knowing:
   to ask you about: they are kept, encrypted, in that request, as any
   call's arguments are.
 - A report about PCP itself (Support) leaves your PCP only on your press,
-  after you read all of it: by default you carry it to the public support page
-  yourself, and PCP sends one only to an address and with a key you filled in.
+  after you read all of it: PCP sends it to its public support page, with your
+  email address only if you fill it in, or to an address and with a key you
+  filled in; or you carry it to the page yourself.
   PCP takes out what looks private first, but it cannot recognise everything:
   read it. Problems your AI agent runs into go by themselves only if you turn
   that on, and then hold nothing the agent or a request wrote.

@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 import { afterAnswer } from "../after-answer"
 import type { VaultContext } from "../context"
 import { keyedHash, sha256Hex } from "../crypto"
@@ -9,7 +11,7 @@ import { vaultOwnerFacts } from "../repos/share-review"
 import { openJson, sealJson } from "../sealed"
 import { supportEndpoint } from "../upstream"
 import { PCP_COMMIT, PCP_VERSION } from "../version"
-import { readSupportConfig } from "./config"
+import { readSupportConfig, type SupportConfig } from "./config"
 import {
   SUPPORT_AGENT_PER_DAY,
   SUPPORT_ASSISTANT_PER_DAY,
@@ -17,20 +19,27 @@ import {
   SUPPORT_KEEP_MS,
   SUPPORT_LISTED,
   SUPPORT_MAX_DETAILS_CHARS,
+  SUPPORT_MAX_EMAIL_CHARS,
   SUPPORT_MAX_TEXT_CHARS,
   SUPPORT_SEND_TIMEOUT_MS,
   SUPPORT_STALE_SEND_MS,
 } from "./limits"
 import { scrubReport } from "./scrub"
-import { requestReport, SupportError } from "./send"
+import {
+  pageEndpoint,
+  pageReportsUrl,
+  requestPageReport,
+  requestReport,
+  SupportError,
+} from "./send"
 
 /**
  * Reports about PCP itself: a problem or an idea, from the owner (the
  * Support page), an assistant (report_problem) or the owner's AI agent
  * (a trouble in a review). Each is scrubbed (scrub.ts), kept sealed, and
  * shown to the owner exactly as it would leave; it leaves only on their
- * press, either carried by them to the public support page or sent by PCP
- * with their own key. The one exception is the agent's, where the owner
+ * press: sent by PCP, to the support page's app or with their own key, or
+ * carried by them to that page. The one exception is the agent's, where the owner
  * turned that on: then without anything the model wrote (`agentTrouble`).
  */
 
@@ -49,7 +58,12 @@ type Stored = {
   /** It went by itself, so without `details`. */
   auto?: true
   issue?: number
+  /** A link the support page mailed, which the owner still has to open. */
+  confirm?: Confirm
 }
+
+/** `arrives`: the report reaches the team only once the link is opened. */
+type Confirm = { email: string; for: "arrives" | "updates" }
 
 export type Report = {
   id: string
@@ -65,6 +79,7 @@ export type Report = {
   removed: number
   auto: boolean
   issue: number | null
+  confirm: Confirm | null
   createdAt: Date
 }
 
@@ -121,6 +136,7 @@ function openReport(ctx: VaultContext, row: Row): Report {
     removed: stored.removed,
     auto: stored.auto === true,
     issue: stored.issue ?? null,
+    confirm: stored.confirm ?? null,
     createdAt: row.createdAt,
   }
 }
@@ -467,24 +483,79 @@ export async function carryReport(
   }
 }
 
+/** How PCP sends a report, or null where only the owner can take it. */
+export function sendsBy(config: SupportConfig): "key" | "page" | null {
+  return config.direct ? "key" : pageReportsUrl(config.page) ? "page" : null
+}
+
+function checkEmail(input: string): string {
+  const email = input.trim()
+
+  if (
+    email &&
+    (email.length > SUPPORT_MAX_EMAIL_CHARS ||
+      !z.email().safeParse(email).success)
+  ) {
+    throw invalid("Enter a whole email address, or none.")
+  }
+
+  return email
+}
+
+/**
+ * Hands a report over. The key it is sent under is the same for the same
+ * words and address, so a second try is not a second report.
+ */
+async function handOver(
+  ctx: VaultContext,
+  config: SupportConfig,
+  report: Report,
+  email: string,
+): Promise<{ issue: number | null; confirm: Confirm["for"] | null }> {
+  const signal = AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS)
+  const sendKey = keyedHash(
+    ctx.dek,
+    "pcp support send",
+    JSON.stringify([report.id, report.outgoing, email]),
+  )
+
+  if (config.direct && config.reporter) {
+    const { issue } = await requestReport(
+      await supportEndpoint(ctx, config.direct),
+      { reporter: config.reporter, text: report.outgoing },
+      sendKey,
+      signal,
+    )
+    return { issue, confirm: null }
+  }
+
+  return requestPageReport(
+    pageEndpoint(pageReportsUrl(config.page)!),
+    { text: report.outgoing, ...(email ? { email } : {}) },
+    sendKey,
+    signal,
+  )
+}
+
 /** Sends a report the owner agreed to, exactly as it was shown (`basis`). */
 export async function sendReport(
   ctx: VaultContext,
   id: string,
   basis: string,
+  email = "",
 ): Promise<Report> {
-  await deliver(ctx, id, { basis })
+  await deliver(ctx, id, { basis, email: checkEmail(email) })
   return (await readReport(ctx, id))!
 }
 
 async function deliver(
   ctx: VaultContext,
   id: string,
-  how: { basis: string } | { auto: true },
+  how: { basis: string; email: string } | { auto: true },
 ): Promise<void> {
   const config = await requireOn(ctx)
 
-  if (!config.direct || !config.reporter) {
+  if (!sendsBy(config) || ("auto" in how && !config.direct)) {
     throw new PcpError(
       "state",
       "PCP cannot send reports itself: take this one to the support page.",
@@ -497,13 +568,19 @@ async function deliver(
     throw notFound("report")
   }
 
+  // Sent already, but it only arrives with a link the owner may not have got.
+  const again =
+    row.status === "sent" && openReport(ctx, row).confirm?.for === "arrives"
+
   // One send at a time; the row as read, so an edit in between stops it.
   const { count } = await db().supportReport.updateMany({
     where: {
       id,
       vaultId: ctx.vaultId,
       changedAt: row.changedAt,
-      status: stale(row) ? "sending" : { in: ["waiting", "carried"] },
+      status: stale(row)
+        ? "sending"
+        : { in: ["waiting", "carried", ...(again ? ["sent"] : [])] },
     },
     data: { status: "sending", changedAt: new Date() },
   })
@@ -529,17 +606,15 @@ async function deliver(
       )
     }
 
-    const { issue } = await requestReport(
-      await supportEndpoint(ctx, config.direct),
-      { reporter: config.reporter, text: report.outgoing },
-      AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS),
-    )
+    const email = "basis" in how ? how.email : ""
+    const { issue, confirm } = await handOver(ctx, config, report, email)
     await setStatus(ctx, id, ["sending"], "sent", {
       ...stored,
       ...(issue !== null ? { issue } : {}),
+      confirm: confirm ? { email, for: confirm } : undefined,
     })
   } catch (error) {
-    await setStatus(ctx, id, ["sending"], "waiting")
+    await setStatus(ctx, id, ["sending"], again ? "sent" : "waiting")
     throw error instanceof SupportError
       ? new PcpError("upstream", error.message)
       : error

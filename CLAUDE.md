@@ -525,10 +525,12 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
   field gets a test in `settings-changes.test.ts`.
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
-  for a support system. By default the owner carries a report to the public
-  page (`support/limits.ts DEFAULT_SUPPORT_PAGE`); PCP sends one only with an
-  address and text secret of the owner's (the vault's `support` setting, the
-  owner's alone; the header from `upstream.ts supportEndpoint`). Every text
+  for a support system. On the owner's press a report goes without one to the
+  app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts
+pageReportsUrl`), with an email address only if they fill it in, or they
+  carry it there; or with an address and text secret of the owner's (the
+  vault's `support` setting, the owner's alone; the header from `upstream.ts
+supportEndpoint`), without which nothing goes by itself. Every text
   goes through `scrub.ts`, and leaves only as the owner was shown it
   (`basis`). `report_problem` (an assistant's) only writes one down and links
   the page; called again with the same text it says what came of it. The AI

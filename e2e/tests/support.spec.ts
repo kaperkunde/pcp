@@ -18,6 +18,8 @@ const SECRET = `Support key ${RUN}`
 let support: Server
 let address: string
 const got: Array<{ auth?: string; text: string }> = []
+const withoutKey: unknown[] = []
+let confirmed = false
 
 test.beforeAll(async () => {
   support = createServer((req, res) => {
@@ -31,6 +33,19 @@ test.beforeAll(async () => {
       }
 
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+
+      if (req.url === "/api/v1/apps/team/pcp/reports") {
+        withoutKey.push(body)
+        const [code, answer] = !body.email
+          ? [400, { field: "email" }]
+          : confirmed
+            ? [201, { outcome: "received", issue: 9 }]
+            : [201, { outcome: "confirm_email", issue: null, mailed: true }]
+        res.writeHead(code, { "Content-Type": "application/json" })
+        res.end(JSON.stringify(answer))
+        return
+      }
+
       got.push({ auth: req.headers.authorization, text: body.text })
       res.writeHead(201, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ id: "r", issue: 7, outcome: "new" }))
@@ -94,6 +109,42 @@ test("the owner reads a report, then takes it to the support page, also on a pho
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
     `The log stays empty ${RUN}, see [address]`,
   )
+  expect(got).toEqual([])
+})
+
+test("the owner has PCP send a report to the page's app without a key", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/support")
+  await page.getByText("Where reports go").click()
+  await page.getByLabel("Support page").fill(`${address}/team/pcp`)
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByText("Saved.")).toBeVisible()
+
+  await page.getByLabel("What went wrong").fill(`Search is slow ${RUN}`)
+  await page.getByRole("button", { name: "Read it first" }).click()
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect(page.getByText(/needs an email address/)).toBeVisible()
+
+  await page.getByLabel(/Your email address/).fill("ada@example.org")
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect(
+    page.getByText(/link that was mailed to ada@example.org/),
+  ).toBeVisible()
+
+  // The link was opened since: sent once more, it says so.
+  confirmed = true
+  await page.getByRole("button", { name: "Send again" }).click()
+  await expect(page.getByText("It arrived as number 9.")).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Send/ })).toHaveCount(0)
+
+  const text = expect.stringContaining(`Problem: Search is slow ${RUN}`)
+  expect(withoutKey).toEqual([
+    { text },
+    { text, email: "ada@example.org" },
+    { text, email: "ada@example.org" },
+  ])
   expect(got).toEqual([])
 })
 
