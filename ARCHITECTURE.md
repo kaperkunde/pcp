@@ -5304,6 +5304,26 @@ call on a server that is not connected stops at "needs connecting" without
 contacting the registration endpoint, and a proposal from an assistant
 contacts nothing at that address but the JMAP look above.
 
+A token the server refuses, or that has run out, is renewed by
+`renewedOAuthTokens` in `upstream.ts`, for MCP servers, endpoints and mail and
+calendar accounts alike: one renewal at a time for each server, which the calls
+that come in meanwhile wait for, because a rotated refresh token works once.
+The SDK's transport gets its token from there and never renews by itself. The
+owner is asked to connect only when there is nothing to renew with, the
+sign-in server says no (an OAuth error such as `invalid_grant`, or HTTP 400,
+401 or 403), or the server moved to another authorization server. One that is
+down, restarting or answers anything else leaves the sign-in as it is (status
+`error`), and the next call tries again. A renewal writes only while PCP still
+holds the refresh token it spent, so it never undoes a sign-in or a
+disconnect of the owner's.
+
+`auth_required` on a server PCP still holds a sign-in for (`oauth_connected_at`
+is set) is a mark, not a verdict: the next call that goes well clears it, and
+its tools are still read again, also by `check_server` with `refresh`, which
+hands over the link to connect it only once that sign-in failed
+(`waitsForOwner` in `server-meta.ts`). An API endpoint's schema is read without
+the sign-in, so only a call clears its mark.
+
 ## Letting assistants sign in: PCP's authorization server
 
 An API token suits a client that takes a header. Custom connectors in

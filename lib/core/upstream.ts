@@ -7,10 +7,13 @@ import {
   auth,
   Client,
   discoverAuthorizationServerMetadata,
+  extractWWWAuthenticateParams,
+  InsufficientScopeError,
   ProtocolError,
   SdkHttpError,
   StreamableHTTPClientTransport,
   UnauthorizedError,
+  type AuthProvider,
   type CallToolResult,
   type OAuthClientMetadata,
   type OAuthClientProvider,
@@ -376,6 +379,13 @@ export class PcpOAuthProvider implements OAuthClientProvider {
   authorizationUrl: URL | null = null
 
   /**
+   * Set when a renewal found the server at another authorization server than
+   * the one PCP is signed in to, as its own metadata says: only the owner can
+   * sign in there.
+   */
+  issuerMoved = false
+
+  /**
    * An API endpoint's token is not bound to a resource (RFC 8707): the
    * schema names no resource identifier, and providers that do not know the
    * parameter can refuse it. Left undefined for MCP servers, where the SDK
@@ -397,8 +407,16 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       clientMetadataUrl?: string
       /** Set for the retry after a provider refused the shared registration. */
       uniqueNonce?: string
+      /**
+       * Set for a renewal (renewOAuthTokens): the refresh token it spends.
+       * What comes of it is written only while PCP still holds that one, so
+       * it never undoes a sign-in, or a disconnect, of the owner's meanwhile.
+       */
+      renews?: string
     },
   ) {
+    this.renews = options.renews
+
     if (server.kind === "openapi") {
       this.validateResourceURL = async () => undefined
     }
@@ -445,7 +463,34 @@ export class PcpOAuthProvider implements OAuthClientProvider {
     return this.options.stateId ?? ""
   }
 
-  async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
+  async clientInformation(info?: {
+    issuer?: string
+  }): Promise<StoredOAuthClientInformation | undefined> {
+    const client = await this.heldClient()
+    const issuer = (client as { issuer?: unknown } | undefined)?.issuer
+
+    // The SDK drops a client bound to another authorization server (SEP-2352)
+    // and registers a new one, which only the owner's browser may do. Without
+    // metadata the issuer is a guess, so a server that is down looks the same.
+    if (
+      !this.interactive &&
+      info?.issuer !== undefined &&
+      typeof issuer === "string" &&
+      bareIssuer(issuer) !== bareIssuer(info.issuer)
+    ) {
+      this.issuerMoved =
+        this.pendingDiscovery?.authorizationServerMetadata?.issuer !== undefined
+      throw new UnauthorizedError(
+        `${this.server.name} needs to be connected in PCP.`,
+      )
+    }
+
+    return client
+  }
+
+  private async heldClient(): Promise<
+    StoredOAuthClientInformation | undefined
+  > {
     if (this.server.oauthClientId) {
       const { clientIssuer } = await this.readStore()
 
@@ -487,9 +532,21 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       : (await this.readStore()).client
   }
 
+  /** Whether the sign-in a renewal is for was replaced or ended meanwhile. */
+  private async superseded(): Promise<boolean> {
+    return (
+      this.renews !== undefined &&
+      (await this.readStore()).tokens?.refresh_token !== this.renews
+    )
+  }
+
   async saveClientInformation(
     clientInformation: StoredOAuthClientInformation,
   ): Promise<void> {
+    if (await this.superseded()) {
+      return
+    }
+
     if (this.server.oauthClientId) {
       // Only the stamp of which authorization server it belongs to; the
       // client itself is the owner's settings.
@@ -559,7 +616,21 @@ export class PcpOAuthProvider implements OAuthClientProvider {
   }
 
   async tokens(): Promise<StoredOAuthTokens | undefined> {
-    return (await this.readStore()).tokens
+    const { tokens } = await this.readStore()
+
+    // The SDK tries again after a refusal: never with the refresh token of a
+    // sign-in the owner made meanwhile, which it would spend.
+    if (
+      this.renews !== undefined &&
+      tokens &&
+      tokens.refresh_token !== this.renews
+    ) {
+      throw new UnauthorizedError(
+        `${this.server.name}'s sign-in was replaced while it was renewed.`,
+      )
+    }
+
+    return tokens
   }
 
   async tokenSet(): Promise<{
@@ -580,11 +651,20 @@ export class PcpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens): Promise<void> {
+    if (await this.superseded()) {
+      return
+    }
+
     await this.updateStore((store) => ({
       ...store,
       tokens,
       tokensSavedAt: new Date().toISOString(),
     }))
+
+    if (this.renews !== undefined) {
+      this.renews = tokens.refresh_token
+    }
+
     await db().mcpServer.update({
       where: { id: this.server.id },
       data: { oauthConnectedAt: new Date() },
@@ -671,6 +751,7 @@ export class PcpOAuthProvider implements OAuthClientProvider {
   }
 
   private pendingDiscovery: OAuthDiscoveryState | undefined
+  private renews: string | undefined
 
   private async readFlowState(): Promise<FlowState | null> {
     const id = this.state()
@@ -721,7 +802,11 @@ export class PcpOAuthProvider implements OAuthClientProvider {
   async invalidateCredentials(
     scope: "all" | "client" | "tokens" | "verifier" | "discovery",
   ): Promise<void> {
-    if (scope === "verifier" || scope === "discovery") {
+    if (
+      scope === "verifier" ||
+      scope === "discovery" ||
+      (await this.superseded())
+    ) {
       return
     }
 
@@ -731,12 +816,6 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       if (scope === "tokens" || scope === "all") {
         delete next.tokens
         delete next.tokensSavedAt
-        void db()
-          .mcpServer.update({
-            where: { id: this.server.id },
-            data: { oauthConnectedAt: null },
-          })
-          .catch(() => {})
       }
 
       if (
@@ -749,6 +828,13 @@ export class PcpOAuthProvider implements OAuthClientProvider {
 
       return next
     })
+
+    if (scope === "tokens" || scope === "all") {
+      await db().mcpServer.updateMany({
+        where: { id: this.server.id },
+        data: { oauthConnectedAt: null },
+      })
+    }
   }
 
   private async readStore(): Promise<OAuthStore> {
@@ -783,6 +869,11 @@ export class PcpOAuthProvider implements OAuthClientProvider {
       })
     }
   }
+}
+
+/** An issuer without the one trailing slash the SDK looks past as well. */
+function bareIssuer(issuer: string): string {
+  return issuer.endsWith("/") ? issuer.slice(0, -1) : issuer
 }
 
 /**
@@ -979,73 +1070,247 @@ export function unredirectedServerFetch(
 const RENEW_MARGIN_MS = 60_000
 
 /**
+ * A sign-in that could not be renewed for now: its sign-in server is down,
+ * restarting or answers nonsense, which says nothing about the sign-in. PCP
+ * keeps it, and the next call tries again.
+ */
+class RenewalUnavailable extends PcpError {
+  constructor(
+    server: Pick<OpenServer, "name">,
+    status: number | undefined,
+    /** What a request failed with, such as the public-only rule's refusal. */
+    readonly cause?: unknown,
+  ) {
+    super(
+      "upstream",
+      `${server.name}'s sign-in could not be renewed just now: its sign-in server ${status === undefined ? "could not be reached" : `answered HTTP ${status}`}. PCP keeps the sign-in and tries again with the next call.`,
+    )
+  }
+}
+
+/** The answers of a token address that mean no, also without an OAuth error. */
+const RENEWAL_REFUSALS = [400, 401, 403]
+
+type RenewOptions = {
+  publicUrl: string
+  /** The access token the server refused, or that has run out. */
+  refused: string | undefined
+  /** What the server's 401 named, for an MCP server. */
+  resourceMetadataUrl?: URL
+  fetchFn?: FetchLike
+}
+
+/** Renewals under way, by server: a refresh token may work only once. */
+const oauthRenewals = new Map<string, Promise<StoredOAuthTokens>>()
+
+/**
+ * New tokens for a server whose access token was refused or has run out: one
+ * renewal at a time for each server, which calls that come in meanwhile wait
+ * for. One that finds the token replaced already takes that one.
+ */
+async function renewedOAuthTokens(
+  ctx: VaultContext,
+  server: OpenServer,
+  options: RenewOptions,
+): Promise<StoredOAuthTokens> {
+  for (;;) {
+    const running = oauthRenewals.get(server.id)
+
+    if (running) {
+      const tokens = await running
+
+      // Unless it ended with the very token this call was refused with.
+      if (tokens.access_token !== options.refused) {
+        return tokens
+      }
+
+      continue
+    }
+
+    const renewal = renewOAuthTokens(ctx, server, options).finally(() =>
+      oauthRenewals.delete(server.id),
+    )
+    oauthRenewals.set(server.id, renewal)
+
+    return renewal
+  }
+}
+
+/** The tokens PCP holds now, whatever `server` was read with. */
+async function heldOAuthTokens(ctx: VaultContext, server: OpenServer) {
+  const row = await db().mcpServer.findFirst({
+    where: { id: server.id, vaultId: ctx.vaultId },
+    select: { oauthTokensId: true, oauthConnectedAt: true },
+  })
+  const current: OpenServer = {
+    ...server,
+    oauthTokensId: null,
+    oauthConnectedAt: null,
+    ...row,
+  }
+
+  return {
+    current,
+    ...(await new PcpOAuthProvider(ctx, current, {
+      redirectUrl: "",
+      publicUrl: "",
+    }).tokenSet()),
+  }
+}
+
+function runsOut(
+  tokens: StoredOAuthTokens,
+  savedAt: string | undefined,
+  marginMs = RENEW_MARGIN_MS,
+): boolean {
+  const { expiresAt } = tokenLifetime(tokens, savedAt)
+
+  return expiresAt !== null && expiresAt.getTime() - marginMs <= Date.now()
+}
+
+/**
+ * One renewal. UnauthorizedError only when the owner has to connect: there is
+ * nothing to renew with, or the sign-in server refused. Any other failure is
+ * RenewalUnavailable, and the sign-in stays.
+ */
+async function renewOAuthTokens(
+  ctx: VaultContext,
+  server: OpenServer,
+  { publicUrl, refused, resourceMetadataUrl, fetchFn }: RenewOptions,
+): Promise<StoredOAuthTokens> {
+  const signIn = () =>
+    new UnauthorizedError(`${server.name} needs to be connected in PCP.`)
+  const { current, tokens: held, savedAt } = await heldOAuthTokens(ctx, server)
+
+  if (!held?.access_token) {
+    throw signIn()
+  }
+
+  if (held.access_token !== refused && !runsOut(held, savedAt)) {
+    return held
+  }
+
+  if (!held.refresh_token) {
+    // Nothing to renew with: what PCP holds is over, and saying it is
+    // connected would be untrue. An MCP server's token is sent to its last
+    // moment, so it is over only then.
+    if (runsOut(held, savedAt, current.kind === "mcp" ? 0 : undefined)) {
+      await db().mcpServer.updateMany({
+        where: { id: server.id, oauthTokensId: current.oauthTokensId },
+        data: { oauthConnectedAt: null },
+      })
+    }
+
+    throw signIn()
+  }
+
+  const provider = new PcpOAuthProvider(ctx, current, {
+    redirectUrl: oauthRedirectUrl(publicUrl),
+    publicUrl,
+    renews: held.refresh_token,
+  })
+  // A client PCP registered itself renews with the methods its server
+  // published; the owner's client keeps the approved sign-in as it is.
+  const fixed = current.oauthClientId ? undefined : endpointDiscovery(current)
+
+  if (fixed) {
+    await provider.saveDiscoveryState(
+      (await verifiedEndpointDiscovery(current, fixed)).discovery,
+    )
+  }
+
+  // The SDK takes any failed renewal for a sign-in that is over and starts a
+  // new one, which nobody can finish here. What the token address answered
+  // (the one POST of a renewal) says which it was.
+  const send = fetchFn ?? serverFetch(current) ?? fetch
+  let answered: number | undefined
+  let failed: unknown
+
+  try {
+    // A refresh token is spent on the way: the SDK saves the new set, or
+    // forgets the old one when the server says it is no longer good.
+    await auth(provider, {
+      serverUrl: current.url,
+      scope: current.oauthScope ?? undefined,
+      ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+      fetchFn: async (url, init) => {
+        try {
+          const response = await send(url, init)
+
+          if (init?.method === "POST") {
+            answered = response.status
+          }
+
+          return response
+        } catch (error) {
+          failed = error
+          throw error
+        }
+      },
+    })
+  } catch (error) {
+    if (!(error instanceof UnauthorizedError)) {
+      throw error
+    }
+
+    const { tokens: left } = await heldOAuthTokens(ctx, server)
+
+    if (
+      left?.access_token === held.access_token &&
+      !provider.issuerMoved &&
+      !(answered !== undefined && RENEWAL_REFUSALS.includes(answered))
+    ) {
+      throw new RenewalUnavailable(server, answered, failed)
+    }
+
+    // Else forgotten as refused, or the owner connected it meanwhile.
+    if (!left?.access_token || left.access_token === held.access_token) {
+      throw signIn()
+    }
+
+    return left
+  }
+
+  const { tokens } = await heldOAuthTokens(ctx, server)
+
+  // Disconnected by the owner while it was renewed.
+  if (!tokens?.access_token) {
+    throw signIn()
+  }
+
+  return tokens
+}
+
+/**
  * The access token an OAuth endpoint's call carries, renewed first when it
- * has run out (or `renew` says the API refused it). Without a token, or one
- * that cannot be renewed, the endpoint needs connecting: UnauthorizedError,
- * as for an MCP server.
+ * has run out (or `renew` says the API refused `refused`). Without a token,
+ * or one that cannot be renewed, the endpoint needs connecting:
+ * UnauthorizedError, as for an MCP server.
  */
 async function endpointToken(
   ctx: VaultContext,
   server: OpenServer,
-  { publicUrl, renew = false }: { publicUrl: string; renew?: boolean },
+  {
+    publicUrl,
+    renew = false,
+    refused,
+  }: { publicUrl: string; renew?: boolean; refused?: string },
 ): Promise<{ access: string; refresh: string | undefined }> {
-  const provider = new PcpOAuthProvider(ctx, server, {
+  const held = await new PcpOAuthProvider(ctx, server, {
     redirectUrl: oauthRedirectUrl(publicUrl),
     publicUrl,
-  })
-  const held = await provider.tokenSet()
+  }).tokenSet()
   let tokens = held.tokens
-  const signIn = `${server.name} needs to be connected in PCP.`
 
   if (!server.oauthConnectedAt || !tokens?.access_token) {
-    throw new UnauthorizedError(signIn)
+    throw new UnauthorizedError(`${server.name} needs to be connected in PCP.`)
   }
 
-  const { expiresAt } = tokenLifetime(tokens, held.savedAt)
-  const expired =
-    expiresAt !== null && expiresAt.getTime() - RENEW_MARGIN_MS <= Date.now()
-
-  if (renew || expired) {
-    if (!tokens.refresh_token) {
-      // Nothing to renew with: what PCP holds is over, and saying it is
-      // connected would be untrue.
-      if (expired) {
-        await db().mcpServer.update({
-          where: { id: server.id },
-          data: { oauthConnectedAt: null },
-        })
-      }
-
-      throw new UnauthorizedError(signIn)
-    }
-
-    // A client PCP registered itself renews with the methods its server
-    // published; the owner's client keeps the approved sign-in as it is.
-    const fixed = server.oauthClientId ? undefined : endpointDiscovery(server)
-
-    if (fixed) {
-      await provider.saveDiscoveryState(
-        (await verifiedEndpointDiscovery(server, fixed)).discovery,
-      )
-    }
-
-    // A refresh token is spent on the way: the SDK saves the new set, or
-    // forgets the old one and asks for a sign-in nobody can give here.
-    const result = await auth(provider, {
-      serverUrl: server.url,
-      scope: server.oauthScope ?? undefined,
-      fetchFn: serverFetch(server),
+  if (renew || runsOut(tokens, held.savedAt)) {
+    tokens = await renewedOAuthTokens(ctx, server, {
+      publicUrl,
+      refused: (renew ? refused : undefined) ?? tokens.access_token,
     })
-
-    if (result !== "AUTHORIZED") {
-      throw new UnauthorizedError(signIn)
-    }
-
-    ;({ tokens } = await provider.tokenSet())
-
-    if (!tokens?.access_token) {
-      throw new UnauthorizedError(signIn)
-    }
   }
 
   return { access: tokens.access_token, refresh: tokens.refresh_token }
@@ -1550,10 +1815,13 @@ async function credential(
   {
     publicUrl,
     renew = false,
+    refused,
   }: {
     /** Needed for an OAuth token PCP sends itself, which may be renewed. */
     publicUrl?: string
     renew?: boolean
+    /** With renew: the headers that were refused, as this answered them. */
+    refused?: Record<string, string>
   } = {},
 ): Promise<Credential> {
   if (server.authType === "basic") {
@@ -1584,6 +1852,7 @@ async function credential(
     const token = await endpointToken(ctx, server, {
       publicUrl: publicUrl ?? "",
       renew,
+      refused: refused?.Authorization?.replace(/^Bearer /, ""),
     })
     const value = `Bearer ${token.access}`
 
@@ -2524,6 +2793,8 @@ async function mailCredential(
     return { headers, redact, login }
   }
 
+  let sent = headers
+
   return {
     headers,
     redact,
@@ -2533,7 +2804,9 @@ async function mailCredential(
         const renewed = await credential(ctx, server, {
           publicUrl,
           renew: true,
+          refused: sent,
         })
+        sent = renewed.headers
         return { headers: renewed.headers, redact: renewed.redact }
       } catch (error) {
         if (error instanceof UnauthorizedError) {
@@ -2628,6 +2901,37 @@ async function failureSecrets(
 }
 
 /**
+ * How the SDK's transport signs in to an OAuth server: with the token PCP
+ * holds, renewed when the server refuses it (renewedOAuthTokens) rather than
+ * by the SDK, which would renew once for every call that is refused.
+ */
+function transportSignIn(
+  ctx: VaultContext,
+  server: OpenServer,
+  provider: PcpOAuthProvider,
+  publicUrl: string,
+): AuthProvider {
+  let sent: string | undefined
+  let renewed: string | undefined
+
+  return {
+    token: async () =>
+      (sent = renewed ?? (await provider.tokens())?.access_token),
+    onUnauthorized: async ({ response, fetchFn }) => {
+      const { resourceMetadataUrl } = extractWWWAuthenticateParams(response)
+      renewed = (
+        await renewedOAuthTokens(ctx, server, {
+          publicUrl,
+          refused: sent,
+          ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+          fetchFn,
+        })
+      ).access_token
+    },
+  }
+}
+
+/**
  * A connected client for one server. The caller closes it. An OAuth server
  * without tokens throws UnauthorizedError; the owner connects it from the UI.
  */
@@ -2665,7 +2969,9 @@ export async function openUpstream(
     // a host that wraps fetch with a cache (Next.js) out of the way when the
     // SDK aborts its event stream on close.
     requestInit: { headers, cache: "no-store" },
-    ...(provider ? { authProvider: provider } : {}),
+    ...(provider
+      ? { authProvider: transportSignIn(ctx, server, provider, publicUrl) }
+      : {}),
     fetch: async (url, init) => {
       const response = await reach(url, init)
 
@@ -3517,6 +3823,7 @@ async function callEndpoint(
               const renewed = await credential(ctx, server, {
                 publicUrl,
                 renew: true,
+                refused: headers,
               })
               return { ...renewed, redact: [...renewed.redact, ...placed] }
             },
@@ -4423,7 +4730,12 @@ function describeFailure(
     }
   }
 
-  if (error instanceof UnauthorizedError) {
+  // A request that needs more than the sign-in allows is the owner's too:
+  // they sign in again.
+  if (
+    error instanceof UnauthorizedError ||
+    error instanceof InsufficientScopeError
+  ) {
     // Still true until the owner gives it a client: a sync or a call does
     // not change what the server allows.
     if (
@@ -4450,6 +4762,10 @@ function describeFailure(
       status: "refused",
       message: `${error.message} The sign-in is kept: with the right secret saved, calls work again.`,
     }
+  }
+
+  if (error instanceof RenewalUnavailable) {
+    return { status: "error", message: error.message }
   }
 
   const message = error instanceof Error ? error.message : String(error)
