@@ -1554,6 +1554,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   the owner's words is framed as recognised speech from their phone and
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page.
+  What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
+  from closed lists and the vault's names, never the assistant's words, an
+  argument, a site, a secret's name or an `ownerOnly` line; a new request
+  kind goes there, with a test.
   What a session shows (`speak`'s `show`, and a markdown link in a spoken
   line, of which only the label is said) goes through `voice/show.ts`: https
   only, each link apart with the site it opens, no link left in the text, a
