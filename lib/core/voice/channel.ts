@@ -16,7 +16,7 @@ import {
   pendingDeviceCalls,
   type RequestOutcome,
 } from "./link"
-import { turnMessage } from "./turn-text"
+import { turnMessage, wantsReply } from "./turn-text"
 import { keptTurn, type KeptTurn, type TurnBody } from "./turns"
 
 /**
@@ -117,6 +117,8 @@ export type Channel = {
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
   deliveredThrough: number
+  /** The session has words of the owner's and has said nothing since. */
+  replyDue: boolean
   held: Held | null
   call: CallState
   stream: StreamSink | null
@@ -204,6 +206,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     inbox: new Map(),
     delivered: new Map(),
     deliveredThrough: 0,
+    replyDue: false,
     held: null,
     call: "live",
     stream: null,
@@ -498,6 +501,8 @@ export function speak(channel: Channel, input: SayInput): Spoken {
       waiters: new Set(),
     }
     keepSay(channel, entry)
+    // A status is only shown: the owner still heard nothing.
+    channel.replyDue = false
   }
 
   emit(channel, "say", say)
@@ -597,9 +602,10 @@ function noteThrough(channel: Channel): void {
   }
 }
 
-function markDelivered(channel: Channel, turnId: string, n: number): void {
+function markDelivered(channel: Channel, turnId: string, turn: KeptTurn): void {
   channel.inbox.delete(turnId)
-  channel.delivered.set(turnId, n)
+  channel.delivered.set(turnId, turn.n)
+  if (wantsReply(turn)) channel.replyDue = true
 
   for (const id of channel.delivered.keys()) {
     if (channel.delivered.size <= MAX_REMEMBERED_TURNS) break
@@ -613,7 +619,7 @@ export function takeTurns(channel: Channel): TurnEntry[] {
     .filter(([, entry]) => !entry.sending)
     .sort(([, a], [, b]) => a.turn.n - b.turn.n)
 
-  for (const [id, entry] of taken) markDelivered(channel, id, entry.turn.n)
+  for (const [id, entry] of taken) markDelivered(channel, id, entry.turn)
   if (taken.length > 0) noteThrough(channel)
 
   return taken.map(([, entry]) => entry)
@@ -693,7 +699,7 @@ export function turnSent(channel: Channel, turnId: string): void {
   const entry = channel.inbox.get(turnId)
 
   if (entry) {
-    markDelivered(channel, turnId, entry.turn.n)
+    markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
   }
 }
