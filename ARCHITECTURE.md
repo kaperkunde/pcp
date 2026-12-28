@@ -5583,7 +5583,7 @@ conversation. A request without a
 valid token is answered 401, and a token makes at most 240 requests a
 minute, one message each (`app/mcp/route.ts`). The tools:
 
-- `search(query?, ref?, server?, kind?, limit?)` opens its description with
+- `search(query?, ref?, server?, kind?, limit?, schemas?, searches?)` opens its description with
   "Check first:", so a client that shows a deferred tool's first words
   still says to call it before anything else. With neither `query` nor
   `ref` (nor `server` or `kind`), it answers with the owner's standing
@@ -5627,6 +5627,20 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
   the query is added to its keyword score.
+  With `schemas: true`, each tool found (the owner's and PCP's own) is also
+  described after the result lines, one line of JSON each: what its `ref`
+  gives but for its outputSchema, annotations and icons, its inputSchema and
+  `call_handle` made from the same row (`describedHit`), so it can be run
+  without looking it up. It is off unless asked for: a result line alone
+  carries no handle, and `execute_<tier>` takes no name either way.
+  `searches` takes up to `MAX_SEARCHES` searches and refs in one call, each
+  with its own arguments and answered as on its own under a `## Search n:`
+  heading (`searchMany`), a refused one in its place; what they rank is read
+  once, and their queries are embedded in one request. Such an answer is at
+  most `MAX_SEARCH_CHARS`: a description that does not fit, or is over
+  `MAX_SEARCH_SCHEMA_CHARS`, is left out whole and its ref named, never cut,
+  each search's best results first; a search or ref that does not fit says to
+  make it alone.
 - `list_tools(server, offset?)` names every tool the token sees on one
   server, by name, with its level (`allowed` or `ask`) and a summary,
   `LIST_PAGE_SIZE` at a time (`listTools` in `lib/core/search.ts`), so an
@@ -5646,7 +5660,7 @@ minute, one message each (`app/mcp/route.ts`). The tools:
 - `execute_read`, `execute_write` and `execute_destructive`
   (`call_handle, arguments, fields?, decode?, keep?`, or `tool, arguments`),
   one per tier (Tool tiers, below), take no server name. One of the owner's
-  tools is named only by the handle `search` gave for its ref, so a tool is
+  tools is named only by the handle `search` gave with its schema, so a tool is
   always looked up before it is called; one of PCP's own tools is named by
   `tool`, its bare name (`pcp/<name>` and an app's prefix read as it), with
   its own `arguments` (and, on `execute_write` and `execute_destructive`,
