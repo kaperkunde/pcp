@@ -15,7 +15,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NEXT_TELEMETRY_DISABLED=1
 
 RUN corepack disable \
-  && npm install -g --no-update-notifier pnpm@10.33.0
+  && npm install -g --no-update-notifier pnpm@10.34.10
 
 FROM base AS deps
 
@@ -102,7 +102,7 @@ RUN groupadd --system --gid 1001 nodejs \
 #   About 50 MB; Mesa's LLVM is already there for Xvfb. Mesa wants a
 #   python3 for a script PCP never runs: naming python3-minimal settles
 #   that with it, not the whole of Python (20 MB less).
-ARG PLAYWRIGHT_VERSION=1.63.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PCP_BROWSER_SANDBOX=off
 RUN npx -y --no-update-notifier patchright-core@${PLAYWRIGHT_VERSION} install --with-deps --no-shell chromium \

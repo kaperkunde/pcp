@@ -12,6 +12,7 @@ import { createRequire } from "node:module"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { runInNewContext } from "node:vm"
 
 import {
   afterAll,
@@ -96,19 +97,33 @@ describe("whether the browser uses a virtual display", () => {
   })
 })
 
+/**
+ * One of patchright-core's lists of features (chromiumSwitches.ts), as its
+ * bundle works it out: the array and the filter after it, which leaves some
+ * of the names in the array out again.
+ */
+function playwrightList(
+  name: "disabledFeatures" | "enabledFeatures",
+  env: Record<string, string> = {},
+): string[] {
+  const bundle = readFileSync(
+    createRequire(import.meta.url).resolve("patchright-core/lib/coreBundle"),
+    "utf8",
+  )
+  const source = bundle.match(
+    new RegExp(
+      `^ +${name} = (?:\\(\\) => )?(\\[[^\\]]*\\]\\.filter\\(.*\\));$`,
+      "m",
+    ),
+  )?.[1]
+  expect(source, name).toBeDefined()
+
+  return [...(runInNewContext(source!, { process: { env } }) as string[])]
+}
+
 describe("Chromium's switches on the virtual display", () => {
   it("carry the features Playwright turns off, since Chromium keeps only the last list", () => {
-    const bundle = readFileSync(
-      createRequire(import.meta.url).resolve("patchright-core/lib/coreBundle"),
-      "utf8",
-    )
-    const list = bundle.match(/disabledFeatures = \[([^\]]*)\]/)?.[1]
-    expect(list).toBeDefined()
-
-    const playwrights = list!
-      .split("\n")
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .flatMap((line) => [...line.matchAll(/"([^"]+)"/g)].map((m) => m[1]))
+    const playwrights = playwrightList("disabledFeatures")
 
     expect(playwrights.length).toBeGreaterThan(0)
     expect([...PLAYWRIGHT_DISABLED_FEATURES]).toEqual(playwrights)
@@ -160,22 +175,13 @@ describe("Chromium's switches on the virtual display", () => {
   })
 
   it("carry the features Playwright turns on with the GPU's, since Chromium keeps only the last list", () => {
-    const bundle = readFileSync(
-      createRequire(import.meta.url).resolve("patchright-core/lib/coreBundle"),
-      "utf8",
-    )
-    const switches = bundle.match(
-      /chromiumSwitches = \(options\) => \[([\s\S]*?)\]\.filter/,
-    )?.[1]
-    expect(switches).toBeDefined()
-    const playwrights = [
-      ...switches!.matchAll(/"--enable-features=([^"]+)"/g),
-    ].flatMap((m) => m[1]!.split(","))
+    const legacy = { PLAYWRIGHT_LEGACY_SCREENSHOT: "1" }
+    const playwrights = playwrightList("enabledFeatures")
+    const playwrightsLegacy = playwrightList("enabledFeatures", legacy)
     expect(playwrights.length).toBeGreaterThan(0)
-    expect(switches).toContain(
-      'process.env.PLAYWRIGHT_LEGACY_SCREENSHOT ? "" : "--enable-features=',
-    )
+    expect(playwrightsLegacy).not.toEqual(playwrights)
     expect(playwrightEnabledFeatures({})).toEqual(playwrights)
+    expect(playwrightEnabledFeatures(legacy)).toEqual(playwrightsLegacy)
 
     const enable = (env: Record<string, string>) => {
       const lists = displaySwitches("gpu", env).filter((s) =>
@@ -185,8 +191,8 @@ describe("Chromium's switches on the virtual display", () => {
       return lists[0]!.slice("--enable-features=".length).split(",")
     }
     expect(enable({})).toEqual([...playwrights, "Vulkan"])
-    // Playwright leaves its own out with this set, and so does PCP.
-    expect(enable({ PLAYWRIGHT_LEGACY_SCREENSHOT: "1" })).toEqual(["Vulkan"])
+    // Playwright leaves one of its own out with this set, and so does PCP.
+    expect(enable(legacy)).toEqual([...playwrightsLegacy, "Vulkan"])
     expect(
       displaySwitches("gpu", {}).filter((s) =>
         s.startsWith("--disable-features="),

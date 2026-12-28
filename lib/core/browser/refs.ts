@@ -328,7 +328,9 @@ export function refsOf(holder: RefHolder): TabRefs {
 async function documentKey(page: Page): Promise<string | null> {
   try {
     const origin = await bounded(
-      page.evaluate(() => performance.timeOrigin, undefined, undefined, true),
+      page.evaluate(() => performance.timeOrigin, undefined, {
+        isolatedContext: true,
+      }),
       ACTION_TIMEOUT_MS,
       "performance.timeOrigin",
     )
