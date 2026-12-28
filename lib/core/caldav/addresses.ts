@@ -205,3 +205,34 @@ export function acceptedAddress(
 export function isElsewhere(address: string, typed: string): boolean {
   return new URL(address).origin !== new URL(typed).origin
 }
+
+/**
+ * Whether an id's object part names one object in its calendar, also once a
+ * server has decoded it: no backslash (a separator to URL parsing), and no
+ * empty, `.` or `..` part, percent-encoded or with a path parameter. Other
+ * percent-encoding is fine: ids carry names as the server spells them.
+ */
+export function isObjectName(name: string): boolean {
+  return (
+    !name.includes("\\") &&
+    !name
+      .replace(/%2e/gi, ".")
+      .split(/\/|%2f|%5c/i)
+      .some((part) => /^\.{0,2}(;.*)?$/.test(part))
+  )
+}
+
+/** An object's address, directly inside its calendar; null for any other. */
+export function objectAddress(calendar: string, name: string): string | null {
+  const base = calendar.endsWith("/") ? calendar : `${calendar}/`
+
+  if (!isObjectName(name)) {
+    return null
+  }
+
+  const href = new URL(`./${name}`, base).toString()
+
+  return href.startsWith(base) && /^[^/?#]+$/.test(href.slice(base.length))
+    ? href
+    : null
+}

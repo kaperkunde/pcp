@@ -33,6 +33,7 @@ import { deleteManagedSecret } from "../secrets"
 import { throttleOf, withThrottle } from "../throttle-signal"
 import {
   acceptedAddress,
+  objectAddress,
   requireEncryptedOrPrivate,
   validateCalDavUrl,
 } from "./addresses"
@@ -479,14 +480,19 @@ function objectRef(
     )
   }
 
-  const base = calendar.href.endsWith("/") ? calendar.href : `${calendar.href}/`
-
-  return { calendar, href: new URL(`./${object}`, base).toString(), object }
+  return { calendar, href: objectHref(calendar, object), object }
 }
 
 function objectHref(calendar: CalendarInfo, object: string): string {
-  const base = calendar.href.endsWith("/") ? calendar.href : `${calendar.href}/`
-  return new URL(`./${object}`, base).toString()
+  const href = objectAddress(calendar.href, object)
+
+  if (!href) {
+    throw new DavRequestError(
+      "An id names one event or reminder in its calendar: give it as list_events or list_reminders does.",
+    )
+  }
+
+  return href
 }
 
 // ---------------------------------------------------------------------------
