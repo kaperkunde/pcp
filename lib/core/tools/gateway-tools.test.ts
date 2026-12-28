@@ -553,9 +553,58 @@ describe("PCP's own tools", () => {
       tools.find((tool) => tool.name === name)!.description!.length
 
     for (const tier of ["read", "write", "destructive"]) {
-      expect(length(`run_${tier}`)).toBeLessThan(3_000)
+      expect(length(`run_${tier}`)).toBeLessThan(1_500)
     }
     expect(length("register_server")).toBeLessThan(2_500)
+  })
+
+  it("keep what every conversation carries of the seven entries small, each with its own rules", async () => {
+    const { tools } = await client.listTools()
+
+    // 48,800 characters before the guides moved behind search's ref.
+    expect(JSON.stringify(tools).length).toBeLessThan(26_000)
+
+    for (const tool of tools.filter((entry) => entry.name !== "search")) {
+      const said = JSON.stringify(tool)
+
+      // Its guide, asking the owner, and handles.
+      expect(tool.description, tool.name).toContain(
+        `search with ref "${tool.name}"`,
+      )
+      expect(tool.description, tool.name).toMatch(
+        /the owner has not allowed yet .*link/,
+      )
+      expect(said, tool.name).toContain("$result")
+
+      if (tool.name !== "execute_read") {
+        expect(said, tool.name).toContain("duplicate_call")
+      }
+      if (tool.name.startsWith("run_")) {
+        expect(tool.description, tool.name).toMatch(/check it before running/)
+      }
+    }
+  })
+
+  it("give an entry's full guide for its name as search's ref, with an app's prefix too", async () => {
+    const guide = async (ref: string) => {
+      const result = await client.callTool({
+        name: "search",
+        arguments: { ref },
+      })
+      expect(result.isError, ref).toBeFalsy()
+      return (result.content as Array<{ text: string }>)[0]!.text
+    }
+
+    const run = await guide("run_read")
+    expect(run).toContain("pcp.withTimeout")
+    expect(run).toContain("requires: ")
+    for (const ref of ["run_write", "pcp/run_read", "mcp__pcp__run_read"]) {
+      expect(await guide(ref), ref).toBe(run)
+    }
+
+    const execute = await guide("execute_write")
+    expect(execute).toMatch(/fields: [^]*decode: [^]*keep: /)
+    expect(await guide("execute_read")).toBe(execute)
   })
 
   it("says in execute_*'s keep description that a kept part is never read out", async () => {

@@ -5587,7 +5587,12 @@ but left out of `tools/list` (`tools/serve.ts listOnly`): `search` finds it
 cost every conversation its definitions and every client's tool picker its
 room, and clients cut long descriptions short; seven entries with honest
 annotations keep what a client asks about to the tier a call can do, and
-the longer guidance travels in what `search` answers. A request without a
+the longer guidance travels in what `search` answers: an entry's
+description and schema hold its purpose, tier, how the owner is asked and
+what a repeated call does, and `search` with the entry's name as `ref`
+(`execute_read`, `run_read`…) gives the full guide to its options or to what
+a program has (`tools/entry-guides.ts`), once instead of three times in every
+conversation. A request without a
 valid token is answered 401, and a token makes at most 240 requests a
 minute, one message each (`app/mcp/route.ts`). The tools:
 
