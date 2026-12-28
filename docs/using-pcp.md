@@ -609,8 +609,16 @@ there. Or run a voice yourself: launch Kokoro from PCP's common items (it
 speaks no Dutch) and choose it with **As a service**. That one speaks through
 PCP and needs no key. The page also shows which phones share voice keys and
 when each last got a key. A key you type in the app is kept in PCP as a new
-secret, for voice only. Only you change any of this; an assistant cannot even
-propose it.
+secret, for voice only. Only you add or remove a provider, or change its
+address, its key and which phones get it; an assistant cannot even propose it.
+
+An assistant can try out voices for you: say "try Aoede" or "use another speech
+model". Once you have a voice provider, **PCP Voice** is among your
+**Servers**, with two tools: one lists your providers with the models and
+voices to choose from, the other sets the model or the voice of one. Both ask
+you first until you give them another level, as any tool does. A change counts
+from the next call, and a phone in a call is told at once. What you chose in
+the app itself may win over it.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those

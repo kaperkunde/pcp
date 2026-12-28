@@ -904,6 +904,7 @@ model McpServer {
   /// fixed "pcp:service": where it runs is in service_spec. storage: the
   /// fixed "pcp:storage": where its files are is in storage_root. device:
   /// the fixed "pcp:device": its tools run on the phone, over its stream.
+  /// voice: the fixed "pcp:voice": its tools change the voice setting.
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 

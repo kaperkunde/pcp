@@ -14,8 +14,8 @@ import {
   isKeyedKind,
   KOKORO_IMAGE,
   KOKORO_VOICE,
+  listsAsOf,
   modelsOf,
-  orqOrigin,
   SPEECH_PATH,
   VOICE_KIND_INFO,
   voicesFor,
@@ -80,10 +80,7 @@ export async function voiceTarget(
   provider: VoiceProvider,
 ): Promise<VoiceTarget> {
   const info = VOICE_KIND_INFO[provider.kind]
-  const listsAs: VoiceKind =
-    provider.kind === "endpoint" && orqOrigin(provider.baseUrl)
-      ? "orq"
-      : provider.kind
+  const listsAs = listsAsOf(provider)
   const at = (over: Partial<VoiceTarget>): VoiceTarget => {
     const models = over.models ?? modelsOf(listsAs, provider.defaultModel)
     const defaultModel =

@@ -23,6 +23,7 @@ import {
   slowedLimits,
   type GateClass,
 } from "./limits"
+import { isVoiceKind } from "../servers"
 import { endCooling, placeView, serverPlace } from "./places"
 import { limitsBasis, readServerLimits, writeServerLimits } from "./store"
 
@@ -131,7 +132,7 @@ export async function proposeLimits(
 
   if (!gateClass) {
     throw invalid(
-      `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : "a wrapper's calls go by the limits of the servers it calls"}.`,
+      `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : "a wrapper's calls go by the limits of the servers it calls"}.`,
     )
   }
 

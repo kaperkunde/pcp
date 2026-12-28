@@ -179,7 +179,7 @@ export function gateClassOf(kind: string): GateClass | null {
     case "device":
       return "device"
     // The browser is gated per site (browser/call.ts); a wrapper's tool by
-    // the calls its program makes.
+    // the calls its program makes; PCP Voice's change PCP's own setting.
     default:
       return null
   }

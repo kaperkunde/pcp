@@ -63,6 +63,11 @@ export function serverStatus({
     return ok("Ready")
   }
 
+  // PCP Voice's read and change PCP's own setting: nothing to reach.
+  if (kind === "voice") {
+    return ok("Ready")
+  }
+
   // The browser is checked by finding Chromium on this machine.
   if (kind === "browser") {
     switch (status) {

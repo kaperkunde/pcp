@@ -57,6 +57,7 @@ import {
   deleteSecret,
   validateSecretValue,
 } from "./secrets"
+import { readVoiceProviders } from "./voice/config"
 
 /**
  * The registry of servers a vault can reach, and how each one is
@@ -65,7 +66,8 @@ import {
  * "imap", lib/core/mail/), a calendar account (kind "caldav",
  * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
  * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
- * the owner's phone (kind "device", lib/core/voice/device/).
+ * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
+ * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -90,6 +92,7 @@ export type ServerKind =
   | "service"
   | "storage"
   | "device"
+  | "voice"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -105,6 +108,7 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "service",
   "storage",
   "device",
+  "voice",
 ]
 
 /**
@@ -151,6 +155,17 @@ export function isDeviceKind(kind: string): kind is "device" {
   return kind === "device"
 }
 
+/**
+ * PCP Voice's url: its tools read and change the vault's own voice setting
+ * (lib/core/voice/settings-server.ts), so nothing is reached at an address.
+ */
+export const VOICE_URL = "pcp:voice"
+
+/** The model and voice PCP Voice speaks with, as a server of PCP's own. */
+export function isVoiceKind(kind: string): kind is "voice" {
+  return kind === "voice"
+}
+
 /** A mail account rather than an MCP server or an API endpoint. */
 export function isMailKind(kind: string): kind is MailKind {
   return kind === "jmap" || kind === "imap"
@@ -189,6 +204,8 @@ export function kindNoun(kind: string): string {
       return "a wrapper"
     case "device":
       return "your phone"
+    case "voice":
+      return "PCP Voice"
     case "service":
       return "a service"
     case "storage":
@@ -1569,6 +1586,17 @@ export async function deleteServer(ctx: VaultContext, id: string) {
         "This store holds encrypted files only PCP can open: make it plain first (its files stay on the server), or delete them, then remove it.",
       )
     }
+  }
+
+  // It would be made again with the next request, its levels forgotten.
+  if (
+    isVoiceKind(existing.kind) &&
+    (await readVoiceProviders(ctx)).length > 0
+  ) {
+    throw new PcpError(
+      "state",
+      "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+    )
   }
 
   // Its exits go with it (a cascade), and their levels with them.

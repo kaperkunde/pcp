@@ -315,6 +315,7 @@ import {
 import { checkPasswordRecipe } from "./generate-password"
 import {
   isStorageKind,
+  isVoiceKind,
   normalizeNameAndDescription,
   validateServerUrl,
   validateUsername,
@@ -5841,7 +5842,7 @@ export function buildGatewayServer(
     return gateClass
       ? { server, gateClass }
       : {
-          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : "a wrapper's calls go by the limits of the servers it calls"}.`,
+          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : "a wrapper's calls go by the limits of the servers it calls"}.`,
         }
   }
 
