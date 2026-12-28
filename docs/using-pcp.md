@@ -645,6 +645,12 @@ PCP keeps no record of a call. Only words that go into something PCP has to
 ask you about, such as a message to a session you left at Ask, stay in that
 request, encrypted, as with any request.
 
+When you delete a conversation in the app, PCP deletes it too: a call that is
+on ends, what PCP still holds of it goes, and requests of it that still wait
+for you are taken back. The Claude session behind it is archived, since Claude
+sessions cannot be deleted from PCP; delete it on claude.ai if you want it gone.
+The first time PCP may ask you whether the phone may archive sessions.
+
 If you lose the phone, revoke its token. A call that is on ends, and the
 phone's tools go with it. If it had a voice key, replace that key at the
 provider too.

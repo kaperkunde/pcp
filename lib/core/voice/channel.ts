@@ -4,6 +4,7 @@ import {
   CHANNEL_IDLE_MS,
   MAX_CHANNELS_PER_VAULT,
   MAX_INBOX_TURNS,
+  MAX_REMEMBERED_DELETED,
   MAX_REPLAY_EVENTS,
   MAX_WAITING_SAYS,
   REPLAY_WINDOW_MS,
@@ -125,6 +126,10 @@ export type Channel = {
   approvals: Map<string, ApprovalEntry>
   /** What the sessions facade keeps of a start (sessions.ts). */
   start?: unknown
+  /** The owner deleted it: a start still under way ends with nothing. */
+  deleted?: boolean
+  /** Nobody waits for that start any more: it puts its session away itself. */
+  removeLate?: boolean
   lastUsed: number
   arrivals: number
 }
@@ -132,13 +137,17 @@ export type Channel = {
 const MAX_REMEMBERED_TURNS = 500
 const MAX_REMEMBERED_SAYS = 100
 
-type State = { channels: Map<string, Channel> }
+type State = {
+  channels: Map<string, Channel>
+  /** The conversations the owner deleted, oldest first (bounded). */
+  deleted: Set<string>
+}
 
 const STATE = Symbol.for("pcp.voice-channels")
 
 function state(): State {
   const holder = globalThis as unknown as { [STATE]?: State }
-  holder[STATE] ??= { channels: new Map() }
+  holder[STATE] ??= { channels: new Map(), deleted: new Set() }
   return holder[STATE]
 }
 
@@ -236,6 +245,10 @@ export function deviceChannel(
   }
 
   if (!channel) {
+    if (state().deleted.has(keyOf(vaultId, voiceId))) {
+      throw new VoiceError("not_found", "That voice conversation was deleted.")
+    }
+
     if (!make) {
       throw new VoiceError("not_found", "No such voice conversation is open.")
     }
@@ -853,7 +866,58 @@ export function endVaultChannels(vaultId: string): void {
   }
 }
 
-function drop(key: string, channel: Channel, reason: "revoked"): void {
+/**
+ * The owner deleted the conversation, from any of their phones: a call that
+ * is on ends, all the channel holds goes, and its id opens nothing again (a
+ * late request of the phone's would else make it anew). Returns the channel
+ * as it was named, and the requests of its session shown on it, for what is
+ * kept elsewhere (delete.ts); null when none was open.
+ */
+export function deleteChannel(
+  vaultId: string,
+  voiceId: string,
+): { channel: Channel; shown: string[] } | null {
+  const key = keyOf(vaultId, voiceId)
+  const channel = find(vaultId, voiceId)
+  const { deleted } = state()
+
+  deleted.delete(key)
+  deleted.add(key)
+  for (const old of deleted) {
+    if (deleted.size <= MAX_REMEMBERED_DELETED) break
+    deleted.delete(old)
+  }
+
+  if (!channel) return null
+
+  const shown = [...channel.approvals.values()]
+    .filter((each) => !each.own)
+    .map((each) => each.approval.request_id)
+
+  // Before the held call answers: it is handed no words of a deleted call.
+  channel.deleted = true
+  channel.inbox.clear()
+  drop(key, channel, "deleted")
+  channel.approvals.clear()
+  channel.says.clear()
+  channel.delivered.clear()
+  channel.ring = []
+  channel.replyDue = false
+
+  return { channel, shown }
+}
+
+/** Whether a conversation that is still open shows this session's request. */
+export const shownElsewhere = (vaultId: string, requestId: string): boolean =>
+  channelsOf(vaultId).some(
+    ({ approvals }) => approvals.get(requestId)?.own === false,
+  )
+
+function drop(
+  key: string,
+  channel: Channel,
+  reason: "revoked" | "deleted",
+): void {
   state().channels.delete(key)
   const { stream } = channel
   channel.stream = null
