@@ -21,14 +21,32 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
  * nothing anywhere else.
  */
 
-/** The hashes' key, this process's own. */
-const KEY = randomBytes(32)
 /**
- * The rolling fingerprint's modulus (a prime under 2^25, so that every
- * product below stays an exact integer) and its base, this process's own.
+ * The rolling fingerprint's modulus: a prime under 2^25, so that every
+ * product below stays an exact integer.
  */
 const MODULUS = 33_554_393
-const BASE = randomInt(65_537, MODULUS - 1)
+
+const KEYS = Symbol.for("pcp.value-masks.keys")
+
+/**
+ * The hashes' key and the fingerprint's base, one of each per process. On
+ * globalThis, as the remembered hashes are (kept-masks.ts, browser/held.ts):
+ * the gateway and the Server Actions are bundled apart, and with a key each
+ * a value one of them remembered would go unmasked by the other.
+ */
+function processKeys(): { key: Buffer; base: number } {
+  const holder = globalThis as unknown as {
+    [KEYS]?: { key: Buffer; base: number }
+  }
+
+  return (holder[KEYS] ??= {
+    key: randomBytes(32),
+    base: randomInt(65_537, MODULUS - 1),
+  })
+}
+
+const { key: KEY, base: BASE } = processKeys()
 /** The longest word hashed whole: more than any value masked by word. */
 const MAX_WORD_CHARS = 4_096
 /**

@@ -32,6 +32,8 @@ const stream = await import("@/app/api/voice/v1/stream/route")
 const turns =
   await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route")
 
+const sessions = await import("@/app/api/voice/v1/sessions/route")
+
 const API = "https://alice.pcp.gg/api/voice/v1"
 const VOICE = `vc_${"f".repeat(26)}`
 
@@ -192,4 +194,75 @@ describe("a turn for a session that may not be written to yet", () => {
     expect(await post()).toMatchObject({ status: 200, route: "duplicate" })
     expect(fake.calls.filter((c) => c.tool === "send_message")).toHaveLength(1)
   })
+})
+
+describe("the first message of a session the phone starts", () => {
+  let fake: FakeSessions
+
+  beforeEach(async () => {
+    fake = await startFakeSessions()
+    const { id } = await createServer(ctx, {
+      name: "Claude sessions",
+      url: fake.url,
+      authType: "none",
+    })
+    await sessionsSetup(phone.scope)
+    await setToolAccess(ctx, phone.tokenId, id, "start_session", "allowed")
+  })
+  afterEach(async () => {
+    await fake.close()
+  })
+
+  const firstMessage = async (over: Record<string, unknown>) => {
+    const response = await sessions.POST(
+      new Request(`${API}/sessions`, {
+        method: "POST",
+        headers: phone.headers,
+        body: JSON.stringify({
+          voice_id: VOICE,
+          repo: "ada/new",
+          branch: null,
+          title: null,
+          lang: "en",
+          expressive: true,
+          device_tools: [],
+          ...over,
+        }),
+      }),
+      { params: Promise.resolve({}) },
+    )
+    expect(response.status).toBe(201)
+
+    return fake.calls.find((c) => c.tool === "start_session")!.args
+      .task as string
+  }
+
+  it.each([{}, { voice_tags: false }])(
+    "says nothing of voice tags to an app that does not ask (%o)",
+    async (over) => {
+      const task = await firstMessage({ ...over, expressive: false })
+
+      expect(task).toContain("- No tags in square brackets.\n")
+      expect(task).not.toMatch(/\[voice:|\[model:|list_voices/)
+    },
+  )
+
+  it.each([true, false])(
+    "explains voice tags to an app that has them (tone tags: %s)",
+    async (expressive) => {
+      const task = await firstMessage({ voice_tags: true, expressive })
+
+      for (const part of [
+        "[voice:ID]",
+        "[voice:ID model:ID]",
+        "[model:ID]",
+        "[voice:default]",
+        "list_voices",
+      ]) {
+        expect(task).toContain(part)
+      }
+      expect(task).not.toContain("No tags in square brackets")
+      expect(task.includes("[sighs]")).toBe(expressive)
+    },
+  )
 })

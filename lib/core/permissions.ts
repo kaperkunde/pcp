@@ -385,6 +385,7 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { approvalDetails } from "./voice/approval-details"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -3402,6 +3403,7 @@ export async function withPermission(
       tokenId: scope.tokenId,
       requestId: id,
       label: view.title,
+      details: await approvalDetails(scope.ctx, ask, view),
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
     })

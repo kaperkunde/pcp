@@ -1570,6 +1570,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   the owner's words is framed as recognised speech from their phone and
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page.
+  What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
+  from closed lists and the vault's names, never the assistant's words, an
+  argument, a site, a secret's name or an `ownerOnly` line; a new request
+  kind goes there, with a test.
   Channels, inboxes and waiting calls are memory only, bounded in
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that
@@ -1577,7 +1581,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   answer). Turns are marked delivered only once a live token's call that
   still has its client takes them; a phone's token that is revoked or
   deleted takes its conversations with it (`channel.ts endTokenChannels`),
-  and its stream ends with the sign-in that opened it. What the owner's yes
+  and its stream ends with the sign-in that opened it. Only a phone of
+  the owner's deletes a conversation (`voice/delete.ts`, a route and never a
+  tool): PCP's own part always goes, the session behind it through the
+  sessions service at the phone's levels, and what is left is named; anything
+  new PCP keeps of a conversation is deleted there too. What the owner's yes
   ran for the phone is never run again by its retry
   (`permissions.ts answeredCall`), and an identical call made while that
   run is under way waits for it, whoever makes it, never asking again

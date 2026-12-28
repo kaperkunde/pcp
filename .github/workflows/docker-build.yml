@@ -1,0 +1,50 @@
+# Builds the Docker image on a pull request that changes what the build is
+# made of, and throws it away: a base image, a package or a step that no
+# longer works shows there, not after the merge, when build-images.yml
+# builds, pushes and signs. Nothing is published here: no registry login, no
+# secret, and a token that only reads, for a fork's pull request too
+# (`pull_request`, never `pull_request_target`).
+#
+# The paths are the files the Dockerfile takes by name, what leaves files out
+# of its context, and the Node version. The app's own code is not among them:
+# ci.yml builds it for every pull request. A file the Dockerfile starts to
+# take by name goes here too (scripts/docker.test.ts).
+#
+# amd64 only: the arm64 half would run under emulation and take most of an
+# hour. A fault of arm64 alone still shows first in build-images.yml.
+
+name: docker build
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .nvmrc
+      - .npmrc
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - next.config.ts
+      - docker/**
+      - install.sh
+      - .github/workflows/docker-build.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --provenance=false .

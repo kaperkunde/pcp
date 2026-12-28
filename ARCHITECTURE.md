@@ -5497,6 +5497,12 @@ pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
 keyed hash of its arguments for its window. The session's own transcript is
 Claude's.
 
+What an app can do with tags in the text of `speak` differs, so it says so as
+it starts a session: `expressive` for tone tags, and the optional `voice_tags`
+for the ones that switch voices partway (`[voice:ID]`). Only then does the
+session's first message explain them (`voice/session-task.ts`); the
+description of `speak`, which every client reads, says nothing of voice tags.
+
 A held `listen` or `ask` takes the owner's words only when it can answer with
 them: PCP looks at its token first, and a call whose token was revoked or
 whose client went away leaves them for the next one, so the phone is never
@@ -5524,6 +5530,51 @@ request. When a call needs the owner, the phone is told of the request
 (`permissions.ts` says so through `voice/link.ts`) and shows a button that
 opens PCP's page, where they answer signed in. No route of the voice API
 decides one.
+
+The `approval` event, and each of the snapshot's `approvals`, has a short
+English `label`, the `url`, and optionally `details`
+(`voice/approval-details.ts`): what is asked, for the app to say aloud in the
+call's language. The app reads them leniently: `details` may be missing, any
+field but `kind` and `action` may be null (PCP does not know, or does not say),
+and a value it does not know is one it falls back to the label for.
+
+| Field         | What it is                                                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
+| `action`      | `use`, `create`, `change`, `delete` or `share`                                                                                                                                                  |
+| `server`      | The name of the server it is about, as the vault has it                                                                                                                                         |
+| `server_kind` | That server's kind (`mcp`, `openapi`, `imap`, `wrapper`, …), or the kind of the one to add                                                                                                      |
+| `tool`        | The one tool it is about                                                                                                                                                                        |
+| `access`      | `read`, `write` or `destructive`: the call's tier, the highest of a run's calls, a web request's by its method                                                                                  |
+| `calls`       | How many tool calls a yes covers at most; null for a wrapper's, whose program decides                                                                                                           |
+| `items`       | How many things: the emails, events or reminders a call names by id; the tool levels, tiers and rules of `access`; the settings of `settings_change`; the sites and servers of a secret's scope |
+
+They are made from the request, never from the assistant's words: the name of
+a new server, a wrapper's new name and any reason stay out, as do arguments,
+sites, secrets' names, and what only the owner reads on the page (that a group
+or a folder asks). A waiting request that comes to ask something else, because
+a change was folded into it, is sent as an `approval` again with the same
+`request_id`, in place of the one before.
+
+**Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
+`voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
+session_id}]}`, the session null where the phone does not know it), from any
+of the owner's phones and never from an assistant: no tool does it. A call
+that is on ends (`bye`, reason `deleted`), the channel goes with all it
+holds, and its id opens nothing again while PCP runs. The phones' own
+requests of that conversation carry the owner's words, so they are withdrawn
+and their rows deleted, answered ones too; the requests its session made and
+the phone was shown are withdrawn, unless another open conversation shows them
+too: the owner's chats share one token, so PCP cannot tell whose they are. For
+the same reason one that another chat made while the call was on is taken back
+as well. Then the session itself: `delete_session` where the sessions service
+has it, else `archive_session` (all that the common one offers), as the
+phone's token at its own levels. Each answer says which it was
+(`session.result`: `deleted`, `archived`, `none`, `left`) and names what did
+not go in `left` with why, a link to the owner's yes included; that never
+keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
+of conversations: the app's is its own, and an archived session is not in the
+service's.
 
 **What remains.** All of the owner's claude.ai chats reach PCP with one
 connector, so one token: a phone's tool set to Allowed for it can be called
@@ -6011,7 +6062,11 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   against 300 results, where a window per length took 2.6 s, and a
   repeating value made it hang); the masker built for a token is kept
   while its set of results stays the same. A run that starts or ends
-  inside a JSON escape takes the whole escape, so JSON stays JSON. It is
+  inside a JSON escape takes the whole escape, so JSON stays JSON. The key
+  and the fingerprint's base are one per process, on `globalThis` with the
+  remembered hashes and the browser's record of what was typed: the gateway
+  and the Server Actions are bundled apart, and each must find what the
+  other remembered. It is
   applied last to every answer the gateway serves (`tools/serve.ts`'s
   `mask` hook: execute_<tier>, run_<tier>, PCP's own tools,
   `check_permission`'s replay, read_result), to a program's and a wrapper's
