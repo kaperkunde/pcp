@@ -15,6 +15,7 @@ import {
   isServiceKind,
   isSshKind,
   isStorageKind,
+  isSupportKind,
   isVoiceKind,
 } from "./servers"
 import { serviceTool } from "./services/tools"
@@ -28,6 +29,7 @@ import { validate } from "./tools/validate"
 import type { OpenServer } from "./server-meta"
 import { describeResults } from "./tool-results"
 import { deviceTool } from "./voice/device/catalogue"
+import { supportTool } from "./support/tools"
 import { voiceSettingsTool } from "./voice/settings-tools"
 
 /**
@@ -171,6 +173,10 @@ export function familyTool(
 
   if (isVoiceKind(server.kind)) {
     return voiceSettingsTool(toolName)
+  }
+
+  if (isSupportKind(server.kind)) {
+    return supportTool(toolName)
   }
 
   return undefined

@@ -7073,7 +7073,23 @@ everything the model wrote, since a request it read may have shaped it.
 `report_problem` is no permission request: it never leaves a standing answer
 and has nothing to run. It answers `needs_owner` (reason `report`) with the
 page's link, and called again with the same text says what came of it. The
-bell counts waiting reports as one notice. A trouble the agent names is kept
+bell counts waiting reports as one notice.
+
+What an assistant may do with a report that waits is up to levels, as for any
+tool: PCP Support (`support/server.ts`) is a server of PCP's own (kind
+`support`, as PCP Voice is), made with the first report an assistant writes or
+when the owner opens the Support page. `list_reports` and `read_report` read,
+`send_report` sends and `discard_report` discards one, each at ask until the
+owner chooses otherwise. They reach the reports the calling token wrote, or
+every assistant's with the setting's `shared`; never the owner's or the AI
+agent's, whose words only the owner lets go. A send or discard names the
+`basis` that was read as its `version`, so it does nothing once the text
+changed. The request's page shows the whole outgoing text and the host it goes
+to, the host to the owner only. A send takes the row's status first, so of
+several at once one goes out; failed, it waits again, and the answer links the
+report's page. It carries the email address of the setting (`email`), which no
+answer or request repeats. Assistants' reports leave at most
+`SUPPORT_ASSISTANT_SENDS_PER_DAY` times a day. A trouble the agent names is kept
 once per kind, request kind, server and tool, a few a day; noting one never
 fails a review. Rows go after 90 days with the cleanup, are never exported,
 and are in `wipeVault`.

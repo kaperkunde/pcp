@@ -288,7 +288,8 @@ export default async function PermissionPage({
             open={
               view.kind === "script_use" ||
               view.kind === "pcp_update" ||
-              view.kind === "run"
+              view.kind === "run" ||
+              view.serverKind === "support"
             }
           />
         ) : null}

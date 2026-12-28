@@ -117,6 +117,8 @@ export async function saveSupportAction(
       directUrl: field(formData, "directUrl"),
       secretId: field(formData, "secretId") || null,
       agent: field(formData, "agent"),
+      email: field(formData, "email"),
+      shared: field(formData, "shared") === "on",
     })
     return {
       message: config.on ? "Saved." : "Saved. Reporting is off.",

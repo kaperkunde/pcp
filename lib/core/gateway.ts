@@ -317,6 +317,7 @@ import {
 import { checkPasswordRecipe } from "./generate-password"
 import {
   isStorageKind,
+  isSupportKind,
   isVoiceKind,
   normalizeNameAndDescription,
   validateServerUrl,
@@ -1366,14 +1367,13 @@ function dependsOnArguments(tool: GatewayTool): boolean {
   )
 }
 
-/** What report_problem says once the owner answered. */
+/** What report_problem says once the report was answered. */
 const REPORT_OUTCOMES: Record<Exclude<ReportStatus, "waiting">, string> = {
-  sending: "The owner agreed: PCP is sending the report now.",
-  sent: "The owner sent this report and PCP's support has it.",
+  sending: "PCP is sending the report now.",
+  sent: "This report was sent and PCP's support has it.",
   carried:
     "The owner took this report to PCP's support page to send it there; PCP cannot see whether they did.",
-  discarded:
-    "The owner read this report and chose not to send it. Do not report it again.",
+  discarded: "This report was discarded and not sent. Do not report it again.",
 }
 
 /** PCP's own tools a gateway built by buildGatewayServer has. */
@@ -6208,7 +6208,7 @@ export function buildGatewayServer(
     return gateClass
       ? { server, gateClass }
       : {
-          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : "a wrapper's calls go by the limits of the servers it calls"}.`,
+          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : isSupportKind(server.kind) ? "its tools only handle PCP's own reports" : "a wrapper's calls go by the limits of the servers it calls"}.`,
         }
   }
 
@@ -6811,7 +6811,7 @@ export function buildGatewayServer(
   register({
     name: "report_problem",
     title: "Report a problem with PCP",
-    description: `Report a problem with PCP itself (a bug, feedback, an idea or feature request for PCP's makers): PCP keeps your text and the owner reads it on PCP's page, then sends it to PCP's support or discards it; nothing leaves their PCP before. For PCP and its own tools only: not for a server, app or website the owner uses, and not for a refusal that says what to do. Write what you did, what you expected and what happened, in general terms: never a secret, a tool's arguments or results, mail, a name, a host name or an address (PCP takes out what it recognises). Report one problem once. ${OWNER_LINK_RULE} ${nextMessageCheck("report_problem again with the same arguments, which says what came of it and reports nothing twice,", "it was sent")}`,
+    description: `Report a problem with PCP itself (a bug, feedback, an idea or feature request for PCP's makers): PCP keeps your text and the owner reads it on PCP's page, then sends it to PCP's support or discards it; nothing leaves their PCP before. For PCP and its own tools only: not for a server, app or website the owner uses, and not for a refusal that says what to do. Write what you did, what you expected and what happened, in general terms: never a secret, a tool's arguments or results, mail, a name, a host name or an address (PCP takes out what it recognises). Report one problem once. Reports that wait are listed, read, sent and discarded with the tools of PCP Support, where search finds them for you. ${OWNER_LINK_RULE} ${nextMessageCheck("report_problem again with the same arguments, which says what came of it and reports nothing twice,", "it was sent")}`,
     input: z.object({
       kind: z
         .enum(["problem", "idea"])
@@ -6850,7 +6850,7 @@ export function buildGatewayServer(
           {
             text:
               report.status === "sent" && report.confirm?.for === "arrives"
-                ? "The owner sent this report. PCP's support gets it once they open the link that was mailed to them; PCP cannot see whether they did."
+                ? "This report was sent. PCP's support gets it once the owner opens the link that was mailed to them; PCP cannot see whether they did."
                 : REPORT_OUTCOMES[report.status],
           },
         )

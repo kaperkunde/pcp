@@ -550,8 +550,17 @@ supportEndpoint`), without which nothing goes by itself. Every text
   agent's (`agent/trouble.ts`) are PCP's own words and facts, never a name,
   with the model's words apart in `details`: where the owner lets them go by
   themselves, `details` never does. Same trouble once, a few a day, and a
-  review never fails or waits for one. A new field or way in gets a test in
-  `support/support.test.ts`.
+  review never fails or waits for one. An assistant handles reports only
+  through the tools of PCP Support (`support/server.ts`, kind `support`, an
+  ordinary server's tools at the owner's levels, ask to start): `list_reports`,
+  `read_report`, `send_report` and `discard_report`, on the reports its own
+  token wrote, or every assistant's where the owner said so (`shared`), never
+  the owner's or the AI agent's. Sending and discarding take the `version`
+  that was read (`basis`), never a text or an address; the request's page
+  shows the whole text and where it goes; a report is claimed before it is
+  sent, so once, and at most `SUPPORT_ASSISTANT_SENDS_PER_DAY` a day. The
+  owner's email address is never in an answer or on a request. A new field or
+  way in gets a test in `support/support.test.ts` or `support/server.test.ts`.
 - Mail accounts (`lib/core/mail/`) never read a secret: `upstream.ts` hands
   in a `MailCredential` (the header, the login, or an OAuth bearer from
   `credential()`, renewed through `endpointToken` like an API endpoint's). Mail travels encrypted only (TLS, or STARTTLS that

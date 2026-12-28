@@ -41,13 +41,18 @@ Consequences worth knowing:
   and, at the level you give it, change the model and voice of one; it cannot
   add or remove one or touch its address, its key or which phones get it, and
   no answer names or holds the key.
-- A report about PCP itself (Support) leaves your PCP only on your press,
+- A report about PCP itself (Support) leaves your PCP only on your press
+  (or an assistant's call you allow, below),
   after you read all of it: PCP sends it to its public support page, with your
   email address only if you fill it in, or to an address and with a key you
   filled in; or you carry it to the page yourself.
   PCP takes out what looks private first, but it cannot recognise everything:
   read it. Problems your AI agent runs into go by themselves only if you turn
   that on, and then hold nothing the agent or a request wrote.
+- An assistant sends or discards a report of its own only at the level you
+  gave it for that tool of PCP Support, which starts at asking you with the
+  whole text. If you allow sending, its reports go out without you reading
+  them, with what looks private taken out as above, at most ten a day.
 - An AI agent of your own (Settings → AI agent) sees what a request shows
   you and what the Read tools you picked for it answer, and sends it to the
   model's provider; its key is one of your secrets, sent to that address
