@@ -57,7 +57,7 @@ approve it.
 
 - **One endpoint for everything.** MCP servers, OpenAPI APIs, mail (JMAP or
   IMAP), calendars (CalDAV, iCloud included) and SSH hosts sit behind one MCP
-  endpoint, with seven tools: assistants find tools with `search` and run
+  endpoint, with a handful of tools: assistants find tools with `search` and run
   them with an `execute` per tier, instead of loading every definition.
 - **Allow, ask or block, per tool.** Requests that ask come to your phone:
   allow once, always or for an hour, or block.

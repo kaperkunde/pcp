@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation"
+import { notFound, redirect } from "next/navigation"
 
 import { getApiToken, type ApiTokenSummary } from "@/lib/core/api-tokens"
 import type { VaultContext } from "@/lib/core/context"
@@ -6,11 +6,16 @@ import { isPcpError } from "@/lib/core/errors"
 import { listServers, type ServerKind } from "@/lib/core/servers"
 
 /**
- * What both of a token's pages start from: the token (or a 404), the
+ * What a token's pages and a group's (lib/core/token-groups.ts, a token
+ * without a value: `group`) start from: the token (or a 404), the
  * servers it could reach as the scope fields want them, and whether it
  * reaches the browser, which follows its web fetch sites.
  */
-export async function loadToken(ctx: VaultContext, id: string) {
+export async function loadToken(
+  ctx: VaultContext,
+  id: string,
+  { group = false }: { group?: boolean } = {},
+) {
   let token: ApiTokenSummary
 
   try {
@@ -21,6 +26,10 @@ export async function loadToken(ctx: VaultContext, id: string) {
     }
 
     throw error
+  }
+
+  if (token.isGroup !== group) {
+    redirect(token.isGroup ? `/tokens/groups/${id}` : `/tokens/${id}`)
   }
 
   const servers = (await listServers(ctx)).map(({ id, name, kind }) => ({

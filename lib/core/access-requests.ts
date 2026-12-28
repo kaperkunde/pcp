@@ -996,7 +996,7 @@ export async function writeAccessLevels(
   levels: AccessLevel[],
   tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId, tx)
+  const { groupId } = await requireLiveToken(ctx, tokenId, tx)
 
   const byServer = new Map<string, string[]>()
 
@@ -1008,7 +1008,7 @@ export async function writeAccessLevels(
   }
 
   // Ask is stored only where it overrides a level for all tokens; anywhere
-  // else it is the absence of a row (lib/core/tool-access.ts).
+  // else but in a group it is the absence of a row (lib/core/tool-access.ts).
   const overridden = new Set(
     (
       await (tx ?? db()).vaultToolAccess.findMany({
@@ -1031,6 +1031,7 @@ export async function writeAccessLevels(
   const stored = levels.filter(
     (level) =>
       level.access !== "ask" ||
+      groupId !== null ||
       overridden.has(accessKey(level.serverId, level.tool)),
   )
 

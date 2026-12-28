@@ -56,6 +56,26 @@ function migratedTemplate(): string {
 }
 
 /**
+ * The request log's lines still being written (request-log.ts keeps them on
+ * globalThis). The gateway waits for none of them, and one that fails
+ * because its folder is gone pauses the log for the tests that follow. Read
+ * here rather than imported, since some suites mock that module.
+ */
+async function logLinesWritten(): Promise<void> {
+  const { appending } =
+    (
+      globalThis as unknown as Record<
+        symbol,
+        { appending: Set<Promise<void>> } | undefined
+      >
+    )[Symbol.for("pcp.request-log-writers")] ?? {}
+
+  while (appending?.size) {
+    await Promise.allSettled([...appending])
+  }
+}
+
+/**
  * A throwaway database for tests: a fresh directory holding a copy of the
  * migrated template, the client pointed at it. Call `cleanup` when done.
  */
@@ -73,6 +93,7 @@ export async function scratchDatabase(): Promise<{
   return {
     cleanup: async () => {
       await resetDb()
+      await logLinesWritten()
       forgetSetupState()
       forgetResourceLimits()
       if (previous === undefined) {

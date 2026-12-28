@@ -21,6 +21,8 @@ function server(
     kind: "mcp",
     specSource: null,
     status: "ok",
+    authType: "none",
+    oauthConnectedAt: null,
     lastSyncedAt: new Date(NOW - 7 * HOUR),
     ...overrides,
   }

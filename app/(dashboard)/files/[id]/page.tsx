@@ -11,6 +11,7 @@ import { ButtonLink } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
 import { IconTile } from "@/components/ui/icon-tile"
 import { listApiTokens } from "@/lib/core/api-tokens"
+import { listTokenGroups } from "@/lib/core/token-groups"
 import { isPcpError } from "@/lib/core/errors"
 import {
   PAGE_UPLOAD_BYTES,
@@ -75,11 +76,22 @@ export default async function StoreFilesPage({
 
   // Levels per folder (#238): this folder's, for all tokens and for each
   // token with one in this store, and every level the store has.
-  const [tokens, levels] = await Promise.all([
+  const [assistants, groups, levels] = await Promise.all([
     listApiTokens(ctx),
+    listTokenGroups(ctx),
     listFolderLevels(ctx, { storeId: id }),
   ])
-  const tokenName = new Map(tokens.map((token) => [token.id, token.name]))
+  // A group of assistants has levels as a token does (token-groups.ts).
+  const tokens = [
+    ...assistants
+      .filter((token) => token.revokedAt === null)
+      .map(({ id, name }) => ({ id, name })),
+    ...groups.map(({ id, name }) => ({ id, name: `${name} (group)` })),
+  ]
+  const groupOf = new Map(assistants.map((token) => [token.id, token.groupId]))
+  const tokenName = new Map(
+    [...assistants, ...tokens].map((token) => [token.id, token.name]),
+  )
   const shownPath = listing?.path ?? ""
   const withLevels = [
     ...new Set(
@@ -90,7 +102,13 @@ export default async function StoreFilesPage({
     { who: "All tokens", ...folderLevelFor(levels, id, null, shownPath) },
     ...withLevels.map((tokenId) => ({
       who: tokenName.get(tokenId)!,
-      ...folderLevelFor(levels, id, tokenId, shownPath),
+      ...folderLevelFor(
+        levels,
+        id,
+        tokenId,
+        shownPath,
+        groupOf.get(tokenId) ?? null,
+      ),
     })),
   ].map(({ who, access, at }) => ({ who, access, at }))
 
@@ -170,9 +188,7 @@ export default async function StoreFilesPage({
         <StoreFolderLevels
           storeId={id}
           path={shownPath}
-          tokens={tokens
-            .filter((token) => token.revokedAt === null)
-            .map((token) => ({ id: token.id, name: token.name }))}
+          tokens={tokens}
           here={here}
           levels={levels.map((level) => ({
             storeId: id,

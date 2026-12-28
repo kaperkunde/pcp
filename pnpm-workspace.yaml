@@ -25,8 +25,16 @@ minimumReleaseAgeExclude:
 # built on Node-API, so one binary runs in Node and in every Electron; the
 # adapter only calls its public Database API. Drop this once the adapter's
 # own range takes 13.
+#
+# acme-client still asks for @peculiar/x509 1. Two versions of it register
+# their algorithms in one shared tsyringe container and hand each other
+# objects the other cannot write, so PCP's TLS-ALPN-01 certificate fails once
+# acme-client is loaded: both use the one PCP asks for, on one asn1js. Drop
+# this once acme-client's own ranges take them.
 overrides:
   better-sqlite3: ^13.2.0
+  "acme-client>@peculiar/x509": ^3.1.0
+  "acme-client>asn1js": ^4.1.0
 
 # better-sqlite3 13 ships its binary for every platform PCP runs on (linux,
 # darwin and win32, x64 and arm64, glibc and musl: prebuilds/), and its install

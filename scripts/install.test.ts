@@ -164,8 +164,14 @@ afterEach(() => {
   roots.length = 0
 })
 
+/**
+ * The machine's own program before any other on PATH: a stand-in put in
+ * front of it (a coding agent's container has one for rm) can be a script
+ * that looks for the real one on PATH, which a host's PATH does not have.
+ */
 function find(tool: string): string {
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  const path = (process.env.PATH ?? "").split(delimiter)
+  for (const dir of ["/usr/bin", "/bin", ...path]) {
     const file = join(dir, tool)
     if (existsSync(file)) {
       return file

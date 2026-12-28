@@ -11,6 +11,9 @@ export const SUPPORT_MAX_URL_CHARS = 500
  */
 export const SUPPORT_MAX_TEXT_CHARS = 8_000
 
+/** The longest email address Kaido takes. */
+export const SUPPORT_MAX_EMAIL_CHARS = 254
+
 /** What the AI agent may add in its own words. */
 export const SUPPORT_MAX_DETAILS_CHARS = 1_000
 
@@ -20,6 +23,18 @@ export const SUPPORT_AGENT_PER_DAY = 5
 
 /** Reports one token may make in a day. */
 export const SUPPORT_ASSISTANT_PER_DAY = 10
+
+/**
+ * Reports assistants wrote that may leave a vault in a day, the owner's own
+ * presses counted too: past it an assistant's send is refused, never theirs.
+ */
+export const SUPPORT_ASSISTANT_SENDS_PER_DAY = 10
+
+/** Sends one token may try, those that failed too. */
+export const SUPPORT_ASSISTANT_SEND_RATE = { max: 10, windowMs: 10 * 60_000 }
+
+/** Why an assistant discards a report. */
+export const SUPPORT_MAX_REASON_CHARS = 300
 
 export const SUPPORT_DAY_MS = 24 * 60 * 60_000
 
@@ -33,5 +48,5 @@ export const SUPPORT_STALE_SEND_MS = 60_000
 
 export const SUPPORT_MAX_RESPONSE_BYTES = 64 * 1024
 
-/** Reports listed on the page. */
+/** Reports listed on the page, and in one answer to an assistant. */
 export const SUPPORT_LISTED = 30

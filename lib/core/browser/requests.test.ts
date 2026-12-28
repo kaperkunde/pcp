@@ -566,7 +566,7 @@ describe("an assistant's script the owner has not allowed at a site", () => {
     await decidePermission(ctx, id, "always", { publicUrl: PUBLIC_URL }, run)
     expect(run.ran).toEqual([ask.script])
     expect(await listScriptSites(ctx, tokenId)).toEqual([
-      { site: "shop.example", access: "allowed", reach: [] },
+      { site: "shop.example", access: "allowed", reach: [], inGroup: false },
     ])
     // The tool's own level is untouched.
     expect(
@@ -717,7 +717,12 @@ describe("an assistant's script that asks to reach other hosts", () => {
       new Set(),
     )
     expect(await listScriptSites(ctx, tokenId)).toEqual([
-      { site: ask.site, access: "allowed", reach: ["api.other.test"] },
+      {
+        site: ask.site,
+        access: "allowed",
+        reach: ["api.other.test"],
+        inGroup: false,
+      },
     ])
 
     // The kept host needs no asking again; the other one still does.

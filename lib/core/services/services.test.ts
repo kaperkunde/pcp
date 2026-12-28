@@ -12,6 +12,7 @@ import { writeServer } from "../server-meta"
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import type { AddressInfo } from "node:net"
 
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { exportVault, readExport, restoreExport } from "../backup"
@@ -35,6 +36,7 @@ import { closeAllSshConnections } from "../ssh/client"
 import {
   embeddingProvider,
   callServerTool,
+  changeService,
   checkServiceImage,
   launchService,
   readServiceLogs,
@@ -63,6 +65,13 @@ import { keepBytes, resultKeepers, resultOpener } from "../tool-results"
 import { createApiToken, resolveApiToken } from "../api-tokens"
 import { decidePermission, getPermissionView, runCall } from "../permissions"
 import {
+  buildGatewayServer,
+  loadGatewayServers,
+  type GatewayScope,
+} from "../gateway"
+import { entryCall } from "../test-handles"
+import { prepareServiceSettings } from "./changes"
+import {
   fakeRepositoryTarball,
   startFakeDocker,
   type FakeDocker,
@@ -74,6 +83,7 @@ import {
 import {
   KeptFailedLaunch,
   keepLaunchCarry,
+  loadService,
   saveServiceSettings,
   serviceDial,
   serviceOfDefinition,
@@ -3339,5 +3349,367 @@ describe("web_search through a service of the owner's (SearXNG)", () => {
     await expect(
       prepare(ctx, { provider: "searxng", secretId: null, service: id }),
     ).rejects.toThrow(/has not pinned/)
+  })
+})
+
+describe("a change an assistant proposes", { timeout: 60_000 }, () => {
+  beforeEach(async () => {
+    await setup()
+    // The published port moves in these.
+    anyPort = true
+  })
+  afterEach(teardown)
+
+  const NEW_PORT = 18_044
+
+  async function launched(change: Partial<ServiceLaunchInput> = {}) {
+    const result = await launchService(
+      ctx,
+      await launchInput(await pinnedHost(), change),
+      FAST,
+    )
+    const service = await getServer(ctx, result.id)
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+      manageEndpoints: true,
+    })
+    const scope: GatewayScope = {
+      ...(await resolveApiToken(token))!,
+      ...PUBLIC,
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+      serverSide,
+    )
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+
+    return {
+      ...result,
+      service,
+      call: async (name: string, args: Record<string, unknown> = {}) => {
+        const answer = await client.callTool(
+          entryCall(name, {
+            server: service.slug,
+            ...(name === "change_service" ? { reason: "It is needed." } : {}),
+            ...args,
+          }),
+        )
+        return {
+          isError: answer.isError === true,
+          text: (answer.content as Array<{ text: string }>)[0]!.text,
+        }
+      },
+    }
+  }
+
+  const waiting = async () =>
+    (
+      await db().permissionRequest.findFirstOrThrow({
+        where: { kind: "service_change", status: "pending" },
+      })
+    ).id
+
+  const container = () => docker.state().containers["pcp-docs"]
+
+  it("reads how it is set up, with no value in it", async () => {
+    const { call } = await launched({
+      definition: definition({
+        env: [
+          { name: "API_KEY", required: true },
+          { name: "REGION", plain: true },
+        ],
+      }),
+      values: { REGION: "somewhere-typed" },
+    })
+
+    const told = await call("get_service")
+
+    expect(told.isError).toBe(false)
+    const read = JSON.parse(told.text)
+    expect(read).toMatchObject({
+      container_ports: [5001],
+      published: {
+        address: "127.0.0.1",
+        ports: [{ container: 5001, host: httpPort, picked_by_pcp: false }],
+      },
+      volumes: [{ name: "data", path: "/data" }],
+      bound: [
+        { name: "API_KEY", takes: "secret", secret: "docs-key" },
+        { name: "REGION", takes: "typed_value" },
+      ],
+    })
+    expect(told.text).not.toContain("somewhere-typed")
+    expect(told.text).not.toContain(API_KEY)
+  })
+
+  it("publishes it elsewhere once the owner agrees, and what it registered follows", async () => {
+    const { call, id, registeredId } = await launched()
+    const calls = docker.state().calls.length
+
+    const told = await call("change_service", {
+      publish_ports: [{ container: 5001, host: NEW_PORT }],
+    })
+
+    expect(told.text).toMatch(/permissions\//)
+    // Which endpoint it registered is the owner's to read.
+    expect(told.text).not.toContain("which it registered")
+    const request = await waiting()
+    const view = (await getPermissionView(ctx, request, PUBLIC))!
+    expect(view.serverId).toBe(id)
+    expect(view.tool).toBe("change_service")
+    expect(view.lines).toEqual(
+      expect.arrayContaining([
+        `Published now: ${httpPort} → 5001, on 127.0.0.1`,
+        `Published after: ${NEW_PORT} → 5001, on 127.0.0.1 (the SSH server's own loopback)`,
+        "The assistant says: It is needed.",
+      ]),
+    )
+    expect(view.full).toBeNull()
+    expect(view.decisions.map((decision) => decision.label)).toEqual([
+      "Change it",
+      "Not now",
+    ])
+    expect(docker.state().calls.length).toBe(calls)
+
+    const done = await decidePermission(ctx, request, "allow_once", PUBLIC)
+
+    expect(done.isError).not.toBe(true)
+    expect(container()!.publish).toEqual([`127.0.0.1:${NEW_PORT}:5001`])
+    expect(container()!.volumes).toEqual(["pcp-docs-data:/data"])
+    expect((await getServer(ctx, registeredId!)).url).toBe(
+      `http://127.0.0.1:${NEW_PORT}`,
+    )
+  })
+
+  it("changes its variables and volumes as shown, and shows the definition whole", async () => {
+    const { call, id } = await launched()
+    await createSecret(ctx, {
+      name: "extra-key",
+      value: "extra-value-9876",
+      anywhere: true,
+    })
+
+    await call("change_service", {
+      variables: [
+        { name: "API_KEY", required: true },
+        { name: "EXTRA", required: true },
+        { name: "TOKEN", generated: true },
+      ],
+      env_secrets: [{ name: "EXTRA", secret: "extra-key" }],
+      volumes: [{ name: "cache", path: "/cache" }],
+    })
+    const request = await waiting()
+    const view = (await getPermissionView(ctx, request, PUBLIC))!
+
+    expect(view.lines).toEqual(
+      expect.arrayContaining([
+        "Variable LOG_LEVEL: taken out",
+        "Variable EXTRA: new, a secret of yours, required",
+        'EXTRA takes after: your secret "extra-key"',
+        "Volumes now: data at /data",
+        "Volumes after: cache at /cache",
+        "The service no longer sees what is in data. PCP deletes none of it: it stays on Build box as pcp-docs-data",
+      ]),
+    )
+    expect(view.full!.map((part) => part.label)).toEqual([
+      "Its definition after",
+      "Its definition now",
+    ])
+
+    const done = await decidePermission(ctx, request, "allow_once", PUBLIC)
+
+    expect(done.isError).not.toBe(true)
+    expect(container()!.volumes).toEqual(["pcp-docs-cache:/cache"])
+    const env = (await loadService(ctx, id)).env
+    expect(Object.keys(env).sort()).toEqual(["API_KEY", "EXTRA", "TOKEN"])
+    expect(everythingSent()).not.toContain("extra-value-9876")
+    // The one PCP made goes with the variable.
+    await call("change_service", {
+      variables: [{ name: "API_KEY", required: true }],
+    })
+    await decidePermission(ctx, await waiting(), "allow_once", PUBLIC)
+    expect(await db().secret.count({ where: { kind: "generated" } })).toBe(0)
+  })
+
+  it("asks to also allow a secret outside its scope, for the server it registered too", async () => {
+    const { call, id, registeredId } = await launched({
+      definition: definition({ registers: MCP_WITH_AUTH }),
+    })
+    const { id: secretId } = await createSecret(ctx, {
+      name: "scoped",
+      value: "scoped-value-4321",
+      anywhere: false,
+    })
+
+    await call("change_service", {
+      env_secrets: [{ name: "API_KEY", secret: "scoped" }],
+    })
+    const request = await waiting()
+    const { alsoAllows } = (await getPermissionView(ctx, request, PUBLIC))!
+    expect(alsoAllows.map((also) => also.consumerId)).toEqual([
+      id,
+      registeredId,
+    ])
+
+    expect(
+      (await decidePermission(ctx, request, "allow_once", PUBLIC)).isError,
+    ).toBe(true)
+    expect(Object.values((await loadService(ctx, id)).env)).not.toContain(
+      secretId,
+    )
+
+    const done = await decidePermission(ctx, request, "allow_once", {
+      ...PUBLIC,
+      alsoAllow: alsoAllows.map((also) => also.key),
+    })
+    expect(done.isError).not.toBe(true)
+    expect((await getServer(ctx, registeredId!)).authSecretId).toBe(secretId)
+  })
+
+  it("puts back what it had when the change does not come up", async () => {
+    const { id, registeredId } = await launched()
+    const before = await loadService(ctx, id)
+    const ask = (await prepareServiceSettings(ctx, id, {
+      server: before.server.slug,
+      publish_ports: [{ container: 5001, host: NEW_PORT }],
+      variables: [
+        { name: "API_KEY", required: true },
+        { name: "TOKEN", generated: true },
+      ],
+      reason: "It is needed.",
+    }))!
+    // Something else holds the port on the SSH server.
+    docker.update((state) => {
+      state.busyPorts = [NEW_PORT]
+    })
+
+    await expect(changeService(ctx, id, ask.change, FAST)).rejects.toThrow(
+      /The change was not made\. PCP put back what Docs service had .* running as before/,
+    )
+
+    const after = await loadService(ctx, id)
+    expect(after.definition).toEqual(before.definition)
+    expect(after.publish).toEqual(before.publish)
+    expect(after.env).toEqual(before.env)
+    expect(container()!.publish).toEqual([`127.0.0.1:${httpPort}:5001`])
+    expect(container()!.state).toBe("running")
+    expect((await getServer(ctx, registeredId!)).url).toBe(
+      `http://127.0.0.1:${httpPort}`,
+    )
+    expect(await db().secret.count({ where: { kind: "generated" } })).toBe(0)
+  })
+
+  it("puts it back, stopped if it was, when it comes up unhealthy", async () => {
+    const { id, registeredId } = await launched()
+    await runServiceAction(ctx, id, "stop", FAST)
+    const { server } = await loadService(ctx, id)
+    const ask = (await prepareServiceSettings(ctx, id, {
+      server: server.slug,
+      publish_ports: [{ container: 5001, host: NEW_PORT }],
+      reason: "It is needed.",
+    }))!
+    expect(ask.shown.lines).toContain(
+      "You stopped it: this change starts it again",
+    )
+    // Nothing answers at the new port.
+    anyPort = false
+
+    await expect(changeService(ctx, id, ask.change, FAST)).rejects.toThrow(
+      /stopped as before[\s\S]*did not become healthy/,
+    )
+
+    const after = await loadService(ctx, id)
+    expect(after.intent).toBe("stopped")
+    expect(container()!.state).toBe("exited")
+    expect((await getServer(ctx, registeredId!)).url).toBe(
+      `http://127.0.0.1:${httpPort}`,
+    )
+  })
+
+  it("changes nothing once the service moved since the owner was asked", async () => {
+    const { call, id } = await launched()
+    await call("change_service", {
+      publish_ports: [{ container: 5001, host: NEW_PORT }],
+    })
+    await updateService(ctx, id, FAST)
+
+    const done = await decidePermission(
+      ctx,
+      await waiting(),
+      "allow_once",
+      PUBLIC,
+    )
+
+    expect(done.isError).toBe(true)
+    expect(JSON.stringify(done.content)).toMatch(/changed since this was asked/)
+    expect(container()!.publish).toEqual([`127.0.0.1:${httpPort}:5001`])
+  })
+
+  it("asks nothing where nothing changes, and refuses what it cannot change", async () => {
+    const { call, id } = await launched()
+    const refused = async (args: Record<string, unknown>, why: RegExp) => {
+      const told = await call("change_service", args)
+      expect(told.isError, told.text).toBe(true)
+      expect(told.text).toMatch(why)
+    }
+
+    expect(
+      (
+        await call("change_service", {
+          publish_ports: [{ container: 5001, host: httpPort }],
+        })
+      ).text,
+    ).toMatch(/Nothing to propose/)
+    await refused({ server: "nothing" }, /No service called/)
+    await refused(
+      { env_secrets: [{ name: "API_KEY", secret: "not-there" }] },
+      /request_secret/,
+    )
+    await refused(
+      { env_secrets: [{ name: "API_KEY", secret: null }] },
+      /API_KEY/,
+    )
+    await refused(
+      { env_secrets: [{ name: "NOPE", secret: "docs-key" }] },
+      /no variable called NOPE/,
+    )
+    await refused({ publish_ports: [{ container: 1 }] }, /does not have/)
+    // Its health check and what it registers need the port.
+    await refused({ container_ports: [5002] }, /5001/)
+    // The API endpoint keeps the secret it was added with.
+    await createSecret(ctx, { name: "other-key", value: "other-value-1" })
+    await refused(
+      { env_secrets: [{ name: "API_KEY", secret: "other-key" }] },
+      /rotate_secret/,
+    )
+
+    // Another service of the definition could not follow these.
+    await launchService(
+      ctx,
+      await launchInput((await loadService(ctx, id)).host!.id, {
+        name: "Docs two",
+        definition: undefined,
+        definitionId: (await getServer(ctx, id)).definitionId,
+        publish: {
+          address: "127.0.0.1",
+          ports: [{ container: 5001, host: 18_099 }],
+        },
+      }),
+      FAST,
+    )
+    await refused({ container_ports: [5001, 5002] }, /shares its definition/)
+    await refused(
+      {
+        variables: [
+          { name: "API_KEY", required: true },
+          { name: "MORE", required: true },
+        ],
+        env_secrets: [{ name: "MORE", secret: "other-key" }],
+      },
+      /no value for MORE/,
+    )
+    expect(await db().permissionRequest.count()).toBe(0)
   })
 })

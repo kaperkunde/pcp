@@ -9,7 +9,7 @@ import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
-import { forgetChannels } from "./channel"
+import { deviceChannel, forgetChannels } from "./channel"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
@@ -31,6 +31,10 @@ vi.mock("next/server", async (original) => ({
 const stream = await import("@/app/api/voice/v1/stream/route")
 const turns =
   await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route")
+const fallbacks =
+  await import("@/app/api/voice/v1/conversations/[voice_id]/fallbacks/route")
+
+const sessions = await import("@/app/api/voice/v1/sessions/route")
 
 const API = "https://alice.pcp.gg/api/voice/v1"
 const VOICE = `vc_${"f".repeat(26)}`
@@ -77,6 +81,53 @@ describe("the stream", () => {
     expect(text).toContain("event: hello")
     expect(text).toContain('event: bye\ndata: {"reason":"revoked"}')
   }, 20_000)
+})
+
+const channelOf = () =>
+  deviceChannel(ctx.vaultId, phone.tokenId, VOICE, { create: false })
+
+it.each([
+  ["", false],
+  ["&show=1", true],
+])("the stream says whether the app shows things (%s)", async (query, can) => {
+  const response = await stream.GET(
+    new Request(`${API}/stream?voice_id=${VOICE}${query}`, {
+      headers: phone.headers,
+    }),
+    { params: Promise.resolve({}) },
+  )
+  const { value } = await response.body!.getReader().read()
+
+  expect(new TextDecoder().decode(value)).toContain("event: hello")
+  expect(channelOf().canShow).toBe(can)
+})
+
+describe("a line the phone said itself", () => {
+  const post = (body: object) =>
+    fallbacks.POST(
+      new Request(`${API}/conversations/${VOICE}/fallbacks`, {
+        method: "POST",
+        headers: phone.headers,
+        body: JSON.stringify({
+          text: "I'm opening your calendar",
+          at: new Date().toISOString(),
+          turn: 1,
+          waited_ms: 2_000,
+          ...body,
+        }),
+      }),
+      { params: Promise.resolve({ voice_id: VOICE }) },
+    )
+
+  it("is kept for the session of an open conversation", async () => {
+    expect((await post({})).status).toBe(404)
+    deviceChannel(ctx.vaultId, phone.tokenId, VOICE)
+    expect((await post({ text: "" })).status).toBe(400)
+    expect((await post({})).status).toBe(204)
+    expect(channelOf().fallbacks).toMatchObject([
+      { text: "I'm opening your calendar", told: "no" },
+    ])
+  })
 })
 
 describe("a stream that is open", () => {
@@ -192,4 +243,104 @@ describe("a turn for a session that may not be written to yet", () => {
     expect(await post()).toMatchObject({ status: 200, route: "duplicate" })
     expect(fake.calls.filter((c) => c.tool === "send_message")).toHaveLength(1)
   })
+})
+
+describe("the first message of a session the phone starts", () => {
+  let fake: FakeSessions
+
+  beforeEach(async () => {
+    fake = await startFakeSessions()
+    const { id } = await createServer(ctx, {
+      name: "Claude sessions",
+      url: fake.url,
+      authType: "none",
+    })
+    await sessionsSetup(phone.scope)
+    await setToolAccess(ctx, phone.tokenId, id, "start_session", "allowed")
+  })
+  afterEach(async () => {
+    await fake.close()
+  })
+
+  const firstMessage = async (over: Record<string, unknown>) => {
+    const response = await sessions.POST(
+      new Request(`${API}/sessions`, {
+        method: "POST",
+        headers: phone.headers,
+        body: JSON.stringify({
+          voice_id: VOICE,
+          repo: "ada/new",
+          branch: null,
+          title: null,
+          lang: "en",
+          expressive: true,
+          device_tools: [],
+          ...over,
+        }),
+      }),
+      { params: Promise.resolve({}) },
+    )
+    expect(response.status).toBe(201)
+
+    return fake.calls.find((c) => c.tool === "start_session")!.args
+      .task as string
+  }
+
+  it.each([{}, { voice_tags: false }])(
+    "says nothing of voice tags to an app that does not ask (%o)",
+    async (over) => {
+      const task = await firstMessage({ ...over, expressive: false })
+
+      expect(task).toContain("- No tags in square brackets.\n")
+      expect(task).not.toMatch(/\[voice:|\[model:|list_voices/)
+    },
+  )
+
+  it("says that the phone fills a silence only for an app that does", async () => {
+    const task = await firstMessage({})
+
+    expect(task).toContain('"working":true')
+    expect(task).toContain("they hear nothing")
+    expect(task).not.toContain("phone_said")
+  })
+
+  it("says what the phone does with a silence", async () => {
+    const task = await firstMessage({ fills_in: true })
+
+    expect(task).toContain("about 2 seconds")
+    expect(task).toContain("phone_said")
+    expect(task).not.toContain("they hear nothing.")
+  })
+
+  it("explains what can be shown only to an app that shows it", async () => {
+    expect(await firstMessage({ show: false })).not.toMatch(/"show"/)
+    expect(channelOf().canShow).toBe(false)
+  })
+
+  it("explains what can be shown to an app that shows it", async () => {
+    const task = await firstMessage({ show: true })
+
+    expect(task).toContain("[short label](https://…)")
+    expect(task).toContain("approves nothing in PCP")
+    expect(channelOf().canShow).toBe(true)
+  })
+
+  it.each([true, false])(
+    "explains voice tags to an app that has them (tone tags: %s)",
+    async (expressive) => {
+      const task = await firstMessage({ voice_tags: true, expressive })
+
+      for (const part of [
+        "[voice:ID]",
+        "[voice:ID model:ID]",
+        "[model:ID]",
+        "[voice:default]",
+        "list_voices",
+      ]) {
+        expect(task).toContain(part)
+      }
+      expect(task).not.toContain("No tags in square brackets")
+      expect(task.includes("[sighs]")).toBe(expressive)
+    },
+  )
 })

@@ -23,6 +23,8 @@ export const NAVIGATION_TIMEOUT_MS = 30_000
 export const ACTION_TIMEOUT_MS = 10_000
 /** A page's title, read for an answer or for the list of tabs. */
 export const TITLE_TIMEOUT_MS = 2_000
+/** The same for the owner's list of tabs, which then shows the last known. */
+export const LISTED_TITLE_TIMEOUT_MS = 500
 /**
  * A tab's icon, as the page served it to Chromium (favicon.ts): a larger
  * one is left out, and the list shows the site's first letter instead.

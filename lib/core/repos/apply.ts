@@ -685,7 +685,7 @@ function credentialInput(
       // How it signs is the definition's and is kept; which secrets sign
       // are the owner's to choose on its page.
       notes.push(
-        `${what} signs its requests, so it was saved without a credential until you choose its key id and secret on its page.`,
+        `${what} signs its requests, so it was saved without a credential until you choose what it signs with on its page.`,
       )
       return { authType: "none", signing: auth.signing }
   }
@@ -809,7 +809,7 @@ async function applyEndpoint(
 
     if (instance && document.auth.kind === "signed") {
       notes.push(
-        `${what} signs its requests: choose its key id and secret on its page.`,
+        `${what} signs its requests: choose what it signs with on its page.`,
       )
     }
 

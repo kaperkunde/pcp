@@ -29,11 +29,12 @@ const LIVENESS_MS = 5_000
  * and at once when the token is revoked.
  */
 export const GET = voiceRoute({}, async (scope, _body, request) => {
-  const voiceId = voiceIdOf(
-    new URL(request.url).searchParams.get("voice_id") ?? undefined,
-  )
+  const { searchParams } = new URL(request.url)
+  const voiceId = voiceIdOf(searchParams.get("voice_id") ?? undefined)
   watchApprovals()
   const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
+  // Said here too: a session's start is forgotten when PCP restarts.
+  if (searchParams.get("show") === "1") channel.canShow = true
   const encoder = new TextEncoder()
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null
   let detach: (() => void) | null = null

@@ -8,6 +8,7 @@ import {
   type FolderAccess,
 } from "@/lib/core/storage/folder-levels"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext } from "@/lib/server/session"
 
 /**
@@ -25,10 +26,9 @@ function accessOf(raw: string): FolderAccess | null {
   throw invalid("Pick allow, ask first, block, or as the folder above.")
 }
 
-function revalidate(storeId: string, tokenId: string | null) {
+function revalidate(storeId: string) {
   revalidatePath(`/files/${storeId}`)
-  if (tokenId) revalidatePath(`/tokens/${tokenId}`)
-  else revalidatePath("/tokens/[id]", "page")
+  revalidateTokenPages()
 }
 
 const SAVED = (access: FolderAccess | null) =>
@@ -49,7 +49,7 @@ export async function setFolderLevelAction(
     return { message: SAVED(access) }
   })
 
-  revalidate(storeId, tokenId)
+  revalidate(storeId)
   return result
 }
 
@@ -76,7 +76,7 @@ export async function setTokenFolderLevelAction(
     return { message: SAVED(access) }
   })
 
-  if (storeId) revalidate(storeId, tokenId)
+  if (storeId) revalidate(storeId)
   return result
 }
 
@@ -92,6 +92,6 @@ export async function removeFolderLevelAction(
     return { message: SAVED(null) }
   })
 
-  revalidate(storeId, tokenId)
+  revalidate(storeId)
   return result
 }

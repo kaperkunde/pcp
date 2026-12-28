@@ -5,6 +5,7 @@
  * so a refresh never grants anything.
  */
 import { canRereadTools } from "./catalogue"
+import { waitsForOwner } from "./server-meta"
 
 /** How often one server's tools may be read again on an assistant's ask. */
 export const REFRESH_MIN_INTERVAL_MS = 60_000
@@ -22,12 +23,19 @@ export function refreshBlockedReason(server: {
   kind: string
   specSource: string | null
   status: string
+  authType: string
+  oauthConnectedAt: Date | null
   sshHostKey?: string | null
 }): string | null {
   if (
-    server.status === "auth_required" ||
-    server.status === "client_required"
+    server.kind === "openapi" &&
+    server.status === "auth_required" &&
+    server.oauthConnectedAt
   ) {
+    return "only a call tries its sign-in, not reading its schema"
+  }
+
+  if (waitsForOwner(server)) {
     return "it waits for the owner to connect it"
   }
 

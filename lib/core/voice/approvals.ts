@@ -7,8 +7,9 @@ import { onOwnerAsked, onRequestEnded } from "./link"
  * What PCP tells a phone of by itself (contract 5.1): a change of the voice
  * settings (`config_changed`), and the permission requests: those of the
  * session pinned to its conversation, shown as a card with the link, and
- * when they end. The label is the one the assistant's own link got; nothing
- * the owner alone reads (a group's or folder's name) is ever in it. A
+ * when they end. The label is the one the assistant's own link got, and the
+ * details are PCP's own facts to say aloud (approval-details.ts); nothing
+ * the owner alone reads (a group's or folder's name) is ever in either. A
  * spoken yes answers nothing: the owner presses the button on PCP's page.
  *
  * Every stream, turn and voice tool calls watchApprovals; subscribing again
@@ -21,17 +22,18 @@ export function watchApprovals(): void {
   const holder = globalThis as unknown as { [WATCHING]?: Array<() => void> }
 
   holder[WATCHING] ??= [
-    onOwnerAsked(({ vaultId, tokenId, requestId, label, url, expiresAt }) =>
+    onOwnerAsked((asked) =>
       noteApproval(
-        vaultId,
-        tokenId,
+        asked.vaultId,
+        asked.tokenId,
         {
-          request_id: requestId,
-          label: linkLabel(label),
-          url,
+          request_id: asked.requestId,
+          label: linkLabel(asked.label),
+          ...(asked.details ? { details: asked.details } : {}),
+          url: asked.url,
           at: new Date().toISOString(),
         },
-        expiresAt,
+        asked.expiresAt,
       ),
     ),
     onRequestEnded(({ vaultId, requestId, outcome }) =>

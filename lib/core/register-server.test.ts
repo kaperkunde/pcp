@@ -3041,6 +3041,82 @@ describe("signed requests (#228)", () => {
     expect(await db().permissionRequest.count()).toBe(0)
   })
 
+  it("proposes App Store Connect: the owner reads whose key it is and types the private key", async () => {
+    const asked = await register({
+      name: "App Store Connect",
+      openapi_schema: PETS,
+      url: "https://api.appstoreconnect.apple.com",
+      auth_type: "signed",
+      secret: "Apple private key",
+      signing: {
+        scheme: "jwt",
+        jwt: { preset: "app-store-connect" },
+        jwt_values: { key_id: "2X9R4HXF34", issuer: "5724-6542" },
+      },
+    })
+    expect(asked.isError, asked.text).toBe(false)
+
+    const view = await shown()
+    expect(view.lines).toEqual(
+      expect.arrayContaining([
+        "Authentication: signed requests, with a JWT signed with a private key (Apple App Store Connect)",
+        "Key id: 2X9R4HXF34",
+        "Issuer: 5724-6542",
+        'Signed with: a new secret, saved as "Apple private key", which you enter here when you agree (never sent itself)',
+      ]),
+    )
+    expect(view.warning).toMatch(/the key itself is never sent/)
+    expect(view.secretToEnter).toMatchObject({
+      privateKey: true,
+      defaultRecipe: null,
+    })
+
+    const key = "-----BEGIN PRIVATE KEY-----\nMIGT\n-----END PRIVATE KEY-----"
+    expect((await approve(key)).isError).not.toBe(true)
+    const made = await serverNamed(ctx, "App Store Connect")
+    expect(made).toMatchObject({ authType: "signed", signKeyIdSecretId: null })
+    expect(await readSecretValue(ctx, made.authSecretId!)).toBe(key)
+    const { storedJwtValues } = await import("./signing/rows")
+    expect(await storedJwtValues(ctx, made.id)).toEqual({
+      keyId: "2X9R4HXF34",
+      issuer: "5724-6542",
+    })
+  })
+
+  it("shows the owner every setting of a JWT of the assistant's own, and refuses one that lacks its values", async () => {
+    const signing = {
+      scheme: "jwt",
+      jwt: {
+        preset: "custom",
+        algorithm: "RS256",
+        claims: { scope: "drive" },
+        exchange: { token_url: "https://token.example.com/token" },
+      },
+      jwt_values: { issuer: "robot@example.com" },
+    }
+    const api = {
+      name: "Drive",
+      openapi_schema: PETS,
+      url: "https://api.example.com/v1",
+      auth_type: "signed",
+      secret: "Robot key",
+    }
+    expect((await register({ ...api, signing })).isError).toBe(false)
+    const lines = (await shown()).lines.join("\n")
+    expect(lines).toContain(
+      "exchanged for an access token at https://token.example.com/token",
+    )
+    expect(lines).toContain('"scope": "drive"')
+
+    const lacking = await register({
+      ...api,
+      name: "Apps",
+      signing: { scheme: "jwt", jwt: { preset: "github-installation" } },
+    })
+    expect(lacking.isError).toBe(true)
+    expect(lacking.text).toMatch(/needs its issuer/)
+  })
+
   it("asks for AWS Signature V4 with region and service, and no recipe", async () => {
     await createSecret(ctx, { name: "AWS key id", value: "AKID" })
     await createSecret(ctx, { name: "AWS secret", value: "secret" })

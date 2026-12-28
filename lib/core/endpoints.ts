@@ -75,6 +75,7 @@ import {
 import { PCP_VERSION } from "./version"
 import {
   checkSigning,
+  type JwtValues,
   signingHeaderNames,
   type SigningConfig,
 } from "./signing/config"
@@ -177,6 +178,8 @@ export type EndpointInput = {
   signKeyIdSecretValue?: string | null
   signTokenSecretId?: string | null
   signTokenSecretSecretId?: string | null
+  /** signed with a JWT: its key id, issuer and the like, this one's own. */
+  jwtValues?: { [K in keyof JwtValues]?: string | null } | null
   /**
    * Makes the endpoint an instance of this definition (lib/core/
    * definitions.ts): its schema, edits, where the schema is read from and
@@ -226,6 +229,7 @@ async function normalizeEndpoint(
     signKeyIdSecretId: null,
     signTokenSecretId: null,
     signTokenSecretSecretId: null,
+    jwtValues: null,
     newKeyIdSecret: null,
   }
   const { newSecret, ...auth } =
@@ -1160,13 +1164,14 @@ export async function createEndpoint(
   )
 }
 
-/** The columns of signed requests' other secrets: null unless it signs. */
+/** Signed requests' other secrets and a JWT's values: null unless it signs. */
 function signingSecretColumns(
   data: {
     authType: string
     signKeyIdSecretId: string | null
     signTokenSecretId: string | null
     signTokenSecretSecretId: string | null
+    jwtValues: JwtValues | null
   },
   keyIdSecretId: string | null,
 ) {
@@ -1176,6 +1181,7 @@ function signingSecretColumns(
     signKeyIdSecretId: signs ? (keyIdSecretId ?? data.signKeyIdSecretId) : null,
     signTokenSecretId: signs ? data.signTokenSecretId : null,
     signTokenSecretSecretId: signs ? data.signTokenSecretSecretId : null,
+    jwtValues: signs ? data.jwtValues : null,
   }
 }
 

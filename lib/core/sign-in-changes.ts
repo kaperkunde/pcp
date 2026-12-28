@@ -203,7 +203,8 @@ async function notChangeable(server: OpenServer): Promise<string | null> {
   return null
 }
 
-function checkReason(input: string): string {
+/** A proposal's reason: one line the owner reads whole. */
+export function checkReason(input: string): string {
   const reason = withoutPresentation(input).trim()
   const hidden = hiddenCharacter(reason)
 

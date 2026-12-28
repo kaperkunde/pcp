@@ -35,6 +35,15 @@ export function cleanSpoken(text: string): string {
     .trim()
 }
 
+/** Text to show: its lines stay, and nothing in it that does not show. */
+export function cleanShown(text: string): string {
+  return text
+    .split(/\r\n?|\n/)
+    .map((line) => line.replace(/\t/g, "  ").replace(HIDDEN, "").trimEnd())
+    .join("\n")
+    .trim()
+}
+
 /** What is said aloud: cleaned, with only the closed list of tags kept. */
 export function cleanSay(text: string): string {
   return cleanSpoken(text)
@@ -84,11 +93,63 @@ function turnLines(voiceId: string, turn: KeptTurn): string[] {
   return lines
 }
 
+/**
+ * What a session is told while it owes the owner a reply: words of PCP's,
+ * where it reads what they said, since on the phone its work is silence.
+ */
+export const REPLY_DUE =
+  'Reply now: before any other tool call, speak one short line to the owner: the answer, or, with working: true, what you do next, in words of what they asked and never a stock phrase such as "one moment". Until you do, they hear nothing from you. Only if they asked for quiet, say nothing.'
+
+/** Whether the owner said something that the phone did not answer itself. */
+export function wantsReply(turn: KeptTurn): boolean {
+  return (
+    !turn.handled_locally &&
+    (turn.heard !== "" || turn.option !== null || turn.go_ahead)
+  )
+}
+
+/** A line the phone said in the session's place (channel.ts noteFallback). */
+export type FallbackLine = {
+  text: string
+  waitedMs: number
+  /** The session had the owner's words by then, so it could have spoken. */
+  reached: boolean
+}
+
+/**
+ * What the session is told of the lines the phone said for it: each and why,
+ * so that it says none of them twice and speaks first the next time.
+ */
+export function fallbackNote(lines: FallbackLine[]): string {
+  const said = lines.map(({ text, waitedMs, reached }) => {
+    const seconds = Math.max(1, Math.round(waitedMs / 1_000))
+
+    return `The phone said for you: ${quoted(text)}, ${
+      reached
+        ? `because you did not speak within ${seconds} second${seconds === 1 ? "" : "s"}`
+        : "while the owner's words were still on their way to you"
+    }.`
+  })
+
+  return [
+    ...said,
+    lines.some((line) => line.reached)
+      ? "No need to repeat it. Say a short line yourself first next time."
+      : "No need to repeat it.",
+  ].join(" ")
+}
+
 /** The message a turn sends to a session that is not listening. */
-export function turnMessage(voiceId: string, turn: KeptTurn): string {
+export function turnMessage(
+  voiceId: string,
+  turn: KeptTurn,
+  note: string | null = null,
+): string {
   return [
     ...turnLines(voiceId, turn),
+    ...(note ? [note] : []),
     `Answer with speak (voice id ${voiceId}).`,
+    ...(wantsReply(turn) ? [REPLY_DUE] : []),
   ].join("\n")
 }
 

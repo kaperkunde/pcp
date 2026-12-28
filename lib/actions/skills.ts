@@ -18,6 +18,7 @@ import {
   fields,
   guarded,
 } from "@/lib/server/action-state"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext } from "@/lib/server/session"
 
 export type SkillActionResult = ActionState<{ id?: string; message?: string }>
@@ -166,7 +167,7 @@ export async function setTokenSkillsAction(
     return { message: "Saved." }
   })
 
-  revalidatePath(`/tokens/${tokenId}`)
+  revalidateTokenPages()
 
   return result
 }

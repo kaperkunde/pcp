@@ -8,15 +8,11 @@ import { installHost, installNewest } from "@/lib/core/updates/install"
 import { CHECK_NOW_LIMIT, isUpdateChannel } from "@/lib/core/updates/limits"
 import {
   checkNow,
+  followChannel,
   reconcileUpdates,
-  setUpdateChannel,
 } from "@/lib/core/updates/runtime"
 import { isNewer } from "@/lib/core/updates/semver"
-import {
-  getUpdateConfig,
-  newerRelease,
-  saveUpdateConfig,
-} from "@/lib/core/updates/state"
+import { newerRelease, saveUpdateConfig } from "@/lib/core/updates/state"
 import { PCP_VERSION } from "@/lib/core/version"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { requireContext } from "@/lib/server/session"
@@ -73,15 +69,11 @@ export async function setUpdateChannelAction(
       throw invalid("Choose stable or develop.")
     }
 
-    await setUpdateChannel(channel)
+    const status = await followChannel(channel)
     const named =
       channel === "develop" ? "develop's builds and releases" : "releases"
 
-    if (
-      (await getUpdateConfig()).check &&
-      checkRateLimit("updates:check-now", CHECK_NOW_LIMIT).allowed
-    ) {
-      const status = await checkNow()
+    if (status) {
       const newer = newerRelease(status)
 
       if (newer) {

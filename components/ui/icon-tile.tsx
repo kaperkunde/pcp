@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Globe,
   Layers,
+  LifeBuoy,
   Mail,
   Server,
   Smartphone,
@@ -77,6 +78,11 @@ const KINDS: Record<
   },
   voice: {
     icon: AudioLines,
+    className: "bg-tile-calendar text-tile-calendar-foreground",
+    label: "PCP's own",
+  },
+  support: {
+    icon: LifeBuoy,
     className: "bg-tile-calendar text-tile-calendar-foreground",
     label: "PCP's own",
   },

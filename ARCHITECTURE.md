@@ -492,6 +492,26 @@ definition's and cannot be given. It never changes a credential afterwards:
 recipe in format 7 (`auth: {kind: signed, signing}`), never the secrets, and
 a change to it is never `textOnly`.
 
+A fourth scheme, `jwt`, signs in with a short-lived JWT made with the owner's
+private key (App Store Connect, a GitHub App, a Google service account). The
+JWT, its signature and its exchange for an access token (RFC 7523, or
+GitHub's installation tokens) are `@kaperkunde/jwt-auth`'s;
+`signing/jwt.ts` only picks which of its settings an endpoint uses, and
+nothing about JWTs or private keys is written again here. How it is made (a
+preset, or `custom`: algorithm, audience, lifetime, fixed claims, the token
+address) is the definition's, like a recipe. Whose key it is (`JwtValues`:
+key id, issuer, subject, installation id) is no secret but the server's own,
+so it is in its sealed values (`server-meta.ts`), checked again at each call,
+and never in a linked repository's document. The private key is the
+`auth_secret_id`; there is no key id secret. The package's token source holds
+the key, so one is made per call and let go, and `signing/token.ts` keeps the
+token alone. An exchange goes under the endpoint's address rule
+(`tokenFetch`), without redirects, its answer bounded; a 429 there is a
+`pcpThrottle`. A 401 from the API gets a new token and one more try. An
+assistant proposes one with `signing: {scheme: "jwt", jwt, jwt_values}`, and
+the owner types the key on the permission page. A linked repository carries
+it in format 8.
+
 Private addresses are allowed, as they are for MCP servers the owner adds:
 only the owner sets a schema URL or base URL, and a self-hosted PCP often
 talks to services on its own network. What an assistant proposes, an
@@ -1717,6 +1737,24 @@ service already reaches, and `register_server` is for something new. **Remove** 
 refuses a service) removes the container first, its volumes and the server
 it serves as chosen.
 
+**An assistant's change of settings** (`services/changes.ts`):
+`change_service` proposes other published ports, secrets and typed values
+for a service that runs, and of its definition other container ports,
+variables and volumes (each list whole); `get_service` reads them first,
+never a value. The `service_change` request (`action: "change"`) shows each
+now and after, the definition whole when it changes, the volumes whose data
+stays on the SSH server, the services that share the definition, and asks
+for each secret outside its scope. It never names a new secret, moves the
+published address, or touches the image, the health check or what it
+registers, and is refused for an exit's service, for a launch that failed,
+and where another service of the definition could not be made again with it
+(a new port, a variable that needs a value). "Change it" runs `upstream.ts
+changeService`: only while the service is as it was shown (`basis`, over its
+definition, ports, variables and SSH server), it writes the change and makes
+the container again; what it registered follows the port. If that fails or
+is unhealthy, what the service had is written back and its container made
+again from that, stopped if it was stopped, and the answer says so.
+
 **Another of a definition.** A service's page offers Launch another: the
 launch page (`?definition=<id>`) shows the shared definition whole, not to
 be edited, and asks only for the new instance's own part; `launchService`
@@ -2034,25 +2072,11 @@ another one reads:
   sets it to what the owner chose on that request. Any other memory of a token's own is its words alone and is
   only read through the tool, which labels each memory with who wrote it and
   says that it is a note, not an instruction.
-- **Memories live in PCP, and a migration brings them in once.** The memory
-  paragraph and the `memory` tool's description say the owner keeps memories
-  and skills in PCP, so an assistant saves new ones there rather than in its
-  client's own memory (`MEMORY_HOME`). While `api_token.memory_migration` is
-  on (it defaults to on, for the tokens that existed when it came too), the
-  paragraph adds fixed steps (`MEMORY_MIGRATION_STEPS`), and `every`
-  returns them as well, for a client that cut the instructions short: find
-  what the client keeps about the owner (never a project's files), confirm
-  with the owner, move it keeping its structure (a skill through
-  `/skills/…`, a `skill_change` the owner answers), read it back, confirm
-  again before deleting the originals, delete them or tell the owner what
-  to remove, then call `memory` with `migration_done`. That command takes no
-  other argument and only turns the token's own flag off, with no request;
-  nothing an assistant sends turns it on. Only the owner does, with the
-  switch on the token's page, which writes the flag only when they flipped
-  it there (`memoryMigrationWas`), so a page drawn before the assistant
-  turned it off does not turn it back on. These steps are PCP's own text,
-  the same for every token, so every text in the instructions is still one
-  the owner read or PCP wrote.
+- **Memories live in PCP.** The memory paragraph and the `memory` tool's
+  description say the owner keeps memories and skills in PCP, so an assistant
+  saves new ones there rather than in its client's own memory
+  (`MEMORY_HOME`). It is PCP's own text, the same for every token, so every
+  text in the instructions is still one the owner read or PCP wrote.
 - **Bounded.** 500 memories per vault, 50,000 characters each (as much as a
   skill's text; a shared one, or one read in every conversation, 2,000, since
   those go into the instructions), 60 writes and
@@ -2350,6 +2374,16 @@ out of a repository on purpose (a skill, or a server's definition, by id
 only), until the owner includes it again or pushes it. All three are in an
 export and in `wipeVault`.
 
+An assistant whose token may manage endpoints proposes the same three steps
+(`repos/assist-link.ts`): `link_repository`, `unlink_repository` and
+`sync_repository`, each a `repo_link` request that does nothing until the
+owner agrees and then calls what their own buttons call. The page names the
+repository, its access, trust and sign-in, and for a linked one its items,
+which the assistant is not told. A secret goes to GitHub only after the yes;
+before it only a link without a sign-in is looked at. Unlinking and syncing
+hold only while the repository and its items are linked as shown (`basis`),
+and a sync's answer is counts. `list_repositories` reads what is linked.
+
 A repository's page (`repos/overview.ts`) is one table of every shareable
 item, grouped by kind, each Pushed (in it and in step), Changed (changed
 in the vault, not pushed), Not pushed, Imported (added from a read-only
@@ -2583,6 +2617,9 @@ token or for all of them (`scope` is the token's id or `all`):
    DELETE, OTHER);
 4. all tokens' level for it;
 5. ask.
+
+A token in a group (below, under Tool access) has its group's lines between
+its own and all tokens' in both.
 
 A site the token has no line for, its own or all tokens', gets one of its
 own the first time an assistant reaches for it, at the method settings and
@@ -3987,7 +4024,15 @@ sends a `browser_handover` to `/browser?tab=<id>` while its tab is open
 (`handoverTabOf`), and to its request's page once it is gone, and that page
 redirects a pending hand-over whose tab is open to the tab. Its link to the
 assistant stays the request's address, so it says how it ended once
-answered.
+answered. Opening the page saves the sign-ins (`browserOverview`'s `fresh`)
+but does not wait for it: reading the storage state can take up to a minute,
+and a hand-over's answers must not. The page says the save is under way
+(`signInsSave`), asks again every second until it is done, one refresh at a
+time, and says so if it failed, with Try again. A tab whose page is stuck is
+listed with the title it last had (`LISTED_TITLE_TIMEOUT_MS`). So the page
+comes whole and at once, with no loading state of its own: under a
+`loading.tsx`, the redirect from a request's page to its tab would be no HTTP
+redirect any more and load the page twice.
 
 **The owner's control.** A tab is driven by its assistant or by the owner.
 Take over in the tabs view makes it the owner's, and every browser tool
@@ -4240,6 +4285,25 @@ tools, their levels and tiers, groups and the note stay, and an MCP
 server's tools are read again. A new secret is created only then, and
 removed again if the update fails. `changeEndpoint` still never writes a
 credential.
+
+**A server beside its sign-in** (`lib/core/server-changes.ts`): what the owner
+does with a server's name, short name, description, tools' descriptions and On
+switch, an assistant proposes with `change_server` (Write), and taking one out
+with `remove_server` (Destructive), for a server its token reaches, one that is
+off included. Both are a `server_change` request that always asks and shows each
+value now and after, the servers that share a description, and for a removal
+what goes with it and what still uses it (wrappers, search's embeddings, PCP
+Voice). `basis` (`serverBasis`: its words, address, sign-in, switches and every
+tool's schema and descriptions) is in its target, and the yes
+(`applyServerChange`) refuses once it differs; otherwise it goes through the
+functions the owner's page uses (`renameServerSlug`, `shareDescription`,
+`setToolDescription`, `setServerEnabled`, `deleteServer`). A removal's request
+row names no server, since rows that do go with the server. Refused before
+asking: an endpoint's and a wrapper's words (`update_endpoint`,
+`update_wrapper`), a Google server's, and removing a wrapper
+(`delete_wrapper`), a server a service registered, a service, an SSH server, a
+store or one of PCP's own. What else of the pages has a tool, and what does not
+on purpose, is in `docs/mcp-parity.md`.
 
 ## Search's embeddings
 
@@ -4592,6 +4656,10 @@ Linux):
   cleanup after an upgrade rebuilds the file whatever is free, for pages an
   older PCP freed without zeroing, and notes that in the `db.scrubbed` host
   setting (a time, nothing of the vault).
+  All requests share one connection, and `lib/core/db.ts` gives everything
+  on it its turn: a statement on its own, a read too, waits until the open
+  transaction has ended, so it is never undone with another request's
+  transaction and never answers rows that are.
 - `logs/mcp-YYYY-MM-DD.jsonl` — one line per gateway call: which token,
   which tool, which upstream, how long, whether it worked, and whether it
   stopped to ask the owner (with the permission request's id). Never
@@ -5287,6 +5355,26 @@ call on a server that is not connected stops at "needs connecting" without
 contacting the registration endpoint, and a proposal from an assistant
 contacts nothing at that address but the JMAP look above.
 
+A token the server refuses, or that has run out, is renewed by
+`renewedOAuthTokens` in `upstream.ts`, for MCP servers, endpoints and mail and
+calendar accounts alike: one renewal at a time for each server, which the calls
+that come in meanwhile wait for, because a rotated refresh token works once.
+The SDK's transport gets its token from there and never renews by itself. The
+owner is asked to connect only when there is nothing to renew with, the
+sign-in server says no (an OAuth error such as `invalid_grant`, or HTTP 400,
+401 or 403), or the server moved to another authorization server. One that is
+down, restarting or answers anything else leaves the sign-in as it is (status
+`error`), and the next call tries again. A renewal writes only while PCP still
+holds the refresh token it spent, so it never undoes a sign-in or a
+disconnect of the owner's.
+
+`auth_required` on a server PCP still holds a sign-in for (`oauth_connected_at`
+is set) is a mark, not a verdict: the next call that goes well clears it, and
+its tools are still read again, also by `check_server` with `refresh`, which
+hands over the link to connect it only once that sign-in failed
+(`waitsForOwner` in `server-meta.ts`). An API endpoint's schema is read without
+the sign-in, so only a call clears its mark.
+
 ## Letting assistants sign in: PCP's authorization server
 
 An API token suits a client that takes a header. Custom connectors in
@@ -5500,6 +5588,28 @@ pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
 keyed hash of its arguments for its window. The session's own transcript is
 Claude's.
 
+What an app can do with tags in the text of `speak` differs, so it says so as
+it starts a session: `expressive` for tone tags, and the optional `voice_tags`
+for the ones that switch voices partway (`[voice:ID]`). Only then does the
+session's first message explain them (`voice/session-task.ts`); the
+description of `speak`, which every client reads, says nothing of voice tags.
+
+What a session shows and does not say goes beside the line, as an event of
+its own (`voice/show.ts`): `show` in `speak` takes markdown, and a markdown
+link may stand in a spoken line or question too, where only its label is said.
+Every link leaves the text and is sent apart, https only, with the site it
+opens (its host in ASCII), so that the app shows that site with the label and
+one cannot pass for another; the text that is left holds no link in any form
+markdown has. The app draws no link, image or HTML from it, and none of it as
+an `approval`: opening a link answers nothing in PCP. The event is
+`show {show_id, say_id, text, links: [{label, url, site}], at}`, `say_id` null
+when it came with no line and `text` null when there are only links. It goes
+only to an app that says it can show it: `show: true` as it starts a session,
+which also puts it in the first message, and `show=1` on the stream, which
+still holds after PCP restarted. The answer's `shown` is `yes`, `later` (the
+phone is away) or `no`. A snapshot has the last ten minutes' in `shows`, also
+ones the phone has: it knows them by their id.
+
 A held `listen` or `ask` takes the owner's words only when it can answer with
 them: PCP looks at its token first, and a call whose token was revoked or
 whose client went away leaves them for the next one, so the phone is never
@@ -5507,6 +5617,42 @@ told that a turn arrived that nobody read. Revoking or deleting a phone's
 token ends its stream and forgets its conversations; revoking a session's
 releases what it holds, and no other token takes its place in that
 conversation. A stream also ends once the sign-in it was opened with does.
+
+A session that works without a word is silence on the phone, so PCP keeps
+whether it owes the owner a reply: words of theirs reached it (not ones the
+phone answered itself) and it has spoken nothing since; a status line, which is
+only shown, does not count. Until it speaks, every answer of the three tools
+has `reply_due`, which asks for one short line before any other work, also at
+the end of its text, and a turn sent as a message ends the same way. It is a
+nudge, never a refusal: a session may keep quiet when asked to.
+
+That line is `speak` with `working: true`: what the session does next, in words
+of what the owner asked. Its `say` event then has `working: true`, so the phone
+knows that more is to come. The session gets the first chance; when it stays
+silent for `limits.fallback_s` (in `hello`, two seconds) after its turn was
+delivered, the phone may say a line itself, and reports it at once:
+`POST /api/voice/v1/conversations/<voice_id>/fallbacks` with `{text, at, turn,
+waited_ms}`, `turn` the number of the turn it covers. An app that does so says
+`fills_in: true` as it starts a session, which the first message then explains.
+PCP tells the session what was said and why, once, with whatever it gets next:
+`phone_said` in the answer of a voice tool, or a line in the next turn's
+message. Nothing is sent and no held call released for it, so it costs no turn
+of its own; no line is due any more for the turn it covered. A line reported
+this way and listed again in a turn's `local` (the same `text` and `at`) is left
+out there. If the turn had not reached the session yet, the note says that
+instead.
+
+What the phone can make such a line from, PCP sends as `activity {working,
+status: {text, at}, tools: [{server, tool, at}], at}`: whether the session is at
+work (from the owner's words, a status, a `working` line or a tool call, until
+it answers or listens with no status), its last status and when it gave it, and
+the last few tools it called through PCP, newest first, by name only (`server`
+null for PCP's own). It is the state of the moment: `hello` has it too, it is
+not replayed and has no event id. A status also comes as a `say` with an empty
+`text`, as before. PCP sees no end of a session's turn and none of its other
+tools; `GET /api/voice/v1/sessions/<id>` has those. The calls are the pinned
+token's, from the same client as its last voice call: another chat of the owner's
+in that same client cannot be told apart.
 
 The owner's yes to a request of the phone's (start this session, answer that
 prompt) runs the call there and then. The phone makes the same request again
@@ -5519,6 +5665,51 @@ request. When a call needs the owner, the phone is told of the request
 (`permissions.ts` says so through `voice/link.ts`) and shows a button that
 opens PCP's page, where they answer signed in. No route of the voice API
 decides one.
+
+The `approval` event, and each of the snapshot's `approvals`, has a short
+English `label`, the `url`, and optionally `details`
+(`voice/approval-details.ts`): what is asked, for the app to say aloud in the
+call's language. The app reads them leniently: `details` may be missing, any
+field but `kind` and `action` may be null (PCP does not know, or does not say),
+and a value it does not know is one it falls back to the label for.
+
+| Field         | What it is                                                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
+| `action`      | `use`, `create`, `change`, `delete` or `share`                                                                                                                                                  |
+| `server`      | The name of the server it is about, as the vault has it                                                                                                                                         |
+| `server_kind` | That server's kind (`mcp`, `openapi`, `imap`, `wrapper`, …), or the kind of the one to add                                                                                                      |
+| `tool`        | The one tool it is about                                                                                                                                                                        |
+| `access`      | `read`, `write` or `destructive`: the call's tier, the highest of a run's calls, a web request's by its method                                                                                  |
+| `calls`       | How many tool calls a yes covers at most; null for a wrapper's, whose program decides                                                                                                           |
+| `items`       | How many things: the emails, events or reminders a call names by id; the tool levels, tiers and rules of `access`; the settings of `settings_change`; the sites and servers of a secret's scope |
+
+They are made from the request, never from the assistant's words: the name of
+a new server, a wrapper's new name and any reason stay out, as do arguments,
+sites, secrets' names, and what only the owner reads on the page (that a group
+or a folder asks). A waiting request that comes to ask something else, because
+a change was folded into it, is sent as an `approval` again with the same
+`request_id`, in place of the one before.
+
+**Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
+`voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
+session_id}]}`, the session null where the phone does not know it), from any
+of the owner's phones and never from an assistant: no tool does it. A call
+that is on ends (`bye`, reason `deleted`), the channel goes with all it
+holds, and its id opens nothing again while PCP runs. The phones' own
+requests of that conversation carry the owner's words, so they are withdrawn
+and their rows deleted, answered ones too; the requests its session made and
+the phone was shown are withdrawn, unless another open conversation shows them
+too: the owner's chats share one token, so PCP cannot tell whose they are. For
+the same reason one that another chat made while the call was on is taken back
+as well. Then the session itself: `delete_session` where the sessions service
+has it, else `archive_session` (all that the common one offers), as the
+phone's token at its own levels. Each answer says which it was
+(`session.result`: `deleted`, `archived`, `none`, `left`) and names what did
+not go in `left` with why, a link to the owner's yes included; that never
+keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
+of conversations: the app's is its own, and an archived session is not in the
+service's.
 
 **What remains.** All of the owner's claude.ai chats reach PCP with one
 connector, so one token: a phone's tool set to Allowed for it can be called
@@ -5574,10 +5765,11 @@ proposes for `update_endpoint`.
 
 An MCP client that connects to `/mcp` receives an `instructions` string
 listing the servers its token can reach, each with the owner's one-line
-description and the number of tools it may see, and a list of seven tools at
+description and the number of tools it may see, and a list of eight tools at
 most (#113): `search`, `execute_read`, `execute_write` and
 `execute_destructive`, and for a token that runs code `run_read`,
-`run_write` and `run_destructive`. Every other tool of PCP's (below, and
+`run_write` and `run_destructive`, and for a token that moves files by link
+`import_file` (File links, below). Every other tool of PCP's (below, and
 two more for a token with the right to manage endpoints, `memory` and
 `read_memory` for a token that keeps memories, `web_fetch` for a token that
 fetches web pages, `check_run` for a token that runs code, and four for a
@@ -5585,13 +5777,18 @@ token that proposes wrappers, all above) is registered on the same server
 but left out of `tools/list` (`tools/serve.ts listOnly`): `search` finds it
 (kind `pcp`) and `execute_<tier>` runs it by name. A list of forty tools
 cost every conversation its definitions and every client's tool picker its
-room, and clients cut long descriptions short; seven entries with honest
+room, and clients cut long descriptions short; a few entries with honest
 annotations keep what a client asks about to the tier a call can do, and
-the longer guidance travels in what `search` answers. A request without a
+the longer guidance travels in what `search` answers: an entry's
+description and schema hold its purpose, tier, how the owner is asked and
+what a repeated call does, and `search` with the entry's name as `ref`
+(`execute_read`, `run_read`…) gives the full guide to its options or to what
+a program has (`tools/entry-guides.ts`), once instead of three times in every
+conversation. A request without a
 valid token is answered 401, and a token makes at most 240 requests a
 minute, one message each (`app/mcp/route.ts`). The tools:
 
-- `search(query?, ref?, server?, kind?, limit?)` opens its description with
+- `search(query?, ref?, server?, kind?, limit?, schemas?, searches?)` opens its description with
   "Check first:", so a client that shows a deferred tool's first words
   still says to call it before anything else. With neither `query` nor
   `ref` (nor `server` or `kind`), it answers with the owner's standing
@@ -5635,6 +5832,20 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
   the query is added to its keyword score.
+  With `schemas: true`, each tool found (the owner's and PCP's own) is also
+  described after the result lines, one line of JSON each: what its `ref`
+  gives but for its outputSchema, annotations and icons, its inputSchema and
+  `call_handle` made from the same row (`describedHit`), so it can be run
+  without looking it up. It is off unless asked for: a result line alone
+  carries no handle, and `execute_<tier>` takes no name either way.
+  `searches` takes up to `MAX_SEARCHES` searches and refs in one call, each
+  with its own arguments and answered as on its own under a `## Search n:`
+  heading (`searchMany`), a refused one in its place; what they rank is read
+  once, and their queries are embedded in one request. Such an answer is at
+  most `MAX_SEARCH_CHARS`: a description that does not fit, or is over
+  `MAX_SEARCH_SCHEMA_CHARS`, is left out whole and its ref named, never cut,
+  each search's best results first; a search or ref that does not fit says to
+  make it alone.
 - `list_tools(server, offset?)` names every tool the token sees on one
   server, by name, with its level (`allowed` or `ask`) and a summary,
   `LIST_PAGE_SIZE` at a time (`listTools` in `lib/core/search.ts`), so an
@@ -5654,7 +5865,7 @@ minute, one message each (`app/mcp/route.ts`). The tools:
 - `execute_read`, `execute_write` and `execute_destructive`
   (`call_handle, arguments, fields?, decode?, keep?`, or `tool, arguments`),
   one per tier (Tool tiers, below), take no server name. One of the owner's
-  tools is named only by the handle `search` gave for its ref, so a tool is
+  tools is named only by the handle `search` gave with its schema, so a tool is
   always looked up before it is called; one of PCP's own tools is named by
   `tool`, its bare name (`pcp/<name>` and an app's prefix read as it), with
   its own `arguments` (and, on `execute_write` and `execute_destructive`,
@@ -5986,7 +6197,11 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   against 300 results, where a window per length took 2.6 s, and a
   repeating value made it hang); the masker built for a token is kept
   while its set of results stays the same. A run that starts or ends
-  inside a JSON escape takes the whole escape, so JSON stays JSON. It is
+  inside a JSON escape takes the whole escape, so JSON stays JSON. The key
+  and the fingerprint's base are one per process, on `globalThis` with the
+  remembered hashes and the browser's record of what was typed: the gateway
+  and the Server Actions are bundled apart, and each must find what the
+  other remembered. It is
   applied last to every answer the gateway serves (`tools/serve.ts`'s
   `mask` hook: execute_<tier>, run_<tier>, PCP's own tools,
   `check_permission`'s replay, read_result), to a program's and a wrapper's
@@ -6095,6 +6310,23 @@ the route is rate-limited per address, and a download is served as an
 attachment with `nosniff` and a `sandbox` CSP, so nothing in it runs under
 PCP's address. Links are not exported, are wiped with the vault, go with
 their token, and the cleanup removes them with the kept results.
+
+**ChatGPT attachments** (`lib/core/client-files.ts`, `import_file`, the same
+token option). ChatGPT hands a tool an attached file only in a top-level
+argument of a tool it lists, one the tool names in
+`_meta["openai/fileParams"]`, as `{download_url, file_id, mime_type?,
+file_name?}`; `execute_<tier>`'s nested `arguments` cannot carry it. So
+`import_file` is an entry, the one tool besides search, execute and run that a
+client lists, and listed for every app, since a token's list never differs by
+app. PCP downloads the file and keeps it as the token's own result, and
+answers with the handle. The reference came through the model, so the address
+is untrusted: https under `oaiusercontent.com` only, each redirect held to the
+same rule, public addresses only (checked as the socket connects), the
+largest-file limit, 45 seconds. The address is a credential: no answer, error
+or log line repeats it. `file_id` is never used. Anything that fails points to
+`create_upload_link`. The other way there is only `share_result`: OpenAI
+documents file references out of a tool for its widgets, none for a server's
+plain answer.
 
 **Upload links** (`lib/core/upload-links.ts`, `app/upload/[secret]/`) go the
 other way, for files the owner has and the assistant cannot reach: a file
@@ -6501,9 +6733,18 @@ header but the client's label, and it is not the request log, which lists
 calls.
 
 Sessions are kept in memory too (`clients/sessions.ts`), as /mcp is
-stateless and no request carries a session id: a session is a token and its
-client, begun again by an `initialize` and forgotten after half an hour
-without a request; two conversations at once share one, which is accepted.
+stateless and MCP gives a request no session id. A client may name the
+conversation itself: OpenAI documents `_meta["openai/session"]`, an
+anonymized conversation id, on ChatGPT's tool calls (and on nothing else, so
+not on `initialize`). With one, a session is a token and that conversation,
+whatever other conversations or an `initialize` without an id do; only the
+id's hash is kept, in memory, and it decides only what is said once, never
+what a token may do or read. Without a usable one (visible ASCII, at most 200
+characters), a session is a token and its client, begun again by an
+`initialize`; two conversations at once then share one, which is accepted.
+Either is forgotten after half an hour without a request. Which of OpenAI's
+apps send the id has not been observed: the server log's `[mcp] client` line
+says `"conversation":true` (never the id) for a client that does.
 In it, PCP says three things once. `search` adds a line of its own, after
 its answer, while neither its standing rules (no arguments) nor
 `read_memory` `every` have been read ("Owner's rules: call search with no
@@ -6600,6 +6841,39 @@ nothing changes for it. The owner's answers to a request ("Always allow",
 "Block") write the asking token's own level, as before. The web fetch levels
 (above) work the same way.
 
+**Groups of tokens** (`lib/core/token-groups.ts`) put a third layer between
+the two: the token's own level, else its group's, else the one for all tokens.
+A group is an `api_token` row marked `is_group`, with an empty grant and no
+value, so nothing signs in with it and every table and setter that takes a
+token's id holds a group's levels too; its members point at it with
+`group_id`. Levels are read live. Servers, skills and switches are also read
+where there is no vault key (a public link checks `share_files`), so what
+applies is written into each member's own columns whenever the group or the
+member changes (`token-group-rows.ts applyGroup`), and `group_own` says which
+of them are the member's own, which a change to the group leaves alone. A
+member kept from a server stays kept from it when its group comes to reach
+every one. In a group an own `ask` is always stored, since the group's level
+can change under it, and a site the token only met (`access` null) does not
+hide its group's line; nor does it go into a group made from that token, since
+it would hide a block for all tokens from every token that joins. What a
+member left ticked while its group had every server (`picked`) is the group's,
+not its own: a group narrowed to fewer takes it away, and the member keeps
+only what it was given by itself. Joining replaces what the token had, blocks included,
+and ends its "Allow for"s; leaving, or deleting the group, writes what the
+group gave into the token, so nothing changes for it. It is the shape shared
+memories have: what an assistant gets by asking is its own, and only the
+owner's hand changes what is shared, on the group's page or by sharing one of
+a token's own levels (`shareWithGroup`).
+
+An assistant may propose who is in a group (`propose_token_group`,
+`token-group-changes.ts`): a `token_group_change` request that makes a group
+from one token, adds tokens or takes them out, and never names a level. It
+always asks, and is no tool call, so the AI agent only advises. The request
+holds what each token would gain and lose, worked out from what applies to it
+and to the group; the owner's page shows it, the assistant is told none of it
+(`ownerOnly`), and the yes works it out again and changes nothing if it came
+out differently. `list_token_groups` answers names and who is in which group.
+
 An answer that leaves a standing rule ("Always allow", "Allow for", or the
 same for a site, an exit, scripts at a site or a secret at a site) also
 settles the asking token's other waiting requests that rule now covers
@@ -6687,8 +6961,8 @@ both go through; `resolveFetchAccess` for sites, which web fetch and the
 browser's page gate both go through) and lifts that to "allowed" until it
 ends. It never lifts a block, and when it ends the levels decide as they
 were, so a token's own "ask" over an "allowed" for all tokens asks again.
-The gateway has no sessions and nothing a client sends names a
-conversation, so a time is what "for now" can mean. The token's page lists
+The gateway has no sessions, and the conversation id some clients send is
+their own word and no authorization, so a time is what "for now" can mean. The token's page lists
 them, and the owner can end one early; copying access removes the target's,
 cleanup removes the ended ones, and an export carries none (like kept
 results, they belong to the tokens a restore replaces).
@@ -6710,7 +6984,13 @@ The result also says to call `check_permission` on the owner's next message,
 whatever it says, before sending the link again or assuming the request is
 still open (`owner-link.ts: nextMessageCheck`): the owner's words rarely say
 whether they answered, and an assistant that waited to be told sent links
-again for requests already decided. In case they are still on it, the check holds the call while
+again for requests already decided. Where the app lets the assistant work on
+once the link is delivered (a background task, a voice call whose link went to
+the chat as a message of its own), it is told to keep that check running there
+instead, without sending the link again, so the owner need not say they are
+done (`backgroundCheck`). Nothing a client sends says whether it can, and it
+differs between surfaces of one app, so the assistant judges it and falls back
+to the next message when unsure. In case they are still on it, the check holds the call while
 the request is open (`waitForOwner`, `@kaperkunde/mcp/owner`: up to 45 seconds, under the
 minute at which clients and proxies give up, checking every second, and
 dropping out when the client goes away) and answers as soon as they have.
@@ -7017,8 +7297,15 @@ the request's arguments; it is a heuristic, so the owner reads the whole
 outgoing text, and a send goes through only while its hash (`basis`) is the
 one they were shown.
 
-PCP ships no key. By default the owner's own browser takes the text to the
-public support page, and PCP sends nothing. With an address and a text secret
+PCP ships no key. By default, on the owner's press, PCP posts the text to the
+app of the support page, whose Kaido takes reports without one (`send.ts
+pageReportsUrl`: `/<org>/<app>` in the page's address). An email address goes
+along only if the owner fills it in. Where Kaido first wants it confirmed, the
+report is `sent` with `confirm` set: it arrives once the owner opens the
+mailed link, which PCP cannot see, so its page can send it again. The same
+words and address go under the same `Idempotency-Key`, so a second try is not
+a second report. The owner's browser can still take the text to the page, and
+does where the page's address names no app or takes no reports. With an address and a text secret
 of theirs (the vault's `support` setting, the secret a `setting` use), PCP
 posts it to that Kaido's intake API (`send.ts`, the header from
 `upstream.ts supportEndpoint`), with a random id as the reporter. Only then
@@ -7028,7 +7315,23 @@ everything the model wrote, since a request it read may have shaped it.
 `report_problem` is no permission request: it never leaves a standing answer
 and has nothing to run. It answers `needs_owner` (reason `report`) with the
 page's link, and called again with the same text says what came of it. The
-bell counts waiting reports as one notice. A trouble the agent names is kept
+bell counts waiting reports as one notice.
+
+What an assistant may do with a report that waits is up to levels, as for any
+tool: PCP Support (`support/server.ts`) is a server of PCP's own (kind
+`support`, as PCP Voice is), made with the first report an assistant writes or
+when the owner opens the Support page. `list_reports` and `read_report` read,
+`send_report` sends and `discard_report` discards one, each at ask until the
+owner chooses otherwise. They reach the reports the calling token wrote, or
+every assistant's with the setting's `shared`; never the owner's or the AI
+agent's, whose words only the owner lets go. A send or discard names the
+`basis` that was read as its `version`, so it does nothing once the text
+changed. The request's page shows the whole outgoing text and the host it goes
+to, the host to the owner only. A send takes the row's status first, so of
+several at once one goes out; failed, it waits again, and the answer links the
+report's page. It carries the email address of the setting (`email`), which no
+answer or request repeats. Assistants' reports leave at most
+`SUPPORT_ASSISTANT_SENDS_PER_DAY` times a day. A trouble the agent names is kept
 once per kind, request kind, server and tool, a few a day; noting one never
 fails a review. Rows go after 90 days with the cleanup, are never exported,
 and are in `wipeVault`.
@@ -7039,8 +7342,10 @@ An assistant reads and proposes a short, closed list of the owner's
 settings (#264, `lib/core/settings-changes.ts`): the AI agent's model, steps
 and time limit; the image model's provider, model and key; web search's
 provider and key; search's embeddings model and what it embeds; the
-browser's time zone and language; and the default time the duplicate guard
-remembers a call. `get_settings` (Read) answers each with its value now in
+browser's time zone and language; the default time the duplicate guard
+remembers a call, and one tool's own; the cleanup's schedule and how many
+days of the log are kept; the machine's resources; the update check and its
+channel; and the asking token's own instructions. `get_settings` (Read) answers each with its value now in
 words, its bounds or choices, and whether it can be proposed yet (the AI
 agent's and the embeddings' only once the owner set them up), with a key by
 the secret's name only for a token that may list secrets (else "set").
@@ -7053,7 +7358,8 @@ filled in and editable beside the approval (`checkChosenSettings`), and the
 yes (Save the settings; Not now; never a standing answer) writes them
 through each area's own checks and writes (`checkAgentConnection`,
 `checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
-`setDuplicateCallDefault`) only while the settings shown are as they were
+`setDuplicateCallDefault`, `setDuplicateCallWindow`, `saveCleanupConfig`,
+`saveResourceConfig`, `followChannel`, `saveTokenInstructions`) only while the settings shown are as they were
 (`basis`). A key is named by the secret's name and found through
 `resolveSecretRef` with the `setting` use and the setting as its consumer
 (`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
@@ -7068,8 +7374,19 @@ types, a server or a service is never proposed (search's embeddings
 connection, a SearXNG address, a custom image model), and neither is
 anything the owner alone changes (`OWNER_ONLY_SETTINGS`): the password,
 recovery key, Touch ID and sessions; secrets' values; credentials and
-public-only; the machine's settings; export, restore and deleting the
+public-only; how the machine is reached (dynamic DNS, HTTPS, pcp.gg, the
+public address); export, restore and deleting the
 vault; the persistent browser profile; every level and a token's options;
-the AI agent's connection, tools, instructions and on switch; pacing,
-which is the floor an assistant's own pace never goes below; and repeated
-calls' per-tool times.
+the AI agent's connection, tools, instructions and on switch; and pacing,
+which is the floor an assistant's own pace never goes below.
+
+A tool's own time is a change with a key per tool
+(`repeated_calls_tool:<server id>/<tool>`), named only for a tool the token
+reaches that is not blocked and that the guard watches; `get_settings` lists
+the ones the owner set among those (`repeated_calls_tools`). Resources left to
+PCP show what it picks on this machine. A shorter log, a check turned off,
+develop's channel and a tool never held back each carry a warning. The
+instructions are shown whole, now and as proposed, and are only ever the
+asking token's: there is no text shared by every token's instructions, and
+what every assistant should read is a shared memory (the `memory` tool's
+`every`).

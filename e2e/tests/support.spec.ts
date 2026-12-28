@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 
@@ -18,6 +19,8 @@ const SECRET = `Support key ${RUN}`
 let support: Server
 let address: string
 const got: Array<{ auth?: string; text: string }> = []
+const withoutKey: unknown[] = []
+let confirmed = false
 
 test.beforeAll(async () => {
   support = createServer((req, res) => {
@@ -31,6 +34,19 @@ test.beforeAll(async () => {
       }
 
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+
+      if (req.url === "/api/v1/apps/team/pcp/reports") {
+        withoutKey.push(body)
+        const [code, answer] = !body.email
+          ? [400, { field: "email" }]
+          : confirmed
+            ? [201, { outcome: "received", issue: 9 }]
+            : [201, { outcome: "confirm_email", issue: null, mailed: true }]
+        res.writeHead(code, { "Content-Type": "application/json" })
+        res.end(JSON.stringify(answer))
+        return
+      }
+
       got.push({ auth: req.headers.authorization, text: body.text })
       res.writeHead(201, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ id: "r", issue: 7, outcome: "new" }))
@@ -97,6 +113,42 @@ test("the owner reads a report, then takes it to the support page, also on a pho
   expect(got).toEqual([])
 })
 
+test("the owner has PCP send a report to the page's app without a key", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/support")
+  await page.getByText("Where reports go").click()
+  await page.getByLabel("Support page").fill(`${address}/team/pcp`)
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByText("Saved.")).toBeVisible()
+
+  await page.getByLabel("What went wrong").fill(`Search is slow ${RUN}`)
+  await page.getByRole("button", { name: "Read it first" }).click()
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect(page.getByText(/needs an email address/)).toBeVisible()
+
+  await page.getByLabel(/Your email address/).fill("ada@example.org")
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await expect(
+    page.getByText(/link that was mailed to ada@example.org/),
+  ).toBeVisible()
+
+  // The link was opened since: sent once more, it says so.
+  confirmed = true
+  await page.getByRole("button", { name: "Send again" }).click()
+  await expect(page.getByText("It arrived as number 9.")).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Send/ })).toHaveCount(0)
+
+  const text = expect.stringContaining(`Problem: Search is slow ${RUN}`)
+  expect(withoutKey).toEqual([
+    { text },
+    { text, email: "ada@example.org" },
+    { text, email: "ada@example.org" },
+  ])
+  expect(got).toEqual([])
+})
+
 test("an assistant's report waits for the owner, who has PCP send it with their key", async ({
   page,
   baseURL,
@@ -137,8 +189,56 @@ test("an assistant's report waits for the owner, who has PCP send it with their 
   expect(got).toHaveLength(1)
   expect(got[0]!.auth).toBe("Bearer support-key-0123456789")
   expect(got[0]!.text).toContain(`Let search sort by name ${RUN}.`)
-  expect(toolText(await report())).toContain("The owner sent this report")
+  expect(toolText(await report())).toContain("This report was sent")
   expect(got).toHaveLength(1)
+})
+
+test("an assistant sends its own report once the owner allowed that call", async ({
+  page,
+  baseURL,
+}) => {
+  const { token } = await connectAssistant(page, `Sender ${RUN}`)
+  const before = got.length
+  await callTool(baseURL!, token, "report_problem", {
+    kind: "problem",
+    text: `The bell counts twice ${RUN}.`,
+  })
+  await page.goto("/support")
+  await page.getByText("Where reports go").click()
+  await expect(
+    page.getByRole("link", { name: /What assistants may do/ }),
+  ).toBeVisible()
+  await page
+    .getByRole("link", { name: new RegExp(`The bell counts twice ${RUN}`) })
+    .click()
+  const text = await page
+    .getByRole("region", { name: "What is sent" })
+    .locator("pre")
+    .innerText()
+  const report = new URL(page.url()).pathname.split("/").pop()!
+  const asked = toolText(
+    await callTool(baseURL!, token, "execute_write", {
+      server: "pcp-support",
+      tool: "send_report",
+      arguments: {
+        report,
+        version: createHash("sha256").update(text).digest("hex"),
+      },
+    }),
+  )
+  const request = /\/permissions\/[\w-]+/.exec(asked)![0]
+  await page.goto(request)
+  await expect(page.getByText(`The bell counts twice ${RUN}.`)).toBeVisible()
+  await expect(page.getByText(/Goes to: 127\.0\.0\.1/)).toBeVisible()
+  expect(got).toHaveLength(before)
+  await page.getByRole("button", { name: "Allow once" }).click()
+  // Shown on the next request when another spec left one waiting, else here.
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "PCP's support has it as number 7",
+  )
+  await page.goto(request)
+  await expect(page.getByText("You allowed this and it ran.")).toBeVisible()
+  expect(got.slice(before).map((one) => one.text)).toEqual([text])
 })
 
 test("switched off, nobody reports anything", async ({ page, baseURL }) => {
