@@ -1,3 +1,4 @@
+import type { ApprovalDetails } from "./approval-details"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId } from "./ids"
 import {
@@ -62,6 +63,8 @@ type SayEntry = {
 export type Approval = {
   request_id: string
   label: string
+  /** Left out when PCP has none: the phone then says the label. */
+  details?: ApprovalDetails
   url: string
   at: string
 }
@@ -961,6 +964,14 @@ export function noteApproval(
     if (known) {
       // Asked again, or added to: it may wait longer now.
       known.expiresAt = expiresAt
+
+      // A change folded into it may ask something else (a deletion, say):
+      // the phone never goes on saying what was asked before.
+      if (!sameAsked(known.approval, approval)) {
+        known.approval = { ...approval, at: known.approval.at }
+        if (!known.own) emit(channel, "approval", known.approval)
+      }
+
       continue
     }
 
@@ -972,6 +983,9 @@ export function noteApproval(
     if (speaker) emit(channel, "approval", approval)
   }
 }
+
+const sameAsked = (a: Approval, b: Approval): boolean =>
+  a.label === b.label && JSON.stringify(a.details) === JSON.stringify(b.details)
 
 export function noteApprovalEnded(
   vaultId: string,

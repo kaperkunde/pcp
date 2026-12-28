@@ -262,6 +262,14 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
   expect(url, text(asked)).toBeTruthy()
   const card = await stream.next("approval")
   expect(card.url).toContain(url)
+  expect(card.details).toMatchObject({
+    kind: "call",
+    action: "use",
+    server_kind: "device",
+    tool: "get_time",
+    access: "read",
+    calls: 1,
+  })
 
   await page.goto(url!)
   const allowed = answerAndAdvance(
