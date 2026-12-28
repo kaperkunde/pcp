@@ -21,7 +21,7 @@ import {
   type InstallState,
 } from "./install"
 import { hostLocale, wantedMode, type BrowserMode } from "./launch"
-import { NAVIGATION_TIMEOUT_MS } from "./limits"
+import { HANDOVER_SAVE_WAIT_MS, NAVIGATION_TIMEOUT_MS } from "./limits"
 import {
   forgetPersistentArchive,
   memoryBase,
@@ -53,6 +53,7 @@ import {
   runningBrowser,
   saveVaultProfile,
   setControl,
+  signInsSave,
   tabView,
   updatePersistentSites,
   placementOf,
@@ -96,11 +97,15 @@ function ownersTab(ctx: VaultContext, tabId: string): Tab {
   return tab
 }
 
+/** Saves the sign-ins; a slow save goes on by itself, as after a hand-over. */
 async function save(ctx: VaultContext): Promise<void> {
   const vault = runningBrowser(ctx.vaultId)
 
   if (vault) {
-    await saveVaultProfile(ctx, vault, { force: true })
+    await saveVaultProfile(ctx, vault, {
+      force: true,
+      waitMs: HANDOVER_SAVE_WAIT_MS,
+    })
   }
 }
 
@@ -309,7 +314,10 @@ export async function stopBrowser(ctx: VaultContext): Promise<void> {
  * persistent profile both dropped (the persistent profile's sites stay).
  */
 export async function forgetSites(ctx: VaultContext): Promise<void> {
+  const vault = runningBrowser(ctx.vaultId)
   await closeBrowser(ctx.vaultId)
+  // A save under way as it closed may still write what it had read.
+  await vault?.saving
   await clearProfile(ctx)
   await forgetPersistentArchive(ctx)
 }
@@ -443,6 +451,8 @@ export type BrowserOverview = {
   }
   status: BrowserStatus
   profile: ProfileSummary | null
+  /** The sign-ins are being saved, so `profile` is about to change; or the last save failed. */
+  signInsSave: "saving" | "failed" | null
   /** The persistent profile (#205): its sites and what is kept of it. */
   persistent: PersistentOverview
   /** The browser's time zone and language, the owner's and the machine's. */
@@ -511,15 +521,9 @@ export async function browserOverview(
   ctx: VaultContext,
   { fresh = false }: { fresh?: boolean } = {},
 ): Promise<BrowserOverview> {
-  // An assistant's actions save the sign-ins at most every
-  // PROFILE_ACTION_SAVE_INTERVAL_MS (#190), so the page the owner opens saves
-  // them first, with the key their session holds, to show what is kept now.
-  // Not the page's refreshes, which would hold actions every few seconds.
-  const vault = fresh ? runningBrowser(ctx.vaultId) : null
-
-  if (vault) {
-    await saveVaultProfile(ctx, vault, { force: true }).catch(() => {})
-  }
+  // Before the rest is read: a save that ends meanwhile is asked about once
+  // more, rather than its result missed.
+  const savingBefore = signInsSave(ctx.vaultId)
 
   const [
     server,
@@ -543,6 +547,22 @@ export async function browserOverview(
     readBrowserRegion(ctx),
   ])
 
+  // An assistant's actions save the sign-ins at most every
+  // PROFILE_ACTION_SAVE_INTERVAL_MS (#190), so the page the owner opens saves
+  // them, with the key their session holds. A save can take seconds, up to
+  // PROFILE_SAVE_TIMEOUT_MS: the page is not held for it, says it is under
+  // way (`signInsSave`) and shows what is kept once a refresh finds it done.
+  // Not the page's refreshes, which would hold actions every few seconds, and
+  // not behind a save already under way: opening the page again adds none.
+  const vault = fresh ? runningBrowser(ctx.vaultId) : null
+  const starts = vault !== null && signInsSave(ctx.vaultId) !== "saving"
+
+  if (starts) {
+    void saveVaultProfile(ctx, vault, { force: true }).catch((error) =>
+      console.error("[browser] saving the profile failed", error),
+    )
+  }
+
   return {
     server: server
       ? { id: server.id, name: server.name, enabled: server.enabled }
@@ -557,6 +577,7 @@ export async function browserOverview(
     },
     status: browserStatus(ctx.vaultId),
     profile,
+    signInsSave: starts ? "saving" : savingBefore,
     persistent: {
       ...persistent,
       sites: persistent.sites.map((site) => ({
