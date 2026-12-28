@@ -4258,6 +4258,25 @@ server's tools are read again. A new secret is created only then, and
 removed again if the update fails. `changeEndpoint` still never writes a
 credential.
 
+**A server beside its sign-in** (`lib/core/server-changes.ts`): what the owner
+does with a server's name, short name, description, tools' descriptions and On
+switch, an assistant proposes with `change_server` (Write), and taking one out
+with `remove_server` (Destructive), for a server its token reaches, one that is
+off included. Both are a `server_change` request that always asks and shows each
+value now and after, the servers that share a description, and for a removal
+what goes with it and what still uses it (wrappers, search's embeddings, PCP
+Voice). `basis` (`serverBasis`: its words, address, sign-in, switches and every
+tool's schema and descriptions) is in its target, and the yes
+(`applyServerChange`) refuses once it differs; otherwise it goes through the
+functions the owner's page uses (`renameServerSlug`, `shareDescription`,
+`setToolDescription`, `setServerEnabled`, `deleteServer`). A removal's request
+row names no server, since rows that do go with the server. Refused before
+asking: an endpoint's and a wrapper's words (`update_endpoint`,
+`update_wrapper`), a Google server's, and removing a wrapper
+(`delete_wrapper`), a server a service registered, a service, an SSH server, a
+store or one of PCP's own. What else of the pages has a tool, and what does not
+on purpose, is in `docs/mcp-parity.md`.
+
 ## Search's embeddings
 
 Keyword search misses a task said in other words than a tool's ("launch a

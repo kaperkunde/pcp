@@ -554,6 +554,50 @@ test("an assistant proposes its own instructions; you read both texts whole, edi
   ).toContain("Answer in English.")
 })
 
+test("an assistant proposes turning a server off and on; you agree on PCP's page", async ({
+  page,
+  baseURL,
+}) => {
+  const proposer = await createToken(page, `Server assistant ${RUN}`)
+  const turn = async (enabled: boolean) => {
+    const proposed = await callTool(baseURL!, proposer, "change_server", {
+      server: SLUG,
+      enabled,
+      reason: "Its maker moves it tonight.",
+    })
+    expect(proposed.body.result?.isError ?? false, toolText(proposed)).toBe(
+      false,
+    )
+    const { path, id } = permissionFrom(toolText(proposed))
+
+    await page.goto(path)
+    await expect(
+      page.getByRole("heading", {
+        name: new RegExp(`^Turn .* ${enabled ? "on" : "off"}\\?$`),
+      }),
+    ).toBeVisible()
+    await expect(
+      page.getByText("Its maker moves it tonight.", { exact: false }),
+    ).toBeVisible()
+    await page.getByRole("button", { name: "Change it" }).click()
+    await expect(page.getByTestId("permission-outcome")).toContainText(
+      enabled ? "it is on" : "it is off",
+    )
+
+    return toolText(
+      await callTool(baseURL!, proposer, "check_permission", { id }),
+    )
+  }
+
+  expect(await turn(false)).toContain("it is off")
+  expect(
+    toolText(
+      await callTool(baseURL!, proposer, "check_server", { server: SLUG }),
+    ),
+  ).toContain("The owner has switched it off in PCP.")
+  expect(await turn(true)).toContain("Its tools were read again.")
+})
+
 test("Allow for lets a tool run without asking until the time is up or you end it", async ({
   page,
   baseURL,
