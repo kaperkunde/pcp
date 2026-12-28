@@ -18,9 +18,13 @@ import {
 } from "./browser/region"
 import { DUPLICATE_CALL_MS, DUPLICATE_WINDOW_MINUTES } from "./calls/limits"
 import {
+  duplicateCallsOverview,
   readDuplicateCalls,
   setDuplicateCallDefault,
+  setDuplicateCallWindow,
+  OWN_SERVER_ID,
   type DuplicateCallsConfig,
+  type GuardOverride,
 } from "./calls/config"
 import {
   checkVisionConnection,
@@ -28,6 +32,19 @@ import {
   writeVisionConfig,
   type VisionConfig,
 } from "./capabilities/vision"
+import {
+  CLEANUP_SCHEDULES,
+  MAX_CRON_CHARS,
+  MAX_LOG_DAYS,
+  MIN_LOG_DAYS,
+} from "./cleanup/limits"
+import {
+  checkCron,
+  getCleanupConfig,
+  saveCleanupConfig,
+  type CleanupConfig,
+} from "./cleanup/state"
+import { MAX_INSTRUCTIONS_CHARS } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import {
@@ -38,10 +55,34 @@ import {
 } from "./embeddings/config"
 import { EMBED_MAX_MODEL_CHARS } from "./embeddings/limits"
 import { invalid, isPcpError, PcpError } from "./errors"
+import {
+  checkInstructions,
+  getTokenInstructions,
+  saveTokenInstructions,
+} from "./instructions"
 import { hiddenCharacter } from "./memories"
+import type { ShownText } from "./permission-rules"
+import { RESOURCE_BOUNDS } from "./resources/limits"
+import {
+  automaticResources,
+  checkResourceConfig,
+  getResourceConfig,
+  readMachine,
+  saveResourceConfig,
+  type ResourceChoice,
+  type ResourceConfig,
+  type ResourceField,
+} from "./resources/state"
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { SETTING_USES, type SettingWithSecret } from "./secret-uses"
+import { accessKey } from "./tool-access"
+import type { UpdateChannel } from "./updates/limits"
+import {
+  getUpdateConfig,
+  saveUpdateConfig,
+  type UpdateConfig,
+} from "./updates/state"
 import {
   checkWebSearchConfig,
   readWebSearchConfig,
@@ -61,14 +102,20 @@ import { PROVIDER_INFO, type WebSearchProvider } from "./websearch/providers"
  *
  * Only the fields below can be proposed. Everything else in Settings is the
  * owner's alone (OWNER_ONLY_SETTINGS says what and why): the password and
- * sign-ins, secrets' values, a server's credential and public-only rule, the
- * machine's own settings, export, restore and deleting the vault, the
+ * sign-ins, secrets' values, a server's credential and public-only rule, how
+ * the machine is reached, export, restore and deleting the vault, the
  * browser's persistent profile, every level and what widens an assistant's
  * own reach, the AI agent's connection, tools and on switch, and the pace
  * an assistant's own pace never goes below. A provider's key is proposed
  * by the secret's name only, for a provider at the address PCP names
  * itself; an address someone types, a server or a service stays the
  * owner's.
+ *
+ * The machine's upkeep (the cleanup, resources, the update check) is a host
+ * setting: proposed here as the vault's are, and saved with the same
+ * functions the Settings page uses. The instructions are the asking token's
+ * own: another token's are never read or proposed, and text for every
+ * assistant is a shared memory, proposed with the memory tool.
  */
 
 export const MAX_SETTINGS_NOTE = 300
@@ -92,9 +139,34 @@ export const SETTINGS_CHANGE_KEYS = [
   "browser_time_zone",
   "browser_language",
   "repeated_calls_minutes",
+  "cleanup_schedule",
+  "request_log_days",
+  "resources_program_memory_mb",
+  "resources_programs_at_once",
+  "resources_largest_file_mb",
+  "resources_kept_results_mb",
+  "resources_browser_idle_minutes",
+  "resources_own_store_mb",
+  "resources_api_schema_mb",
+  "update_check",
+  "update_channel",
+  "own_instructions",
 ] as const
 
 export type SettingsKey = (typeof SETTINGS_CHANGE_KEYS)[number]
+
+/** Tools whose repeated-calls time one proposal may name. */
+export const MAX_REPEATED_CALLS_TOOLS = 20
+
+/**
+ * One tool's own time against repeated calls: a setting per tool, so its key
+ * holds the tool (accessKey) and the change its names.
+ */
+const TOOL_KEY = "repeated_calls_tool:"
+type ToolSettingKey = `${typeof TOOL_KEY}${string}`
+
+/** The tool such a key is about; `server` is its short name. */
+export type SettingTool = { serverId: string; server: string; tool: string }
 
 export type SettingValue = string | number | boolean | null
 
@@ -109,6 +181,10 @@ type AreaId =
   | "embeddings"
   | "browser"
   | "repeated_calls"
+  | "cleanup"
+  | "resources"
+  | "updates"
+  | "instructions"
 
 /** Where each group of settings lives on the owner's pages. */
 export const SETTINGS_AREAS: Record<AreaId, { title: string; path: string }> = {
@@ -124,6 +200,10 @@ export const SETTINGS_AREAS: Record<AreaId, { title: string; path: string }> = {
     title: "Repeated calls",
     path: "/settings#repeated-calls",
   },
+  cleanup: { title: "Cleanup", path: "/settings#cleanup" },
+  resources: { title: "Resources", path: "/settings#resources" },
+  updates: { title: "Updates", path: "/settings#updates" },
+  instructions: { title: "This assistant", path: "/tokens" },
 }
 
 /** What PCP reads of the vault to show and check a proposal. */
@@ -134,6 +214,13 @@ type State = {
   embeddings: EmbeddingsConfig | null
   region: BrowserRegionSetting
   duplicates: DuplicateCallsConfig
+  cleanup: CleanupConfig
+  resources: ResourceConfig
+  /** What PCP picks for each resource the owner leaves to it. */
+  picks: ResourceChoice
+  updates: UpdateConfig
+  /** The asking token's own instructions; null for none. */
+  instructions: string | null
   /** The vault's text secrets: id to name. */
   secrets: Map<string, string>
 }
@@ -145,7 +232,7 @@ type FieldDef = {
   label: string
   /** What it changes, in a line the owner reads. */
   affects: string
-  type: "text" | "integer" | "boolean" | "choice" | "secret"
+  type: "text" | "long_text" | "integer" | "boolean" | "choice" | "secret"
   /** May be null: PCP's default, the machine's own, or no key. */
   nullable: boolean
   /** What null means, in words. */
@@ -161,6 +248,12 @@ type FieldDef = {
    */
   read: (state: State) => SettingValue | undefined
   unavailable?: string
+  /** What PCP uses while the value is null, where that depends on the machine. */
+  pick?: (state: State) => number
+  /** Its own check, after the type's; throws words for whoever gave it. */
+  check?: (value: string) => SettingValue
+  /** Its value in the owner's words, where the type does not say enough. */
+  shown?: (value: string | number) => string
 }
 
 const PRESET_CHOICES: Choice[] = (
@@ -183,6 +276,41 @@ const NO_EMBEDDINGS =
 
 const secretOf = (state: State, id: string | null | undefined) =>
   id ? (state.secrets.get(id) ?? "(a secret that is gone)") : null
+
+/** The resources by their key here (lib/core/resources/state.ts). */
+const RESOURCE_KEYS = {
+  resources_program_memory_mb: "programMemoryMb",
+  resources_programs_at_once: "programsAtOnce",
+  resources_largest_file_mb: "fileMb",
+  resources_kept_results_mb: "keptMb",
+  resources_browser_idle_minutes: "browserIdleMinutes",
+  resources_own_store_mb: "storeMb",
+  resources_api_schema_mb: "specMb",
+} as const satisfies Partial<Record<SettingsKey, ResourceField>>
+
+type ResourceKey = keyof typeof RESOURCE_KEYS
+
+function resource(
+  key: ResourceKey,
+  label: string,
+  unit: string,
+  affects: string,
+): FieldDef {
+  const field = RESOURCE_KEYS[key]
+
+  return {
+    area: "resources",
+    label,
+    affects,
+    type: "integer",
+    nullable: true,
+    nullShown: "PCP's pick for this machine",
+    unit,
+    ...RESOURCE_BOUNDS[field],
+    read: (state) => state.resources[field],
+    pick: (state) => state.picks[field],
+  }
+}
 
 const FIELDS: Record<SettingsKey, FieldDef> = {
   ai_agent_model: {
@@ -356,11 +484,169 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     max: DUPLICATE_WINDOW_MINUTES.max,
     read: (state) => state.duplicates.defaultMinutes ?? null,
   },
+  cleanup_schedule: {
+    area: "cleanup",
+    label: "Schedule",
+    affects:
+      "When PCP removes what it no longer needs, as five cron fields in this machine's time zone; at least once a day.",
+    type: "text",
+    nullable: false,
+    maxChars: MAX_CRON_CHARS,
+    read: (state) => state.cleanup.cron,
+    check: (value) => checkCron(value),
+    shown: (value) => {
+      const preset = CLEANUP_SCHEDULES.find((option) => option.cron === value)
+      return preset ? `${preset.label} (${value})` : `"${value}"`
+    },
+  },
+  request_log_days: {
+    area: "cleanup",
+    label: "Log kept",
+    affects:
+      "How many days of the log of assistants' calls are kept, today included; the cleanup deletes older ones.",
+    type: "integer",
+    nullable: false,
+    unit: "days",
+    min: MIN_LOG_DAYS,
+    max: MAX_LOG_DAYS,
+    read: (state) => state.cleanup.logDays,
+  },
+  resources_program_memory_mb: resource(
+    "resources_program_memory_mb",
+    "A program's memory",
+    "MB",
+    "What one program an assistant runs may hold.",
+  ),
+  resources_programs_at_once: resource(
+    "resources_programs_at_once",
+    "Programs at once",
+    "programs",
+    "How many programs run together, every token's; one more waits for its turn.",
+  ),
+  resources_largest_file_mb: resource(
+    "resources_largest_file_mb",
+    "Largest file",
+    "MB",
+    "The largest file PCP keeps for an assistant.",
+  ),
+  resources_kept_results_mb: resource(
+    "resources_kept_results_mb",
+    "Kept results per token",
+    "MB",
+    "What one token's kept results may hold together; past it, the oldest go first.",
+  ),
+  resources_browser_idle_minutes: resource(
+    "resources_browser_idle_minutes",
+    "Browser closes after",
+    "minutes",
+    "How long an unused browser stays open and holds memory.",
+  ),
+  resources_own_store_mb: resource(
+    "resources_own_store_mb",
+    "PCP's own store",
+    "MB",
+    "What assistants' files in PCP's own store may take of the disk.",
+  ),
+  resources_api_schema_mb: resource(
+    "resources_api_schema_mb",
+    "Largest API schema",
+    "MB",
+    "The largest OpenAPI document PCP reads for an API endpoint.",
+  ),
+  update_check: {
+    area: "updates",
+    label: "Daily check",
+    affects: "Whether PCP looks for a newer version by itself, once a day.",
+    type: "boolean",
+    nullable: false,
+    read: (state) => state.updates.check,
+  },
+  update_channel: {
+    area: "updates",
+    label: "Channel",
+    affects:
+      "Which versions PCP tells you of and installs when you say so. Where the daily check is on, saving another channel checks it at once.",
+    type: "choice",
+    nullable: false,
+    choices: [
+      { value: "stable", label: "stable (releases only)" },
+      { value: "develop", label: "develop (every build, before its release)" },
+    ],
+    read: (state) => state.updates.channel,
+  },
+  own_instructions: {
+    area: "instructions",
+    label: "Instructions",
+    affects:
+      "What the assistant that asks is given as your instructions at the start of every conversation; no other assistant gets them.",
+    type: "long_text",
+    nullable: true,
+    nullShown: "none",
+    maxChars: MAX_INSTRUCTIONS_CHARS,
+    read: (state) => state.instructions,
+    check: (value) => checkInstructions(value) || null,
+    shown: (value) =>
+      `${String(value).length.toLocaleString("en")} characters of text`,
+  },
 }
 
 /** A field's definition: its words, type and bounds. */
 export function settingsField(key: SettingsKey): Readonly<FieldDef> {
   return FIELDS[key]
+}
+
+const toolKeyOf = (tool: SettingTool): ToolSettingKey =>
+  `${TOOL_KEY}${accessKey(tool.serverId, tool.tool)}`
+
+/** One tool's time against repeated calls, as a field. */
+function toolField({ serverId, server, tool }: SettingTool): FieldDef {
+  const { min, max } = DUPLICATE_WINDOW_MINUTES
+
+  return {
+    area: "repeated_calls",
+    label: `Time for ${server}/${tool}`,
+    affects: `How long the same call of this tool is remembered and held back: whole minutes from ${min} to ${max}, or never.`,
+    type: "text",
+    nullable: true,
+    nullShown: "the default time",
+    maxChars: 10,
+    read: (state) => {
+      const own = state.duplicates.tools[accessKey(serverId, tool)]
+      return own === "exempt" ? "never" : (own ?? null)
+    },
+    check: (value) => {
+      if (value.toLowerCase() === "never") {
+        return "never"
+      }
+
+      const minutes = /^\d{1,5}$/.test(value) ? Number(value) : NaN
+
+      if (!(minutes >= min && minutes <= max)) {
+        throw invalid(
+          `The time for ${server}/${tool} is a whole number of minutes from ${min} to ${max}, never, or empty for the default.`,
+        )
+      }
+
+      return minutes
+    },
+    shown: (value) =>
+      value === "never"
+        ? "never held back"
+        : `${value} ${value === 1 ? "minute" : "minutes"}`,
+  }
+}
+
+/** The field a change is of: one of the list's, or one tool's. */
+function fieldOf(change: Pick<SettingsChange, "key" | "tool">): FieldDef {
+  if (change.tool) {
+    return toolField(change.tool)
+  }
+
+  if (!isSettingsKey(change.key)) {
+    throw invalid(`${change.key} is not a setting an assistant can propose.`)
+  }
+
+  return FIELDS[change.key]
 }
 
 /**
@@ -371,32 +657,44 @@ export const OWNER_ONLY_SETTINGS: readonly string[] = [
   "the password, the recovery key, Touch ID, sessions and sign-ins",
   "secrets' values (a key is proposed by the secret's name only)",
   "a server's credential and its public-only rule (private addresses)",
-  "the machine's settings: dynamic DNS (get_settings reads how it goes), HTTPS, pcp.gg, the public address, updates, the cleanup and resources",
+  "how the machine is reached: dynamic DNS (get_settings reads how it goes), HTTPS, pcp.gg and the public address",
   "export, restore and deleting the vault",
   "the browser's persistent profile and its sites, sign-in imports and installing Chromium",
-  "tool, folder, group, site and exit levels and a token's own options (propose_tool_access and propose_tool_groups propose what they can)",
+  "tool, folder, group, site and exit levels and a token's own options (propose_tool_access and propose_tool_groups propose what they can; of a token's options only the asking token's own instructions are proposed here)",
+  "another assistant's instructions (text for every assistant is a shared memory, proposed with the memory tool and `every`)",
   "the AI agent's provider, address, key, tools, instructions and whether it reviews requests",
   "a provider at an address someone types, a server or a service (search's embeddings, a SearXNG search, a custom image model)",
   "pacing: the owner's pace is the floor an assistant's own pace never goes below",
-  "repeated calls' times per tool",
   "PCP Voice's providers, their addresses and keys, and which phones get them (the model and voice of one are not proposed here: change_voice, a tool of the server PCP Voice that search finds, sets them)",
   "where reports about PCP go, and whether they go by themselves",
 ]
 
-async function readState(ctx: VaultContext): Promise<State> {
-  const [agent, vision, webSearch, embeddings, region, duplicates, rows] =
-    await Promise.all([
-      readAgentConfig(ctx),
-      readVisionConfig(ctx),
-      readWebSearchConfig(ctx),
-      readEmbeddingsConfig(ctx),
-      readBrowserRegion(ctx),
-      readDuplicateCalls(ctx),
-      db().secret.findMany({
-        where: { vaultId: ctx.vaultId, kind: "text" },
-        select: SECRET_META_SELECT,
-      }),
-    ])
+async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
+  const [
+    agent,
+    vision,
+    webSearch,
+    embeddings,
+    region,
+    duplicates,
+    cleanup,
+    resources,
+    updates,
+    instructions,
+    secrets,
+  ] = await Promise.all([
+    readAgentConfig(ctx),
+    readVisionConfig(ctx),
+    readWebSearchConfig(ctx),
+    readEmbeddingsConfig(ctx),
+    readBrowserRegion(ctx),
+    readDuplicateCalls(ctx),
+    getCleanupConfig(),
+    getResourceConfig(),
+    getUpdateConfig(),
+    getTokenInstructions(ctx, tokenId),
+    readSecretNames(ctx),
+  ])
 
   return {
     agent,
@@ -405,16 +703,43 @@ async function readState(ctx: VaultContext): Promise<State> {
     embeddings,
     region,
     duplicates,
-    secrets: new Map(rows.map((row) => [row.id, secretName(ctx, row)])),
+    cleanup,
+    resources,
+    picks: automaticResources(resources, readMachine()),
+    updates,
+    // PCP's suggestion, shown on the token's page until the owner saves
+    // one, is not given to the assistant: it has none.
+    instructions: instructions.saved ? instructions.text || null : null,
+    secrets,
   }
 }
 
-/** A value in the owner's words. */
-export function shownSetting(key: SettingsKey, value: SettingValue): string {
-  const def = FIELDS[key]
+/** The vault's text secrets: id to name. */
+async function readSecretNames(
+  ctx: VaultContext,
+): Promise<Map<string, string>> {
+  const rows = await db().secret.findMany({
+    where: { vaultId: ctx.vaultId, kind: "text" },
+    select: SECRET_META_SELECT,
+  })
 
+  return new Map(rows.map((row) => [row.id, secretName(ctx, row)]))
+}
+
+/** A value in the owner's words; `pick` is what PCP uses for null. */
+function shownValue(
+  key: string,
+  def: FieldDef,
+  value: SettingValue,
+  pick?: number,
+): string {
   if (value === null) {
-    return def.nullShown ?? "none"
+    const none = def.nullShown ?? "none"
+    return pick === undefined ? none : `${none}, ${pick} ${def.unit}`
+  }
+
+  if (def.shown && typeof value !== "boolean") {
+    return def.shown(value)
   }
 
   switch (def.type) {
@@ -432,12 +757,18 @@ export function shownSetting(key: SettingsKey, value: SettingValue): string {
     case "secret":
       return `the secret "${String(value)}"`
     case "text":
+    case "long_text":
       return `"${String(value)}"`
   }
 }
 
+/** A change's value before or after, in the owner's words. */
+function shownOf(change: SettingsChange, value: SettingValue): string {
+  return shownValue(change.key, fieldOf(change), value, change.pick)
+}
+
 /** A provider PCP shows but no proposal may choose: the owner's own. */
-function providerTitle(key: SettingsKey, value: string): string {
+function providerTitle(key: string, value: string): string {
   if (key === "image_model_provider" && value === "custom") {
     return "a model at your own address"
   }
@@ -458,7 +789,10 @@ export function checkSettingValue(
   key: SettingsKey,
   raw: unknown,
 ): SettingValue {
-  const def = FIELDS[key]
+  return checkValue(FIELDS[key], raw)
+}
+
+function checkValue(def: FieldDef, raw: unknown): SettingValue {
   const name = `${SETTINGS_AREAS[def.area].title} → ${def.label}`
 
   if (raw === null || raw === undefined || raw === "") {
@@ -501,6 +835,11 @@ export function checkSettingValue(
       }
       return raw
     }
+    case "long_text":
+      if (typeof raw !== "string") {
+        throw invalid(`${name} is text.`)
+      }
+      return def.check!(raw)
     case "text":
     case "secret": {
       if (typeof raw !== "string") {
@@ -530,7 +869,7 @@ export function checkSettingValue(
         throw invalid(`Keep ${name} to ${def.maxChars} characters.`)
       }
 
-      return value
+      return def.check ? def.check(value) : value
     }
   }
 }
@@ -562,7 +901,7 @@ export function checkSettingsNote(input: string): string {
   return note
 }
 
-type Values = Partial<Record<SettingsKey, SettingValue>>
+type Values = Partial<Record<SettingsKey | ToolSettingKey, SettingValue>>
 
 /**
  * How a key named in a proposal meets its secret's scope: an assistant's
@@ -613,10 +952,28 @@ const has = (values: Values, key: SettingsKey) => key in values
 async function planWrites(
   ctx: VaultContext,
   state: State,
-  values: Values,
+  changes: SettingsChange[],
   scope: KeyScope,
+  tokenId: string,
 ): Promise<Array<() => Promise<void>>> {
+  const values = valuesOf(changes)
   const writes: Array<() => Promise<void>> = []
+
+  // First: the one kind that can still be refused as it is written (a
+  // server removed since).
+  for (const { tool, after } of changes) {
+    if (tool) {
+      writes.push(() =>
+        setDuplicateCallWindow(
+          ctx,
+          tool.serverId,
+          tool.tool,
+          after === "never" ? "exempt" : (after as GuardOverride | null),
+        ),
+      )
+    }
+  }
+
   const named = (prefix: string) =>
     Object.keys(values).some((key) => key.startsWith(prefix))
 
@@ -789,13 +1146,70 @@ async function planWrites(
     writes.push(() => setDuplicateCallDefault(ctx, minutes))
   }
 
+  if (has(values, "cleanup_schedule") || has(values, "request_log_days")) {
+    const config: CleanupConfig = {
+      cron: has(values, "cleanup_schedule")
+        ? String(values.cleanup_schedule)
+        : state.cleanup.cron,
+      logDays: has(values, "request_log_days")
+        ? Number(values.request_log_days)
+        : state.cleanup.logDays,
+    }
+
+    writes.push(async () => {
+      await saveCleanupConfig(config)
+      const { reconcileCleanup } = await import("./cleanup/runtime")
+      await reconcileCleanup()
+    })
+  }
+
+  if (named("resources_")) {
+    const config = { ...state.resources }
+
+    for (const key of Object.keys(RESOURCE_KEYS) as ResourceKey[]) {
+      if (has(values, key)) {
+        config[RESOURCE_KEYS[key]] = values[key] as number | null
+      }
+    }
+
+    checkResourceConfig(config, readMachine())
+    writes.push(() => saveResourceConfig(config))
+  }
+
+  if (has(values, "own_instructions")) {
+    const text = String(values.own_instructions ?? "")
+    writes.push(() => saveTokenInstructions(ctx, tokenId, text))
+  }
+
+  if (has(values, "update_check")) {
+    const check = values.update_check === true
+    writes.push(async () => {
+      await saveUpdateConfig({ check })
+      const { reconcileUpdates } = await import("./updates/runtime")
+      await reconcileUpdates()
+    })
+  }
+
+  // Last, and after update_check: it may ask GitHub what the channel has.
+  if (has(values, "update_channel")) {
+    const channel = values.update_channel as UpdateChannel
+    writes.push(async () => {
+      const { followChannel } = await import("./updates/runtime")
+      await followChannel(channel)
+    })
+  }
+
   return writes
 }
 
 export type SettingsChange = {
-  key: SettingsKey
+  key: SettingsKey | ToolSettingKey
   before: SettingValue
   after: SettingValue
+  /** The tool a repeated-calls time is for. */
+  tool?: SettingTool
+  /** What PCP used for null when it was asked (a resource it picks). */
+  pick?: number
 }
 
 export type SettingsChangeAsk = {
@@ -811,7 +1225,7 @@ export type SettingsChangeAsk = {
   alsoAllows?: AlsoAllows[]
 }
 
-function basisOf(changes: Array<{ key: SettingsKey; before: SettingValue }>) {
+function basisOf(changes: Array<Pick<SettingsChange, "key" | "before">>) {
   return JSON.stringify(
     [...changes]
       .sort((a, b) => a.key.localeCompare(b.key))
@@ -828,13 +1242,15 @@ export async function proposeSettingsChange(
   ctx: VaultContext,
   input: Record<string, unknown>,
   note: string,
-  { secretNames }: { secretNames: boolean },
+  asker: SettingsAsker,
 ): Promise<SettingsChangeAsk | null> {
+  const { secretNames, tokenId } = asker
   const said = checkSettingsNote(note)
-  const state = await readState(ctx)
+  const state = await readState(ctx, tokenId)
   const changes: SettingsChange[] = []
+  const { repeated_calls_tools: tools, ...rest } = input
 
-  for (const [key, raw] of Object.entries(input)) {
+  for (const [key, raw] of Object.entries(rest)) {
     if (raw === undefined) continue
 
     if (!isSettingsKey(key)) {
@@ -857,29 +1273,112 @@ export async function proposeSettingsChange(
     const after = checkSettingValue(key, raw)
 
     if (after !== before) {
-      changes.push({ key, before, after })
+      changes.push({
+        key,
+        before,
+        after,
+        ...(def.pick ? { pick: def.pick(state) } : {}),
+      })
     }
   }
 
-  if (changes.length === 0) {
+  const toolChanges = Array.isArray(tools)
+    ? await repeatedCallsChanges(
+        ctx,
+        state,
+        tools as RepeatedCallsTool[],
+        asker.tools,
+      )
+    : []
+
+  if (changes.length + toolChanges.length === 0) {
     return null
   }
 
   const scope: KeyScope = { mode: "ask", alsoAllows: [] }
 
-  await planWrites(ctx, state, valuesOf(changes), scope)
+  const all = [
+    ...SETTINGS_CHANGE_KEYS.flatMap((key) =>
+      changes.filter((change) => change.key === key),
+    ),
+    ...toolChanges,
+  ]
+
+  await planWrites(ctx, state, all, scope, tokenId)
 
   return {
     ...(scope.alsoAllows.length > 0 ? { alsoAllows: scope.alsoAllows } : {}),
-    changes: SETTINGS_CHANGE_KEYS.flatMap((key) =>
-      changes.filter((change) => change.key === key),
-    ),
+    changes: all,
     note: said,
-    basis: basisOf(changes),
+    basis: basisOf(all),
   }
 }
 
-function valuesOf(changes: Array<{ key: SettingsKey; after: SettingValue }>) {
+/** Who reads or proposes: its token, and what that token may see. */
+export type SettingsAsker = {
+  tokenId: string
+  /** It may name the owner's secrets. */
+  secretNames: boolean
+  /** The tools it reaches, none blocked; PCP's own on the server "pcp". */
+  tools: SettingTool[]
+}
+
+/** One tool's time as an assistant names it. */
+export type RepeatedCallsTool = {
+  server: string
+  tool: string
+  minutes: number | "never" | null
+}
+
+/**
+ * The times named per tool, against the tools the token reaches that the
+ * guard watches. One it cannot see (or that is blocked) and one the guard
+ * leaves alone are refused in the same words.
+ */
+async function repeatedCallsChanges(
+  ctx: VaultContext,
+  state: State,
+  named: RepeatedCallsTool[],
+  reach: SettingTool[],
+): Promise<SettingsChange[]> {
+  if (named.length === 0) {
+    return []
+  }
+
+  const watched = new Set(
+    (await duplicateCallsOverview(ctx)).choices.map((choice) => choice.key),
+  )
+  const changes = new Map<string, SettingsChange>()
+
+  for (const entry of named) {
+    const tool = reach.find(
+      (known) => known.server === entry.server && known.tool === entry.tool,
+    )
+    const key = tool ? accessKey(tool.serverId, tool.tool) : ""
+
+    // One that is no longer watched may still have its time taken back.
+    if (!tool || (!watched.has(key) && !(key in state.duplicates.tools))) {
+      throw invalid(
+        `There is no tool ${entry.server}/${entry.tool} whose repeated calls PCP holds back. Only Write and Destructive tools are, by the server's short name (${OWN_SERVER_ID} for PCP's own) and the tool's exact name; search finds them.`,
+      )
+    }
+
+    const def = toolField(tool)
+    const before = def.read(state) ?? null
+    const after = checkValue(
+      def,
+      entry.minutes === null ? null : String(entry.minutes),
+    )
+
+    changes.set(key, { key: toolKeyOf(tool), before, after, tool })
+  }
+
+  return [...changes.values()].filter(
+    (change) => change.after !== change.before,
+  )
+}
+
+function valuesOf(changes: Array<Pick<SettingsChange, "key" | "after">>) {
   return Object.fromEntries(
     changes.map((change) => [change.key, change.after]),
   ) as Values
@@ -887,9 +1386,49 @@ function valuesOf(changes: Array<{ key: SettingsKey; after: SettingValue }>) {
 
 /** A change in a line: where it is, what it was and what it would be. */
 export function settingsChangeLine(change: SettingsChange): string {
-  const def = FIELDS[change.key]
+  const def = fieldOf(change)
 
-  return `${SETTINGS_AREAS[def.area].title} → ${def.label}: ${shownSetting(change.key, change.before)} → ${shownSetting(change.key, change.after)}. ${def.affects}`
+  return `${SETTINGS_AREAS[def.area].title} → ${def.label}: ${shownOf(change, change.before)} → ${shownOf(change, change.after)}. ${def.affects}`
+}
+
+/** What the owner should know before saving a change, beyond its line. */
+function cautionOf({ key, before, after, tool }: SettingsChange): string[] {
+  if (tool) {
+    return after === "never"
+      ? [
+          `${tool.server}/${tool.tool} would run every time it is called, also when an assistant repeats a call by mistake.`,
+        ]
+      : []
+  }
+
+  switch (key) {
+    case "request_log_days":
+      return Number(after) < Number(before)
+        ? [
+            `The next cleanup deletes the log of assistants' calls older than ${after} ${after === 1 ? "day" : "days"}, for good.`,
+          ]
+        : []
+    case "update_check":
+      return after === false
+        ? [
+            "PCP would no longer tell you of new versions, security fixes included.",
+          ]
+        : []
+    case "update_channel":
+      return after === "develop"
+        ? [
+            "Builds of develop come before they are released and may have faults.",
+          ]
+        : []
+    case "own_instructions":
+      return after === null
+        ? []
+        : [
+            "The assistant follows this text as your own words in every conversation: read it whole.",
+          ]
+    default:
+      return []
+  }
 }
 
 /** What the owner is shown of a proposal. */
@@ -897,10 +1436,29 @@ export function describeSettingsAsk(ask: SettingsChangeAsk): {
   title: string
   lines: string[]
   warning: string | null
+  /** A long text now and as proposed, whole. */
+  full: ShownText[] | null
 } {
+  const cautions = ask.changes.flatMap(cautionOf)
+  const full = ask.changes.flatMap((change): ShownText[] => {
+    const def = fieldOf(change)
+
+    return def.type === "long_text"
+      ? [
+          {
+            label: `${def.label} now`,
+            text: String(change.before ?? def.nullShown),
+          },
+          {
+            label: `${def.label} as proposed`,
+            text: String(change.after ?? def.nullShown),
+          },
+        ]
+      : []
+  })
   const one = ask.changes.length === 1 ? ask.changes[0]! : null
   const sent = ask.changes.flatMap((change) => {
-    if (FIELDS[change.key].type !== "secret" || change.after === null) {
+    if (fieldOf(change).type !== "secret" || change.after === null) {
       return []
     }
 
@@ -910,25 +1468,20 @@ export function describeSettingsAsk(ask: SettingsChangeAsk): {
         (change.key === "web_search_key"
           ? "web_search_provider"
           : "image_model_provider"),
-    )?.after
+    )
 
     return [
       `Saving sends the secret "${String(change.after)}" to ${
         provider
-          ? shownSetting(
-              change.key === "web_search_key"
-                ? "web_search_provider"
-                : "image_model_provider",
-              provider,
-            )
-          : `the ${SETTINGS_AREAS[FIELDS[change.key].area].title.toLowerCase()} provider`
+          ? shownOf(provider, provider.after)
+          : `the ${SETTINGS_AREAS[fieldOf(change).area].title.toLowerCase()} provider`
       } with every request, as its API key.`,
     ]
   })
 
   return {
     title: one
-      ? `Change ${SETTINGS_AREAS[FIELDS[one.key].area].title} → ${FIELDS[one.key].label}?`
+      ? `Change ${SETTINGS_AREAS[fieldOf(one).area].title} → ${fieldOf(one).label}?`
       : `Change ${ask.changes.length} settings?`,
     lines: [
       ...ask.changes.map(settingsChangeLine),
@@ -936,21 +1489,23 @@ export function describeSettingsAsk(ask: SettingsChangeAsk): {
       "Only these change, and only if they are still as shown here. You can change the new values below before you save.",
     ],
     warning:
-      sent.length > 0 || (ask.alsoAllows ?? []).length > 0
+      sent.length + cautions.length + (ask.alsoAllows ?? []).length > 0
         ? [
             ...sent,
+            ...cautions,
             ...(ask.alsoAllows ?? []).map(
               (also) =>
                 `It also allows "${also.secret}" for ${also.setting}, which it is not allowed for now.`,
             ),
           ].join(" ")
         : null,
+    full: full.length > 0 ? full : null,
   }
 }
 
 /** One proposed setting as the page shows it, editable: no PCP code in the browser. */
 export type SettingFieldShown = {
-  key: SettingsKey
+  key: SettingsChange["key"]
   area: string
   label: string
   type: FieldDef["type"]
@@ -977,16 +1532,12 @@ export async function settingsChangeShown(
   ctx: VaultContext,
   ask: SettingsChangeAsk,
 ): Promise<SettingsChangeShown> {
-  const keys = ask.changes.some(
-    (change) => FIELDS[change.key].type === "secret",
-  )
-  const secrets = keys
-    ? [...(await readState(ctx)).secrets.values()].sort()
-    : []
+  const keys = ask.changes.some((change) => fieldOf(change).type === "secret")
+  const secrets = keys ? [...(await readSecretNames(ctx)).values()].sort() : []
 
   return {
     fields: ask.changes.map((change) => {
-      const def = FIELDS[change.key]
+      const def = fieldOf(change)
 
       return {
         key: change.key,
@@ -999,7 +1550,7 @@ export async function settingsChangeShown(
         min: def.min ?? null,
         max: def.max ?? null,
         choices: [...(def.choices ?? [])],
-        beforeShown: shownSetting(change.key, change.before),
+        beforeShown: shownOf(change, change.before),
         value: change.after,
       }
     }),
@@ -1035,7 +1586,7 @@ export function checkChosenSettings(
     ask.changes.map((change) => [
       change.key,
       change.key in given
-        ? checkSettingValue(change.key, given[change.key])
+        ? checkValue(fieldOf(change), given[change.key])
         : change.after,
     ]),
   ) as Values
@@ -1049,11 +1600,13 @@ export async function saveSettingsChange(
   ctx: VaultContext,
   ask: SettingsChangeAsk,
   chosen: Values | null,
+  /** The token that asked: whose own instructions are meant. */
+  tokenId: string,
 ): Promise<string> {
-  const state = await readState(ctx)
+  const state = await readState(ctx, tokenId)
   const now = ask.changes.map((change) => ({
     key: change.key,
-    before: FIELDS[change.key].read(state) ?? null,
+    before: fieldOf(change).read(state) ?? null,
   }))
 
   if (basisOf(now) !== ask.basis) {
@@ -1077,10 +1630,13 @@ export async function saveSettingsChange(
 
   try {
     // The owner's yes is the grant of a key they leave or choose.
-    writes = await planWrites(ctx, state, valuesOf(changed), {
-      mode: "granted",
-      alsoAllows: [],
-    })
+    writes = await planWrites(
+      ctx,
+      state,
+      changed,
+      { mode: "granted", alsoAllows: [] },
+      tokenId,
+    )
   } catch (error) {
     if (isPcpError(error)) {
       throw new PcpError("state", `Nothing was saved: ${error.message}`)
@@ -1096,7 +1652,7 @@ export async function saveSettingsChange(
   return `The owner saved: ${changed
     .map(
       (change) =>
-        `${SETTINGS_AREAS[FIELDS[change.key].area].title} → ${FIELDS[change.key].label} ${shownSetting(change.key, change.after)} (was ${shownSetting(change.key, change.before)})`,
+        `${SETTINGS_AREAS[fieldOf(change).area].title} → ${fieldOf(change).label} ${shownOf(change, change.after)} (was ${shownOf(change, change.before)})`,
     )
     .join("; ")}.`
 }
@@ -1126,9 +1682,9 @@ export type SettingRead = {
  */
 export async function readSettingsForAssistant(
   ctx: VaultContext,
-  { secretNames }: { secretNames: boolean },
+  { secretNames, tokenId }: SettingsAsker,
 ): Promise<SettingRead[]> {
-  const state = await readState(ctx)
+  const state = await readState(ctx, tokenId)
 
   return SETTINGS_CHANGE_KEYS.map((key) => {
     const def = FIELDS[key]
@@ -1156,7 +1712,7 @@ export async function readSettingsForAssistant(
               read !== null &&
               PROVIDER_INFO[read as WebSearchProvider]?.ownAddress
             ? `${PROVIDER_INFO[read as WebSearchProvider].title}, at the owner's own address`
-            : shownSetting(key, read),
+            : shownValue(key, def, read, def.pick?.(state)),
       proposable: whyNot === undefined,
       ...(whyNot ? { why_not: whyNot } : {}),
       ...(def.choices
@@ -1165,5 +1721,24 @@ export async function readSettingsForAssistant(
       ...(def.min !== undefined ? { min: def.min, max: def.max } : {}),
       ...(def.unit ? { unit: def.unit } : {}),
     }
+  })
+}
+
+/**
+ * The tools with a repeated-calls time of their own, of those the token
+ * reaches: what the owner set for others is not told.
+ */
+export async function readRepeatedCallsTools(
+  ctx: VaultContext,
+  { tools }: SettingsAsker,
+): Promise<RepeatedCallsTool[]> {
+  const own = (await readDuplicateCalls(ctx)).tools
+
+  return tools.flatMap(({ serverId, server, tool }) => {
+    const value = own[accessKey(serverId, tool)]
+
+    return value === undefined
+      ? []
+      : [{ server, tool, minutes: value === "exempt" ? "never" : value }]
   })
 }

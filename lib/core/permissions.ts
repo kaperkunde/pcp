@@ -4577,6 +4577,7 @@ export async function decidePermission(
                                             row,
                                           ) as SettingsChangeAsk,
                                           chosenSettings,
+                                          row.tokenId,
                                         ),
                                       )
                                     : kind === "sign_in_change"

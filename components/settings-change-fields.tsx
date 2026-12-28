@@ -2,7 +2,7 @@
 
 import { useId } from "react"
 
-import { Checkbox, Input, Select } from "@kaperkunde/ui/input"
+import { Checkbox, Input, Select, Textarea } from "@kaperkunde/ui/input"
 import { Field, Label } from "@kaperkunde/ui/label"
 import type {
   SettingFieldShown,
@@ -115,6 +115,7 @@ export function SettingsChangeFields({
             label={label}
             htmlFor={fieldId}
             hint={hintOf(field)}
+            className={field.type === "long_text" ? "sm:col-span-2" : undefined}
           >
             {field.type === "choice" || field.type === "secret" ? (
               <Select
@@ -135,6 +136,14 @@ export function SettingsChangeFields({
                   </option>
                 ))}
               </Select>
+            ) : field.type === "long_text" ? (
+              <Textarea
+                id={fieldId}
+                rows={10}
+                value={typeof value === "string" ? value : ""}
+                onChange={(event) => set(field.key, event.target.value)}
+                disabled={disabled}
+              />
             ) : (
               <Input
                 id={fieldId}
