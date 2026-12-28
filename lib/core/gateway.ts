@@ -330,6 +330,8 @@ import {
   SERVER_META_SELECT,
   serverSlug,
   serverSlugWhere,
+  signsInWithOAuth,
+  waitsForOwner,
 } from "./server-meta"
 import {
   openTool,
@@ -6013,7 +6015,7 @@ export function buildGatewayServer(
         .boolean()
         .optional()
         .describe(
-          "True to read the server's tools again now, after it was updated: answers with the new count and the tools that appeared or went away (only those you may see). At most once a minute per server; not for a server that waits for the owner. A refresh grants nothing: new tools get the levels a new tool gets.",
+          "True to read the server's tools again now, after it was updated: answers with the new count and the tools that appeared or went away (only those you may see). At most once a minute per server. One marked as waiting for a sign-in is tried with the sign-in PCP holds, and you get the link for the owner only if that fails. A refresh grants nothing: new tools get the levels a new tool gets.",
         ),
     }),
     output: z.discriminatedUnion("kind", [
@@ -6050,7 +6052,7 @@ export function buildGatewayServer(
       const first = await find()
       // While the owner signs in, hold the call until they are done and the
       // tools are read: the sign-in lands a moment before its tools do.
-      const row =
+      let row =
         first && needsConnecting(first)
           ? ((await waitForOwner(
               async () => {
@@ -6115,6 +6117,24 @@ export function buildGatewayServer(
         refreshLine = ` ${outcome.line}`
         refresh = outcome.refresh
         state.toolCount = outcome.toolCount ?? state.toolCount
+        row = (await find()) ?? row
+        state.status = row.status
+
+        // The sign-in PCP holds was tried and did not do: the owner's now.
+        // (An API endpoint's is only tried by a call.)
+        if (
+          row.status === "auth_required" &&
+          signsInWithOAuth(row) &&
+          (row.kind !== "openapi" || needsConnecting(row))
+        ) {
+          state.connected = false
+          return passOn(
+            connectResult(row, scope.publicUrl, {
+              lead: "Not connected",
+              state,
+            }),
+          )
+        }
       }
 
       const note = readServerNote(scope.ctx, row)
@@ -6140,7 +6160,7 @@ export function buildGatewayServer(
         return passOn(signin.result)
       }
 
-      const said = `${row.name} is connected, with ${state.toolCount} tool${state.toolCount === 1 ? "" : "s"}.${row.enabled ? "" : " The owner has switched it off in PCP."}${coolingLine}${service ? ` ${service}` : (row.status === "error" || row.status === "refused") && row.statusMessage ? ` Last contact failed: ${row.statusMessage}` : ""}${signin ? ` ${signin.line}` : ""}${refreshLine}${note ? ` ${ownerNoteLine(note)}` : ""}`
+      const said = `${row.name} is connected, with ${state.toolCount} tool${state.toolCount === 1 ? "" : "s"}.${row.enabled ? "" : " The owner has switched it off in PCP."}${coolingLine}${service ? ` ${service}` : lastFailure(row)}${signin ? ` ${signin.line}` : ""}${refreshLine}${note ? ` ${ownerNoteLine(note)}` : ""}`
 
       return ok(
         {
@@ -11164,6 +11184,22 @@ function findTool(
   return { server, tool }
 }
 
+/** check_server's line on a server whose last contact failed, or "". */
+function lastFailure(row: {
+  kind: string
+  status: string
+  statusMessage: string
+  authType: string
+}): string {
+  // Signed in, and marked as not (else check_server gives the link).
+  const signIn = row.status === "auth_required" && signsInWithOAuth(row)
+
+  return row.statusMessage &&
+    (row.status === "error" || row.status === "refused" || signIn)
+    ? ` Last contact failed: ${row.statusMessage}${signIn ? ` PCP still holds its sign-in: ${row.kind === "openapi" ? "the next call" : "check_server with refresh: true"} tries it again.` : ""}`
+    : ""
+}
+
 /** How old a tool list may get before a gateway request reads it again. */
 export const CATALOGUE_MAX_AGE_MS = 6 * 60 * 60_000
 /** How often one missing tool name may send the gateway to re-read a list. */
@@ -11181,23 +11217,26 @@ const inflight = new Map<string, Promise<SyncResult>>()
 /** When each server/tool name was last looked for and not found. */
 const missedAt = new Map<string, number>()
 
-/** A server only the owner can make reachable again (sign in, add a client). */
-function waitsForOwner(status: string): boolean {
-  return status === "auth_required" || status === "client_required"
-}
-
 /**
  * Whether the gateway should read a server's tools again: what it has (or
  * last tried) is older than maxAge. A server waiting for the owner to sign
  * in is left alone; reading it cannot work until they do.
  */
 export function rereadDue(
-  server: Pick<McpServerRow, "kind" | "specSource" | "status" | "lastSyncedAt">,
+  server: Pick<
+    McpServerRow,
+    | "kind"
+    | "specSource"
+    | "status"
+    | "authType"
+    | "oauthConnectedAt"
+    | "lastSyncedAt"
+  >,
   now: number,
   maxAge: number,
   lastAttempt = 0,
 ): boolean {
-  if (!canRereadTools(server) || waitsForOwner(server.status)) {
+  if (!canRereadTools(server) || waitsForOwner(server)) {
     return false
   }
 
@@ -11355,7 +11394,7 @@ async function rereadForMissingTool(
   server: GatewayServer,
   name: string,
 ): Promise<GatewayServer | null> {
-  if (!canRereadTools(server) || waitsForOwner(server.status)) {
+  if (!canRereadTools(server) || waitsForOwner(server)) {
     return null
   }
 
