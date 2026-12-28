@@ -1737,6 +1737,24 @@ service already reaches, and `register_server` is for something new. **Remove** 
 refuses a service) removes the container first, its volumes and the server
 it serves as chosen.
 
+**An assistant's change of settings** (`services/changes.ts`):
+`change_service` proposes other published ports, secrets and typed values
+for a service that runs, and of its definition other container ports,
+variables and volumes (each list whole); `get_service` reads them first,
+never a value. The `service_change` request (`action: "change"`) shows each
+now and after, the definition whole when it changes, the volumes whose data
+stays on the SSH server, the services that share the definition, and asks
+for each secret outside its scope. It never names a new secret, moves the
+published address, or touches the image, the health check or what it
+registers, and is refused for an exit's service, for a launch that failed,
+and where another service of the definition could not be made again with it
+(a new port, a variable that needs a value). "Change it" runs `upstream.ts
+changeService`: only while the service is as it was shown (`basis`, over its
+definition, ports, variables and SSH server), it writes the change and makes
+the container again; what it registered follows the port. If that fails or
+is unhealthy, what the service had is written back and its container made
+again from that, stopped if it was stopped, and the answer says so.
+
 **Another of a definition.** A service's page offers Launch another: the
 launch page (`?definition=<id>`) shows the shared definition whole, not to
 be edited, and asks only for the new instance's own part; `launchService`
@@ -2355,6 +2373,16 @@ are one ciphertext under `repo_item:<id>`. `repo_exclusion` keeps an item
 out of a repository on purpose (a skill, or a server's definition, by id
 only), until the owner includes it again or pushes it. All three are in an
 export and in `wipeVault`.
+
+An assistant whose token may manage endpoints proposes the same three steps
+(`repos/assist-link.ts`): `link_repository`, `unlink_repository` and
+`sync_repository`, each a `repo_link` request that does nothing until the
+owner agrees and then calls what their own buttons call. The page names the
+repository, its access, trust and sign-in, and for a linked one its items,
+which the assistant is not told. A secret goes to GitHub only after the yes;
+before it only a link without a sign-in is looked at. Unlinking and syncing
+hold only while the repository and its items are linked as shown (`basis`),
+and a sync's answer is counts. `list_repositories` reads what is linked.
 
 A repository's page (`repos/overview.ts`) is one table of every shareable
 item, grouped by kind, each Pushed (in it and in step), Changed (changed

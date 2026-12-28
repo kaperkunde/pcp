@@ -243,7 +243,7 @@ export type RepoInput = {
  * What GitHub says of the repository with this sign-in: that it can be
  * read, its branch, and for read-write that the sign-in may push.
  */
-async function checkWithGitHub(
+export async function checkWithGitHub(
   gh: GitHub,
   coords: RepoCoords,
   branch: string | undefined,

@@ -5,6 +5,7 @@ import { visible } from "../permission-rules"
 import type { PermissionAsk, PermissionView } from "../permissions"
 import { openServer, SERVER_META_SELECT } from "../server-meta"
 import { isCalendarKind, isMailKind } from "../servers"
+import { isServiceSettings } from "../services/changes"
 import { isServiceUpdate } from "../services/updates"
 import { highestTier, toolTier } from "../tool-tiers"
 import { MAX_APPROVAL_NAME_CHARS } from "./limits"
@@ -139,7 +140,7 @@ async function factsOf(
         action: ask.input.note === null ? "delete" : "change",
       }
     case "service_change":
-      return isServiceUpdate(ask.input)
+      return isServiceUpdate(ask.input) || isServiceSettings(ask.input)
         ? server
         : { action: "create", server_kind: "service" }
     case "register": {
@@ -181,6 +182,15 @@ async function factsOf(
     }
     case "repo_share":
       return { action: "share" }
+    case "repo_link":
+      return {
+        action:
+          ask.input.action === "link"
+            ? "create"
+            : ask.input.action === "unlink"
+              ? "delete"
+              : "change",
+      }
     case "secret_request":
       return { action: "create" }
     case "secret_sites_change":

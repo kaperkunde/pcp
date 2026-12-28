@@ -478,6 +478,7 @@ function RequestTile({ view }: { view: PermissionView }) {
       return <IconTile size="lg" icon={ListChecks} className={tile} />
     case "repo_change":
     case "repo_share":
+    case "repo_link":
       return <IconTile size="lg" icon={FolderGit2} className={tile} />
     case "note_change":
       return <IconTile size="lg" icon={StickyNote} className={tile} />
@@ -737,6 +738,17 @@ function PendingNote({ view }: { view: PermissionView }) {
           .
         </p>
       )
+    case "repo_link":
+      return (
+        <p className={note}>
+          Nothing happens until you agree, and then only what is shown above.
+          Linked repositories, and what each may do, are under{" "}
+          <Link href="/settings/repositories" className="underline">
+            Settings › Repositories
+          </Link>
+          .
+        </p>
+      )
     case "note_change":
       return (
         <p className={note}>
@@ -748,10 +760,9 @@ function PendingNote({ view }: { view: PermissionView }) {
     case "service_change":
       return (
         <p className={note}>
-          Launching or updating it pulls the image exactly as shown above, by
-          its digest, and runs it on that SSH server with the secrets named
-          there; nothing runs until you agree. You can stop, update or remove it
-          on its page under{" "}
+          Agreeing runs it on that SSH server exactly as shown above: the image
+          by its digest, with the secrets named there. Nothing changes until you
+          agree. You can stop, update or remove it on its page under{" "}
           <Link href="/servers" className="underline">
             Servers
           </Link>

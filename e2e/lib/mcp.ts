@@ -268,7 +268,7 @@ export async function initialize(
   const listed = (list.body.result?.tools ?? []).map((tool) => tool.name)
   const own = await mcpRequest(baseURL, token, "tools/call", {
     name: "search",
-    arguments: { query: "", kind: "pcp", limit: 50 },
+    arguments: { query: "", kind: "pcp" },
   })
 
   return {

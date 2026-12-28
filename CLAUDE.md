@@ -424,7 +424,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   proposes one item it sees for a push through `/repos/share/…`
   (`repos/assist-share.ts`): a `repo_share` request whose only yes is
   Confirm on the push's review (`confirmProposedShare`, which is
-  `confirmShare` unchanged). A new way in gets a test against
+  `confirmShare` unchanged). It proposes linking, unlinking or syncing a
+  repository (`repos/assist-link.ts`) as a `repo_link` request that always
+  asks and does only what it shows, unlink and sync while their `basis`
+  holds: no secret goes to GitHub before the yes, and items are named to the
+  owner only, a sync's answer being counts. A new way in gets a test against
   `fake-github.ts`.
 - Groups by argument (`lib/core/tool-groups/`, #232): a tool's level can depend
   on its arguments' values. A grouping (`tool_grouping`: one JSON Pointer or
@@ -802,7 +806,7 @@ storageConnect`), never in the background, and SFTP for nothing else;
   more and say so, and does the reconcile pass (`reconcileServices`, only
   through `after()` from `/mcp` and the owner's pages, throttled, never a
   timer or a stored key) bring it back up. Only the owner
-  launches, changes, updates or removes one; an assistant gets `status`, `logs`, `start`, `stop`, `restart` at the
+  launches, changes, updates or removes one, an assistant only proposing it; it gets `status`, `logs`, `start`, `stop`, `restart` at the
   owner's levels, and with a files folder in the definition (`files`: a
   volume of its own and a path in it) `put_file` and `get_file`, which copy
   a kept file in and out with the engine's own `cp` and a tar stream PCP
@@ -820,7 +824,15 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `service_change` request showing the image it runs and the one it would
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
-  (`basis`); never for a built one. The owner's "Check for a newer image"
+  (`basis`); never for a built one. It proposes other ports, variables,
+  secrets (stored ones, by name) and volumes for a service that runs through
+  `change_service` (`services/changes.ts`): a `service_change` request that
+  shows each now and after and is made by `upstream.ts changeService` alone,
+  while its `basis` holds, which puts back what the service had when the
+  change does not come up healthy; never the published address, the image,
+  the health check, what it registers, an exit's service or a failed
+  launch, nor what another service of the definition could not be made
+  again with. The owner's "Check for a newer image"
   resolves the source's digest on their click only, never polled. Status is read only inside a request (page, `check_server`, a failing call), never
   polled; a saved secret remakes the services that take it through
   `after()`. A `publish_ports` host (and the launch form's port) may be

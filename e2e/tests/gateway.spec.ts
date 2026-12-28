@@ -149,6 +149,9 @@ test("issues an API token and describes the servers behind it", async ({
       "propose_server_limits",
       // A server's sign-in, proposed (#249).
       "change_sign_in",
+      // A service that runs, read and proposed.
+      "get_service",
+      "change_service",
       // The owner's settings, read and proposed (#264).
       "get_settings",
       "propose_settings_change",

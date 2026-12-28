@@ -287,6 +287,9 @@ const GATEWAY_TOOLS = [
   "propose_settings_change",
   // A server's sign-in, proposed (#249).
   "change_sign_in",
+  // A service that runs, read and proposed.
+  "get_service",
+  "change_service",
   // PCP's version and update, the owner's secrets, a service's sign-in.
   "change_secret_scope",
   "connect_account",
@@ -339,6 +342,11 @@ test("a token reads and changes endpoints only when the owner says so", async ({
       "update_endpoint",
       "get_endpoint",
       "list_secrets",
+      // Linked repositories, read and proposed.
+      "list_repositories",
+      "link_repository",
+      "unlink_repository",
+      "sync_repository",
     ].sort(),
   )
   expect(manager.instructions).toContain("get_endpoint reads one")

@@ -388,6 +388,11 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
   repo_share: {
     decline: "Not now",
   },
+  // A repository linked, unlinked or synced; the page's button says which.
+  repo_link: {
+    allow_once: "Link it",
+    decline: "Not now",
+  },
   // A service an assistant proposed, launched as the owner saw it whole.
   service_change: {
     allow_once: "Launch it",

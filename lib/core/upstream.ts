@@ -104,6 +104,7 @@ import {
   prepareLaunch,
   reconcileServicesWith,
   failedWords,
+  haveImage,
   publishedWords,
   KeptFailedLaunch,
   recreateServiceOn,
@@ -130,6 +131,12 @@ import {
 } from "./services/services"
 import { settleLaunch } from "./services/proposals"
 import { newerImageOn, type NewerImage } from "./services/updates"
+import {
+  requireBasis,
+  restoreService,
+  writeServiceChange,
+  type ServiceChange,
+} from "./services/changes"
 import {
   bindGeneratedEnv,
   dropGeneratedSecrets,
@@ -5203,6 +5210,81 @@ export async function updateService(
     }),
     choice,
   )
+}
+
+/**
+ * A change the owner agreed to (services/changes.ts), written and the
+ * container made again with it, while the service is as they were shown it.
+ * When it does not come up, what the service had is written back and its
+ * container made again from that (and left stopped if it was): the error
+ * says what went wrong and whether the service runs as before.
+ */
+export async function changeService(
+  ctx: VaultContext,
+  id: string,
+  { basis, ...change }: ServiceChange,
+  options: ServiceOptions,
+): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
+  const before = await loadService(ctx, id)
+  requireBasis(before, basis)
+
+  // What can fail before the running container is touched does so here.
+  await haveImage(before, await requireAccess(ctx, before, options))
+
+  const remake = async (loaded: LoadedService, published = loaded.publish) =>
+    recreateServiceOn(
+      loaded,
+      await requireAccess(ctx, loaded, {
+        ...options,
+        byOwner: true,
+        bindGenerated: true,
+      }),
+      published,
+    )
+  let made: LoadedService | null = null
+
+  try {
+    await writeServiceChange(before, change)
+    made = await loadService(ctx, id)
+    const status = await remake(made, before.publish)
+
+    await dropUnusedGeneratedSecrets(
+      ctx,
+      await generatedSecretsOf(ctx, before.env),
+    ).catch(() => {})
+    return { status, publish: made.publish }
+  } catch (error) {
+    const failed = error instanceof Error ? error.message : String(error)
+    let outcome: string
+
+    try {
+      await restoreService(before)
+      const again = await loadService(ctx, id)
+      await remake(again, made?.publish)
+
+      if (before.intent === "stopped") {
+        await serviceActionOn(
+          again,
+          "stop",
+          await requireAccess(ctx, again, options),
+        )
+      }
+
+      outcome = `PCP put back what ${before.server.name} had and made its container again from that: it is ${before.intent === "stopped" ? "stopped" : "running"} as before.`
+    } catch (undo) {
+      outcome = `PCP put back what ${before.server.name} had, but could not make its container again from that: ${undo instanceof Error ? undo.message : String(undo)}`
+    }
+
+    await dropUnusedGeneratedSecrets(
+      ctx,
+      await generatedSecretsOf(ctx, made?.env ?? {}),
+    ).catch(() => {})
+
+    throw new PcpError(
+      isPcpError(error) ? error.code : "upstream",
+      `The change was not made. ${outcome}\nWhat stopped it: ${failed}`,
+    )
+  }
 }
 
 /** The owner's look for a newer image of a service's source, changing nothing. */

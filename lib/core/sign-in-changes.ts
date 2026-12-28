@@ -203,7 +203,7 @@ async function notChangeable(server: OpenServer): Promise<string | null> {
   return null
 }
 
-function checkReason(input: string): string {
+export function checkReason(input: string): string {
   const reason = withoutPresentation(input).trim()
   const hidden = hiddenCharacter(reason)
 

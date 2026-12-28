@@ -244,6 +244,7 @@ export type PermissionKind =
   | "skill_change"
   | "repo_change"
   | "repo_share"
+  | "repo_link"
   | "note_change"
   | "service_change"
 

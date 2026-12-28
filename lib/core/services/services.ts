@@ -278,7 +278,7 @@ export type LoadedService = {
 }
 
 /** The service's own part as it is now, with what a change names over it. */
-function ownPart(
+export function ownPart(
   loaded: LoadedService,
   over: Partial<ServiceOwn> = {},
 ): ServiceOwn {
@@ -1813,16 +1813,27 @@ async function followPublishedPort(
     return
   }
 
-  const was = serviceOrigin(before, "", registers.port, "tunnel")
   const now = serviceOrigin(loaded.publish, "", registers.port, "tunnel")
   const registered = await findServer(loaded.ctx, { id })
+  // One launched before tunnels names the address it was reached at directly.
+  const were = [
+    serviceOrigin(before, "", registers.port, "tunnel"),
+    loaded.host
+      ? serviceOrigin(before, sshHostOf(loaded.host), registers.port, "direct")
+      : null,
+  ].filter((was): was is string => was !== null && was !== now)
 
-  if (!was || !now || was === now || !registered) {
+  if (!now || were.length === 0 || !registered) {
     return
   }
 
-  const swap = (address: string | null) =>
-    address?.startsWith(was) ? `${now}${address.slice(was.length)}` : address
+  const swap = (address: string | null) => {
+    const was = were.find(
+      (each) => address === each || address?.startsWith(`${each}/`),
+    )
+
+    return address && was ? `${now}${address.slice(was.length)}` : address
+  }
 
   await writeServer(loaded.ctx, id, {
     url: swap(registered.url) ?? registered.url,
@@ -1839,25 +1850,13 @@ async function saveOwnPublish(loaded: LoadedService): Promise<void> {
 }
 
 /**
- * Makes the container again from the definition and the variables as they
- * are now (after a secret changed, or an update), keeping its volumes. A
- * service reached directly until now is reached through the SSH connection
- * from here on, once it is healthy that way.
+ * The image the service runs, had on its SSH server. One built here and
+ * gone since (pruned) is built again from the same commit, and pinned.
  */
-export async function recreateServiceOn(
+export async function haveImage(
   loaded: LoadedService,
-  access: ServiceAccess,
-): Promise<ServiceStatus> {
-  if (loaded.failure) {
-    throw new PcpError("state", failedWords(loaded))
-  }
-
-  const name = loaded.spec.containerName
-  const reach: ServiceReach = access.forward ? "tunnel" : loaded.reach
-
-  // The image first: when it cannot be had, the container runs on as it
-  // was. One built here and gone since (pruned) is built again from the
-  // same commit, and pinned.
+  access: Pick<ServiceAccess, "host">,
+): Promise<void> {
   const image = await engineCall(() =>
     ensureImage(access.host, loaded.engine, loaded.definition),
   )
@@ -1870,6 +1869,30 @@ export async function recreateServiceOn(
       loaded.definition,
     )
   }
+}
+
+/**
+ * Makes the container again from the definition and the variables as they
+ * are now (after a secret changed, or an update), keeping its volumes. A
+ * service reached directly until now is reached through the SSH connection
+ * from here on, once it is healthy that way. `published` is where it was
+ * published until now, when the caller changed that (changes.ts): what it
+ * registered follows from there.
+ */
+export async function recreateServiceOn(
+  loaded: LoadedService,
+  access: ServiceAccess,
+  published: ServicePublish = loaded.publish,
+): Promise<ServiceStatus> {
+  if (loaded.failure) {
+    throw new PcpError("state", failedWords(loaded))
+  }
+
+  const name = loaded.spec.containerName
+  const reach: ServiceReach = access.forward ? "tunnel" : loaded.reach
+
+  // The image first: when it cannot be had, the container runs on as it was.
+  await haveImage(loaded, access)
 
   await engineCall(() => removeContainer(access.host, loaded.engine, name))
   await recordIntent(loaded, "running")
@@ -1886,18 +1909,17 @@ export async function recreateServiceOn(
           serviceId: loaded.server.id,
           containerName: name,
           definition: loaded.definition,
-          publish: loaded.publish,
+          publish: loaded.ask,
         },
         access.env,
       ),
     )
 
-    if (JSON.stringify(ran) !== JSON.stringify(loaded.publish)) {
-      const before = loaded.publish
+    if (JSON.stringify(ran) !== JSON.stringify(published)) {
       loaded.publish = ran
       loaded.ask = ran
       await saveOwnPublish(loaded)
-      await followPublishedPort(loaded, before)
+      await followPublishedPort(loaded, published)
     }
   } catch (error) {
     throw await failedRecreate(loaded, access, error)
@@ -2233,6 +2255,36 @@ export async function writeServiceDefinition(
 }
 
 /**
+ * What a service's variables take: a text secret of the owner's, or the
+ * value PCP made that the variable already takes, kept as it is; never
+ * another one PCP made.
+ */
+export async function checkServiceSecrets(
+  ctx: VaultContext,
+  env: ServiceEnvBindings,
+  was: ServiceEnvBindings,
+): Promise<void> {
+  const rows = await db().secret.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      id: { in: [...new Set(Object.values(env))] },
+    },
+    select: { id: true, kind: true },
+  })
+
+  for (const [variable, secretId] of Object.entries(env)) {
+    const kind = rows.find((row) => row.id === secretId)?.kind
+
+    if (
+      kind !== "text" &&
+      !(kind === "generated" && was[variable] === secretId)
+    ) {
+      throw invalid("Choose text secrets of yours for the service's variables.")
+    }
+  }
+}
+
+/**
  * The owner's own save on the service's page: its name, description and
  * which secret each variable takes. A change of secrets is made on the
  * container by `recreate` (the caller's, through upstream.ts).
@@ -2263,24 +2315,7 @@ export async function saveServiceSettings(
   }
 
   const env = checkEnvBindings(given, loaded.definition, values)
-  const ids = [...new Set(Object.values(env))]
-  const rows = await db().secret.findMany({
-    where: { vaultId: ctx.vaultId, id: { in: ids } },
-    select: { id: true, kind: true },
-  })
-
-  // A text secret of the owner's, or the value PCP made that the variable
-  // already takes, kept as it is; never another one PCP made.
-  for (const [variable, id] of Object.entries(env)) {
-    const kind = rows.find((row) => row.id === id)?.kind
-
-    if (
-      kind !== "text" &&
-      !(kind === "generated" && loaded.env[variable] === id)
-    ) {
-      throw invalid("Choose text secrets of yours for the service's variables.")
-    }
-  }
+  await checkServiceSecrets(ctx, env, loaded.env)
 
   const envChanged =
     JSON.stringify(env) !== JSON.stringify(loaded.env) ||
@@ -2353,24 +2388,7 @@ export async function saveFailedService(
     : loaded.values
   const given = { ...loaded.env, ...input.env }
   const env = checkEnvBindings(given, loaded.definition, values)
-  const rows = await db().secret.findMany({
-    where: {
-      vaultId: ctx.vaultId,
-      id: { in: [...new Set(Object.values(env))] },
-    },
-    select: { id: true, kind: true },
-  })
-
-  for (const [variable, secretId] of Object.entries(env)) {
-    const kind = rows.find((row) => row.id === secretId)?.kind
-
-    if (
-      kind !== "text" &&
-      !(kind === "generated" && loaded.env[variable] === secretId)
-    ) {
-      throw invalid("Choose text secrets of yours for the service's variables.")
-    }
-  }
+  await checkServiceSecrets(ctx, env, loaded.env)
 
   await db().serviceSpec.update({
     where: { serverId: id },
