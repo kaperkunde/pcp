@@ -284,6 +284,9 @@ const GATEWAY_TOOLS = [
   "propose_settings_change",
   // A server's sign-in, proposed (#249).
   "change_sign_in",
+  // A server's name, words and On switch, and taking it out, proposed.
+  "change_server",
+  "remove_server",
   // PCP's version and update, the owner's secrets, a service's sign-in.
   "change_secret_scope",
   "connect_account",

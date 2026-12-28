@@ -538,6 +538,21 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   types. Of the host settings `get_settings` reads one, dynamic DNS
   (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
   field gets a test in `settings-changes.test.ts`.
+- MCP parity (`docs/mcp-parity.md`): what the owner does in PCP's pages an
+  assistant can do or propose through PCP's own tools, always through a
+  permission request where it needs the owner. A change to a page adds or
+  updates its tool in the same change, and that file's line, or says there
+  why it stays the owner's alone.
+- A server's words and On switch, and taking it out
+  (`lib/core/server-changes.ts`, `change_server`, `remove_server`): a
+  `server_change` request that always asks, shows each value now and after,
+  and is made through the owner's own functions only while its `basis`
+  holds. That is all an assistant may propose of a mail or calendar account,
+  an SSH server or a storage folder beside its limits and levels: never an
+  address, a credential, public-only or read-only. It never removes a
+  service, an SSH server, a store, a Google server, one a service registered
+  or PCP's own (a wrapper is `delete_wrapper`'s). Add a test for each new
+  field or kind (`server-changes.test.ts`).
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
   for a support system. On the owner's press a report goes without one to the
   app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts

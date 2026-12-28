@@ -131,6 +131,16 @@ async function factsOf(
     case "limits_change":
     case "sign_in_change":
       return server
+    case "server_change": {
+      const { action, serverId } = ask.input
+
+      return {
+        action: action === "remove" ? "delete" : "change",
+        // A removal's request names no server on its row (permissions.ts).
+        server: await nameNow(ctx, serverId),
+        server_kind: view.serverKind,
+      }
+    }
     case "tool_groups_change":
       return { ...server, tool: ask.input.tool }
     case "note_change":

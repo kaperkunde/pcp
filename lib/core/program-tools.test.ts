@@ -33,6 +33,8 @@ describe("PCP's own tools a program may call", () => {
       "propose_tool_access",
       "propose_server_limits",
       "change_sign_in",
+      "change_server",
+      "remove_server",
       "get_settings",
       "propose_settings_change",
       "update_endpoint",
