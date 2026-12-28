@@ -3973,7 +3973,15 @@ sends a `browser_handover` to `/browser?tab=<id>` while its tab is open
 (`handoverTabOf`), and to its request's page once it is gone, and that page
 redirects a pending hand-over whose tab is open to the tab. Its link to the
 assistant stays the request's address, so it says how it ended once
-answered.
+answered. Opening the page saves the sign-ins (`browserOverview`'s `fresh`)
+but does not wait for it: reading the storage state can take up to a minute,
+and a hand-over's answers must not. The page says the save is under way
+(`signInsSave`), asks again every second until it is done, one refresh at a
+time, and says so if it failed, with Try again. A tab whose page is stuck is
+listed with the title it last had (`LISTED_TITLE_TIMEOUT_MS`). So the page
+comes whole and at once, with no loading state of its own: under a
+`loading.tsx`, the redirect from a request's page to its tab would be no HTTP
+redirect any more and load the page twice.
 
 **The owner's control.** A tab is driven by its assistant or by the owner.
 Take over in the tabs view makes it the owner's, and every browser tool

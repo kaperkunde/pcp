@@ -86,6 +86,8 @@ import {
  *   browser: a form that greets by name and sets a cookie, a button that
  *   fills the page (for a click on the live view), and one that shows the
  *   cookie it was sent.
+ * - `/browser/busy` — a page whose button upgrades its IndexedDB database
+ *   for twenty seconds, which reading the browser's sign-ins waits for.
  * - `/browser/walled`, `/browser/walled-forever` — pages behind a Cloudflare
  *   check: until the visitor holds a `cf_clearance` cookie, a 403 marked
  *   `cf-mitigated: challenge` titled "Just a moment...". The check on
@@ -1273,6 +1275,27 @@ export async function startUpstream({
         return res.end(
           `<!doctype html><title>Big button</title><style>html,body{margin:0;height:100%}button{width:100vw;height:100vh;font-size:48px}</style>
 <button onclick="this.textContent = 'Clicked by a person: ' + event.isTrusted">Press me</button>`,
+        )
+      }
+
+      if (url.pathname === "/browser/busy") {
+        res.setHeader("content-type", "text/html; charset=utf-8")
+        return res.end(
+          `<!doctype html><title>Busy database</title><h1>Busy database</h1>
+<button onclick="upgrade()">Upgrade the database</button>
+<script>
+const made = indexedDB.open("busy", 1)
+made.onsuccess = () => made.result.close()
+function upgrade() {
+  const end = Date.now() + 20000
+  const opening = indexedDB.open("busy", 2)
+  opening.onupgradeneeded = () => {
+    const store = opening.result.createObjectStore("rows")
+    const again = () => { if (Date.now() < end) store.count().onsuccess = again }
+    again()
+  }
+}
+</script>`,
         )
       }
 

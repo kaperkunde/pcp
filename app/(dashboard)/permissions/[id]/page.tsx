@@ -49,7 +49,7 @@ import { WrapperReview } from "@/components/wrapper-review"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { reviewToolChoices } from "@/lib/core/agent/grant"
 import { readReview, reviewRequest, stillWaits } from "@/lib/core/agent/review"
-import { tabFor } from "@/lib/core/browser/owner"
+import { getTab } from "@/lib/core/browser/runtime"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
 import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
 import type { PermissionView } from "@/lib/core/permissions"
@@ -141,6 +141,18 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+
+  // A hand-over is answered on its tab while the tab is open. Only whether
+  // it is open is asked: nothing here waits for its page to answer.
+  if (
+    view.kind === "browser_handover" &&
+    pending &&
+    view.browserTabId &&
+    getTab(ctx.vaultId, view.browserTabId)
+  ) {
+    redirect(`/browser?tab=${encodeURIComponent(view.browserTabId)}`)
+  }
+
   // Your AI agent reviews every request (#237): one it has not reviewed at
   // this version yet (none could be handed on, PCP restarted) is reviewed
   // once this page is sent, with this request's key.
@@ -172,16 +184,6 @@ export default async function PermissionPage({
       view.status === "failed" ||
       (memory && view.status === "declined")) &&
     view.outcome
-
-  // A hand-over is answered on its tab while the tab is open.
-  if (
-    view.kind === "browser_handover" &&
-    pending &&
-    view.browserTabId &&
-    (await tabFor(ctx, view.browserTabId))
-  ) {
-    redirect(`/browser?tab=${encodeURIComponent(view.browserTabId)}`)
-  }
 
   const proposal =
     access && pending

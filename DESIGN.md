@@ -164,6 +164,10 @@ Reuse these before writing a new one; each settles a question once.
   it while it waits, and `AnsweredBefore alone` at the top of the page says
   what came of the answer. Once answered, the request's page shows the
   outcome as for any request.
+- **A slow part of a page** (`components/browser-manager.tsx`): what the rest
+  of a page does not need (saving the browser's sign-ins) never holds it. Its
+  own row says it is under way and shows what came of it by itself, or that
+  it failed, with Try again.
 - **A server's form** (`components/server-form-parts.tsx`): the frame,
   sections, name and short name, a choice field (segmented or select),
   switch groups, More options and the footer, shared by the MCP server,

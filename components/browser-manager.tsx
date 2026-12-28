@@ -1,7 +1,14 @@
 "use client"
 
 import Link from "next/link"
-import { useActionState, useEffect, useState, useTransition } from "react"
+import { useRouter } from "next/navigation"
+import {
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react"
 
 import { AnsweredBefore } from "@/components/answer-queue"
 import { BrowserDescribeForm } from "@/components/browser-describe-form"
@@ -40,8 +47,8 @@ import type { ActionState } from "@/lib/server/action-state"
 
 /** How often the page asks for the tabs and the browser's state. */
 const REFRESH_MS = 5_000
-/** The same while Chromium is being installed, for its progress. */
-const INSTALL_REFRESH_MS = 1_000
+/** The same while Chromium is being installed, or the sign-ins saved. */
+const PROGRESS_REFRESH_MS = 1_000
 
 type ErrorPlace = "page" | "chromium"
 
@@ -72,21 +79,33 @@ export function BrowserManager({
     place: ErrorPlace
     message: string
   } | null>(null)
-  const installing = isInstalling(overview.chromium.install)
+  const router = useRouter()
+  const inProgress =
+    isInstalling(overview.chromium.install) || overview.signInsSave === "saving"
+  // One refresh at a time: a slow browser answers later than the next is
+  // due, and an action of yours would wait behind each one queued.
+  const refreshing = useRef(false)
 
   useEffect(() => setOverview(initial), [initial])
 
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState !== "visible") return
-      void browserOverviewAction().then((next) => next && setOverview(next))
+      if (document.visibilityState !== "visible" || refreshing.current) return
+      refreshing.current = true
+      void browserOverviewAction()
+        .then((next) => next && setOverview(next))
+        // PCP did not answer: keep what is shown, the next one asks again.
+        .catch(() => {})
+        .finally(() => {
+          refreshing.current = false
+        })
     }
     const timer = setInterval(
       refresh,
-      installing ? INSTALL_REFRESH_MS : REFRESH_MS,
+      inProgress ? PROGRESS_REFRESH_MS : REFRESH_MS,
     )
     return () => clearInterval(timer)
-  }, [installing])
+  }, [inProgress])
 
   function act(
     run: () => Promise<ActionState>,
@@ -108,6 +127,7 @@ export function BrowserManager({
     error?.place === place ? error.message : null
   const { server, chromium, status, profile, persistent, region, tabs } =
     overview
+  const { signInsSave } = overview
   const refresh = () =>
     void browserOverviewAction().then((next) => next && setOverview(next))
 
@@ -192,9 +212,32 @@ export function BrowserManager({
               )
             }
             description={
-              profile?.partial
-                ? "Some sites stored more than PCP keeps, so their IndexedDB was left out."
-                : null
+              profile?.partial || signInsSave ? (
+                <>
+                  {profile?.partial ? (
+                    <span className="block">
+                      Some sites stored more than PCP keeps, so their IndexedDB
+                      was left out.
+                    </span>
+                  ) : null}
+                  {signInsSave === "saving" ? (
+                    <span className="block" role="status">
+                      Saving the newest sign-ins…
+                    </span>
+                  ) : signInsSave === "failed" ? (
+                    <span className="block" role="status">
+                      The newest sign-ins could not be saved.{" "}
+                      <button
+                        type="button"
+                        className="cursor-pointer text-primary underline"
+                        onClick={() => router.refresh()}
+                      >
+                        Try again
+                      </button>
+                    </span>
+                  ) : null}
+                </>
+              ) : null
             }
             trailing={
               <Button

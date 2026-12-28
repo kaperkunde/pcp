@@ -64,6 +64,7 @@ import {
   PERSISTENT_SAVE_INTERVAL_MS,
   PROFILE_SAVE_INTERVAL_MS,
   PROFILE_SAVE_TIMEOUT_MS,
+  LISTED_TITLE_TIMEOUT_MS,
   TITLE_TIMEOUT_MS,
 } from "./limits"
 import {
@@ -298,6 +299,8 @@ export type Tab = {
    * (favicon.ts); null until then, and for a page without one.
    */
   favicon: string | null
+  /** The title last read, and the address it was read at. */
+  lastTitle: { url: string; title: string } | null
   dialog: Dialog | null
   /**
    * A file the page offered while no download call waited (refused), by
@@ -446,6 +449,9 @@ export type VaultBrowser = {
   lock: Lane
   /** Profile saves, one at a time (calls on two tabs may save at once). */
   saving: Promise<unknown>
+  /** Saves under way or waiting their turn, and whether the last one failed. */
+  saves: number
+  saveFailed: boolean
   lastSavedAt: number
   lastSavedHash: string | null
   startedAt: number
@@ -1137,6 +1143,8 @@ async function startInto(
     idleTimer: null,
     lock: newLane(),
     saving: Promise.resolve(),
+    saves: 0,
+    saveFailed: false,
     lastSavedAt: Date.now(),
     lastSavedHash: null,
     startedAt: Date.now(),
@@ -1320,8 +1328,19 @@ export function saveVaultProfile(
     )
     // The interval runs from when a save ended, not from when it began.
     vault.lastSavedAt = Date.now()
+    vault.saveFailed = false
   }
-  const saved = vault.saving.then(save, save)
+  vault.saves++
+  const saved = vault.saving.then(save, save).then(
+    () => {
+      vault.saves--
+    },
+    (error) => {
+      vault.saves--
+      vault.saveFailed = true
+      throw error
+    },
+  )
   vault.saving = saved.catch(() => {})
 
   if (waitMs === undefined) {
@@ -2129,6 +2148,7 @@ async function attach(
     handoverRequests: new Set(),
     lastBlocked: null,
     favicon: null,
+    lastTitle: null,
     dialog: null,
     offeredFile: null,
     lane: newLane(),
@@ -2653,25 +2673,41 @@ export function setControl(
 
 /** The page's title, or none when the page does not say in time. */
 export async function tabTitle(tab: Tab): Promise<string> {
-  return (
-    await bounded(tab.page.title(), TITLE_TIMEOUT_MS, "page.title").catch(
-      () => "",
-    )
-  ).slice(0, 300)
+  return askTitle(tab, TITLE_TIMEOUT_MS).catch(() => "")
+}
+
+function askTitle(tab: Tab, timeoutMs: number): Promise<string> {
+  const asked = tab.page.title().then((whole) => {
+    const title = whole.slice(0, 300)
+    tab.lastTitle = { url: tab.page.url(), title }
+    return title
+  })
+  return bounded(asked, timeoutMs, "page.title")
+}
+
+/** The title for the owner's list: a stuck page's is the one it last had. */
+async function listedTitle(tab: Tab): Promise<string> {
+  return askTitle(tab, LISTED_TITLE_TIMEOUT_MS).catch(() =>
+    tab.lastTitle?.url === tab.page.url() ? tab.lastTitle.title : "",
+  )
 }
 
 /**
  * A tab as PCP's pages show it. `favicon: false` leaves the icon out (the
  * live view, which sends this again every moment and shows no icon).
+ * `listed: true` waits less for its title (the list of every tab).
  */
 export async function tabView(
   tab: Tab,
-  { favicon = true }: { favicon?: boolean } = {},
+  {
+    favicon = true,
+    listed = false,
+  }: { favicon?: boolean; listed?: boolean } = {},
 ): Promise<TabView> {
   return {
     id: tab.id,
     url: tab.page.url(),
-    title: await tabTitle(tab),
+    title: await (listed ? listedTitle(tab) : tabTitle(tab)),
     favicon: favicon ? tab.favicon : null,
     openedBy: tab.openedBy,
     tokenId: tab.tokenId,
@@ -2680,6 +2716,15 @@ export async function tabView(
     busy: tab.running !== null,
     lastUsedAt: new Date(tab.lastUsedAt).toISOString(),
   }
+}
+
+/** Whether the running browser's sign-ins are being saved, or last were not. */
+export function signInsSave(vaultId: string): "saving" | "failed" | null {
+  const vault = runningBrowser(vaultId)
+
+  if (!vault) return null
+  if (vault.saves > 0) return "saving"
+  return vault.saveFailed ? "failed" : null
 }
 
 export async function listTabs(vaultId: string): Promise<TabView[]> {
@@ -2692,7 +2737,7 @@ export async function listTabs(vaultId: string): Promise<TabView[]> {
   return Promise.all(
     [...vault.tabs.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((tab) => tabView(tab)),
+      .map((tab) => tabView(tab, { listed: true })),
   )
 }
 

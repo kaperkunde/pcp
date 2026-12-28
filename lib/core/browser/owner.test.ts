@@ -586,8 +586,14 @@ describe.skipIf(!executable)("the owner's tabs", { timeout: 90_000 }, () => {
     ])
 
     expect((await browserOverview(ctx)).profile).toMatchObject({ cookies: 1 })
-    expect((await browserOverview(ctx, { fresh: true })).profile).toMatchObject(
-      { cookies: 2 },
+    expect((await browserOverview(ctx, { fresh: true })).signInsSave).toBe(
+      "saving",
+    )
+    await vi.waitFor(async () =>
+      expect(await browserOverview(ctx)).toMatchObject({
+        signInsSave: null,
+        profile: { cookies: 2 },
+      }),
     )
   })
 

@@ -200,6 +200,8 @@ E2E_RELEASES_PORT })` listens on a fixed port). It answers
   browser: a form that greets by name and sets a cookie, a button that fills
   the page (for a click on the live view), and one that shows the cookie it
   was sent.
+- `/browser/busy` — a page whose button upgrades its IndexedDB database for
+  twenty seconds, which reading the browser's sign-ins waits for.
 - `/browser/walled`, `/browser/walled-forever` — pages behind a Cloudflare
   check: until the visitor holds a `cf_clearance` cookie, a 403 marked
   `cf-mitigated: challenge` and titled "Just a moment...". The check on

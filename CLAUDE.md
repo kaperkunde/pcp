@@ -312,7 +312,8 @@ so in the summary; the bump itself waits for the request.
   `PROFILE_ACTION_SAVE_INTERVAL_MS` after an action (a save reads the whole
   storage state, seconds on a site with a big IndexedDB; #190), at once only
   for a cleared check, a hand-over's end, the owner's Browser page as it
-  opens (`browserOverview`'s `fresh`, never its refreshes) and the browser's
+  opens (`browserOverview`'s `fresh`, never its refreshes, and the page never
+  waits for it: `signInsSave`) and the browser's
   close; an action waits for a save at most `PROFILE_ACTION_SAVE_WAIT_MS`
   and the owner's Done or hand-back at most `HANDOVER_SAVE_WAIT_MS`, then
   gives its turn back while the save goes on (#194). An action
