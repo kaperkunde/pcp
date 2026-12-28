@@ -314,7 +314,9 @@ async function staysPrivate(
       where: { id, vaultId: ctx.vaultId },
       select: { id: true, personalNote: true },
     })
-    const tokens = await db().apiTokenSkill.count({ where: { skillId: id } })
+    const tokens = await db().apiTokenSkill.count({
+      where: { skillId: id, token: { isGroup: false } },
+    })
 
     return [
       { label: "Your note", value: readSkillNote(ctx, skill) ?? "None" },

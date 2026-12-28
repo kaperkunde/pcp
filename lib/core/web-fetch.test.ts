@@ -391,6 +391,7 @@ describe("private addresses", () => {
     expect(await view(tokenId)).toEqual({
       access: "blocked",
       own: null,
+      inGroup: null,
       shared: null,
     })
     expect(
@@ -410,6 +411,7 @@ describe("private addresses", () => {
     expect(await view(tokenId)).toEqual({
       access: "blocked",
       own: null,
+      inGroup: null,
       shared: null,
     })
 
@@ -419,6 +421,7 @@ describe("private addresses", () => {
     expect(await view(tokenId)).toEqual({
       access: "allowed",
       own: null,
+      inGroup: null,
       shared: "allowed",
     })
     expect(await privateAllowedFor(ctx, other.tokenId)).toBe(true)
