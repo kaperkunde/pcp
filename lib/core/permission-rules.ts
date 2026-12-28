@@ -462,6 +462,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Change the sign-in",
     decline: "Not now",
   },
+  // A server's name, words or On switch, or taking it out, as an assistant
+  // proposed it (server-changes.ts), made as shown.
+  server_change: {
+    allow_once: "Change it",
+    decline: "Not now",
+  },
   // Settings an assistant proposed (#264), saved as the owner left them:
   // this change alone, never a standing yes.
   settings_change: {

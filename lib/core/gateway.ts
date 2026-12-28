@@ -325,6 +325,7 @@ import {
   type AuthType,
 } from "./servers"
 import {
+  findServerBySlug,
   openServer,
   SERVER_META_SELECT,
   serverSlug,
@@ -468,6 +469,12 @@ import {
   settingsField,
   type SettingsKey,
 } from "./settings-changes"
+import {
+  MAX_SERVER_TOOL_DESCRIPTIONS,
+  prepareServerChange,
+  prepareServerRemoval,
+  type ServerChangeArgs,
+} from "./server-changes"
 import {
   MAX_SIGN_IN_REASON,
   prepareSignInChange,
@@ -6752,6 +6759,143 @@ export function buildGatewayServer(
       }
 
       return asked({ kind: "sign_in_change", input: prepared.ask })
+    },
+  })
+
+  // A server beside its sign-in (server-changes.ts): its words, short name
+  // and On switch, and taking it out, as the owner does on its page. Found
+  // among those the token reaches, one that is off too.
+  const serverToChange = async (given: string) => {
+    const found = await findServerBySlug(scope.ctx, given.trim())
+
+    return found && (!scope.serverIds || scope.serverIds.includes(found.id))
+      ? found
+      : null
+  }
+
+  const proposeForServer = async (
+    given: string,
+    prepare: (
+      serverId: string,
+    ) => ReturnType<typeof prepareServerChange | typeof prepareServerRemoval>,
+  ) => {
+    if (
+      !checkRateLimit(`server-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+        .allowed
+    ) {
+      return tooManyCalls(
+        "That is a lot of proposals in a short time. Wait a few minutes.",
+      )
+    }
+
+    const found = await serverToChange(given)
+
+    if (!found) {
+      return failure(
+        `No server called ${given.trim()}. Servers: ${slugs.join(", ") || "(none)"}.`,
+        "not_found",
+      )
+    }
+
+    const made = await prepare(found.id)
+
+    if (!made) {
+      return ok(
+        { kind: "unchanged" },
+        { text: `Nothing to propose: ${found.name} is already so.` },
+      )
+    }
+
+    return "refused" in made
+      ? failure(`${made.refused} Nothing was asked.`)
+      : asked({ kind: "server_change", input: made.ask })
+  }
+
+  const serverReasonArg = z
+    .string()
+    .max(4 * MAX_SIGN_IN_REASON)
+    .describe(
+      `Why, for the owner, in one line of at most ${MAX_SIGN_IN_REASON} characters.`,
+    )
+
+  register({
+    name: "change_server",
+    title: "Propose a change to a server",
+    description: `Change a server's name, short name, description, its tools' descriptions, or turn it on or off, as the owner can on its page. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. An API endpoint's name and descriptions go through update_endpoint and a wrapper's through update_wrapper; short_name and enabled are here for those too. Not its address, sign-in (change_sign_in), levels (propose_tool_access) or limits (propose_server_limits). ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe(
+          "The server's short name, as in server/tool; one that is off too.",
+        ),
+      name: z
+        .string()
+        .max(200)
+        .optional()
+        .describe(
+          "Its new name, as the owner reads it: at most 80 characters.",
+        ),
+      short_name: z
+        .string()
+        .max(100)
+        .optional()
+        .describe(
+          "Its new short name, which tools are named by (server/tool): lowercase letters, digits and dashes. Skills and programs that say the old one need changing after.",
+        ),
+      description: z
+        .string()
+        .max(4000)
+        .optional()
+        .describe(
+          'What it is for, as every assistant reads it: at most 1000 characters; "" for none. Shared with servers of the same definition.',
+        ),
+      tool_descriptions: z
+        .record(z.string(), z.string().max(2000).nullable())
+        .optional()
+        .describe(
+          `Tool name to a better description for assistants, at most ${MAX_SERVER_TOOL_DESCRIPTIONS} at a time; null goes back to the server's own.`,
+        ),
+      enabled: z
+        .boolean()
+        .optional()
+        .describe(
+          "true turns it on, false off: off hides its tools from every assistant and keeps its settings and levels.",
+        ),
+      reason: serverReasonArg,
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing would change, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    log: serverNamed("server"),
+    async run(args: ServerChangeArgs) {
+      return proposeForServer(args.server, (id) =>
+        prepareServerChange(scope.ctx, id, args),
+      )
+    },
+  })
+
+  register({
+    name: "remove_server",
+    title: "Propose removing a server",
+    description: `Remove a server from PCP: an MCP server, API endpoint, mail or calendar account the owner no longer wants, with its tools, their levels and any OAuth tokens; their secrets stay, and so does everything at the server itself. The owner sees what goes with it and what still uses it. Always asks the owner, whatever this token may do: answers "Not done yet" with a link. It cannot be undone: change_server's enabled: false turns it off instead. A wrapper goes through delete_wrapper; other kinds only the owner removes, on their page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe(
+          "The server's short name, as in server/tool; one that is off too.",
+        ),
+      reason: serverReasonArg,
+    }),
+    output: NEEDS_OWNER,
+    annotations: { ...PROPOSES, destructiveHint: true },
+    log: serverNamed("server"),
+    async run(args: { server: string; reason: string }) {
+      return proposeForServer(args.server, (id) =>
+        prepareServerRemoval(scope.ctx, id, args),
+      )
     },
   })
 

@@ -766,6 +766,26 @@ function PendingNote({ view }: { view: PermissionView }) {
           Each answer is about this change alone: the next one asks you again.
         </p>
       )
+    case "server_change":
+      return (
+        <p className={note}>
+          Your yes makes exactly what is shown above, and only if the server did
+          not change since the assistant asked. You can do the same yourself on{" "}
+          {view.serverId ? (
+            <Link href={`/servers/${view.serverId}`} className="underline">
+              the server&apos;s page
+            </Link>
+          ) : (
+            <>
+              its page under{" "}
+              <Link href="/servers" className="underline">
+                Servers
+              </Link>
+            </>
+          )}
+          .
+        </p>
+      )
     case "token_group_change":
       return (
         <p className={note}>
