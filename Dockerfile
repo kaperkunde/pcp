@@ -11,11 +11,10 @@
 
 FROM node:26.15.1-bookworm-slim AS base
 
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-    NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1
 
-RUN corepack disable \
-  && npm install -g --no-update-notifier pnpm@10.33.0
+# Node's image has no corepack since Node 25, so pnpm comes from npm.
+RUN npm install -g --no-update-notifier pnpm@10.33.0
 
 FROM base AS deps
 

@@ -127,7 +127,8 @@ describe("socks5Connect", () => {
   function socks(replies: Buffer[], seen: Buffer[]) {
     return proxy((client) => {
       client.on("data", (data) => {
-        seen.push(data)
+        // No encoding is set on the socket, so what arrives is bytes.
+        seen.push(data as Buffer)
         const reply = replies.shift()
         if (reply) client.write(reply)
       })
