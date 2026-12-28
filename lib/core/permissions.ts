@@ -353,6 +353,7 @@ import {
   browserExitsFor,
   callServerTool,
   restartServicesUsingSecret,
+  changeService,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -370,6 +371,12 @@ import {
   isServiceUpdate,
   type ServiceUpdateAsk,
 } from "./services/updates"
+import {
+  applyServiceSettings,
+  isServiceSettings,
+  type ServiceSettingsAsk,
+} from "./services/changes"
+import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
 import { signinOffer } from "./services/signin"
 import {
   applyWrapperChange,
@@ -632,7 +639,11 @@ export type PermissionAsk =
   | { kind: "repo_change"; input: RepoChangeAsk }
   | { kind: "repo_share"; input: RepoShareAsk }
   | { kind: "note_change"; input: NoteChangeAsk }
-  | { kind: "service_change"; input: ServiceChangeAsk | ServiceUpdateAsk }
+  | { kind: "repo_link"; input: RepoLinkAsk }
+  | {
+      kind: "service_change"
+      input: ServiceChangeAsk | ServiceUpdateAsk | ServiceSettingsAsk
+    }
   | MemoryAsk
   | SkillAsk
   | AccessAsk
@@ -665,6 +676,57 @@ function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
   return kind === "secret_use" || kind === "secret_request"
 }
 
+/** A service_change of a service there is, rather than one to launch. */
+function changesService(
+  input: unknown,
+): input is ServiceUpdateAsk | ServiceSettingsAsk {
+  return isServiceUpdate(input) || isServiceSettings(input)
+}
+
+/** The yes button of a proposal whose kind covers several; null: the kind's. */
+function proposalYes(kind: PermissionKind, args: unknown): string | null {
+  if (kind === "repo_link") {
+    return { link: "Link it", unlink: "Unlink it", sync: "Sync now" }[
+      (args as RepoLinkAsk).action
+    ]
+  }
+
+  if (kind === "service_change") {
+    return isServiceUpdate(args)
+      ? "Update it"
+      : isServiceSettings(args)
+        ? "Change it"
+        : null
+  }
+
+  return null
+}
+
+/** An image update or a change of settings the owner agreed to, made. */
+async function applyToService(
+  ctx: VaultContext,
+  ask: ServiceUpdateAsk | ServiceSettingsAsk,
+  executor: PermissionExecutor,
+  publicUrl: string,
+): Promise<string> {
+  return isServiceSettings(ask)
+    ? applyServiceSettings(ctx, ask, {
+        change: (changeCtx, id, change) =>
+          (executor.changeService ?? changeService)(changeCtx, id, change, {
+            publicUrl,
+          }),
+      })
+    : applyServiceUpdate(ctx, ask, {
+        update: (updateCtx, id, change) =>
+          (executor.updateService ?? updateService)(
+            updateCtx,
+            id,
+            { publicUrl },
+            change,
+          ),
+      })
+}
+
 /** Runs what the owner allowed. Tests swap in a stub. */
 export type PermissionExecutor = {
   callTool: typeof callServerTool
@@ -679,6 +741,8 @@ export type PermissionExecutor = {
   launchService?: typeof launchService
   /** An image update the owner agreed to; the real one when left out. */
   updateService?: typeof updateService
+  /** A change of a service's settings the owner agreed to; the real one when left out. */
+  changeService?: typeof changeService
   /**
    * The services a secret's new value goes to, made again with it
    * (rotate_secret); the real ones when left out.
@@ -1380,6 +1444,11 @@ function describeAsk(ask: PermissionAsk): {
         target: `repo_share:${ask.input.repoId}\n${ask.input.item.kind}:${ask.input.item.id}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "repo_link":
+      return {
+        target: `repo_link:${ask.input.action}\n${ask.input.action === "link" ? `${ask.input.coords.owner}/${ask.input.coords.name}` : ask.input.repoId}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "note_change":
       return {
         target: `note:${ask.input.target}:${ask.input.id}`,
@@ -1389,7 +1458,9 @@ function describeAsk(ask: PermissionAsk): {
       return {
         target: isServiceUpdate(ask.input)
           ? `service_update:${ask.input.serviceId}\n${ask.input.to}`
-          : `service:${ask.input.host.id}\n${ask.input.name}`,
+          : isServiceSettings(ask.input)
+            ? `service_settings:${ask.input.serviceId}`
+            : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -1506,7 +1577,13 @@ function toolNameOf(ask: PermissionAsk): string {
       return "register_server"
     case "service_change":
       // An image update is asked by the service's own tool.
-      return isServiceUpdate(ask.input) ? "update" : "register_server"
+      return isServiceUpdate(ask.input)
+        ? "update"
+        : isServiceSettings(ask.input)
+          ? "change_service"
+          : "register_server"
+    case "repo_link":
+      return `${ask.input.action}_repository`
     case "access":
       return "propose_tool_access"
     case "endpoint_change":
@@ -2078,6 +2155,12 @@ async function summarizeRow(
     }
   }
 
+  if (row.kind === "repo_link") {
+    const { shown } = args as RepoLinkAsk
+
+    return { ...shown, lines: [...shown.lines, asker] }
+  }
+
   if (row.kind === "note_change") {
     const { shown } = args as NoteChangeAsk
 
@@ -2087,7 +2170,9 @@ async function summarizeRow(
   if (row.kind === "service_change") {
     const asked = isServiceUpdate(args)
       ? describeServiceUpdate(args)
-      : describeServiceAsk(args as ServiceChangeAsk)
+      : isServiceSettings(args)
+        ? args.shown
+        : describeServiceAsk(args as ServiceChangeAsk)
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -2804,10 +2889,13 @@ async function toView(
               readGroupAsk(ctx, row)!,
               await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
             )
-          : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+          : proposalYes(kind, readArgs(ctx, row))
             ? decisionsFor(kind).map((decision) =>
                 decision.value === "allow_once"
-                  ? { ...decision, label: "Update it" }
+                  ? {
+                      ...decision,
+                      label: proposalYes(kind, readArgs(ctx, row))!,
+                    }
                   : decision,
               )
             : kind === "secret_use" &&
@@ -3409,7 +3497,7 @@ export async function withPermission(
             ? (ask.input.browse?.serverId ?? null)
             : ask.kind === "note_change" && ask.input.target === "server"
               ? ask.input.id
-              : ask.kind === "service_change" && isServiceUpdate(ask.input)
+              : ask.kind === "service_change" && changesService(ask.input)
                 ? ask.input.serviceId
                 : // A removal's row outlives the server it takes out: a row
                   // that names a server goes with it (a cascade).
@@ -4122,7 +4210,7 @@ export async function decidePermission(
   // A repository change is a manage-endpoints token's to propose; one that
   // lost that since asking gets nothing applied.
   if (
-    (kind === "repo_change" || kind === "repo_share") &&
+    (kind === "repo_change" || kind === "repo_share" || kind === "repo_link") &&
     !row.token.manageEndpoints
   ) {
     return finishUnrun(
@@ -4551,15 +4639,21 @@ export async function decidePermission(
                       },
                     ),
                   )
-                : kind === "repo_change"
+                : kind === "repo_change" || kind === "repo_link"
                   ? text(
-                      await applyRepoChange(
-                        ctx,
-                        row.tokenId,
-                        readArgs(ctx, row) as RepoChangeAsk,
-                        alsoAllow,
-                        { publicUrl },
-                      ),
+                      kind === "repo_link"
+                        ? await applyRepoLink(
+                            ctx,
+                            readArgs(ctx, row) as RepoLinkAsk,
+                            { publicUrl },
+                          )
+                        : await applyRepoChange(
+                            ctx,
+                            row.tokenId,
+                            readArgs(ctx, row) as RepoChangeAsk,
+                            alsoAllow,
+                            { publicUrl },
+                          ),
                     )
                   : kind === "note_change"
                     ? text(
@@ -4569,20 +4663,14 @@ export async function decidePermission(
                         ),
                       )
                     : kind === "service_change" &&
-                        isServiceUpdate(readArgs(ctx, row))
+                        changesService(readArgs(ctx, row))
                       ? text(
-                          await applyServiceUpdate(
+                          await applyToService(
                             ctx,
-                            readArgs(ctx, row) as ServiceUpdateAsk,
-                            {
-                              update: (updateCtx, id, change) =>
-                                (executor.updateService ?? updateService)(
-                                  updateCtx,
-                                  id,
-                                  { publicUrl },
-                                  change,
-                                ),
-                            },
+                            readArgs(ctx, row) as
+                              ServiceUpdateAsk | ServiceSettingsAsk,
+                            executor,
+                            publicUrl,
                           ),
                         )
                       : kind === "service_change"

@@ -48,6 +48,7 @@ export const SECRET_REF_USES = [
   "google_account",
   "signing",
   "setting",
+  "repo",
 ] as const
 
 export type SecretRefUseKind = (typeof SECRET_REF_USES)[number]
@@ -97,6 +98,12 @@ export type SecretRefUse = SecretRefConsumer &
      * settings_change being the grant.
      */
     | { kind: "setting" }
+    /**
+     * A linked repository's sign-in to GitHub, as an assistant proposes it
+     * (repos/assist-link.ts). A repository is no consumer in a secret's
+     * scope: the owner's yes to a page that names the secret decides.
+     */
+    | { kind: "repo" }
   )
 
 export type ResolvedSecret = {
@@ -126,6 +133,7 @@ export function secretKindsFor(use: SecretRefUse): readonly OwnerSecretKind[] {
     case "google_account":
     case "signing":
     case "setting":
+    case "repo":
       return ["text"]
   }
 }

@@ -125,7 +125,14 @@ import {
   type SkillOutcome,
 } from "./skills"
 import { connectResult, type ServerState } from "./connect"
-import { SIGNIN_POLL_MS } from "./services/limits"
+import {
+  MAX_ENV_DESCRIPTION_CHARS,
+  MAX_ENV_VALUE_CHARS,
+  MAX_SERVICE_ENV,
+  MAX_SERVICE_PORTS,
+  MAX_SERVICE_VOLUMES,
+  SIGNIN_POLL_MS,
+} from "./services/limits"
 import { connectAccount, signinCheck } from "./services/signin"
 import {
   backgroundCheck,
@@ -505,6 +512,17 @@ import {
   searchRepoChanges,
   type RepoOutcome,
 } from "./repos/assist"
+import {
+  proposeForLinked,
+  proposeLink,
+  repositoriesForAssistant,
+  type LinkRepositoryArgs,
+} from "./repos/assist-link"
+import {
+  prepareServiceSettings,
+  serviceForAssistant,
+  type ServiceSettingsArgs,
+} from "./services/changes"
 import {
   isSharePath,
   runShareCommand,
@@ -6915,6 +6933,220 @@ export function buildGatewayServer(
     },
   })
 
+  // A service that runs (services/changes.ts): what it is set up with, and
+  // a change of it proposed for the owner to make on PCP's page.
+  const serviceNamed = (name: string) => {
+    const server = bySlug.get(name.trim())
+
+    return server?.kind === "service" ? server : null
+  }
+  const noService = (name: string) => {
+    const services = [...bySlug.values()]
+      .filter((entry) => entry.kind === "service")
+      .map((entry) => entry.slug)
+
+    return failure(
+      `No service called ${name.trim()}. Services: ${services.join(", ") || "(none)"}.`,
+      "not_found",
+    )
+  }
+  const portNumber = z.number().int().min(1).max(65535)
+
+  register({
+    name: "get_service",
+    title: "Read how a service is set up",
+    description:
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, and its volumes. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+    input: z.object({
+      server: z
+        .string()
+        .describe("The service's short name, as in server/tool."),
+    }),
+    output: z.looseObject({ service: z.string() }),
+    annotations: READS,
+    log: serverNamed("server"),
+    async run(args: { server: string }) {
+      const server = serviceNamed(args.server)
+
+      return server
+        ? json(
+            await serviceForAssistant(scope.ctx, server.id, {
+              secretNames: scope.manageEndpoints,
+            }),
+          )
+        : noService(args.server)
+    },
+  })
+
+  register({
+    name: "change_service",
+    title: "Propose a change to a running service",
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      server: z
+        .string()
+        .describe("The service's short name, as in server/tool."),
+      publish_ports: z
+        .array(
+          z.object({
+            container: portNumber.describe("The service's own port."),
+            host: portNumber
+              .optional()
+              .describe(
+                "The SSH server's port to publish it on. Left out, PCP picks a free one (only on 127.0.0.1).",
+              ),
+          }),
+        )
+        .max(MAX_SERVICE_PORTS)
+        .optional()
+        .describe(
+          "The ports to publish elsewhere; one not named stays where it is.",
+        ),
+      env_secrets: z
+        .array(
+          z.object({
+            name: z.string().max(128).describe("The variable's name."),
+            secret: z
+              .string()
+              .max(200)
+              .nullable()
+              .describe(
+                "The NAME of a secret the owner stored; null takes the one it has away.",
+              ),
+          }),
+        )
+        .max(MAX_SERVICE_ENV)
+        .optional()
+        .describe(
+          "The variables to give another secret; one not named keeps its own.",
+        ),
+      values: z
+        .array(
+          z.object({
+            name: z.string().max(128).describe("The variable's name."),
+            value: z
+              .string()
+              .max(MAX_ENV_VALUE_CHARS)
+              .nullable()
+              .describe("Its value, no secret; null takes it away."),
+          }),
+        )
+        .max(MAX_SERVICE_ENV)
+        .optional()
+        .describe(
+          "Values for variables marked plain, which hold no secret; one not named keeps its own.",
+        ),
+      container_ports: z
+        .array(portNumber)
+        .max(MAX_SERVICE_PORTS)
+        .optional()
+        .describe(
+          "Every port of the container to publish, replacing the ones it has. A new one is published where publish_ports says, or on a free port PCP picks.",
+        ),
+      variables: z
+        .array(
+          z.object({
+            name: z.string().max(128).describe("The variable's name."),
+            description: z
+              .string()
+              .max(MAX_ENV_DESCRIPTION_CHARS)
+              .optional()
+              .describe("What it is for."),
+            required: z
+              .boolean()
+              .optional()
+              .describe("Whether the service needs it (default false)."),
+            plain: z
+              .boolean()
+              .optional()
+              .describe(
+                "Whether it takes a typed value rather than a secret (default false).",
+              ),
+            value: z
+              .string()
+              .max(MAX_ENV_VALUE_CHARS)
+              .optional()
+              .describe("A fixed value that is no secret, on one line."),
+            generated: z
+              .union([
+                z.literal(true),
+                z.object({
+                  length: z
+                    .number()
+                    .int()
+                    .optional()
+                    .describe("How many characters."),
+                  symbols: z
+                    .boolean()
+                    .optional()
+                    .describe("Whether symbols go in."),
+                }),
+              ])
+              .optional()
+              .describe("PCP makes a random secret value for it and keeps it."),
+          }),
+        )
+        .max(MAX_SERVICE_ENV)
+        .optional()
+        .describe(
+          "Every variable the service has, replacing the list; one that stays keeps its secret or value. For every service that shares its definition.",
+        ),
+      volumes: z
+        .array(
+          z.object({
+            name: z.string().max(100).describe("The volume's name."),
+            path: z
+              .string()
+              .max(400)
+              .describe("Where it is mounted in the container."),
+          }),
+        )
+        .max(MAX_SERVICE_VOLUMES)
+        .optional()
+        .describe(
+          "Every volume it has, replacing the list. PCP deletes no data: a volume taken out stays on the SSH server. For every service that shares its definition.",
+        ),
+      reason: z
+        .string()
+        .max(4 * MAX_SIGN_IN_REASON)
+        .describe(
+          `Why, for the owner, in one line of at most ${MAX_SIGN_IN_REASON} characters.`,
+        ),
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing would change, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    log: serverNamed("server"),
+    async run(args: ServiceSettingsArgs) {
+      if (
+        !checkRateLimit(`service-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const server = serviceNamed(args.server)
+
+      if (!server) {
+        return noService(args.server)
+      }
+
+      const ask = await prepareServiceSettings(scope.ctx, server.id, args)
+
+      return ask
+        ? asked({ kind: "service_change", input: ask })
+        : ok(
+            { kind: "unchanged" },
+            { text: `Nothing to propose: ${server.name} is set up that way.` },
+          )
+    },
+  })
+
   // A server beside its sign-in (server-changes.ts): its words, short name
   // and On switch, and taking it out, as the owner does on its page. Found
   // among those the token reaches, one that is off too.
@@ -9648,6 +9880,133 @@ export function buildGatewayServer(
     // Names and what uses them, never a value: so an assistant proposing an
     // endpoint can name a secret the owner already has instead of making
     // them type it in again (lib/core/secret-uses.ts).
+    // Linked repositories (repos/assist-link.ts): what is linked, and
+    // linking, unlinking and syncing one, each the owner's to agree to.
+    const repositoryArg = z
+      .string()
+      .max(300)
+      .describe("The GitHub repository, as owner/name.")
+    const repositoryReason = z
+      .string()
+      .max(4 * MAX_SIGN_IN_REASON)
+      .describe(
+        `Why, for the owner, in one line of at most ${MAX_SIGN_IN_REASON} characters.`,
+      )
+    const proposesRepository = async (
+      propose: () => Promise<
+        Parameters<typeof asked>[0] & { kind: "repo_link" }
+      >,
+    ) =>
+      checkRateLimit(`repo-propose:${scope.tokenId}`, ACCESS_PROPOSALS).allowed
+        ? asked(await propose())
+        : tooManyCalls(
+            "That is a lot of proposals in a short time. Wait a few minutes.",
+          )
+
+    register({
+      name: "list_repositories",
+      title: "List linked repositories",
+      description:
+        "List linked repositories: the GitHub repositories PCP shares the owner's skills, wrappers, endpoints, servers and services with, each with its branch, access, trust and sign-in (a secret by name only), and how many items are linked and wait for the owner. Read before link_repository, sync_repository and unlink_repository. The items you see, and changes waiting on them, are under /repos/ in the memory tool.",
+      input: z.object({}),
+      output: z.object({
+        repositories: z.array(z.looseObject({ repository: z.string() })),
+      }),
+      annotations: READS,
+      async run() {
+        return json(await repositoriesForAssistant(scope.ctx))
+      },
+    })
+
+    register({
+      name: "link_repository",
+      title: "Propose linking a repository",
+      description: `Link a GitHub repository to PCP, so the owner can share items with it or import them from it. Always asks the owner, whatever this token may do: they see the repository, what PCP may do there and what it signs in with, and nothing is linked until they agree. Linking adds and pushes nothing by itself. Start with the least it needs: read only, untrusted, no sign-in for a public repository. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+      input: z.object({
+        repository: repositoryArg,
+        branch: z
+          .string()
+          .max(200)
+          .optional()
+          .describe("The branch (default: the repository's default branch)."),
+        access: z
+          .enum(["read", "write"])
+          .optional()
+          .describe(
+            "read (default), or write when the owner's items should be pushed there, which needs a sign-in.",
+          ),
+        trust: z
+          .enum(["untrusted", "trusted"])
+          .optional()
+          .describe(
+            "untrusted (default): every change there waits for the owner. trusted, with write: one that is only text applies by itself; for a repository of the owner's own.",
+          ),
+        sign_in: z
+          .enum(["none", "github", "secret"])
+          .optional()
+          .describe(
+            "none (default, public repositories), github (the owner's GitHub sign-in in PCP) or secret (a GitHub token they stored).",
+          ),
+        secret: z
+          .string()
+          .max(200)
+          .optional()
+          .describe(
+            "For sign_in secret: the NAME of the text secret that holds the GitHub token. Never its value.",
+          ),
+        reason: repositoryReason,
+      }),
+      output: NEEDS_OWNER,
+      annotations: { ...PROPOSES, openWorldHint: true },
+      async run(args: LinkRepositoryArgs) {
+        return proposesRepository(async () => ({
+          kind: "repo_link",
+          input: await proposeLink(scope.ctx, args),
+        }))
+      },
+    })
+
+    const linkedInput = z.object({
+      repository: repositoryArg,
+      branch: z
+        .string()
+        .max(200)
+        .optional()
+        .describe("Its branch, where the repository is linked with several."),
+      reason: repositoryReason,
+    })
+    type LinkedArgs = { repository: string; branch?: string; reason: string }
+
+    register({
+      name: "unlink_repository",
+      title: "Propose unlinking a repository",
+      description: `Unlink a GitHub repository from PCP. Always asks the owner, whatever this token may do. Its items stay in the vault and no longer sync, changes waiting for the owner there go, and nothing is deleted on GitHub. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+      input: linkedInput,
+      output: NEEDS_OWNER,
+      annotations: PROPOSES,
+      async run(args: LinkedArgs) {
+        return proposesRepository(async () => ({
+          kind: "repo_link",
+          input: await proposeForLinked(scope.ctx, "unlink", args),
+        }))
+      },
+    })
+
+    register({
+      name: "sync_repository",
+      title: "Propose syncing a repository now",
+      description: `Sync a linked GitHub repository now rather than when it is due: each linked item is compared with the repository, what the owner set to sync both ways is pushed, and changes found there wait for the owner (from a trusted one, text alone applies). Always asks the owner, whatever this token may do; the answer says how many items went which way. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+      input: linkedInput,
+      output: NEEDS_OWNER,
+      annotations: { ...PROPOSES, openWorldHint: true },
+      async run(args: LinkedArgs) {
+        return proposesRepository(async () => ({
+          kind: "repo_link",
+          input: await proposeForLinked(scope.ctx, "sync", args),
+        }))
+      },
+    })
+
     register({
       name: "list_secrets",
       title: "List the owner's secrets",

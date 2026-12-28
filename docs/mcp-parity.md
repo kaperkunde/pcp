@@ -23,11 +23,13 @@ A change to one of PCP's pages updates its line here.
 | Groups by argument                                                                                                                                                    | `search`                                | `propose_tool_groups` (never a group's level)                                            |
 | Secrets, by name                                                                                                                                                      | `list_secrets`                          | `request_secret`, `edit_secret`, `rotate_secret`, `change_secret_scope`, `delete_secret` |
 | Memories and skills                                                                                                                                                   | `read_memory`, `search`                 | `memory`                                                                                 |
+| Linking, unlinking and syncing a repository                                                                                                                           | `list_repositories`                     | `link_repository`, `unlink_repository`, `sync_repository`                                |
 | Changes and pushes of a linked repository                                                                                                                             | `search`, `memory`                      | `memory` under `/repos/`                                                                 |
-| The AI agent's model, steps and time limit; the image model; web search; search's embeddings; the browser's region; repeated calls' time, by default and for one tool |
+| The AI agent's model, steps and time limit; the image model; web search; search's embeddings; the browser's region; repeated calls' time, by default and for one tool | `get_settings`                          | `propose_settings_change`                                                                |
 | The cleanup's schedule and the days of log kept; resources; the update check and its channel                                                                          | `get_settings`                          | `propose_settings_change`                                                                |
-| An assistant's instructions, its own only (text for every assistant is a shared memory, `memory`)                                                                     | `get_settings`                          | `propose_settings_change`                                                                | `get_settings` | `propose_settings_change` |
+| An assistant's instructions, its own only (text for every assistant is a shared memory, `memory`)                                                                     | `get_settings`                          | `propose_settings_change`                                                                |
 | A service's state, logs, start, stop, restart and image update                                                                                                        | the service's own tools                 | the service's own tools                                                                  |
+| A running service's ports, variables, secrets and volumes                                                                                                             | `get_service`                           | `change_service`                                                                         |
 | Files in a store                                                                                                                                                      | `list_folder`, `find_files`, `get_file` | `save_file`, `make_folder`, `move`, `delete`                                             |
 | PCP Voice's model and voice                                                                                                                                           | PCP Voice's own tools                   | `change_voice`                                                                           |
 | Reports about PCP                                                                                                                                                     | PCP Support's own tools                 | `report_problem`, PCP Support's own tools                                                |
@@ -64,7 +66,7 @@ These could be read or proposed as the ones above are, and are not yet:
 - Running the cleanup now, and checking for an update now.
 - The request log, for more than what a token's own requests came to.
 - Revoking or renaming a token.
-- Linking, unlinking and syncing a repository.
 - Disconnecting a server's OAuth sign-in, and clearing alerts.
-- Changing a running service's ports, variables or volumes.
+- A linked repository's trust, access or sign-in once it is linked, and how one
+  item of it syncs.
 - Turning read-only on or off for a mail or calendar account or a storage folder.

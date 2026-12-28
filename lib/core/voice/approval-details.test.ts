@@ -290,6 +290,46 @@ describe("a request's details on the phone", () => {
     ).toMatchObject({ action: "change", server: "GitHub" })
   })
 
+  it("says a repository is linked, unlinked or synced, never which", async () => {
+    const shown = {
+      title: "ada/shared",
+      lines: [],
+      warning: null,
+      ownerOnly: [],
+    }
+    const told = [
+      await detailsOf({
+        kind: "repo_link",
+        input: {
+          action: "link",
+          coords: { owner: "ada", name: "shared" },
+          branch: null,
+          access: "read",
+          trust: "untrusted",
+          signIn: "none",
+          secretId: null,
+          shown,
+        },
+      }),
+      await detailsOf({
+        kind: "repo_link",
+        input: { action: "unlink", repoId: "r1", basis: "b", shown },
+      }),
+      await detailsOf({
+        kind: "repo_link",
+        input: { action: "sync", repoId: "r1", basis: "b", shown },
+      }),
+    ]
+
+    expect(told).toEqual(
+      ["create", "delete", "change"].map((action) => ({
+        kind: "repo_link",
+        ...EMPTY,
+        action,
+      })),
+    )
+  })
+
   it("tells the phone again when a folded change asks something else", async () => {
     const body: SkillBody = {
       name: "tidy",
