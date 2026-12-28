@@ -221,7 +221,12 @@ import {
   noteBefore,
 } from "./calls/guard"
 import { executeGuide, runGuide } from "./tools/entry-guides"
-import { DUPLICATE_WINDOW_WORDS, MAX_RERUN_REASON_CHARS } from "./calls/limits"
+import {
+  DUPLICATE_WINDOW_MINUTES,
+  DUPLICATE_WINDOW_WORDS,
+  MAX_RERUN_REASON_CHARS,
+} from "./calls/limits"
+import { CLEANUP_SCHEDULES } from "./cleanup/limits"
 import {
   requireEncryptedOrPrivate as requireCalDavEncryptedOrPrivate,
   validateCalDavUrl,
@@ -465,10 +470,13 @@ import { gateClassOf } from "./gate/limits"
 import { limitsLine, MAX_LIMITS_NOTE, proposeLimits } from "./gate/proposals"
 import {
   MAX_SETTINGS_NOTE,
+  MAX_REPEATED_CALLS_TOOLS,
   OWNER_ONLY_SETTINGS,
   proposeSettingsChange,
+  readRepeatedCallsTools,
   readSettingsForAssistant,
   settingsField,
+  type SettingsAsker,
   type SettingsKey,
 } from "./settings-changes"
 import {
@@ -6455,11 +6463,46 @@ export function buildGatewayServer(
   const SETTING_VALUE = z
     .union([z.string(), z.number(), z.boolean()])
     .nullable()
+  const REPEAT_MINUTES = z
+    .union([
+      z
+        .number()
+        .int()
+        .min(DUPLICATE_WINDOW_MINUTES.min)
+        .max(DUPLICATE_WINDOW_MINUTES.max),
+      z.literal("never"),
+    ])
+    .nullable()
+
+  /** This token, and the tools it may name a repeated-calls time for. */
+  const settingsAsker = (): SettingsAsker => ({
+    tokenId: scope.tokenId,
+    secretNames: scope.manageEndpoints,
+    tools: [
+      ...[...bySlug.values()].flatMap((server) =>
+        server.tools
+          .filter((tool) => tool.access !== "blocked")
+          .map((tool) => ({
+            serverId: server.id,
+            server: server.slug,
+            tool: tool.name,
+          })),
+      ),
+      // PCP's own, as the server "pcp", unless one has that name.
+      ...(bySlug.has(OWN_SERVER_SLUG)
+        ? []
+        : ownTools.map((tool) => ({
+            serverId: OWN_SERVER_ID,
+            server: OWN_SERVER_SLUG,
+            tool: tool.name,
+          }))),
+    ],
+  })
 
   register({
     name: "get_settings",
     title: "Read the owner's settings",
-    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, and the default time repeated calls are held back. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
+    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, and this assistant's own instructions. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
     input: z.object({}),
     output: z.object({
       settings: z.array(
@@ -6467,7 +6510,14 @@ export function buildGatewayServer(
           key: z.string(),
           area: z.string(),
           label: z.string(),
-          type: z.enum(["text", "integer", "boolean", "choice", "secret"]),
+          type: z.enum([
+            "text",
+            "long_text",
+            "integer",
+            "boolean",
+            "choice",
+            "secret",
+          ]),
           value: SETTING_VALUE,
           shown: z.string(),
           proposable: z.boolean(),
@@ -6476,6 +6526,13 @@ export function buildGatewayServer(
           min: z.number().optional(),
           max: z.number().optional(),
           unit: z.string().optional(),
+        }),
+      ),
+      repeated_calls_tools: z.array(
+        z.object({
+          server: z.string(),
+          tool: z.string(),
+          minutes: REPEAT_MINUTES,
         }),
       ),
       dynamic_dns: z.object({
@@ -6492,13 +6549,14 @@ export function buildGatewayServer(
     }),
     annotations: READS,
     async run() {
-      const settings = await readSettingsForAssistant(scope.ctx, {
-        secretNames: scope.manageEndpoints,
-      })
+      const asker = settingsAsker()
+      const settings = await readSettingsForAssistant(scope.ctx, asker)
+      const times = await readRepeatedCallsTools(scope.ctx, asker)
       const ddns = await ddnsForAssistant()
       const page = `${scope.publicUrl.replace(/\/+$/, "")}${catalogueEntry("dynamic_dns").page}`
       const value = {
         settings,
+        repeated_calls_tools: times,
         dynamic_dns: { ...ddns, page },
         owner_only: [...OWNER_ONLY_SETTINGS],
       }
@@ -6511,7 +6569,14 @@ export function buildGatewayServer(
           )
           .join(
             "\n",
-          )}\nDynamic DNS: ${ddnsLine(ddns)} The owner changes it on ${markdownLink("Open dynamic DNS in PCP", page)}.\nOnly the owner changes: ${OWNER_ONLY_SETTINGS.join("; ")}.\n${JSON.stringify(value)}`,
+          )}\nrepeated_calls_tools (tools with a time of their own): ${
+          times
+            .map(
+              ({ server, tool, minutes }) =>
+                `${server}/${tool} ${minutes === "never" ? "never held back" : `${minutes} min`}`,
+            )
+            .join(", ") || "none"
+        }\nDynamic DNS: ${ddnsLine(ddns)} The owner changes it on ${markdownLink("Open dynamic DNS in PCP", page)}.\nOnly the owner changes: ${OWNER_ONLY_SETTINGS.join("; ")}.\n${JSON.stringify(value)}`,
       })
     },
   })
@@ -6541,7 +6606,7 @@ export function buildGatewayServer(
   register({
     name: "propose_settings_change",
     title: "Propose a settings change",
-    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, or the default time repeated calls are held back (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, or this assistant's own instructions (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({
       changes: z
         .object({
@@ -6605,6 +6670,74 @@ export function buildGatewayServer(
             "repeated_calls_minutes",
             "How long a Write or Destructive call is remembered against repeats, in minutes; null for PCP's default.",
           ),
+          repeated_calls_tools: z
+            .array(
+              z.object({
+                server: z
+                  .string()
+                  .max(200)
+                  .describe(
+                    "The server's short name, as in server/tool; \"pcp\" for PCP's own tools.",
+                  ),
+                tool: z.string().max(200).describe("The tool's exact name."),
+                minutes: REPEAT_MINUTES.describe(
+                  'Its own time in minutes, "never" to never hold a repeat back, or null for the default time.',
+                ),
+              }),
+            )
+            .max(MAX_REPEATED_CALLS_TOOLS)
+            .optional()
+            .describe(
+              "The time of single Write or Destructive tools, instead of the default.",
+            ),
+          cleanup_schedule: settingArg(
+            "cleanup_schedule",
+            `When the cleanup runs: five cron fields in the machine's time zone, at least once a day (${CLEANUP_SCHEDULES.map(({ cron, label }) => `"${cron}": ${label.toLowerCase()}`).join("; ")}).`,
+          ),
+          request_log_days: settingArg(
+            "request_log_days",
+            "Days of the request log kept, today included; the cleanup deletes older ones.",
+          ),
+          resources_program_memory_mb: settingArg(
+            "resources_program_memory_mb",
+            "Memory one run_<tier> program may hold, in MB; null for PCP's pick.",
+          ),
+          resources_programs_at_once: settingArg(
+            "resources_programs_at_once",
+            "Programs that run together, every token's; null for PCP's pick.",
+          ),
+          resources_largest_file_mb: settingArg(
+            "resources_largest_file_mb",
+            "The largest file PCP keeps, in MB; null for PCP's pick.",
+          ),
+          resources_kept_results_mb: settingArg(
+            "resources_kept_results_mb",
+            "What one token's kept results may hold together, in MB; null for PCP's pick.",
+          ),
+          resources_browser_idle_minutes: settingArg(
+            "resources_browser_idle_minutes",
+            "Minutes an unused browser stays open; null for PCP's pick.",
+          ),
+          resources_own_store_mb: settingArg(
+            "resources_own_store_mb",
+            "What PCP's own store may hold, in MB; null for PCP's pick.",
+          ),
+          resources_api_schema_mb: settingArg(
+            "resources_api_schema_mb",
+            "The largest OpenAPI document PCP reads, in MB; null for PCP's pick.",
+          ),
+          update_check: settingArg(
+            "update_check",
+            "Look for a newer PCP once a day.",
+          ),
+          update_channel: settingArg(
+            "update_channel",
+            "Releases only (stable), or develop's builds as well.",
+          ),
+          own_instructions: settingArg(
+            "own_instructions",
+            "The whole new text of the owner's instructions for this assistant, as given to you at the start of a conversation (get_settings has them): it replaces the old. Null for none. Text for every assistant is a shared memory instead.",
+          ),
         })
         .describe("Only the settings to change; the rest stay as they are."),
       note: z
@@ -6634,7 +6767,7 @@ export function buildGatewayServer(
         scope.ctx,
         args.changes,
         args.note,
-        { secretNames: scope.manageEndpoints },
+        settingsAsker(),
       )
 
       if (!ask) {

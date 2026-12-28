@@ -524,7 +524,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   `lib/core/settings-changes.ts`) are one closed list (`SETTINGS_CHANGE_KEYS`:
   the AI agent's model, steps and time limit, the image model, web search's
   provider and key, search's embeddings model and what it embeds, the
-  browser's time zone and language, the repeated-calls default), read with
+  browser's time zone and language, the repeated-calls default and one tool's
+  own time, the cleanup's schedule and the log's days, resources, the update
+  check and its channel, the asking token's own instructions), read with
   `get_settings` and proposed with `propose_settings_change`: a
   `settings_change` request that always asks (never the AI agent's), shows
   each before and after, is editable beside the approval
@@ -538,11 +540,16 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   search's embeddings) is a use of it in `secretUses` (via `setting`, not
   a server: no scope row, no alert), and a new one goes there too.
   Everything in `OWNER_ONLY_SETTINGS` stays out: never add the password,
-  sessions, secrets' values, credentials or public-only, host settings,
+  sessions, secrets' values, credentials or public-only, how the machine is
+  reached (dynamic DNS, HTTPS, pcp.gg, the public address), another token's
+  instructions (text for every assistant is a shared memory),
   export, restore or deleting the vault, the persistent profile, a level,
   the agent's connection, tools or switch, pacing, or an address someone
-  types. Of the host settings `get_settings` reads one, dynamic DNS
-  (`network/ddns.ts ddnsForAssistant`), never a credential of it. A new
+  types. The host settings it holds are saved through the functions Settings
+  uses (`saveCleanupConfig`, `saveResourceConfig`, `followChannel`); of the
+  network ones `get_settings` reads one, dynamic DNS
+  (`network/ddns.ts ddnsForAssistant`), never a credential of it. A tool's
+  time is named only for a tool the token reaches that is not blocked. A new
   field gets a test in `settings-changes.test.ts`.
 - MCP parity (`docs/mcp-parity.md`): what the owner does in PCP's pages an
   assistant can do or propose through PCP's own tools, always through a

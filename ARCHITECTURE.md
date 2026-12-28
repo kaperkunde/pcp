@@ -7310,8 +7310,10 @@ An assistant reads and proposes a short, closed list of the owner's
 settings (#264, `lib/core/settings-changes.ts`): the AI agent's model, steps
 and time limit; the image model's provider, model and key; web search's
 provider and key; search's embeddings model and what it embeds; the
-browser's time zone and language; and the default time the duplicate guard
-remembers a call. `get_settings` (Read) answers each with its value now in
+browser's time zone and language; the default time the duplicate guard
+remembers a call, and one tool's own; the cleanup's schedule and how many
+days of the log are kept; the machine's resources; the update check and its
+channel; and the asking token's own instructions. `get_settings` (Read) answers each with its value now in
 words, its bounds or choices, and whether it can be proposed yet (the AI
 agent's and the embeddings' only once the owner set them up), with a key by
 the secret's name only for a token that may list secrets (else "set").
@@ -7324,7 +7326,8 @@ filled in and editable beside the approval (`checkChosenSettings`), and the
 yes (Save the settings; Not now; never a standing answer) writes them
 through each area's own checks and writes (`checkAgentConnection`,
 `checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
-`setDuplicateCallDefault`) only while the settings shown are as they were
+`setDuplicateCallDefault`, `setDuplicateCallWindow`, `saveCleanupConfig`,
+`saveResourceConfig`, `followChannel`, `saveTokenInstructions`) only while the settings shown are as they were
 (`basis`). A key is named by the secret's name and found through
 `resolveSecretRef` with the `setting` use and the setting as its consumer
 (`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
@@ -7339,8 +7342,19 @@ types, a server or a service is never proposed (search's embeddings
 connection, a SearXNG address, a custom image model), and neither is
 anything the owner alone changes (`OWNER_ONLY_SETTINGS`): the password,
 recovery key, Touch ID and sessions; secrets' values; credentials and
-public-only; the machine's settings; export, restore and deleting the
+public-only; how the machine is reached (dynamic DNS, HTTPS, pcp.gg, the
+public address); export, restore and deleting the
 vault; the persistent browser profile; every level and a token's options;
-the AI agent's connection, tools, instructions and on switch; pacing,
-which is the floor an assistant's own pace never goes below; and repeated
-calls' per-tool times.
+the AI agent's connection, tools, instructions and on switch; and pacing,
+which is the floor an assistant's own pace never goes below.
+
+A tool's own time is a change with a key per tool
+(`repeated_calls_tool:<server id>/<tool>`), named only for a tool the token
+reaches that is not blocked and that the guard watches; `get_settings` lists
+the ones the owner set among those (`repeated_calls_tools`). Resources left to
+PCP show what it picks on this machine. A shorter log, a check turned off,
+develop's channel and a tool never held back each carry a warning. The
+instructions are shown whole, now and as proposed, and are only ever the
+asking token's: there is no text shared by every token's instructions, and
+what every assistant should read is a shared memory (the `memory` tool's
+`every`).

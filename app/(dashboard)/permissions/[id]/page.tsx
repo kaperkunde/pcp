@@ -300,6 +300,7 @@ export default async function PermissionPage({
               view.kind === "script_use" ||
               view.kind === "pcp_update" ||
               view.kind === "run" ||
+              view.kind === "settings_change" ||
               view.serverKind === "support"
             }
           />
