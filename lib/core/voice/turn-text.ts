@@ -98,7 +98,7 @@ function turnLines(voiceId: string, turn: KeptTurn): string[] {
  * where it reads what they said, since on the phone its work is silence.
  */
 export const REPLY_DUE =
-  "Reply now: before any other tool call, speak one short line to the owner (an answer, or that you are on it). Until you do, they hear nothing. Only if they asked for quiet, say nothing."
+  'Reply now: before any other tool call, speak one short line to the owner: the answer, or, with working: true, what you do next, in words of what they asked and never a stock phrase such as "one moment". Until you do, they hear nothing from you. Only if they asked for quiet, say nothing.'
 
 /** Whether the owner said something that the phone did not answer itself. */
 export function wantsReply(turn: KeptTurn): boolean {
@@ -108,10 +108,46 @@ export function wantsReply(turn: KeptTurn): boolean {
   )
 }
 
+/** A line the phone said in the session's place (channel.ts noteFallback). */
+export type FallbackLine = {
+  text: string
+  waitedMs: number
+  /** The session had the owner's words by then, so it could have spoken. */
+  reached: boolean
+}
+
+/**
+ * What the session is told of the lines the phone said for it: each and why,
+ * so that it says none of them twice and speaks first the next time.
+ */
+export function fallbackNote(lines: FallbackLine[]): string {
+  const said = lines.map(({ text, waitedMs, reached }) => {
+    const seconds = Math.max(1, Math.round(waitedMs / 1_000))
+
+    return `The phone said for you: ${quoted(text)}, ${
+      reached
+        ? `because you did not speak within ${seconds} second${seconds === 1 ? "" : "s"}`
+        : "while the owner's words were still on their way to you"
+    }.`
+  })
+
+  return [
+    ...said,
+    lines.some((line) => line.reached)
+      ? "No need to repeat it. Say a short line yourself first next time."
+      : "No need to repeat it.",
+  ].join(" ")
+}
+
 /** The message a turn sends to a session that is not listening. */
-export function turnMessage(voiceId: string, turn: KeptTurn): string {
+export function turnMessage(
+  voiceId: string,
+  turn: KeptTurn,
+  note: string | null = null,
+): string {
   return [
     ...turnLines(voiceId, turn),
+    ...(note ? [note] : []),
     `Answer with speak (voice id ${voiceId}).`,
     ...(wantsReply(turn) ? [REPLY_DUE] : []),
   ].join("\n")

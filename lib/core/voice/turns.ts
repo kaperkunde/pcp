@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 import { TURN_ID, SAY_ID } from "./ids"
-import { MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
+import { MAX_FALLBACK_CHARS, MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
 import { cleanSpoken } from "./turn-text"
 
 /**
@@ -50,6 +50,19 @@ export const TURN_BODY = z.object({
 })
 
 export type TurnBody = z.infer<typeof TURN_BODY>
+
+/**
+ * A line the phone said by itself because the session did not speak in time
+ * after the owner's turn `turn`, posted as it is said.
+ */
+export const FALLBACK_BODY = z.object({
+  text: z.string().min(1).max(MAX_FALLBACK_CHARS),
+  at: z.string().max(40),
+  turn: z.number().int().min(1).max(1_000_000),
+  waited_ms: z.number().int().min(0).max(600_000),
+})
+
+export type FallbackBody = z.infer<typeof FALLBACK_BODY>
 
 /** A turn as the session sees it: each delivered once, oldest first. */
 export const SESSION_TURN = z.object({

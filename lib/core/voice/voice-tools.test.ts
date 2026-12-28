@@ -11,10 +11,12 @@ import { setupVault } from "../vault"
 import {
   deviceChannel,
   forgetChannels,
+  noteFallback,
   openStream,
   postTurn,
   reportSay,
   setCallState,
+  turnNotSent,
   turnSent,
   type Channel,
 } from "./channel"
@@ -40,6 +42,8 @@ type EventData = {
   label: string
   options: Array<{ id: string }>
   shows?: unknown[]
+  working?: boolean
+  tools?: Array<{ server: string | null; tool: string }>
 }
 
 type Structured = {
@@ -50,6 +54,7 @@ type Structured = {
   ask_id: string
   shown: string | null
   reply_due: string | null
+  phone_said?: string
   turns: Array<Record<string, unknown> & { heard: string }>
 }
 
@@ -549,6 +554,185 @@ describe("a reply the owner waits for", () => {
     postTurn(channel, turn({ heard: "Bye" }))
     setCallState(channel, "ended")
     expect((await listen()).structuredContent.reply_due).toBeNull()
+  })
+})
+
+describe("a line the phone said in its place", () => {
+  const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+  const line = (turnN: number, text = "I'm opening your calendar") => ({
+    text,
+    at: new Date().toISOString(),
+    turn: turnN,
+    waited_ms: 2_100,
+  })
+  const NOTE =
+    'The phone said for you: "I\'m opening your calendar", because you did not speak within 2 seconds.'
+
+  it("is told once, with the next answer, and leaves no line due", async () => {
+    phoneOn()
+    const said = turn({ heard: "What is on tomorrow?" })
+    postTurn(channel, said)
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+    const fallback = line(said.n)
+    noteFallback(channel, fallback)
+    noteFallback(channel, fallback)
+
+    const next = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      status: "Reading",
+    })
+    expect(next.structuredContent.phone_said).toContain(NOTE)
+    expect(
+      next.structuredContent.phone_said!.split("said for you"),
+    ).toHaveLength(2)
+    expect(next.structuredContent.reply_due).toBeNull()
+    expect(next.content[0]!.text).toContain("yourself first next time")
+
+    // Nor again in what the phone said since, as the next turn lists it.
+    postTurn(
+      channel,
+      turn({
+        local: [{ kind: "filler", text: fallback.text, at: fallback.at }],
+      }),
+    )
+    const later = await listen()
+    expect(later.structuredContent.phone_said).toBeUndefined()
+    expect(later.structuredContent.turns[0]!.local).toEqual([])
+    expect(later.structuredContent.reply_due).not.toBeNull()
+  })
+
+  it("releases no held call, and waits for one that is read", async () => {
+    phoneOn()
+    const gone = new AbortController()
+    const waiting = run("listen", { voice_id: VOICE }, { signal: gone.signal })
+    await eventually(() => channel.held !== null)
+    noteFallback(channel, line(1))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(channel.held).not.toBeNull()
+    gone.abort()
+    await expect(waiting).rejects.toThrow()
+    await eventually(() => channel.held === null)
+
+    expect((await listen()).structuredContent.phone_said).toContain(NOTE)
+  })
+
+  it("goes with the next turn's message, the same words on a retry", async () => {
+    phoneOn()
+    noteFallback(channel, line(1))
+    const body = turn({ session_id: "s1", session_attached: true })
+    const first = postTurn(channel, body) as { message: string }
+    expect(first.message).toContain(NOTE)
+    // On its way: no other answer says it too.
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+    turnNotSent(channel, body.turn_id)
+    expect(postTurn(channel, body)).toEqual(first)
+    turnSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+  })
+
+  it("is told with the turn when its message never went", async () => {
+    phoneOn()
+    noteFallback(channel, line(1))
+    const body = turn({ session_id: "s1", session_attached: true })
+    postTurn(channel, body)
+    turnNotSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.phone_said).toContain(NOTE)
+  })
+
+  it("blames nobody while the owner's words were on their way", async () => {
+    phoneOn()
+    const body = turn({ session_id: "s1", session_attached: true })
+    postTurn(channel, body)
+    noteFallback(channel, line(body.n))
+    turnSent(channel, body.turn_id)
+
+    const { phone_said: said, reply_due: due } = (await listen())
+      .structuredContent
+    expect(said).toContain("still on their way")
+    expect(said).not.toContain("next time")
+    expect(due).toBeNull()
+  })
+
+  it("keeps a line due for what they said after it", async () => {
+    phoneOn()
+    const first = turn()
+    postTurn(channel, first)
+    postTurn(channel, turn({ heard: "And Friday?" }))
+    await listen()
+    noteFallback(channel, line(first.n))
+
+    expect((await listen()).structuredContent.reply_due).not.toBeNull()
+  })
+})
+
+describe("what the phone hears of the session's work", () => {
+  const activity = () =>
+    events.filter((each) => each.event === "activity").at(-1)?.data
+
+  it("marks a line that has more to come", async () => {
+    phoneOn()
+    await run("speak", {
+      voice_id: VOICE,
+      text: "I'll look for Anna's mail.",
+      working: true,
+    })
+    expect(says()[0]!.data.working).toBe(true)
+    expect(activity()).toMatchObject({ working: true, status: null })
+
+    await run("speak", { voice_id: VOICE, text: "She wrote on Friday." })
+    expect(says()[1]!.data.working).toBeUndefined()
+    expect(activity()).toMatchObject({ working: false })
+  })
+
+  it("follows the turns, the statuses and the tools by name", async () => {
+    phoneOn()
+    postTurn(channel, turn())
+    await run("listen", { voice_id: VOICE })
+    expect(activity()).toMatchObject({ working: true, tools: [] })
+
+    await client.callTool({
+      name: "execute_read",
+      arguments: { tool: "list_tools", arguments: {} },
+    })
+    expect(activity()!.tools).toMatchObject([
+      { server: null, tool: "list_tools" },
+    ])
+
+    await run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+    expect(activity()).toMatchObject({ working: false })
+    await run("listen", {
+      voice_id: VOICE,
+      timeout_seconds: 1,
+      status: "Reading your mail",
+    })
+    expect(activity()).toMatchObject({
+      working: true,
+      status: { text: "Reading your mail", at: expect.any(String) },
+    })
+  })
+
+  it("leaves out another assistant's calls, and says it all on a return", async () => {
+    await run("speak", { voice_id: VOICE, text: "", status: "Reading" })
+    const other = await connect(
+      (await createApiToken(ctx, { name: "Other", allowAllServers: true }))
+        .token,
+    )
+    await other.callTool({
+      name: "execute_read",
+      arguments: { tool: "list_tools", arguments: {} },
+    })
+    await other.close()
+    phoneOn()
+
+    expect(events[0]).toMatchObject({
+      event: "hello",
+      data: {
+        activity: { working: true, status: { text: "Reading" }, tools: [] },
+      },
+    })
   })
 })
 

@@ -249,6 +249,35 @@ test("what the session says reaches the phone, and its turn releases listen", as
   expect(text(await listening)).toContain("What time is it?")
 })
 
+test("a line the phone said itself is told with the session's next answer", async ({
+  baseURL,
+}) => {
+  const said = await voice(
+    baseURL!,
+    `/conversations/${VOICE_ID}/fallbacks`,
+    "POST",
+    {
+      text: "I'm looking at the clock",
+      at: new Date().toISOString(),
+      turn: 1,
+      waited_ms: 2_000,
+    },
+  )
+  expect(said.status).toBe(204)
+
+  const spoke = await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: {
+      voice_id: VOICE_ID,
+      text: "I'll compare it with your calendar.",
+      working: true,
+    },
+  })
+  expect(text(spoke)).toContain("I'm looking at the clock")
+  expect(text(spoke)).toContain("within 2 seconds")
+  expect(await stream.next("say")).toMatchObject({ working: true })
+})
+
 test("a link in a spoken line is shown on the phone, its label alone said", async ({
   baseURL,
 }) => {

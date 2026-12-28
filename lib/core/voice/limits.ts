@@ -46,6 +46,15 @@ export const MAX_CHANNELS_PER_VAULT = 20
 export const MAX_WAITING_SAYS = 20
 export const MAX_INBOX_TURNS = 50
 export const MAX_SAY_CHARS = 1_200
+/**
+ * How long the session has to speak after the owner's words reached it,
+ * before the phone says a line of its own; and how many of those are kept.
+ */
+export const FALLBACK_AFTER_MS = 2 * SECOND
+export const MAX_FALLBACK_CHARS = 500
+export const MAX_KEPT_FALLBACKS = 20
+/** The tools an `activity` event names, newest first. */
+export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
 /** What a session shows on the phone at once, and how much a snapshot has. */
 export const MAX_SHOW_CHARS = 4_000

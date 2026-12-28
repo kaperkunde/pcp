@@ -1,3 +1,4 @@
+import { FALLBACK_AFTER_MS } from "./limits"
 import { EMOTION_TAGS } from "./turn-text"
 
 /**
@@ -15,6 +16,8 @@ export type SessionTaskInput = {
   voiceTags?: boolean
   /** The app shows links and rich text on its screen; not every app does. */
   canShow?: boolean
+  /** The app says a line itself when the session stays silent. */
+  fillsIn?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
 }
@@ -25,6 +28,7 @@ export function sessionTask({
   expressive,
   voiceTags = false,
   canShow = false,
+  fillsIn = false,
   deviceTools,
 }: SessionTaskInput): string {
   const tags = expressive
@@ -49,6 +53,12 @@ export function sessionTask({
   a link approves nothing in PCP, and PCP's own permission requests appear by themselves: do not
   show those.`
     : ""
+  const silence = fillsIn
+    ? `If you say
+  nothing for about ${FALLBACK_AFTER_MS / 1_000} seconds, their phone makes up a line from your status in your place, and
+  "phone_said" in your next answer tells you what it said: do not say that again.`
+    : `While
+  you work in silence they hear nothing.`
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -62,6 +72,7 @@ load them (your tool search), speak a short greeting at once, then listen.
 
 Voice id: ${voiceId}
 Say something:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…"}}
+What you do next: execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…","working":true,"status":"…"}}
 Show you work:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"","status":"…"}}
 Hear them:       execute_read  {"tool":"listen","arguments":{"voice_id":"${voiceId}"}}
 Ask a choice:    execute_write {"tool":"ask","arguments":{"voice_id":"${voiceId}","question":"…","options":[{"label":"…"},{"label":"…"}]}}
@@ -69,12 +80,15 @@ Ask a choice:    execute_write {"tool":"ask","arguments":{"voice_id":"${voiceId}
 How to talk
 - Casual and brief. One or two short sentences a turn, plain words, no lists, no markdown, no
   links or ids read aloud. Language: ${lang}, or whatever they switch to.
-- Each time they say something, speak one short line before any other tool call, even if only
-  that you are on it: while you work in silence they hear nothing. "reply_due" in an answer
-  means you still owe them that line; a status does not count.
-- Anything that takes more than a couple of seconds: first speak one short line ("Let me check."),
-  then hand the work to a subagent in the background and call listen so you stay reachable.
-  Speak the result in a sentence or two when it is back.
+- When they say something you can answer right away, just answer. When it takes more than a
+  moment, your very first call, before any other tool, is speak with "working": true: one short,
+  natural line about what you do next, in words of what they asked ("I'll look for Anna's mail
+  about Friday."). Never a stock phrase such as "one moment", "let me check" or "I'm on it".
+  ${silence} "reply_due" in an answer means you still owe them a line; a status
+  does not count.
+- After that line, hand anything that takes more than a couple of seconds to a subagent in the
+  background and call listen so you stay reachable. Speak the result in a sentence or two when
+  it is back.
 - Send a status whenever you start such work, whether you do it yourself or a subagent does:
   without one their phone shows "Listening", as if nothing is going on. It is shown, not spoken:
   a few words on what you are doing, at most 80 characters, in their language ("Checking your

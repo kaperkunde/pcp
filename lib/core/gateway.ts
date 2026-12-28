@@ -103,7 +103,7 @@ import {
   type MemoryOutcome,
 } from "./memories"
 import { registerNotificationTools } from "./gateway/notifications"
-import { registerVoiceTools } from "./gateway/voice"
+import { registerVoiceTools, VOICE_TOOLS } from "./gateway/voice"
 import { PROPOSES, READS } from "./gateway/own-tools"
 import { progressFor } from "./gateway/progress"
 import {
@@ -417,6 +417,7 @@ import {
 } from "./upstream"
 import { searchSimilarities } from "./embeddings/index"
 import { PCP_VERSION } from "./version"
+import { noteToolCall } from "./voice/channel"
 import { decideFetch, runFetch } from "./web-fetch"
 import {
   OWN_SERVER_ID,
@@ -1448,6 +1449,15 @@ export function buildGatewayServer(
 
   const slugs = servers.map((entry) => entry.slug)
   const bySlug = new Map(servers.map((entry) => [entry.slug, entry]))
+
+  /** A call starts: its names, for the phone of a session on a voice call. */
+  const callStarts = (server: string | null, tool: string) =>
+    noteToolCall(
+      scope.ctx.vaultId,
+      scope.tokenId,
+      scope.client?.sessionKey ?? null,
+      { server, tool },
+    )
 
   /** What linked repositories' changes this token may help with. */
   const repoScope = () => ({
@@ -3655,6 +3665,8 @@ export function buildGatewayServer(
       return failure(tierRefusal(target.slug, tool), "forbidden")
     }
 
+    callStarts(target.name, tool.name)
+
     const unfit = await argumentsUnfit(target, tool.name, row, callArgs, {
       fix,
       tier: tool.tier,
@@ -3879,6 +3891,7 @@ export function buildGatewayServer(
     }
 
     lookedUp?.(found.tool.tier === "read")
+    callStarts(found.server.name, found.tool.name)
 
     // As execute_<tier>'s: checked before anything runs or asks.
     const row = await toolRow(found.server.id, found.tool.name)
@@ -4304,6 +4317,8 @@ export function buildGatewayServer(
         return null
       }
 
+      if (!VOICE_TOOLS.has(found.tool.name)) callStarts(null, found.tool.name)
+
       return {
         tool: guardedOwnTool(found.tool, rerun === true),
         args: args ?? {},
@@ -4480,6 +4495,7 @@ export function buildGatewayServer(
     }
 
     lookedUp?.(own === "read")
+    callStarts(null, found.tool.name)
 
     const { lead: _lead, ...bare } = hooks
     // A program's call has no MCP request of its own: a stand-in whose
