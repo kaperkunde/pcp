@@ -576,10 +576,17 @@ describe("PCP's own tools", () => {
   })
 
   it("keep what every conversation carries of the seven entries small, each with its own rules", async () => {
-    const { tools } = await client.listTools()
+    const listed = (await client.listTools()).tools
+    // import_file is listed too, for ChatGPT alone: no tier and no guide, so
+    // it has a limit of its own.
+    const tools = listed.filter((tool) => tool.name !== "import_file")
+    const importFile = listed.filter((tool) => tool.name === "import_file")
 
+    expect(tools).toHaveLength(7)
     // 48,800 characters before the guides moved behind search's ref.
     expect(JSON.stringify(tools).length).toBeLessThan(26_000)
+    expect(importFile).toHaveLength(1)
+    expect(JSON.stringify(importFile).length).toBeLessThan(2_000)
 
     for (const tool of tools.filter((entry) => entry.name !== "search")) {
       const said = JSON.stringify(tool)
