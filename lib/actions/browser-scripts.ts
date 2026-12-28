@@ -1,9 +1,8 @@
 "use server"
 
-import { revalidatePath } from "next/cache"
-
 import { removeScriptSite } from "@/lib/core/browser-scripts"
 import { guarded, type ActionState } from "@/lib/server/action-state"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext } from "@/lib/server/session"
 
 /**
@@ -20,6 +19,6 @@ export async function removeScriptSiteAction(
     return {}
   })
 
-  revalidatePath(`/tokens/${tokenId}`)
+  revalidateTokenPages()
   return result
 }

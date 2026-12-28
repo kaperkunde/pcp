@@ -276,6 +276,9 @@ const GATEWAY_TOOLS = [
   "register_server",
   "propose_tool_access",
   "propose_tool_groups",
+  // Groups of tokens, by name, and proposed.
+  "list_token_groups",
+  "propose_token_group",
   // A server's limits, read and proposed (#143).
   "get_server_limits",
   "propose_server_limits",

@@ -44,6 +44,7 @@ import { IconTile } from "@/components/ui/icon-tile"
 import { ShownInFull } from "@/components/shown-in-full"
 import { SkillReview } from "@/components/skill-review"
 import { SecretChangeReview } from "@/components/secret-change-review"
+import { TokenGroupReview } from "@/components/token-group-review"
 import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
@@ -198,6 +199,7 @@ export default async function PermissionPage({
     view.settingsChange !== null ||
     view.wrapper !== null ||
     view.toolGroups !== null ||
+    view.tokenGroup !== null ||
     view.skill !== null ||
     view.repo !== null,
   )
@@ -271,7 +273,14 @@ export default async function PermissionPage({
             />
           </>
         ) : (
-          <PermissionLines lines={view.lines} />
+          <PermissionLines
+            lines={
+              // What each token gains and loses has a review of its own.
+              view.tokenGroup
+                ? view.lines.filter((line) => !view.ownerOnly.includes(line))
+                : view.lines
+            }
+          />
         )}
         {view.files.length > 0 ? (
           <PermissionFiles
@@ -318,6 +327,7 @@ export default async function PermissionPage({
         ) : null}
         {view.wrapper ? <WrapperReview shown={view.wrapper} /> : null}
         {view.toolGroups ? <ToolGroupsReview shown={view.toolGroups} /> : null}
+        {view.tokenGroup ? <TokenGroupReview shown={view.tokenGroup} /> : null}
         {view.secretChange ? (
           <SecretChangeReview shown={view.secretChange} />
         ) : null}
@@ -773,6 +783,18 @@ function PendingNote({ view }: { view: PermissionView }) {
               </Link>
             </>
           )}
+          .
+        </p>
+      )
+    case "token_group_change":
+      return (
+        <p className={note}>
+          Applying it makes only this, and only if every line above is still so.
+          You can change a group, and what an assistant in it has of its own,
+          any time under{" "}
+          <Link href="/tokens" className="underline">
+            Assistants
+          </Link>
           .
         </p>
       )

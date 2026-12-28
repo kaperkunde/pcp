@@ -1454,6 +1454,30 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   as allow-once runs it, its outcome naming the answer (#211), but never as a
   call the owner read (`ownerAllowed: false`): a browser site still asks, and
   a wrapper's run is not an approved one.
+- Groups of tokens (`lib/core/token-groups.ts`) share one set of permissions:
+  servers, skills, switches and every level. A group is an `api_token` row
+  with `isGroup` (empty grant, no value; every list, count or revocation of
+  tokens leaves it out), so its levels are rows under its id like a token's.
+  A level is the token's own, else its group's, else all tokens': anything new
+  with a level per token reads all three, clears and copies with the rest
+  (`addLevelsOf`, `clearLevels`, a kind in `LevelTarget`), stores an own `ask`
+  in a group, and refuses "All tokens" where the group decides
+  (`groupDecides`). A member's servers, skills and switches are written only
+  through `settleReach` and `addToReach` (`token-group-rows.ts`), never to the
+  columns or links directly, or a change to the group would undo them. An
+  answer to a request writes the asking token's own; the group changes only by
+  the owner's hand (its page, or `shareWithGroup`), never by a linked
+  repository. An assistant reads tokens and groups by name only
+  (`list_token_groups`: never a value, an id or what a token may do) and
+  proposes who is in one (`propose_token_group`, `token-group-changes.ts`: a
+  new group from a token, tokens added or taken out, never a level): a
+  `token_group_change` request that always asks, shows the owner what each
+  token gains and loses (`ownerOnly`, kept from the assistant) and makes only
+  that, while it is still so. A site a token only met (`access` null) never
+  goes into a group, where it would hide a block for all tokens. The owner's
+  phone is in none. Add a test for each new level or
+  switch (`token-groups.test.ts`), and show it in the proposal's
+  `difference` (`token-group-changes.test.ts`).
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
@@ -1578,6 +1602,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A line the phone says itself while the session is silent
+  (`channel.ts noteFallback`) is told to the session once, with the next voice
+  answer or turn message (`phone_said`), never by a message or a released call
+  of its own; `activity` tells the phone the session's status and its tools by
+  name only, never an argument.
   Channels, inboxes and waiting calls are memory only, bounded in
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that
@@ -1782,7 +1811,8 @@ assistant reads it; a procedure the owner approved for assistants to follow
 is a "skill" ("Skills" in the UI); a wrapper whose tools drive the browser
 is a "browser flow"; a GitHub repository PCP shares items with is a "linked
 repository"; what web_fetch reaches is a "site" (a host), and a level
-every token follows is "for all tokens" ("All tokens" in the UI); the
+every token follows is "for all tokens" ("All tokens" in the UI); assistants that
+share one set of permissions are a "group"; the
 owner's iPhone with the voice app is "your phone" ("the owner's iPhone" to
 an assistant), and the key of a voice provider that PCP may hand it is a
 "voice key"; unlocking

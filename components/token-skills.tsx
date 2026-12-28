@@ -35,6 +35,12 @@ export function TokenSkillsForm({
   locked: boolean
 }) {
   const [scope, setScope] = useState<Scope>(all ? "all" : "selected")
+  // What it sees can change without this form (it takes its group's again).
+  const [was, setWas] = useState(all)
+  if (was !== all) {
+    setWas(all)
+    setScope(all ? "all" : "selected")
+  }
   const [changed, setChanged] = useState(false)
   const [state, action] = useActionState<SkillActionResult, FormData>(
     async (previous, formData) => {
@@ -97,7 +103,11 @@ export function TokenSkillsForm({
                 No skills to choose from yet.
               </p>
             ) : (
-              <div className="flex flex-col divide-y divide-separator">
+              <div
+                // Its group's again: the boxes start over from what is stored.
+                key={selected.join()}
+                className="flex flex-col divide-y divide-separator"
+              >
                 {skills.map((skill) => (
                   <label
                     key={skill.id}

@@ -223,6 +223,18 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    at once, or copies all of it from another token. Tick **All tokens** beside a
    level to make it the one every token follows; a token's own level still wins
    over it.
+
+   To keep assistants in step, put them in a **group** (Assistants → New
+   group). A group starts with the permissions of one assistant you pick, and
+   the others you add take them in place of their own: servers, skills, options
+   and every level. A change on the group's page reaches each of them. What you
+   change on an assistant's own page, or answer when it asks, is its own and
+   holds whatever the group has, until you press **Use the group's**; **Share
+   with the group** gives such a level to all of them. An assistant that leaves,
+   or whose group you delete, keeps the permissions it has then. An
+   assistant can propose a group, or who is in one; you see what each
+   assistant gains and loses, and nothing changes until you apply it.
+
 8. **Connect an assistant** to `https://<your-pcp>/mcp`, in one of two ways.
 
    **With a token.** Give it the token as a bearer token. For Claude Code:
@@ -287,6 +299,8 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `read_result`             | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `register_server`         | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, OAuth, or signed requests; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                                                                                                                                                                           |
 | `propose_tool_groups`     | Proposes groups for the values of one argument of a tool (who a message goes to), or of several (a mail's `/to`, `/cc` and `/bcc`, each recipient in each list a value), with the two small programs that name them; you read it whole and save it in PCP, and give each group its level on a token's page. A call runs unasked only when every value is allowed. With `per_value`, a call whose values no group decides asks you, and you can answer for those values alone (Always allow for, or Block, those people), which makes a group of each. |
+| `list_token_groups`       | Lists your assistants and groups by name, and who is in which; never a token's value, nor what another one may do.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `propose_token_group`     | Proposes a group made from one assistant, or assistants to add to a group or take out, with a note on why; you always see what each one gains and loses, and nothing changes until you apply it, and only if it is all still so.                                                                                                                                                                                                                                                                                                                      |
 | `propose_tool_access`     | Proposes which tools its token may run, many at once and across servers, and hears which tools would change; you review and save it in PCP.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `request_secret`          | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                                                                                                                                                                                               |
 | `edit_secret`             | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -638,6 +652,12 @@ During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
+
+When you ask something that takes a while, the assistant is asked to say first
+what it is going to do. If it stays silent, the app may say a short line
+itself, if your version can, from what the assistant is doing: its status, or
+the names of the tools it uses. PCP then tells the assistant what your phone
+said, so that you do not hear it twice.
 
 Your phone's own tools are a server under **Servers**, named after the phone:
 the time where you are, your location, your calendars and your reminders. The

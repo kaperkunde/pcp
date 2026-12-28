@@ -183,6 +183,12 @@ Reuse these before writing a new one; each settles a question once.
   form that sends the settings it does not show as they are, so each
   section saves alone. A new expiry for an expired token asks for the
   password first, as making one does.
+- **A group of assistants** (`components/token-groups.tsx`,
+  `components/token-group-scope.tsx`): a group's page is a token's page with
+  the same controls, its members first. On the page of an assistant in one,
+  each level says where it comes from ("from its group", or "Its own" with
+  what the group has), with Use the group's and Share with the group beside
+  its own; a level from anywhere else says nothing.
 - **Your phone** (`components/voice-device-fields.tsx`,
   `components/device-card.tsx`): a phone's sign-in has "This is your phone"
   where an assistant's has More options, one sentence and one box, never

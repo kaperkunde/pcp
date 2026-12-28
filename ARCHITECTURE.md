@@ -2570,6 +2570,9 @@ token or for all of them (`scope` is the token's id or `all`):
 4. all tokens' level for it;
 5. ask.
 
+A token in a group (below, under Tool access) has its group's lines between
+its own and all tokens' in both.
+
 A site the token has no line for, its own or all tokens', gets one of its
 own the first time an assistant reaches for it, at the method settings and
 marked as the assistant's: that is how every site an assistant tried shows
@@ -5551,6 +5554,34 @@ has `reply_due`, which asks for one short line before any other work, also at
 the end of its text, and a turn sent as a message ends the same way. It is a
 nudge, never a refusal: a session may keep quiet when asked to.
 
+That line is `speak` with `working: true`: what the session does next, in words
+of what the owner asked. Its `say` event then has `working: true`, so the phone
+knows that more is to come. The session gets the first chance; when it stays
+silent for `limits.fallback_s` (in `hello`, two seconds) after its turn was
+delivered, the phone may say a line itself, and reports it at once:
+`POST /api/voice/v1/conversations/<voice_id>/fallbacks` with `{text, at, turn,
+waited_ms}`, `turn` the number of the turn it covers. An app that does so says
+`fills_in: true` as it starts a session, which the first message then explains.
+PCP tells the session what was said and why, once, with whatever it gets next:
+`phone_said` in the answer of a voice tool, or a line in the next turn's
+message. Nothing is sent and no held call released for it, so it costs no turn
+of its own; no line is due any more for the turn it covered. A line reported
+this way and listed again in a turn's `local` (the same `text` and `at`) is left
+out there. If the turn had not reached the session yet, the note says that
+instead.
+
+What the phone can make such a line from, PCP sends as `activity {working,
+status: {text, at}, tools: [{server, tool, at}], at}`: whether the session is at
+work (from the owner's words, a status, a `working` line or a tool call, until
+it answers or listens with no status), its last status and when it gave it, and
+the last few tools it called through PCP, newest first, by name only (`server`
+null for PCP's own). It is the state of the moment: `hello` has it too, it is
+not replayed and has no event id. A status also comes as a `say` with an empty
+`text`, as before. PCP sees no end of a session's turn and none of its other
+tools; `GET /api/voice/v1/sessions/<id>` has those. The calls are the pinned
+token's, from the same client as its last voice call: another chat of the owner's
+in that same client cannot be told apart.
+
 The owner's yes to a request of the phone's (start this session, answer that
 prompt) runs the call there and then. The phone makes the same request again
 once it hears of the yes, and gets what that run answered
@@ -6737,6 +6768,39 @@ removes the one for all tokens and leaves the token its level as its own, so
 nothing changes for it. The owner's answers to a request ("Always allow",
 "Block") write the asking token's own level, as before. The web fetch levels
 (above) work the same way.
+
+**Groups of tokens** (`lib/core/token-groups.ts`) put a third layer between
+the two: the token's own level, else its group's, else the one for all tokens.
+A group is an `api_token` row marked `is_group`, with an empty grant and no
+value, so nothing signs in with it and every table and setter that takes a
+token's id holds a group's levels too; its members point at it with
+`group_id`. Levels are read live. Servers, skills and switches are also read
+where there is no vault key (a public link checks `share_files`), so what
+applies is written into each member's own columns whenever the group or the
+member changes (`token-group-rows.ts applyGroup`), and `group_own` says which
+of them are the member's own, which a change to the group leaves alone. A
+member kept from a server stays kept from it when its group comes to reach
+every one. In a group an own `ask` is always stored, since the group's level
+can change under it, and a site the token only met (`access` null) does not
+hide its group's line; nor does it go into a group made from that token, since
+it would hide a block for all tokens from every token that joins. What a
+member left ticked while its group had every server (`picked`) is the group's,
+not its own: a group narrowed to fewer takes it away, and the member keeps
+only what it was given by itself. Joining replaces what the token had, blocks included,
+and ends its "Allow for"s; leaving, or deleting the group, writes what the
+group gave into the token, so nothing changes for it. It is the shape shared
+memories have: what an assistant gets by asking is its own, and only the
+owner's hand changes what is shared, on the group's page or by sharing one of
+a token's own levels (`shareWithGroup`).
+
+An assistant may propose who is in a group (`propose_token_group`,
+`token-group-changes.ts`): a `token_group_change` request that makes a group
+from one token, adds tokens or takes them out, and never names a level. It
+always asks, and is no tool call, so the AI agent only advises. The request
+holds what each token would gain and lose, worked out from what applies to it
+and to the group; the owner's page shows it, the assistant is told none of it
+(`ownerOnly`), and the yes works it out again and changes nothing if it came
+out differently. `list_token_groups` answers names and who is in which group.
 
 An answer that leaves a standing rule ("Always allow", "Allow for", or the
 same for a site, an exit, scripts at a site or a secret at a site) also

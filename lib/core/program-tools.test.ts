@@ -31,6 +31,8 @@ describe("PCP's own tools a program may call", () => {
     for (const admin of [
       "register_server",
       "propose_tool_access",
+      "list_token_groups",
+      "propose_token_group",
       "propose_server_limits",
       "change_sign_in",
       "change_server",

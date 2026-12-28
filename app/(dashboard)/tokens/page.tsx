@@ -3,12 +3,14 @@ import type { Metadata } from "next"
 import { ConnectAssistant } from "@/components/assistant-connect"
 import { LocalDate, RelativeDate } from "@/components/local-date"
 import { PageHeader } from "@kaperkunde/ui/page"
+import { TokenGroups } from "@/components/token-groups"
 import { TokenAvatar } from "@/components/token-avatar"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Card, CardDescription, CardTitle } from "@kaperkunde/ui/card"
 import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
 import { listApiTokens, type ApiTokenSummary } from "@/lib/core/api-tokens"
 import { listServers } from "@/lib/core/servers"
+import { listTokenGroups } from "@/lib/core/token-groups"
 import { getVault } from "@/lib/core/vault"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
@@ -25,11 +27,12 @@ const SERVERS_NAMED = 3
  */
 export default async function TokensPage() {
   const ctx = await requireContext()
-  const [tokens, servers, vault, publicUrl] = await Promise.all([
+  const [tokens, servers, vault, publicUrl, groups] = await Promise.all([
     listApiTokens(ctx),
     listServers(ctx),
     getVault(ctx.vaultId),
     publicUrlFor(ctx),
+    listTokenGroups(ctx),
   ])
   const now = new Date()
   const isDead = (token: ApiTokenSummary) =>
@@ -37,6 +40,9 @@ export default async function TokensPage() {
     (token.expiresAt !== null && token.expiresAt < now)
   const live = tokens.filter((token) => !isDead(token))
   const dead = tokens.filter(isDead)
+  // A phone's token is no assistant's, and in no group.
+  const groupable = live.filter((token) => !token.voiceDevice)
+  const groupName = new Map(groups.map((group) => [group.id, group.name]))
 
   return (
     <>
@@ -65,9 +71,21 @@ export default async function TokensPage() {
       {live.length > 0 ? (
         <List as="ul">
           {live.map((token) => (
-            <TokenRow key={token.id} token={token} now={now} />
+            <TokenRow
+              key={token.id}
+              token={token}
+              now={now}
+              group={groupName.get(token.groupId ?? "") ?? null}
+            />
           ))}
         </List>
+      ) : null}
+
+      {groups.length > 0 || groupable.length > 1 ? (
+        <TokenGroups
+          groups={groups}
+          tokens={groupable.map(({ id, name }) => ({ id, name }))}
+        />
       ) : null}
 
       {dead.length > 0 ? (
@@ -86,7 +104,16 @@ export default async function TokensPage() {
   )
 }
 
-function TokenRow({ token, now }: { token: ApiTokenSummary; now: Date }) {
+function TokenRow({
+  token,
+  now,
+  group = null,
+}: {
+  token: ApiTokenSummary
+  now: Date
+  /** The group it shares its permissions with (token-groups.ts). */
+  group?: string | null
+}) {
   const expired = token.expiresAt !== null && token.expiresAt < now
   const dead = token.revokedAt !== null || expired
   const features = dead
@@ -128,6 +155,7 @@ function TokenRow({ token, now }: { token: ApiTokenSummary; now: Date }) {
               </Badge>
             ))
           )}
+          {group ? <Badge variant="outline">{group}</Badge> : null}
           {features.map((feature) => (
             <Badge key={feature} variant="secondary">
               {feature}

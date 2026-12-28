@@ -28,6 +28,7 @@ import {
   sealRuleRows,
 } from "./fetch-rule-keys"
 import { hardPageHint, noteSiteFetch } from "./fetch/hard-page"
+import { groupDecides, groupIdOf } from "./token-group-rows"
 import { newId } from "./ids"
 import { visible, type ShownText } from "./permission-rules"
 import {
@@ -84,17 +85,19 @@ export type FetchAddedBy = "assistant" | "owner"
 
 export type FetchMethodView = {
   group: FetchMethodGroup
-  /** What applies to the token: its own level, else all tokens', else ask. */
+  /** What applies to the token: its own level, its group's, all tokens', or ask. */
   access: ToolAccess
   own: ToolAccess | null
+  inGroup: ToolAccess | null
   shared: ToolAccess | null
 }
 
 export type FetchSiteView = {
   host: string
-  /** The line that applies: the token's own, else the one for all tokens. */
+  /** The line that applies: the token's own, else its group's, else all tokens'. */
   level: FetchSiteLevel
   own: FetchSiteLevel | null
+  inGroup: FetchSiteLevel | null
   shared: FetchSiteLevel | null
   addedBy: FetchAddedBy
   createdAt: Date
@@ -102,9 +105,10 @@ export type FetchSiteView = {
 }
 
 export type FetchPrivateView = {
-  /** What applies to the token: its own line, else all tokens', else blocked. */
+  /** What applies to the token: its own line, its group's, all tokens', or blocked. */
   access: FetchPrivateLevel
   own: FetchPrivateLevel | null
+  inGroup: FetchPrivateLevel | null
   shared: FetchPrivateLevel | null
 }
 
@@ -132,18 +136,32 @@ function opened(ctx: VaultContext, rows: WebFetchRule[]): WebFetchRule[] {
   return rows.map((row) => ({ ...row, key: openRuleKey(ctx, row) }))
 }
 
+/**
+ * A token's lines, its group's (token-groups.ts) and all tokens', the
+ * group's before the token's own, so the own one is read last and wins.
+ */
 async function ruleRows(
   ctx: VaultContext,
   tokenId: string,
 ): Promise<WebFetchRule[]> {
-  return opened(
+  const groupId = await groupIdOf(tokenId)
+  const rows = opened(
     ctx,
     await db().webFetchRule.findMany({
-      where: { vaultId: ctx.vaultId, scope: { in: [tokenId, ALL_TOKENS] } },
+      where: {
+        vaultId: ctx.vaultId,
+        scope: { in: [tokenId, ALL_TOKENS, ...(groupId ? [groupId] : [])] },
+      },
     }),
   )
+
+  return [
+    ...rows.filter((row) => row.scope !== tokenId),
+    ...rows.filter((row) => row.scope === tokenId),
+  ]
 }
 
+/** The rows as the decision reads them: a group's count as the token's own. */
 function toRuleSet(rows: WebFetchRule[]): FetchRuleSet {
   const rules = emptyRules()
 
@@ -156,7 +174,10 @@ function toRuleSet(rows: WebFetchRule[]): FetchRuleSet {
         ;(shared ? rules.sharedMethods : rules.ownMethods).set(row.key, access)
       }
     } else if (row.kind === "site") {
-      ;(shared ? rules.sharedSites : rules.ownSites).set(row.key, access)
+      const sites = shared ? rules.sharedSites : rules.ownSites
+      // A site a token only met, following the methods, leaves its group's
+      // level for it standing.
+      sites.set(row.key, access ?? sites.get(row.key) ?? null)
     } else if (row.kind === "private" && row.key === PRIVATE_KEY && access) {
       if (shared) {
         rules.sharedPrivate = access
@@ -310,7 +331,19 @@ export async function recordFetch(
     data: { lastFetchedAt: now },
   })
 
-  if (own.count === 0) {
+  if (own.count > 0) {
+    return
+  }
+
+  const groupId = await groupIdOf(tokenId)
+  const group = groupId
+    ? await db().webFetchRule.updateMany({
+        where: { vaultId, scope: groupId, kind: "site", key },
+        data: { lastFetchedAt: now },
+      })
+    : { count: 0 }
+
+  if (group.count === 0) {
     await db().webFetchRule.updateMany({
       where: { vaultId, scope: ALL_TOKENS, kind: "site", key },
       data: { lastFetchedAt: now },
@@ -639,6 +672,9 @@ function viewRules(
 ): Omit<TokenFetchRules, "exits"> {
   const own = rows.filter((row) => row.scope === tokenId)
   const shared = rows.filter((row) => row.scope === ALL_TOKENS)
+  const inGroup = rows.filter(
+    (row) => row.scope !== tokenId && row.scope !== ALL_TOKENS,
+  )
   const find = (list: WebFetchRule[], kind: FetchRuleKind, key: string) =>
     list.find((row) => row.kind === kind && row.key === key) ?? null
 
@@ -646,21 +682,33 @@ function viewRules(
     const mine = asAccess(find(own, "method", group)?.access ?? null)
     const all = asAccess(find(shared, "method", group)?.access ?? null)
 
-    return { group, access: mine ?? all ?? "ask", own: mine, shared: all }
+    const base = asAccess(find(inGroup, "method", group)?.access ?? null)
+
+    return {
+      group,
+      access: mine ?? base ?? all ?? "ask",
+      own: mine,
+      inGroup: base,
+      shared: all,
+    }
   })
 
   const hosts = [
     ...new Set(rows.filter((row) => row.kind === "site").map((row) => row.key)),
   ]
   const sites = hosts.map((host) => {
-    const mine = find(own, "site", host)
+    const base = find(inGroup, "site", host)
+    const line = find(own, "site", host)
+    // Its own line without a level leaves its group's standing (toRuleSet).
+    const mine = line?.access === null && base?.access ? null : line
     const all = find(shared, "site", host)
-    const governing = (mine ?? all)!
+    const governing = (mine ?? base ?? all)!
 
     return {
       host,
       level: toSiteLevel(asAccess(governing.access)),
       own: mine ? toSiteLevel(asAccess(mine.access)) : null,
+      inGroup: base ? toSiteLevel(asAccess(base.access)) : null,
       shared: all ? toSiteLevel(asAccess(all.access)) : null,
       addedBy: asAddedBy(governing.addedBy),
       createdAt: governing.createdAt,
@@ -680,14 +728,16 @@ function viewRules(
     return access === "allowed" || access === "blocked" ? access : null
   }
   const ownPrivate = privateOf(find(own, "private", PRIVATE_KEY))
+  const groupPrivate = privateOf(find(inGroup, "private", PRIVATE_KEY))
   const sharedPrivate = privateOf(find(shared, "private", PRIVATE_KEY))
 
   return {
     methods,
     sites,
     privateAddresses: {
-      access: ownPrivate ?? sharedPrivate ?? "blocked",
+      access: ownPrivate ?? groupPrivate ?? sharedPrivate ?? "blocked",
       own: ownPrivate,
+      inGroup: groupPrivate,
       shared: sharedPrivate,
     },
   }
@@ -766,6 +816,26 @@ async function findRule(
   })
 }
 
+/**
+ * Takes away the token's own line for a method, a site or private
+ * addresses: it follows its group's (token-groups.ts).
+ */
+export async function clearFetchRule(
+  ctx: VaultContext,
+  tokenId: string,
+  kind: FetchRuleKind,
+  key: string,
+): Promise<void> {
+  await db().webFetchRule.deleteMany({
+    where: {
+      vaultId: ctx.vaultId,
+      scope: tokenId,
+      kind,
+      key: { in: ruleKeys(ctx, kind, key) },
+    },
+  })
+}
+
 /** The token's own level for a method. */
 export async function setFetchMethod(
   ctx: VaultContext,
@@ -773,13 +843,13 @@ export async function setFetchMethod(
   group: string,
   access: string,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
   const key = parseGroup(group)
   const level = parseLevel(access)
   const shared = await findRule(ctx, ALL_TOKENS, "method", key)
 
-  // Ask needs a line only to override one for all tokens.
-  if (level === "ask" && !shared) {
+  // Ask needs a line only to override one for all tokens, or its group's.
+  if (level === "ask" && !shared && groupId === null) {
     await db().webFetchRule.deleteMany({
       where: { vaultId: ctx.vaultId, scope: tokenId, kind: "method", key },
     })
@@ -810,18 +880,22 @@ export async function setFetchMethod(
 
 /**
  * Whether this token may reach private addresses: the owner's alone to set.
- * Blocked needs a line only to override all tokens' "allowed".
+ * Blocked needs a line only to override all tokens' "allowed", or in a group.
  */
 export async function setFetchPrivate(
   ctx: VaultContext,
   tokenId: string,
   access: string,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
   const level = parsePrivateLevel(access)
   const shared = await findRule(ctx, ALL_TOKENS, "private", PRIVATE_KEY)
 
-  if (level === "blocked" && asAccess(shared?.access ?? null) !== "allowed") {
+  if (
+    level === "blocked" &&
+    groupId === null &&
+    asAccess(shared?.access ?? null) !== "allowed"
+  ) {
     await db().webFetchRule.deleteMany({
       where: {
         vaultId: ctx.vaultId,
@@ -906,7 +980,7 @@ export async function setFetchRuleShared(
   rawKey: string,
   shared: boolean,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
 
   if (kind !== "method" && kind !== "site" && kind !== "private") {
     throw invalid("That is neither a method nor a site.")
@@ -918,6 +992,11 @@ export async function setFetchRuleShared(
       : kind === "private"
         ? PRIVATE_KEY
         : normalizeSite(rawKey)
+
+  if (groupId && (await findRule(ctx, groupId, kind, key))) {
+    throw groupDecides()
+  }
+
   const mine = await findRule(ctx, tokenId, kind, key)
   const all = await findRule(ctx, ALL_TOKENS, kind, key)
   const governing = mine ?? all
@@ -1051,7 +1130,7 @@ export async function removeFetchSite(
   tokenId: string,
   site: string,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
   const key = normalizeSite(site)
   const keys = { in: ruleKeys(ctx, "site", key) }
   const own = await db().webFetchRule.deleteMany({
@@ -1060,6 +1139,10 @@ export async function removeFetchSite(
 
   if (own.count > 0) {
     return
+  }
+
+  if (groupId && (await findRule(ctx, groupId, "site", key))) {
+    throw groupDecides()
   }
 
   const all = await db().webFetchRule.deleteMany({

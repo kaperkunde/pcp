@@ -3,8 +3,10 @@ import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
   CHANNEL_IDLE_MS,
+  MAX_ACTIVITY_TOOLS,
   MAX_CHANNELS_PER_VAULT,
   MAX_INBOX_TURNS,
+  MAX_KEPT_FALLBACKS,
   MAX_KEPT_SHOWS,
   MAX_REMEMBERED_DELETED,
   MAX_REPLAY_EVENTS,
@@ -20,8 +22,19 @@ import {
   type RequestOutcome,
 } from "./link"
 import type { ShownContent } from "./show"
-import { turnMessage, wantsReply } from "./turn-text"
-import { keptTurn, type KeptTurn, type TurnBody } from "./turns"
+import {
+  cleanSpoken,
+  fallbackNote,
+  type FallbackLine,
+  turnMessage,
+  wantsReply,
+} from "./turn-text"
+import {
+  type FallbackBody,
+  keptTurn,
+  type KeptTurn,
+  type TurnBody,
+} from "./turns"
 
 /**
  * The live channel of one voice conversation (design 2.5): what goes to the
@@ -46,6 +59,8 @@ export type Say = {
   status: string | null
   options: SayOption[] | null
   interrupt: boolean
+  /** A short line while the session works on: more is to come. */
+  working?: boolean
   at: string
 }
 
@@ -94,6 +109,28 @@ type TurnEntry = {
   /** Being sent as a message: no held call takes it meanwhile. */
   sending: boolean
   arrived: number
+  /** The message it was sent as: the same words again when it is retried. */
+  message?: string
+}
+
+/** A line of the phone's own, and whether the session heard of it. */
+type Fallback = FallbackLine & {
+  at: string
+  /** "sending": in a message on its way, with this turn. */
+  told: "no" | "yes" | { sending: string }
+}
+
+/**
+ * What PCP knows of what the session does, for a phone that has to say
+ * something in its place: whether it is at work, the last status it gave,
+ * and the tools it called through PCP lately, newest first.
+ */
+export type Activity = {
+  working: boolean
+  status: { text: string; at: string } | null
+  /** `server` null: one of PCP's own tools. */
+  tools: Array<{ server: string | null; tool: string; at: string }>
+  at: string
 }
 
 export type StreamSink = {
@@ -126,6 +163,8 @@ export type Channel = {
   epoch: string
   deviceTokenId: string
   speakerTokenId: string | null
+  /** The client conversation it last came from, where PCP can tell. */
+  speakerSession: string | null
   attached: boolean
   seq: number
   ring: Array<{ seq: number; at: number; event: string; data: unknown }>
@@ -140,6 +179,11 @@ export type Channel = {
   deliveredThrough: number
   /** The session has words of the owner's and has said nothing since. */
   replyDue: boolean
+  /** The last turn that asked for a reply, and the last the phone covered. */
+  replyDueTurn: number
+  coveredTurn: number
+  fallbacks: Fallback[]
+  activity: Activity
   held: Held | null
   call: CallState
   stream: StreamSink | null
@@ -206,6 +250,13 @@ function find(vaultId: string, voiceId: string): Channel | undefined {
   return state().channels.get(keyOf(vaultId, voiceId))
 }
 
+const idleActivity = (): Activity => ({
+  working: false,
+  status: null,
+  tools: [],
+  at: new Date().toISOString(),
+})
+
 function create(vaultId: string, voiceId: string, deviceTokenId: string) {
   const mine = channelsOf(vaultId)
 
@@ -229,6 +280,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     epoch: newEpoch(),
     deviceTokenId,
     speakerTokenId: null,
+    speakerSession: null,
     attached: false,
     seq: 0,
     ring: [],
@@ -239,6 +291,10 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     delivered: new Map(),
     deliveredThrough: 0,
     replyDue: false,
+    replyDueTurn: 0,
+    coveredTurn: 0,
+    fallbacks: [],
+    activity: idleActivity(),
     held: null,
     call: "live",
     stream: null,
@@ -291,6 +347,7 @@ export function speakerChannel(
   vaultId: string,
   tokenId: string,
   voiceId: string,
+  session: string | null = null,
 ): Channel {
   const channel = find(vaultId, voiceId)
 
@@ -309,6 +366,7 @@ export function speakerChannel(
   }
 
   channel.speakerTokenId = tokenId
+  channel.speakerSession = session
   channel.attached = true
   channel.lastUsed = Date.now()
 
@@ -396,6 +454,7 @@ export function openStream(
     listen_held: channel.held !== null,
     token_expires_at: extra.tokenExpiresAt,
     share_keys: extra.shareKeys,
+    activity: channel.activity,
   })
 
   if (replay) {
@@ -447,6 +506,134 @@ export function openStream(
     if (channel.stream === sink) {
       channel.stream = null
       channel.lastUsed = Date.now()
+    }
+  }
+}
+
+// ---- What the session does --------------------------------------------------
+
+/**
+ * The state of the moment, not something that happened: it is not replayed
+ * (a stream's `hello` has it as it is then) and takes no event id.
+ */
+function noteActivity(
+  channel: Channel,
+  change: Partial<Omit<Activity, "at">>,
+): void {
+  if (channel.call === "ended") return
+  if (
+    change.status === undefined &&
+    change.tools === undefined &&
+    change.working === channel.activity.working
+  ) {
+    return
+  }
+
+  channel.activity = {
+    ...channel.activity,
+    ...change,
+    at: new Date().toISOString(),
+  }
+  channel.stream?.send("activity", channel.activity)
+}
+
+/** It waits for the owner now, or goes on with something as it listens. */
+export const noteWorking = (channel: Channel, working: boolean): void =>
+  noteActivity(channel, { working })
+
+/**
+ * A tool call of a session's starts (gateway.ts), by name only: for the
+ * conversations pinned to its token, and of those the ones its client
+ * conversation speaks in. The owner's chats share a token, so where their
+ * client is the same too PCP cannot tell them apart.
+ */
+export function noteToolCall(
+  vaultId: string,
+  tokenId: string,
+  session: string | null,
+  { server, tool }: { server: string | null; tool: string },
+): void {
+  for (const channel of channelsOf(vaultId)) {
+    if (
+      channel.speakerTokenId !== tokenId ||
+      channel.speakerSession !== session
+    ) {
+      continue
+    }
+
+    const named = {
+      server: server === null ? null : cleanSpoken(server),
+      tool: cleanSpoken(tool),
+    }
+    noteActivity(channel, {
+      working: true,
+      tools: [
+        { ...named, at: new Date().toISOString() },
+        ...channel.activity.tools.filter(
+          (each) => each.server !== named.server || each.tool !== named.tool,
+        ),
+      ].slice(0, MAX_ACTIVITY_TOOLS),
+    })
+  }
+}
+
+// ---- The phone's own lines ---------------------------------------------------
+
+/**
+ * The phone said a line itself, since the session had not spoken in time.
+ * The session hears of it with whatever it gets next (takeFallbackNote, or
+ * the next turn's message); nothing is released or sent for it. The owner
+ * heard something, so no line is due for that turn any more. Posted again,
+ * it changes nothing.
+ */
+export function noteFallback(channel: Channel, body: FallbackBody): void {
+  channel.lastUsed = Date.now()
+  const text = cleanSpoken(body.text)
+
+  if (!text || channel.call === "ended" || saidBefore(channel, text, body.at)) {
+    return
+  }
+
+  channel.fallbacks = [
+    ...channel.fallbacks,
+    {
+      text,
+      at: body.at,
+      waitedMs: body.waited_ms,
+      reached: ![...channel.inbox.values()].some(
+        (each) => each.turn.n === body.turn,
+      ),
+      told: "no" as const,
+    },
+  ].slice(-MAX_KEPT_FALLBACKS)
+  channel.coveredTurn = Math.max(channel.coveredTurn, body.turn)
+  if (channel.replyDueTurn <= channel.coveredTurn) channel.replyDue = false
+}
+
+const saidBefore = (channel: Channel, text: string, at: string): boolean =>
+  channel.fallbacks.some((each) => each.text === text && each.at === at)
+
+const untold = (channel: Channel): Fallback[] =>
+  channel.fallbacks.filter((each) => each.told === "no")
+
+/** What the session has not heard of the phone's own lines, once. */
+export function takeFallbackNote(channel: Channel): string | null {
+  const lines = untold(channel)
+  if (lines.length === 0) return null
+
+  for (const line of lines) line.told = "yes"
+  return fallbackNote(lines)
+}
+
+/** The note a message carried reached the session with it, or did not. */
+function settleFallbacks(
+  channel: Channel,
+  turnId: string,
+  told: "yes" | "no",
+): void {
+  for (const line of channel.fallbacks) {
+    if (typeof line.told === "object" && line.told.sending === turnId) {
+      line.told = told
     }
   }
 }
@@ -550,6 +737,12 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     channel.replyDue = false
   }
 
+  // A line with no more to come is the answer: what follows says otherwise.
+  const status = say.status ? { text: say.status, at: say.at } : null
+  noteActivity(channel, {
+    working: say.kind === "speak" && (status !== null || say.working === true),
+    ...(status ? { status } : {}),
+  })
   emit(channel, "say", say)
 
   return {
@@ -677,7 +870,12 @@ function noteThrough(channel: Channel): void {
 function markDelivered(channel: Channel, turnId: string, turn: KeptTurn): void {
   channel.inbox.delete(turnId)
   channel.delivered.set(turnId, turn.n)
-  if (wantsReply(turn)) channel.replyDue = true
+
+  if (wantsReply(turn)) {
+    channel.replyDueTurn = Math.max(channel.replyDueTurn, turn.n)
+    if (turn.n > channel.coveredTurn) channel.replyDue = true
+    noteWorking(channel, true)
+  }
 
   for (const id of channel.delivered.keys()) {
     if (channel.delivered.size <= MAX_REMEMBERED_TURNS) break
@@ -691,7 +889,10 @@ export function takeTurns(channel: Channel): TurnEntry[] {
     .filter(([, entry]) => !entry.sending)
     .sort(([, a], [, b]) => a.turn.n - b.turn.n)
 
-  for (const [id, entry] of taken) markDelivered(channel, id, entry.turn)
+  for (const [id, entry] of taken) {
+    settleFallbacks(channel, id, "no")
+    markDelivered(channel, id, entry.turn)
+  }
   if (taken.length > 0) noteThrough(channel)
 
   return taken.map(([, entry]) => entry)
@@ -742,7 +943,16 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   }
 
   const entry: TurnEntry = known ?? {
-    turn: keptTurn(body, (say, option) => optionLabel(channel, say, option)),
+    turn: keptTurn(
+      {
+        ...body,
+        // Told apart, with why (noteFallback): not a second time here.
+        local: body.local.filter(
+          ({ text, at }) => !saidBefore(channel, cleanSpoken(text), at),
+        ),
+      },
+      (say, option) => optionLabel(channel, say, option),
+    ),
     sending: false,
     arrived: ++channel.arrivals,
   }
@@ -756,10 +966,21 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   if (asMessage) {
     entry.sending = true
 
+    // Kept, since a retry with other words would count as another message.
+    if (entry.message === undefined) {
+      const lines = untold(channel)
+      for (const line of lines) line.told = { sending: body.turn_id }
+      entry.message = turnMessage(
+        channel.voiceId,
+        entry.turn,
+        lines.length > 0 ? fallbackNote(lines) : null,
+      )
+    }
+
     return {
       route: "message",
       sessionId: body.session_id!,
-      message: turnMessage(channel.voiceId, entry.turn),
+      message: entry.message,
     }
   }
 
@@ -771,6 +992,7 @@ export function turnSent(channel: Channel, turnId: string): void {
   const entry = channel.inbox.get(turnId)
 
   if (entry) {
+    settleFallbacks(channel, turnId, "yes")
     markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
   }
@@ -963,6 +1185,8 @@ export function deleteChannel(
   channel.delivered.clear()
   channel.ring = []
   channel.replyDue = false
+  channel.fallbacks = []
+  channel.activity = idleActivity()
 
   return { channel, shown }
 }

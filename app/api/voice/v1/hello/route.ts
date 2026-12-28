@@ -1,5 +1,6 @@
 import { deviceSummary } from "@/lib/core/voice/device/server"
 import {
+  FALLBACK_AFTER_MS,
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
   MAX_TURN_CHARS,
@@ -39,6 +40,7 @@ export const GET = voiceRoute({}, async (scope) => {
       say_chars: MAX_SAY_CHARS,
       turn_chars: MAX_TURN_CHARS,
       hold_s: MAX_HOLD_SECONDS,
+      fallback_s: FALLBACK_AFTER_MS / 1_000,
       heartbeat_s: STREAM_HEARTBEAT_MS / 1_000,
     },
   }

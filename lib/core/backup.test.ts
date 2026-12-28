@@ -117,6 +117,11 @@ import {
   setupVault,
   unlockOwnerVault,
 } from "./vault"
+import {
+  createTokenGroup,
+  deleteTokenGroup,
+  listTokenGroups,
+} from "./token-groups"
 import { tokenName } from "./token-names"
 import { ensureSealed } from "./sealing/convert"
 import { toolNamed, toolsWhere } from "./test-servers"
@@ -1032,6 +1037,67 @@ describe("restoring", { timeout: 60_000 }, () => {
         EXPORT_PASSWORD,
       ),
     ).rejects.toThrow(/not consistent.*phone's server/)
+  })
+
+  it("carries groups of tokens and what a member has of its own, and restores a file from before them", async () => {
+    const { ctx, token } = await populate()
+    const { tokenId } = (await resolveApiToken(token))!
+    const group = await createTokenGroup(ctx, {
+      name: "Chats",
+      baseId: tokenId,
+    })
+    const groupOwn = JSON.stringify({
+      switches: { runCode: true },
+      servers: { ids: {} },
+      skills: { ids: {} },
+    })
+    await db().apiToken.update({ where: { id: tokenId }, data: { groupOwn } })
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const restore = async (from: Buffer) =>
+      restoreExport(
+        (await readExport(from, EXPORT_PASSWORD)).payload,
+        { into: "vault", ctx },
+        { restoreHostSettings: false },
+      )
+    const row = () =>
+      db().apiToken.findUniqueOrThrow({
+        where: { id: tokenId },
+        select: { groupId: true, groupOwn: true },
+      })
+
+    // The preview lists tokens: a group is none. Deleted since, it is back,
+    // for it held no key that a restore would bring back to life.
+    const { preview } = await readExport(file, EXPORT_PASSWORD)
+    expect(preview.tokens).toHaveLength(1)
+    await deleteTokenGroup(ctx, group.id)
+    await restore(file)
+    expect(await row()).toEqual({ groupId: group.id, groupOwn })
+    expect((await listTokenGroups(ctx))[0]).toMatchObject({
+      id: group.id,
+      name: "Chats",
+      members: [{ id: tokenId }],
+    })
+
+    const older = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    older.tables.apiTokens = older.tables.apiTokens.filter(
+      (each) => each.id === tokenId,
+    )
+    for (const each of older.tables.apiTokens as Record<string, unknown>[]) {
+      delete each.isGroup
+      delete each.groupId
+      delete each.groupOwn
+    }
+    await restore(await encodeExport(older, EXPORT_PASSWORD))
+    expect(await row()).toEqual({ groupId: null, groupOwn: null })
+
+    // A token is no group, so nothing can be made to follow one.
+    const wrong = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    for (const each of wrong.tables.apiTokens as Record<string, unknown>[]) {
+      if (each.id === tokenId) each.groupId = tokenId
+    }
+    await expect(
+      readExport(await encodeExport(wrong, EXPORT_PASSWORD), EXPORT_PASSWORD),
+    ).rejects.toThrow(/not consistent.*token's group/)
   })
 
   it("carries a wrapper and what it was approved as, and restores a file from before wrappers", async () => {

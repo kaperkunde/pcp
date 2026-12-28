@@ -144,7 +144,8 @@ export function carriedRevocations(
   const here = new Map(replacing.map((token) => [token.id, token.revokedAt]))
 
   for (const token of payload.tables.apiTokens) {
-    if (token.revokedAt !== null) {
+    // A group of tokens has no key to cut off (token-groups.ts).
+    if (token.revokedAt !== null || token.isGroup) {
       continue
     }
 

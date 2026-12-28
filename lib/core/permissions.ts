@@ -104,6 +104,12 @@ import {
   type ServerChangeAsk,
 } from "./server-changes"
 import {
+  applyTokenGroupChange,
+  describeTokenGroupAsk,
+  type TokenGroupChangeAsk,
+  type TokenGroupShown,
+} from "./token-group-changes"
+import {
   applySignInChange,
   describeSignInChangeAsk,
   signInNewSecret,
@@ -392,6 +398,7 @@ import {
 } from "./web-fetch"
 import { approvalDetails } from "./voice/approval-details"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
+import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 import {
   applySecretChange,
@@ -636,6 +643,7 @@ export type PermissionAsk =
   | { kind: "server_change"; input: ServerChangeAsk }
   | { kind: "settings_change"; input: SettingsChangeAsk }
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
+  | { kind: "token_group_change"; input: TokenGroupChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
@@ -721,6 +729,8 @@ export type PermissionView = {
   wrapper: WrapperShown | null
   /** A tool's groups an assistant proposed (#232), in full beside what is there now. */
   toolGroups: ToolGroupsShown | null
+  /** What a proposed change to a group of tokens does to each token. */
+  tokenGroup: TokenGroupShown | null
   /**
    * A run's declared calls that ask (#226, code/declared.ts), each in full,
    * for the page to list; null for other requests and once answered.
@@ -1449,6 +1459,11 @@ function describeAsk(ask: PermissionAsk): {
         target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "token_group_change":
+      return {
+        target: `token_group:${JSON.stringify([ask.input.group, ask.input.add, ask.input.remove])}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "pcp_update":
       return {
         target: `pcp_update:${ask.input.to}`,
@@ -1522,6 +1537,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "propose_settings_change"
     case "tool_groups_change":
       return "propose_tool_groups"
+    case "token_group_change":
+      return "propose_token_group"
     case "pcp_update":
       return "update_pcp"
     case "run":
@@ -1983,6 +2000,7 @@ async function summarizeRow(
   wrapper?: WrapperShown
   repo?: RepoShown
   toolGroups?: ToolGroupsShown
+  tokenGroup?: TokenGroupShown
   ownerOnly?: string[]
 }> {
   const args = readArgs(ctx, row)
@@ -2117,6 +2135,16 @@ async function summarizeRow(
     const asked = await describeServerChangeAsk(
       ctx,
       args as ServerChangeAsk,
+      row.status === "pending",
+    )
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "token_group_change") {
+    const asked = await describeTokenGroupAsk(
+      ctx,
+      args as TokenGroupChangeAsk,
       row.status === "pending",
     )
 
@@ -2681,6 +2709,7 @@ async function toView(
     skill = null,
     wrapper = null,
     toolGroups = null,
+    tokenGroup = null,
     repo = null,
     full = null,
     files = [],
@@ -2722,6 +2751,7 @@ async function toView(
     skill,
     wrapper,
     toolGroups,
+    tokenGroup,
     repo,
     run:
       kind === "run" && status === "pending"
@@ -4726,26 +4756,37 @@ export async function decidePermission(
                                                             },
                                                           ),
                                                         )
-                                                      : kind === "pcp_update"
+                                                      : kind ===
+                                                          "token_group_change"
                                                         ? text(
-                                                            await applyPcpUpdate(
+                                                            await applyTokenGroupChange(
+                                                              ctx,
                                                               readArgs(
                                                                 ctx,
                                                                 row,
-                                                              ) as PcpUpdateAsk,
+                                                              ) as TokenGroupChangeAsk,
                                                             ),
                                                           )
-                                                        : await executeRegister(
-                                                            ctx,
-                                                            row,
-                                                            publicUrl,
-                                                            executor,
-                                                            typedValue,
-                                                            allowPrivate ===
-                                                              true,
-                                                            chosenAccess,
-                                                            chosenLimits,
-                                                          )
+                                                        : kind === "pcp_update"
+                                                          ? text(
+                                                              await applyPcpUpdate(
+                                                                readArgs(
+                                                                  ctx,
+                                                                  row,
+                                                                ) as PcpUpdateAsk,
+                                                              ),
+                                                            )
+                                                          : await executeRegister(
+                                                              ctx,
+                                                              row,
+                                                              publicUrl,
+                                                              executor,
+                                                              typedValue,
+                                                              allowPrivate ===
+                                                                true,
+                                                              chosenAccess,
+                                                              chosenLimits,
+                                                            )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -6038,17 +6079,8 @@ async function executeRegister(
     await writeServerLimits(ctx, id, limits)
   }
 
-  const token = await db().apiToken.findUniqueOrThrow({
-    where: { id: row.tokenId },
-    select: { allowAllServers: true },
-  })
-
   // A token scoped to chosen servers reaches the one it just added.
-  if (!token.allowAllServers) {
-    await db().apiTokenServer.create({
-      data: { tokenId: row.tokenId, serverId: id },
-    })
-  }
+  await addToReach(ctx, row.tokenId, { serverId: id })
 
   await db().permissionRequest.update({
     where: { id: row.id },

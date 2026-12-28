@@ -215,6 +215,11 @@ async function factsOf(
     }
     case "settings_change":
       return { items: ask.input.changes.length }
+    case "token_group_change":
+      return {
+        action: ask.input.base ? "create" : "change",
+        items: ask.input.effects.length,
+      }
     case "repo_change":
     case "pcp_update":
       return {}

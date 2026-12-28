@@ -103,7 +103,7 @@ import {
   type MemoryOutcome,
 } from "./memories"
 import { registerNotificationTools } from "./gateway/notifications"
-import { registerVoiceTools } from "./gateway/voice"
+import { registerVoiceTools, VOICE_TOOLS } from "./gateway/voice"
 import { PROPOSES, READS } from "./gateway/own-tools"
 import { progressFor } from "./gateway/progress"
 import {
@@ -418,6 +418,7 @@ import {
 } from "./upstream"
 import { searchSimilarities } from "./embeddings/index"
 import { PCP_VERSION } from "./version"
+import { noteToolCall } from "./voice/channel"
 import { decideFetch, runFetch } from "./web-fetch"
 import {
   OWN_SERVER_ID,
@@ -525,6 +526,13 @@ import {
 import { parsePointer } from "./openapi/patch"
 import { scriptRunner } from "./tool-groups/run"
 import { proposeToolGroups } from "./tool-groups/admin"
+import {
+  MAX_GROUP_CHANGE_NOTE,
+  MAX_GROUP_CHANGE_TOKENS,
+  proposeTokenGroupChange,
+  tokenGroupsForAssistant,
+  type TokenGroupProposal,
+} from "./token-group-changes"
 import {
   MAX_GROUP_ARGUMENT_CHARS,
   MAX_GROUP_ARGUMENTS,
@@ -1448,6 +1456,15 @@ export function buildGatewayServer(
 
   const slugs = servers.map((entry) => entry.slug)
   const bySlug = new Map(servers.map((entry) => [entry.slug, entry]))
+
+  /** A call starts: its names, for the phone of a session on a voice call. */
+  const callStarts = (server: string | null, tool: string) =>
+    noteToolCall(
+      scope.ctx.vaultId,
+      scope.tokenId,
+      scope.client?.sessionKey ?? null,
+      { server, tool },
+    )
 
   /** What linked repositories' changes this token may help with. */
   const repoScope = () => ({
@@ -3655,6 +3672,8 @@ export function buildGatewayServer(
       return failure(tierRefusal(target.slug, tool), "forbidden")
     }
 
+    callStarts(target.name, tool.name)
+
     const unfit = await argumentsUnfit(target, tool.name, row, callArgs, {
       fix,
       tier: tool.tier,
@@ -3879,6 +3898,7 @@ export function buildGatewayServer(
     }
 
     lookedUp?.(found.tool.tier === "read")
+    callStarts(found.server.name, found.tool.name)
 
     // As execute_<tier>'s: checked before anything runs or asks.
     const row = await toolRow(found.server.id, found.tool.name)
@@ -4304,6 +4324,8 @@ export function buildGatewayServer(
         return null
       }
 
+      if (!VOICE_TOOLS.has(found.tool.name)) callStarts(null, found.tool.name)
+
       return {
         tool: guardedOwnTool(found.tool, rerun === true),
         args: args ?? {},
@@ -4480,6 +4502,7 @@ export function buildGatewayServer(
     }
 
     lookedUp?.(own === "read")
+    callStarts(null, found.tool.name)
 
     const { lead: _lead, ...bare } = hooks
     // A program's call has no MCP request of its own: a stand-in whose
@@ -9069,6 +9092,94 @@ export function buildGatewayServer(
 
         throw error
       }
+    },
+  })
+
+  // Groups of tokens (token-group-changes.ts): their names, and a proposal
+  // of who is in one, which the owner reads with what each token gains and
+  // loses. An assistant is told neither.
+  register({
+    name: "list_token_groups",
+    title: "List token groups",
+    description:
+      "List token groups and the owner's tokens, by name: every assistant's token in PCP, the group it is in, and which one is yours. Tokens in a group share one set of permissions. Read before propose_token_group. Names only: never a token's value, nor what another token may do.",
+    input: z.object({}),
+    output: z.object({
+      tokens: z.array(
+        z.object({
+          name: z.string(),
+          group: z.string().nullable(),
+          this_token: z.boolean(),
+        }),
+      ),
+      groups: z.array(z.string()),
+    }),
+    annotations: READS,
+    async run() {
+      return json(await tokenGroupsForAssistant(scope.ctx, scope.tokenId))
+    },
+  })
+
+  const TOKEN_NAME = z.string().min(1).max(200)
+
+  register({
+    name: "propose_token_group",
+    title: "Propose a token group",
+    description: `Propose a token group for the owner to make, or who is in one: tokens in a group share one set of permissions, so assistants stay in step. With create_from it makes the group, with the permissions that token has now; add puts tokens in (each gets the group's permissions in place of its own), remove takes tokens out (each keeps what it has now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see every token it is about and what each one gains or loses, and nothing changes until they agree, and only if it is all still so. Name tokens and groups as list_token_groups does. What a group may do only the owner changes, on its page. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    input: z.object({
+      group: z
+        .string()
+        .min(1)
+        .max(80)
+        .describe(
+          "The group's name: one there is, or with create_from a new one.",
+        ),
+      create_from: TOKEN_NAME.optional().describe(
+        "Make the group: the name of the token it starts from, which is its first.",
+      ),
+      add: z
+        .array(TOKEN_NAME)
+        .max(MAX_GROUP_CHANGE_TOKENS)
+        .optional()
+        .describe("Names of the tokens to put in the group."),
+      remove: z
+        .array(TOKEN_NAME)
+        .max(MAX_GROUP_CHANGE_TOKENS)
+        .optional()
+        .describe("Names of the tokens to take out of the group."),
+      note: z
+        .string()
+        .max(4 * MAX_GROUP_CHANGE_NOTE)
+        .describe(
+          `Why, for the owner, in one line of at most ${MAX_GROUP_CHANGE_NOTE} characters.`,
+        ),
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing would change, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    async run(args: TokenGroupProposal) {
+      if (
+        !checkRateLimit(
+          `token-group-propose:${scope.tokenId}`,
+          ACCESS_PROPOSALS,
+        ).allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const ask = await proposeTokenGroupChange(scope.ctx, args)
+
+      return ask
+        ? asked({ kind: "token_group_change", input: ask })
+        : ok(
+            { kind: "unchanged" },
+            { text: "Nothing to propose: the group is already so." },
+          )
     },
   })
 

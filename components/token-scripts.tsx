@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react"
 
+import { GroupLevelNote } from "@/components/token-group-scope"
 import { Button } from "@kaperkunde/ui/button"
 import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
 import { removeScriptSiteAction } from "@/lib/actions/browser-scripts"
@@ -21,6 +22,8 @@ export function TokenScriptSites({
     site: string
     access: "allowed" | "blocked"
     reach: string[]
+    /** The line is its group's, not its own (token-groups.ts). */
+    inGroup: boolean
   }>
 }) {
   const [pending, startTransition] = useTransition()
@@ -33,7 +36,7 @@ export function TokenScriptSites({
       footer={result.status === "error" ? result.error : undefined}
     >
       <List as="ul">
-        {sites.map(({ site, access, reach }) => (
+        {sites.map(({ site, access, reach, inGroup }) => (
           <ListRow
             as="li"
             key={site}
@@ -44,19 +47,30 @@ export function TokenScriptSites({
                 : "Scripts blocked"
             }
             trailing={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={pending}
-                onClick={() =>
-                  startTransition(async () => {
-                    setResult(await removeScriptSiteAction(tokenId, site))
-                  })
-                }
-              >
-                Take back
-              </Button>
+              <span className="flex flex-wrap items-center justify-end gap-2">
+                <GroupLevelNote
+                  tokenId={tokenId}
+                  target={{ kind: "script", site }}
+                  label={`scripts at ${site}`}
+                  own={!inGroup}
+                  inGroup={inGroup ? access : null}
+                />
+                {inGroup ? null : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={pending}
+                    onClick={() =>
+                      startTransition(async () => {
+                        setResult(await removeScriptSiteAction(tokenId, site))
+                      })
+                    }
+                  >
+                    Take back
+                  </Button>
+                )}
+              </span>
             }
           />
         ))}
