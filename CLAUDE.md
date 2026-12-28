@@ -223,6 +223,10 @@ so in the summary; the bump itself waits for the request.
   (`lib/core/call-handles.ts`: an HMAC under the vault key over the token,
   the tool and its schema's hash, the same for every tier), and check the
   arguments with that validator before anything runs or asks the owner.
+  Never a tool's name, on purpose: assistants guess arguments from memory.
+  A search's results carry a handle only with `schemas`, beside the current
+  inputSchema it was made for, whole (what does not fit is named, to look up
+  by its ref); a result line alone has none.
   run_<tier>'s `pcp.call` keeps names.
 - Tool tiers (`lib/core/tool-tiers.ts`): every tool is Read, Write or
   Destructive, and `effectiveTier` is the one truth: the owner's choice,

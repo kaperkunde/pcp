@@ -259,6 +259,10 @@ and these tools, which are all its app lists:
 | `execute_write`       | The same, for a Write tool (it changes things, deletes nothing for good) or a Read one.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `execute_destructive` | The same, for any tool, a Destructive one (it can change or delete for good, or says nothing about it) included.                                                                                                                                                                                                                                                                                                                                                                                                             |
 
+With `schemas: true`, a search gives each tool it finds with its schema and
+`call_handle` at once, so it can run without a second look; `searches` makes
+several searches in one call, each with its own limit.
+
 Behind them are PCP's own tools, which `search` finds and the `execute`
 tool of each one's tier runs by name, `{"tool": "check_permission",
 "arguments": {…}}`:

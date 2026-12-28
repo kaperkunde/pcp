@@ -201,7 +201,9 @@ describe("the cache", () => {
   it("embeds each text once, keeps it encrypted, and ranks by nearness", async () => {
     const { provider, calls } = fakeProvider()
 
-    const first = await semanticScores(ctx, provider, items, "store a file")
+    const first = (
+      await semanticScores(ctx, provider, items, ["store a file"])
+    )[0]
     expect(first?.get("tool files/put")).toBeGreaterThan(
       first!.get("tool github/create_issue")!,
     )
@@ -217,14 +219,34 @@ describe("the cache", () => {
     }
 
     calls.length = 0
-    const again = await semanticScores(ctx, provider, items, "launch")
+    const again = (await semanticScores(ctx, provider, items, ["launch"]))[0]
     expect(again?.size).toBe(items.length)
     expect(calls.map((call) => call.input)).toEqual(["query"])
   })
 
+  it("ranks several queries from one request, each as on its own", async () => {
+    const { provider, calls } = fakeProvider()
+    const queries = ["store a file", "", "launch", "store a file"]
+    const together = await semanticScores(ctx, provider, items, queries)
+
+    // The empty one is not sent, and one asked twice is sent once.
+    expect(
+      calls.filter((call) => call.input === "query").map((call) => call.texts),
+    ).toEqual([["store a file", "launch"]])
+
+    for (const [index, query] of queries.entries()) {
+      expect(together[index]).toEqual(
+        (await semanticScores(ctx, provider, items, [query]))[0],
+      )
+    }
+
+    expect(together[1]).toBeNull()
+    expect(together[2]).not.toEqual(together[0])
+  })
+
   it("embeds a changed text again, and another provider's apart", async () => {
     const { provider, calls } = fakeProvider()
-    await semanticScores(ctx, provider, items, "file")
+    await semanticScores(ctx, provider, items, ["file"])
 
     calls.length = 0
     const changed = items.map((item) =>
@@ -232,13 +254,13 @@ describe("the cache", () => {
         ? { ...item, text: "put: Upload a container image." }
         : item,
     )
-    await semanticScores(ctx, provider, changed, "file")
+    await semanticScores(ctx, provider, changed, ["file"])
     expect(calls.find((call) => call.input === "document")?.texts).toEqual([
       "put: Upload a container image.",
     ])
 
     const other = fakeProvider("other\nmodel")
-    await semanticScores(ctx, other.provider, items, "file")
+    await semanticScores(ctx, other.provider, items, ["file"])
     expect(
       other.calls.find((call) => call.input === "document")?.texts,
     ).toHaveLength(items.length)
@@ -248,7 +270,7 @@ describe("the cache", () => {
     const { provider, state } = fakeProvider()
     state.fail = "document"
 
-    const scores = await semanticScores(ctx, provider, items, "file")
+    const scores = (await semanticScores(ctx, provider, items, ["file"]))[0]
     expect(scores?.size).toBe(0)
     expect(await db().embeddingVector.count()).toBe(0)
   })
@@ -256,15 +278,17 @@ describe("the cache", () => {
   it("answers null, for keywords alone, when the query fails or takes too long", async () => {
     const { provider, state, state2 } = fakeProvider()
     state.fail = "query"
-    expect(await semanticScores(ctx, provider, items, "file")).toBeNull()
+    expect((await semanticScores(ctx, provider, items, ["file"]))[0]).toBeNull()
 
     state.fail = null
     state2.hang = true
     expect(
-      await semanticScores(ctx, provider, items, "file", {
-        queryTimeoutMs: 20,
-        itemsTimeoutMs: 20,
-      }),
+      (
+        await semanticScores(ctx, provider, items, ["file"], {
+          queryTimeoutMs: 20,
+          itemsTimeoutMs: 20,
+        })
+      )[0],
     ).toBeNull()
   })
 
@@ -275,7 +299,7 @@ describe("the cache", () => {
       skills: false,
       memories: false,
     })
-    await semanticScores(ctx, provider, items, "upload a file")
+    await semanticScores(ctx, provider, items, ["upload a file"])
 
     // The same address and model name, serving longer vectors.
     const longer: EmbeddingProvider = {
@@ -286,21 +310,25 @@ describe("the cache", () => {
         ),
     }
     calls.length = 0
-    const first = await semanticScores(ctx, longer, items, "upload a file")
+    const first = (
+      await semanticScores(ctx, longer, items, ["upload a file"])
+    )[0]
     expect(first?.size).toBe(0)
     expect(await db().embeddingVector.count()).toBe(0)
 
-    const second = await semanticScores(ctx, longer, items, "upload a file")
+    const second = (
+      await semanticScores(ctx, longer, items, ["upload a file"])
+    )[0]
     expect(second?.size).toBe(items.length)
     expect(calls.filter((call) => call.input === "document")).toHaveLength(1)
 
-    await semanticScores(ctx, longer, items, "upload a file")
+    await semanticScores(ctx, longer, items, ["upload a file"])
     expect(calls.filter((call) => call.input === "document")).toHaveLength(1)
   })
 
   it("is removed by the cleanup once unused, and with a new provider", async () => {
     const { provider } = fakeProvider()
-    await semanticScores(ctx, provider, items, "file")
+    await semanticScores(ctx, provider, items, ["file"])
     const count = items.length
 
     expect(await pruneEmbeddingVectors(new Date())).toBe(0)
@@ -308,7 +336,7 @@ describe("the cache", () => {
       await pruneEmbeddingVectors(new Date(Date.now() + 31 * 86_400_000)),
     ).toBe(count)
 
-    await semanticScores(ctx, provider, items, "file")
+    await semanticScores(ctx, provider, items, ["file"])
     const secret = await createSecret(ctx, { name: "voyage", value: "k" })
     await writeEmbeddingsConfig(ctx, {
       provider: "voyage",
@@ -600,7 +628,7 @@ describe("the provider", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
 
     expect(
-      await searchSimilarities(ctx, ITEMS, "file", embeddingProvider),
+      (await searchSimilarities(ctx, ITEMS, ["file"], embeddingProvider))[0],
     ).toBeNull()
     // The query was asked for; no vector was stored.
     expect(received.length).toBeGreaterThan(0)
@@ -610,7 +638,7 @@ describe("the provider", () => {
   it("asks nothing without a provider", async () => {
     const open = vi.fn(embeddingProvider)
 
-    expect(await searchSimilarities(ctx, ITEMS, "file", open)).toBeNull()
+    expect((await searchSimilarities(ctx, ITEMS, ["file"], open))[0]).toBeNull()
     expect(open).not.toHaveBeenCalled()
     expect(received).toHaveLength(0)
   })

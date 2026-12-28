@@ -630,7 +630,7 @@ describe("PCP's own tools", () => {
       '"limit" is 500, but the inputSchema says at most 50.',
     )
     expect(text).toContain(
-      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit).',
+      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit, schemas, searches).',
     )
     expect(appendRequestLog).toHaveBeenCalledWith(
       expect.objectContaining({
