@@ -1101,7 +1101,6 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         skillIds: [],
         manageEndpoints: true,
         keepMemories: true,
-        memoryMigration: false,
         webFetch: true,
         runCode: true,
         manageWrappers: true,
