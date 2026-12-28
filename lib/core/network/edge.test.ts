@@ -4,6 +4,7 @@ import https from "node:https"
 import type { AddressInfo } from "node:net"
 import tls from "node:tls"
 
+import * as x509 from "@peculiar/x509"
 import acme from "acme-client"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -286,6 +287,23 @@ describe("the TLS-ALPN-01 challenge on port 443", () => {
     expect((await handshake(port, { ALPNProtocols: ["http/1.1"] })).ok).toBe(
       false,
     )
+  })
+
+  it("is answered with a certificate whose key may sign, which the desktop app's crypto insists on", async () => {
+    const { cert } = await alpnCertificate(domain, keyAuthorization)
+    const parsed = new x509.X509Certificate(cert)
+
+    // Plain Node serves one without it; Electron's BoringSSL does not.
+    expect(parsed.getExtension(x509.KeyUsagesExtension)?.usages).toBe(
+      x509.KeyUsageFlags.digitalSignature,
+    )
+    // What Let's Encrypt checks: self-signed, this one name, and the
+    // acmeIdentifier extension marked critical.
+    expect(await parsed.isSelfSigned()).toBe(true)
+    expect(new crypto.X509Certificate(cert).subjectAltName).toBe(
+      `DNS:${domain}`,
+    )
+    expect(parsed.getExtension("1.3.6.1.5.5.7.1.31")?.critical).toBe(true)
   })
 
   it("leaves every other connection the normal certificate", async () => {

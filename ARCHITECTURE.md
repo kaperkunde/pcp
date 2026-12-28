@@ -4862,7 +4862,10 @@ in. While HTTPS is on, PCP opens two listeners of its own next to Next's:
 name is PCP's either with HTTP-01 (a file on port 80) or with TLS-ALPN-01
 (RFC 8737: a handshake on port 443 asking for the protocol `acme-tls/1`
 alone, answered with a self-signed certificate for the name that carries the
-key authorization's SHA-256 in its acmeIdentifier extension). A name of the
+key authorization's SHA-256 in its acmeIdentifier extension). PCP makes that
+certificate itself (`alpnCertificate`): acme-client's lacks the
+digitalSignature key usage, and the desktop app's crypto (Electron's
+BoringSSL) refuses to serve it. A name of the
 owner's own tries HTTP-01 first, since a router forwards port 80 as readily
 as 443 and some providers block only 80; a pcp.gg name tries TLS-ALPN-01
 first, because pcp.gg carries port 443 to PCP untouched, while a proxy in
