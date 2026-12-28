@@ -10,6 +10,8 @@ import {
   type Directory,
   type Relay,
 } from "@kaperkunde/pcpgg-protocol/relay"
+// Before acme-client, whose @peculiar/x509 needs it.
+import "reflect-metadata"
 import acme from "acme-client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
