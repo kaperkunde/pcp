@@ -5494,6 +5494,14 @@ token ends its stream and forgets its conversations; revoking a session's
 releases what it holds, and no other token takes its place in that
 conversation. A stream also ends once the sign-in it was opened with does.
 
+A session that works without a word is silence on the phone, so PCP keeps
+whether it owes the owner a reply: words of theirs reached it (not ones the
+phone answered itself) and it has spoken nothing since; a status line, which is
+only shown, does not count. Until it speaks, every answer of the three tools
+has `reply_due`, which asks for one short line before any other work, also at
+the end of its text, and a turn sent as a message ends the same way. It is a
+nudge, never a refusal: a session may keep quiet when asked to.
+
 The owner's yes to a request of the phone's (start this session, answer that
 prompt) runs the call there and then. The phone makes the same request again
 once it hears of the yes, and gets what that run answered

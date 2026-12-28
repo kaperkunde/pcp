@@ -84,11 +84,27 @@ function turnLines(voiceId: string, turn: KeptTurn): string[] {
   return lines
 }
 
+/**
+ * What a session is told while it owes the owner a reply: words of PCP's,
+ * where it reads what they said, since on the phone its work is silence.
+ */
+export const REPLY_DUE =
+  "Reply now: before any other tool call, speak one short line to the owner (an answer, or that you are on it). Until you do, they hear nothing. Only if they asked for quiet, say nothing."
+
+/** Whether the owner said something that the phone did not answer itself. */
+export function wantsReply(turn: KeptTurn): boolean {
+  return (
+    !turn.handled_locally &&
+    (turn.heard !== "" || turn.option !== null || turn.go_ahead)
+  )
+}
+
 /** The message a turn sends to a session that is not listening. */
 export function turnMessage(voiceId: string, turn: KeptTurn): string {
   return [
     ...turnLines(voiceId, turn),
     `Answer with speak (voice id ${voiceId}).`,
+    ...(wantsReply(turn) ? [REPLY_DUE] : []),
   ].join("\n")
 }
 

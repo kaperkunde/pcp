@@ -23,7 +23,7 @@ import {
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
 } from "../voice/limits"
-import { cleanSay, cleanSpoken, turnsText } from "../voice/turn-text"
+import { cleanSay, cleanSpoken, REPLY_DUE, turnsText } from "../voice/turn-text"
 import { SESSION_TURN, sessionTurn, type KeptTurn } from "../voice/turns"
 import type { RegisterOwnTool } from "./own-tools"
 import { progressSender } from "./progress"
@@ -65,6 +65,12 @@ const shared = {
   turns: z.array(SESSION_TURN),
   phone: z.enum(["connected", "offline"]),
   call: z.enum(["live", "muted", "ended"]),
+  reply_due: z
+    .string()
+    .nullable()
+    .describe(
+      "Set while the owner said something and you have spoken nothing since: do what it says before anything else.",
+    ),
 }
 
 export function registerVoiceTools(
@@ -109,21 +115,29 @@ export function registerVoiceTools(
     value: T,
     turns: KeptTurn[],
     said: string,
-  ) =>
-    ok(
+  ) => {
+    const replyDue =
+      channel.replyDue && channel.call !== "ended" ? REPLY_DUE : null
+
+    return ok(
       {
         ...value,
         turns: turns.map(sessionTurn),
         phone: phoneState(channel),
         call: channel.call,
+        reply_due: replyDue,
       },
       {
-        text:
-          turns.length > 0
-            ? `${said}\n\n${HEARD}\n\n${turnsText(channel.voiceId, turns)}`
-            : said,
+        text: [
+          said,
+          ...(turns.length > 0
+            ? [HEARD, turnsText(channel.voiceId, turns)]
+            : []),
+          ...(replyDue ? [replyDue] : []),
+        ].join("\n\n"),
       },
     )
+  }
 
   register({
     name: "speak",
@@ -297,7 +311,7 @@ export function registerVoiceTools(
   register({
     name: "listen",
     title: "Listen for the owner's voice",
-    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
+    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
     input: z.object({
       voice_id: voiceId,
       timeout_seconds: holdSeconds,
