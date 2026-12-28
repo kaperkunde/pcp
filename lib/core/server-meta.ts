@@ -4,6 +4,7 @@ import type { VaultContext } from "./context"
 import { keyedHash } from "./crypto"
 import { db } from "./db"
 import { notFound } from "./errors"
+import type { JwtValues } from "./signing/config"
 import {
   groupSelect,
   type Opened,
@@ -58,6 +59,8 @@ export type ServerMeta = {
   davHomeUrl: string | null
   /** device: the owner's phone, as it last announced itself. */
   device?: DeviceMeta | null
+  /** signed with a JWT: whose key it is (signing/config.ts), not a secret. */
+  jwtValues?: JwtValues | null
 }
 
 /**
@@ -121,6 +124,7 @@ const BLANK: ServerMeta = {
   sshHostKey: null,
   davHomeUrl: null,
   device: null,
+  jwtValues: null,
 }
 
 export const SERVER_META_KEYS = Object.keys(BLANK) as ServerMetaKey[]
@@ -130,7 +134,7 @@ export const SERVER_META: SealedGroup<ServerMeta, "meta"> = {
   idKey: "id",
   aad: (id) => `mcp_server:${id}:meta`,
   blank: BLANK,
-  sealedOnly: ["device"],
+  sealedOnly: ["device", "jwtValues"],
 }
 
 /** The columns a reader selects to read every sealed value of a server. */

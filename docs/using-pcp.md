@@ -101,6 +101,17 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    goes in; it holds no secret and runs nothing. You choose the key id and
    the secret it signs with; PCP keeps the token in memory only, gets a new
    one when the API says so, and never sends the secret itself.
+   Signed requests are also how you add an API that wants a **token signed
+   with a private key** (a JWT): Apple's App Store Connect, a GitHub App, a
+   Google service account, Snowflake. Paste the text of the `.p8` or `.pem`
+   file as the secret, and enter the key id and issuer the provider shows
+   beside it. PCP makes the token itself, uses it for a few minutes and
+   replaces it in time; where the API wants that, it is first exchanged for
+   an access token. For an API without a ready-made setting, choose Another
+   API and fill in what its documentation says. For App Store Connect,
+   upload the `openapi.oas.json` from Apple's own OpenAPI download and enter
+   `https://api.appstoreconnect.apple.com` as the base URL; with
+   **Read-only** off its tools can change your apps.
    **Read-only** offers only GET operations.
    Requests go to the base URL saved on the endpoint, which PCP never changes on
    its own when the schema does. A secret is only sent to an address you typed,
@@ -468,7 +479,9 @@ secret PCP does not hold yet, an API key or the password for a user name, is
 typed in by you on that page, so its value never passes through the
 assistant. For an API with signed requests the page also shows how it signs,
 the recipe in full, and the key id by its name; a key id or token you do not
-hold yet the assistant asks you for first, on its own page. An API added that way reaches public addresses only until you
+hold yet the assistant asks you for first, on its own page. For an API that wants a token signed
+with a private key it shows whose key it is and where the token comes from,
+and you paste the key in there. An API added that way reaches public addresses only until you
 allow private ones on the endpoint's page.
 
 With **read and change API endpoints**, `get_endpoint` and `update_endpoint`

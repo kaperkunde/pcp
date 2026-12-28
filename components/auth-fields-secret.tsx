@@ -26,6 +26,7 @@ export function SecretChoice({
   hint,
   suggestion,
   name = "authSecretId",
+  signedWith = false,
 }: {
   prefix: string
   label: string
@@ -39,12 +40,14 @@ export function SecretChoice({
   suggestion: SecretSuggestion
   /** The form field the choice is sent as. */
   name?: string
+  /** PCP signs with it and never sends it, as `hint` says. */
+  signedWith?: boolean
 }) {
   return (
     <Field
       label={label}
       htmlFor={`${prefix}-secret`}
-      hint={`${hint ? `${hint} ` : ""}Stored encrypted; PCP sends it, an assistant never sees it.`}
+      hint={`${hint ? `${hint} ` : ""}Stored encrypted; ${signedWith ? "" : "PCP sends it, "}an assistant never sees it.`}
     >
       <SecretPicker
         id={`${prefix}-secret`}

@@ -10,7 +10,7 @@ import { Field } from "@kaperkunde/ui/label"
 import { createPickedSecretAction } from "@/lib/actions/secrets"
 import { suggestSecretName } from "@/lib/secret-suggestion"
 import { loginNameHints } from "@/components/secret-field-hints"
-import { SecretInput } from "@/components/secret-input"
+import { SecretValueInput } from "@/components/secret-input"
 
 export type SecretOption = { id: string; name: string }
 
@@ -22,6 +22,8 @@ export type SecretSuggestion = {
   from?: string
   /** Or the words themselves, where the form holds none: a provider's name. */
   context?: string
+  /** Its value has several lines: a private key. */
+  lines?: boolean
 }
 
 /**
@@ -69,7 +71,7 @@ export function SecretPicker({
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
   const select = useRef<HTMLSelectElement>(null)
-  const valueField = useRef<HTMLInputElement>(null)
+  const valueField = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
   const shown = value ?? ownValue
   const all = [
     ...secrets,
@@ -189,12 +191,13 @@ export function SecretPicker({
               htmlFor={`${id}-new-value`}
               hint="Saved encrypted under Secrets, where you can rotate it later."
             >
-              <SecretInput
+              <SecretValueInput
                 id={`${id}-new-value`}
-                ref={valueField}
+                fieldRef={valueField}
                 value={newValue}
-                onChange={(event) => setNewValue(event.target.value)}
+                onValueChange={setNewValue}
                 onKeyDown={onEnter}
+                lines={suggestion.lines}
               />
             </Field>
           </div>

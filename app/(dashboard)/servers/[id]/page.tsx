@@ -31,7 +31,8 @@ import { db } from "@/lib/core/db"
 import { isPcpError } from "@/lib/core/errors"
 import { oauthRedirectUrl } from "@/lib/core/oauth-client"
 import { storedSpec } from "@/lib/core/endpoints"
-import { storedSigning } from "@/lib/core/signing/rows"
+import { storedJwtValues, storedSigning } from "@/lib/core/signing/rows"
+import { jwtFieldValues } from "@/lib/jwt-fields"
 import { readCallPlan } from "@/lib/core/openapi/plan"
 import { serverLimitsView } from "@/lib/core/gate/proposals"
 import { pacingOverview, serverPacing } from "@/lib/core/pacing/config"
@@ -423,6 +424,10 @@ export default async function ServerPage({
             signing?.scheme === "recipe"
               ? JSON.stringify(signing.recipe, null, 2)
               : "",
+          jwt: jwtFieldValues(
+            signing?.scheme === "jwt" ? signing.jwt : null,
+            await storedJwtValues(ctx, server.id),
+          ),
           signKeyIdSecretId: server.signKeyIdSecretId ?? "",
           signTokenSecretId: server.signTokenSecretId ?? "",
           signTokenSecretSecretId: server.signTokenSecretSecretId ?? "",

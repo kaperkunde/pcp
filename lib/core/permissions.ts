@@ -213,7 +213,13 @@ import {
   type ExtraAuthHeader,
   type ServerInput,
 } from "./servers"
-import { schemeWords, signingText, type SigningConfig } from "./signing/config"
+import {
+  jwtValueLines,
+  type JwtValues,
+  schemeWords,
+  signingText,
+  type SigningConfig,
+} from "./signing/config"
 import {
   effectiveAccess,
   effectiveLevel,
@@ -506,8 +512,10 @@ export type PermissionScope = {
  */
 export type RegisterSigning = {
   config: SigningConfig
-  keyIdSecretId: string
-  keyIdSecretName: string
+  /** Not for a JWT, whose key id is one of its plain values. */
+  keyIdSecretId?: string | null
+  keyIdSecretName?: string | null
+  jwtValues?: JwtValues
   tokenSecretId?: string | null
   tokenSecretName?: string | null
   tokenSecretSecretId?: string | null
@@ -798,6 +806,8 @@ export type PermissionView = {
      * provider issues; one-time codes, from the site's seed).
      */
     defaultRecipe: PasswordRecipe | null
+    /** A private key a JWT is signed with: several lines, never sent. */
+    privateKey?: boolean
   } | null
   /**
    * update_secret_sites: the secret's sites now and each change asked for,
@@ -1890,7 +1900,10 @@ function signingLines(input: RegisterArgs): string[] {
 
   return [
     `Authentication: signed requests, with ${schemeWords(signing.config)}`,
-    `Key id: your secret "${signing.keyIdSecretName}"`,
+    ...(signing.keyIdSecretName
+      ? [`Key id: your secret "${signing.keyIdSecretName}"`]
+      : []),
+    ...jwtValueLines(signing.jwtValues ?? {}),
     `Signed with: ${secret} (never sent itself)`,
     ...(signing.tokenSecretName
       ? [`The ${tokenWords}: your secret "${signing.tokenSecretName}"`]
@@ -1901,6 +1914,12 @@ function signingLines(input: RegisterArgs): string[] {
     ...(signing.config.scheme === "recipe"
       ? [
           `The recipe, which says what PCP signs and sends in which header (shared by every server of its definition):\n${signingText(signing.config)}`,
+        ]
+      : []),
+    ...(signing.config.scheme === "jwt" &&
+    signing.config.jwt.preset === "custom"
+      ? [
+          `How the JWT is made (shared by every server of its definition):\n${signingText(signing.config)}`,
         ]
       : []),
   ]
@@ -2271,9 +2290,12 @@ async function summarizeRow(
           : input.authType === "oauth" &&
               (input.endpoint || input.mail || input.calendar)
             ? `PCP will send your OAuth token for this account to ${where} with every call. Only add it if you trust the address${input.endpoint ? " and the sign-in addresses" : ""}.`
-            : input.authType === "signed" && input.signing
-              ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
-              : null
+            : input.authType === "signed" &&
+                input.signing?.config.scheme === "jwt"
+              ? `PCP will sign in to ${where} as you, with a token it makes with your private key; the key itself is never sent. Only add it if you trust the address${"exchange" in input.signing.config.jwt ? " and the one the token comes from" : ""}.`
+              : input.authType === "signed" && input.signing
+                ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
+                : null
 
     if (input.mail) {
       const { protocol, smtpUrl, readOnly, mailFrom, checked, privateAddress } =
@@ -2962,6 +2984,7 @@ type NewSecret = {
   generate?: PasswordRecipe | null
   /** Null where PCP makes none: an OAuth client's secret, one-time codes. */
   defaultRecipe: PasswordRecipe | null
+  privateKey?: boolean
 }
 
 function newSecretOf(
@@ -3040,6 +3063,7 @@ function newSecretOf(
         login: args.authType === "basic" ? (args.authUsername ?? null) : null,
         use: registerSecretUse(args),
         generate: args.newSecretGenerate ?? null,
+        ...(args.signing?.config.scheme === "jwt" ? { privateKey: true } : {}),
         // An OAuth client's secret, or a signing secret, is the provider's
         // to issue.
         defaultRecipe:

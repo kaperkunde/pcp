@@ -492,6 +492,26 @@ definition's and cannot be given. It never changes a credential afterwards:
 recipe in format 7 (`auth: {kind: signed, signing}`), never the secrets, and
 a change to it is never `textOnly`.
 
+A fourth scheme, `jwt`, signs in with a short-lived JWT made with the owner's
+private key (App Store Connect, a GitHub App, a Google service account). The
+JWT, its signature and its exchange for an access token (RFC 7523, or
+GitHub's installation tokens) are `@kaperkunde/jwt-auth`'s;
+`signing/jwt.ts` only picks which of its settings an endpoint uses, and
+nothing about JWTs or private keys is written again here. How it is made (a
+preset, or `custom`: algorithm, audience, lifetime, fixed claims, the token
+address) is the definition's, like a recipe. Whose key it is (`JwtValues`:
+key id, issuer, subject, installation id) is no secret but the server's own,
+so it is in its sealed values (`server-meta.ts`), checked again at each call,
+and never in a linked repository's document. The private key is the
+`auth_secret_id`; there is no key id secret. The package's token source holds
+the key, so one is made per call and let go, and `signing/token.ts` keeps the
+token alone. An exchange goes under the endpoint's address rule
+(`tokenFetch`), without redirects, its answer bounded; a 429 there is a
+`pcpThrottle`. A 401 from the API gets a new token and one more try. An
+assistant proposes one with `signing: {scheme: "jwt", jwt, jwt_values}`, and
+the owner types the key on the permission page. A linked repository carries
+it in format 8.
+
 Private addresses are allowed, as they are for MCP servers the owner adds:
 only the owner sets a schema URL or base URL, and a self-hosted PCP often
 talks to services on its own network. What an assistant proposes, an

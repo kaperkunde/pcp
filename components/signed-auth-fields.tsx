@@ -9,8 +9,14 @@ import {
 import { Input, Select, Textarea } from "@kaperkunde/ui/input"
 import { SecretPicker } from "@/components/secret-picker"
 import { Field } from "@kaperkunde/ui/label"
+import {
+  EMPTY_JWT,
+  JwtAuthFields,
+  type JwtFieldValues,
+} from "@/components/jwt-auth-fields"
 
-export type SigningSchemeChoice = "recipe" | "aws-sigv4" | "oauth1-hmac-sha1"
+export type SigningSchemeChoice =
+  "recipe" | "aws-sigv4" | "oauth1-hmac-sha1" | "jwt"
 
 export type SignedAuthValues = {
   signingScheme: SigningSchemeChoice
@@ -19,6 +25,7 @@ export type SignedAuthValues = {
   signingRealm: string
   /** The recipe as indented JSON; empty for none yet. */
   signingRecipe: string
+  jwt: JwtFieldValues
   signKeyIdSecretId: string
   authSecretId: string
   signTokenSecretId: string
@@ -31,6 +38,7 @@ export const EMPTY_SIGNED: SignedAuthValues = {
   signingService: "",
   signingRealm: "",
   signingRecipe: "",
+  jwt: EMPTY_JWT,
   signKeyIdSecretId: "",
   authSecretId: "",
   signTokenSecretId: "",
@@ -46,6 +54,11 @@ const SCHEMES: ReadonlyArray<{
     value: "recipe",
     label: "A signing recipe (HMAC)",
     hint: "For the APIs that sign a few parts of each request with an HMAC and send it in headers, often with a token PCP gets first (Tuya, HYXi and others like them). The recipe says which parts, in which order, and where each goes.",
+  },
+  {
+    value: "jwt",
+    label: "A token signed with a private key (JWT)",
+    hint: "PCP makes a short-lived token with your private key, sends it with each call and makes a new one before it runs out. For Apple App Store Connect, a GitHub App, a Google service account, Snowflake and others like them.",
   },
   {
     value: "aws-sigv4",
@@ -64,17 +77,19 @@ const KEY_ID_LABEL: Record<SigningSchemeChoice, string> = {
   recipe: "Key id",
   "aws-sigv4": "Access key id",
   "oauth1-hmac-sha1": "Consumer key",
+  jwt: "Key id",
 }
 
 const SECRET_LABEL: Record<SigningSchemeChoice, string> = {
   recipe: "Signing secret",
   "aws-sigv4": "Secret access key",
   "oauth1-hmac-sha1": "Consumer secret",
+  jwt: "Private key",
 }
 
 /**
  * "Signed requests" (#228), for an API endpoint: how PCP signs each call
- * (a recipe, AWS Signature V4 or OAuth 1.0a) and which of the owner's
+ * (a recipe, AWS Signature V4, OAuth 1.0a or a JWT) and which of the owner's
  * secrets it signs with. The scheme and the recipe are the endpoint's
  * definition, shared with every endpoint of it; the secrets are this one's.
  * PCP checks the recipe when the form is saved. Held in state: React resets
@@ -205,22 +220,35 @@ export function SignedAuthFields({
         </Field>
       ) : null}
 
-      <SecretChoice
-        prefix={`${prefix}-key-id`}
-        label={KEY_ID_LABEL[scheme]}
-        secrets={secrets}
-        initialId={initial.signKeyIdSecretId}
-        hint="Sent with each call, as the scheme says."
-        name="signKeyIdSecretId"
-        suggestion={{ label: "key id", from: "name" }}
-      />
+      {scheme === "jwt" ? (
+        <JwtAuthFields prefix={prefix} initial={initial.jwt} />
+      ) : (
+        <SecretChoice
+          prefix={`${prefix}-key-id`}
+          label={KEY_ID_LABEL[scheme]}
+          secrets={secrets}
+          initialId={initial.signKeyIdSecretId}
+          hint="Sent with each call, as the scheme says."
+          name="signKeyIdSecretId"
+          suggestion={{ label: "key id", from: "name" }}
+        />
+      )}
       <SecretChoice
         prefix={prefix}
         label={SECRET_LABEL[scheme]}
         secrets={secrets}
         initialId={initial.authSecretId}
-        hint="PCP signs with it and never sends it."
-        suggestion={{ label: "secret key", from: "name" }}
+        signedWith
+        hint={
+          scheme === "jwt"
+            ? "The whole text of the .p8 or .pem file, its first and last line included, without a passphrase. PCP signs with it and never sends it."
+            : "PCP signs with it and never sends it."
+        }
+        suggestion={{
+          label: scheme === "jwt" ? "private key" : "secret key",
+          from: "name",
+          lines: scheme === "jwt",
+        }}
       />
 
       {scheme === "aws-sigv4" ? (

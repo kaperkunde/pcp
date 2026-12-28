@@ -592,9 +592,13 @@ import {
   type KeptResultsOf,
 } from "./call-arguments"
 import { definitionSigning, endpointMigration } from "./endpoints"
+import { MAX_JWT_VALUE_CHARS } from "./signing/limits"
 import {
   checkSigning,
   SIGNING_RECIPE_WORDS,
+  checkJwtValues,
+  SIGNING_JWT_WORDS,
+  SIGNING_SCHEMES,
   signingHeaderNames,
   tokenRoles,
   type SigningConfig,
@@ -7812,7 +7816,7 @@ export function buildGatewayServer(
         .enum(["none", "header", "basic", "oauth", "signed"])
         .optional()
         .describe(
-          "none (the default; an open API or MCP server, not a mail or calendar account); signed (an API whose requests are each signed with an HMAC of the owner's key pair, in signing: AWS Signature V4, OAuth 1.0a with HMAC-SHA1, or a recipe for the token-and-nonce schemes of Tuya, HYXi and many device and exchange APIs); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
+          "none (the default; an open API or MCP server, not a mail or calendar account); signed (an API that is signed in to with a key that is never sent, in signing: a short-lived JWT made with the owner's private key, as for Apple's App Store Connect, a GitHub App or a Google service account; or each request signed with an HMAC of the owner's key pair: AWS Signature V4, OAuth 1.0a with HMAC-SHA1, or a recipe for the token-and-nonce schemes of Tuya, HYXi and many device and exchange APIs); header (sends a secret the owner stored in PCP: an API key or token, or a mail or calendar account's bearer token); basic (a user name in username and a password named in secret, sent as HTTP Basic authentication: an API, a JMAP app password, an IMAP login, a CalDAV login such as an iCloud app-specific password; not for an MCP server); or oauth (the owner signs in after agreeing: an MCP server, a JMAP or CalDAV account, or an API whose document has an oauth2 security scheme with an authorizationCode flow, its authorizationUrl and tokenUrl added with spec_patches when the document lacks it; PCP renews the token itself). Not supported: OpenID Connect discovery without an authorizationCode flow, the implicit, password and client-credentials flows, and keys sent in the query string.",
         ),
       secret: z
         .string()
@@ -7886,10 +7890,10 @@ export function buildGatewayServer(
       signing: z
         .strictObject({
           scheme: z
-            .enum(["recipe", "aws-sigv4", "oauth1-hmac-sha1"])
+            .enum(SIGNING_SCHEMES)
             .optional()
             .describe(
-              "How requests are signed: aws-sigv4 (AWS Signature Version 4, with region and service), oauth1-hmac-sha1 (OAuth 1.0a with HMAC-SHA1: a consumer key and secret, and a token and its secret where the API issued them; no three-legged sign-in), or recipe (described in recipe). Left out with definition: the definition's.",
+              "How requests are signed: aws-sigv4 (AWS Signature Version 4, with region and service), oauth1-hmac-sha1 (OAuth 1.0a with HMAC-SHA1: a consumer key and secret, and a token and its secret where the API issued them; no three-legged sign-in), jwt (a short-lived JWT signed with the owner's private key, which secret names; described in jwt), or recipe (described in recipe). Left out with definition: the definition's.",
             ),
           region: z
             .string()
@@ -7914,11 +7918,49 @@ export function buildGatewayServer(
             .record(z.string(), z.unknown())
             .optional()
             .describe(SIGNING_RECIPE_WORDS),
+          jwt: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe(SIGNING_JWT_WORDS),
+          jwt_values: z
+            .strictObject({
+              key_id: z
+                .string()
+                .max(MAX_JWT_VALUE_CHARS)
+                .optional()
+                .describe(
+                  "The key's id (kid). App Store Connect: the Key ID beside the key. Not for a GitHub App.",
+                ),
+              issuer: z
+                .string()
+                .max(MAX_JWT_VALUE_CHARS)
+                .optional()
+                .describe(
+                  "The issuer (iss). App Store Connect: the team's Issuer ID, left out for an individual key. A GitHub App: its client ID. A Google service account: its email address.",
+                ),
+              subject: z
+                .string()
+                .max(MAX_JWT_VALUE_CHARS)
+                .optional()
+                .describe("The subject (sub), for preset custom."),
+              installation_id: z
+                .string()
+                .max(20)
+                .optional()
+                .describe(
+                  "For github-installation: the installation's number.",
+                ),
+            })
+            .optional()
+            .describe(
+              "For jwt: whose key it is, as plain values the owner sees. None is a secret; the private key goes in secret, by name.",
+            ),
           key_id: z
             .string()
             .max(200)
+            .optional()
             .describe(
-              "The NAME of the secret holding the key id (an access key, client id, consumer key or access key id), one the owner already stored: ask for a new one with request_secret first. Never its value.",
+              "Needed but for jwt, which takes none: the NAME of the secret holding the key id (an access key, client id, consumer key or access key id), one the owner already stored: ask for a new one with request_secret first. Never its value.",
             ),
           token: z
             .string()
@@ -8053,7 +8095,14 @@ export function buildGatewayServer(
         service?: string
         realm?: string
         recipe?: Record<string, unknown>
-        key_id: string
+        jwt?: Record<string, unknown>
+        jwt_values?: {
+          key_id?: string
+          issuer?: string
+          subject?: string
+          installation_id?: string
+        }
+        key_id?: string
         token?: string
         token_secret?: string
       }
@@ -8315,6 +8364,7 @@ export function buildGatewayServer(
                   service: given.service,
                   realm: given.realm,
                   recipe: given.recipe,
+                  jwt: given.jwt,
                 }).filter(([, value]) => value !== undefined),
               ),
             )
@@ -8352,7 +8402,25 @@ export function buildGatewayServer(
         }
 
         try {
-          const keyId = await held(given.key_id, "the key id")
+          const jwtValues =
+            config.scheme === "jwt"
+              ? checkJwtValues(config.jwt, {
+                  keyId: given.jwt_values?.key_id,
+                  issuer: given.jwt_values?.issuer,
+                  subject: given.jwt_values?.subject,
+                  installationId: given.jwt_values?.installation_id,
+                })
+              : undefined
+
+          if (!jwtValues && !given.key_id) {
+            return failure(
+              `${bound?.name ?? "It"} signs with a key id: name the secret holding it in signing.key_id, and leave jwt_values out.`,
+            )
+          }
+
+          const keyId = jwtValues
+            ? null
+            : await held(given.key_id!, "the key id")
           const token = given.token
             ? await held(given.token, "the token")
             : null
@@ -8362,8 +8430,10 @@ export function buildGatewayServer(
 
           signing = {
             config,
-            keyIdSecretId: keyId.id,
-            keyIdSecretName: keyId.name,
+            ...(keyId
+              ? { keyIdSecretId: keyId.id, keyIdSecretName: keyId.name }
+              : {}),
+            ...(jwtValues ? { jwtValues } : {}),
             ...(token
               ? { tokenSecretId: token.id, tokenSecretName: token.name }
               : {}),

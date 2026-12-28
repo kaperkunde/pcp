@@ -44,6 +44,48 @@ function patchesFrom(formData: FormData): PatchOperation[] {
   return readPatches(parsed)
 }
 
+/** How a JWT is made: a ready-made setting, or the owner's own. */
+function jwtFrom(formData: FormData): unknown {
+  const preset = field(formData, "jwtPreset")
+
+  if (preset !== "custom") {
+    return { preset }
+  }
+
+  const given = (name: string) => field(formData, name).trim() || undefined
+  const seconds = (name: string) => {
+    const text = given(name)
+    return text === undefined ? undefined : Number(text)
+  }
+  const claims = given("jwtClaims")
+  const tokenUrl = given("jwtTokenUrl")
+  let parsed: unknown
+
+  try {
+    parsed = claims === undefined ? undefined : JSON.parse(claims)
+  } catch (error) {
+    throw invalid(
+      `The further claims are not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+
+  // Undefined ones go: the shape is closed, and its text is what is kept.
+  return JSON.parse(
+    JSON.stringify({
+      preset,
+      algorithm: field(formData, "jwtAlgorithm"),
+      audience: given("jwtAudience"),
+      lifetime_s: seconds("jwtLifetime"),
+      backdate_s: seconds("jwtBackdate"),
+      claims: parsed,
+      exchange:
+        field(formData, "jwtUse") === "exchange"
+          ? { token_url: tokenUrl ?? "", scope: given("jwtScope") }
+          : undefined,
+    }),
+  )
+}
+
 /**
  * The signing fields (#228): the scheme and what it takes, as the shape
  * signing/config.ts checks; endpoints.ts checks it through.
@@ -62,6 +104,10 @@ function signingFrom(formData: FormData): unknown {
   if (scheme === "oauth1-hmac-sha1") {
     const realm = field(formData, "signingRealm").trim()
     return realm ? { scheme, realm } : { scheme }
+  }
+
+  if (scheme === "jwt") {
+    return { scheme, jwt: jwtFrom(formData) }
   }
 
   const text = field(formData, "signingRecipe").trim()
@@ -141,6 +187,12 @@ async function inputFrom(formData: FormData): Promise<EndpointInput> {
           signTokenSecretId: field(formData, "signTokenSecretId") || null,
           signTokenSecretSecretId:
             field(formData, "signTokenSecretSecretId") || null,
+          jwtValues: {
+            keyId: field(formData, "jwtKeyId"),
+            issuer: field(formData, "jwtIssuer"),
+            subject: field(formData, "jwtSubject"),
+            installationId: field(formData, "jwtInstallationId"),
+          },
         }
       : {}),
   }

@@ -29,7 +29,10 @@ Consequences worth knowing:
   in case it echoes the key back in an error. An API with signed requests
   gets a signature PCP works out from the secret, never the secret; how it
   signs (a recipe or a standard scheme) is data with no code in it, and a
-  token PCP fetches for it lives in memory only.
+  token PCP fetches for it lives in memory only. A private key you store for
+  an API that wants a signed token is used the same way: PCP signs with it,
+  neither the key nor the token reaches an assistant, and only the token is
+  kept in memory between calls.
 - The one value PCP hands out is your voice provider's key, to a phone you
   marked as yours with "Share voice keys" ticked; a phone keeps its copy
   until you replace the key at the provider. A phone's token is not an
