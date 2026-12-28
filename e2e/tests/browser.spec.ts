@@ -493,12 +493,16 @@ test("the live view: full screen fits the picture to the screen, keeps overlay b
   await clickHydrated(page.getByTestId("browser-fullscreen-button"))
   await expect(stage).toHaveAttribute("data-full", "true")
 
-  // The picture is as large as the screen allows, with its proportions.
-  const box = (await frame.boundingBox())!
-  expect(box.width).toBeLessThanOrEqual(700)
-  expect(box.height).toBeLessThanOrEqual(600)
-  expect(Math.abs(box.width / box.height - 1.6)).toBeLessThan(0.02)
-  expect(box.width).toBeGreaterThan(650)
+  // The picture is as large as the screen allows, with its proportions. The
+  // screen is measured just after data-full turns true, and again as the
+  // browser goes full screen, so the size settles a moment later.
+  await expect(async () => {
+    const box = (await frame.boundingBox())!
+    expect(box.width).toBeLessThanOrEqual(700)
+    expect(box.height).toBeLessThanOrEqual(600)
+    expect(Math.abs(box.width / box.height - 1.6)).toBeLessThan(0.02)
+    expect(box.width).toBeGreaterThan(650)
+  }).toPass({ timeout: 5_000 })
 
   for (const id of ["keyboard", "paste", "leave"]) {
     await expect(page.getByTestId(`browser-fullscreen-${id}`)).toBeVisible()
