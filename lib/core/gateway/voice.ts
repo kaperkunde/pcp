@@ -8,10 +8,12 @@ import { watchApprovals } from "../voice/approvals"
 import {
   hold,
   interruptSays,
+  noteWorking,
   phoneState,
   show,
   speak,
   speakerChannel,
+  takeFallbackNote,
   takeTurns,
   waitSpoken,
   type Channel,
@@ -40,6 +42,13 @@ import { progressSender } from "./progress"
  * it. Nothing here approves anything, and what the owner said reaches the
  * session as recognised speech, never as an instruction of PCP's.
  */
+
+/** The tools that talk to the phone: themselves no work it should hear of. */
+export const VOICE_TOOLS: ReadonlySet<string> = new Set([
+  "speak",
+  "listen",
+  "ask",
+])
 
 /** speak calls of one token. */
 const SPEAKS = { max: 60, windowMs: 60_000 }
@@ -95,18 +104,29 @@ const shared = {
     .describe(
       "Set while the owner said something and you have spoken nothing since: do what it says before anything else.",
     ),
+  phone_said: z
+    .string()
+    .optional()
+    .describe(
+      "Only when the phone said a line in your place since you last heard: what, and why.",
+    ),
 }
 
 export function registerVoiceTools(
   register: RegisterOwnTool,
-  scope: Pick<GatewayScope, "ctx" | "tokenId">,
+  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client">,
 ): void {
   const { vaultId } = scope.ctx
 
   /** The channel a call names; a refusal as this tool's answer. */
   const open = (id: string): Channel => {
     watchApprovals()
-    return speakerChannel(vaultId, scope.tokenId, id)
+    return speakerChannel(
+      vaultId,
+      scope.tokenId,
+      id,
+      scope.client?.sessionKey ?? null,
+    )
   }
 
   const refused = (error: unknown): Outcome => {
@@ -141,7 +161,11 @@ export function registerVoiceTools(
     value: T,
     turns: KeptTurn[],
     said: string,
+    /** False when nobody reads this answer, or a newer call took over. */
+    read: boolean,
   ) => {
+    const phoneSaid =
+      read && channel.call !== "ended" ? takeFallbackNote(channel) : null
     const replyDue =
       channel.replyDue && channel.call !== "ended" ? REPLY_DUE : null
 
@@ -152,6 +176,7 @@ export function registerVoiceTools(
         phone: phoneState(channel),
         call: channel.call,
         reply_due: replyDue,
+        ...(phoneSaid ? { phone_said: phoneSaid } : {}),
       },
       {
         text: [
@@ -159,6 +184,7 @@ export function registerVoiceTools(
           ...(turns.length > 0
             ? [HEARD, turnsText(channel.voiceId, turns)]
             : []),
+          ...(phoneSaid ? [phoneSaid] : []),
           ...(replyDue ? [replyDue] : []),
         ].join("\n\n"),
       },
@@ -168,7 +194,7 @@ export function registerVoiceTools(
   register({
     name: "speak",
     title: "Speak to the owner's phone",
-    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
+    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
     input: z
       .object({
         voice_id: voiceId,
@@ -184,6 +210,12 @@ export function registerVoiceTools(
           .max(80)
           .optional()
           .describe("A line shown, not spoken, while work goes on."),
+        working: z
+          .boolean()
+          .optional()
+          .describe(
+            "True for a short line about what you do next while you work on; leave it out for the answer itself. Default false.",
+          ),
         show: z
           .string()
           .min(1)
@@ -238,6 +270,7 @@ export function registerVoiceTools(
         voice_id: string
         text: string
         status?: string
+        working?: boolean
         show?: string
         lang?: "en" | "nl"
         interrupt?: boolean
@@ -275,6 +308,7 @@ export function registerVoiceTools(
                 status: status || null,
                 options: null,
                 interrupt: args.interrupt ?? false,
+                ...(args.working ? { working: true } : {}),
               })
             : null
         if (!said && args.interrupt) interruptSays(channel)
@@ -315,6 +349,7 @@ export function registerVoiceTools(
             ? []
             : takeTurns(channel).map((each) => each.turn),
           [...(note ? [note] : []), ...shownNote(channel, shown)].join(" "),
+          !ctx.signal?.aborted,
         )
       } catch (error) {
         return refused(error)
@@ -402,10 +437,13 @@ export function registerVoiceTools(
             options: null,
             interrupt: false,
           })
+        } else {
+          noteWorking(channel, false)
         }
 
         let turns = takeTurns(channel).map((each) => each.turn)
         let superseded = false
+        let aborted = false
 
         if (turns.length === 0 && channel.call !== "ended") {
           const waited = await waitFor(channel, {
@@ -415,6 +453,7 @@ export function registerVoiceTools(
             progress: progressSender(ctx.request),
           })
           superseded = waited.by === "superseded"
+          aborted = waited.by === "aborted"
           turns = waited.turns.map((each) => each.turn)
 
           if (waited.by === "revoked") {
@@ -439,7 +478,13 @@ export function registerVoiceTools(
           offline: "The phone is offline.",
         }[state]
 
-        return answerWith(channel, { state }, turns, said)
+        return answerWith(
+          channel,
+          { state },
+          turns,
+          said,
+          !superseded && !aborted,
+        )
       } catch (error) {
         return refused(error)
       }
@@ -535,6 +580,7 @@ export function registerVoiceTools(
         // Turns that arrived before the question are not its answer.
         const before = channel.arrivals
         let turns: Waited["turns"] = []
+        let read = true
 
         if (channel.call !== "ended") {
           const waited = await waitFor(channel, {
@@ -545,6 +591,7 @@ export function registerVoiceTools(
             progress: progressSender(ctx.request),
           })
           turns = waited.turns
+          read = waited.by !== "superseded" && waited.by !== "aborted"
 
           if (waited.by === "revoked") {
             return toolError("This token no longer works.", {
@@ -579,6 +626,7 @@ export function registerVoiceTools(
                 : "No answer yet: it comes in a later turn, with answer_to.",
             ...shownNote(channel, shown),
           ].join(" "),
+          read,
         )
       } catch (error) {
         return refused(error)

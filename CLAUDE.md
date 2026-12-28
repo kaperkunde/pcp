@@ -1563,6 +1563,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A line the phone says itself while the session is silent
+  (`channel.ts noteFallback`) is told to the session once, with the next voice
+  answer or turn message (`phone_said`), never by a message or a released call
+  of its own; `activity` tells the phone the session's status and its tools by
+  name only, never an argument.
   Channels, inboxes and waiting calls are memory only, bounded in
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that

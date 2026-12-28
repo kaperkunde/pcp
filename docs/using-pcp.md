@@ -634,6 +634,12 @@ link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
 
+When you ask something that takes a while, the assistant is asked to say first
+what it is going to do. If it stays silent, the app may say a short line
+itself, if your version can, from what the assistant is doing: its status, or
+the names of the tools it uses. PCP then tells the assistant what your phone
+said, so that you do not hear it twice.
+
 Your phone's own tools are a server under **Servers**, named after the phone:
 the time where you are, your location, your calendars and your reminders. The
 app asks you on the phone which of them it may use, and only those are there.

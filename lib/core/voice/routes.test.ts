@@ -31,6 +31,8 @@ vi.mock("next/server", async (original) => ({
 const stream = await import("@/app/api/voice/v1/stream/route")
 const turns =
   await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route")
+const fallbacks =
+  await import("@/app/api/voice/v1/conversations/[voice_id]/fallbacks/route")
 
 const sessions = await import("@/app/api/voice/v1/sessions/route")
 
@@ -98,6 +100,34 @@ it.each([
 
   expect(new TextDecoder().decode(value)).toContain("event: hello")
   expect(channelOf().canShow).toBe(can)
+})
+
+describe("a line the phone said itself", () => {
+  const post = (body: object) =>
+    fallbacks.POST(
+      new Request(`${API}/conversations/${VOICE}/fallbacks`, {
+        method: "POST",
+        headers: phone.headers,
+        body: JSON.stringify({
+          text: "I'm opening your calendar",
+          at: new Date().toISOString(),
+          turn: 1,
+          waited_ms: 2_000,
+          ...body,
+        }),
+      }),
+      { params: Promise.resolve({ voice_id: VOICE }) },
+    )
+
+  it("is kept for the session of an open conversation", async () => {
+    expect((await post({})).status).toBe(404)
+    deviceChannel(ctx.vaultId, phone.tokenId, VOICE)
+    expect((await post({ text: "" })).status).toBe(400)
+    expect((await post({})).status).toBe(204)
+    expect(channelOf().fallbacks).toMatchObject([
+      { text: "I'm opening your calendar", told: "no" },
+    ])
+  })
 })
 
 describe("a stream that is open", () => {
@@ -265,6 +295,22 @@ describe("the first message of a session the phone starts", () => {
       expect(task).not.toMatch(/\[voice:|\[model:|list_voices/)
     },
   )
+
+  it("says that the phone fills a silence only for an app that does", async () => {
+    const task = await firstMessage({})
+
+    expect(task).toContain('"working":true')
+    expect(task).toContain("they hear nothing")
+    expect(task).not.toContain("phone_said")
+  })
+
+  it("says what the phone does with a silence", async () => {
+    const task = await firstMessage({ fills_in: true })
+
+    expect(task).toContain("about 2 seconds")
+    expect(task).toContain("phone_said")
+    expect(task).not.toContain("they hear nothing.")
+  })
 
   it("explains what can be shown only to an app that shows it", async () => {
     expect(await firstMessage({ show: false })).not.toMatch(/"show"/)
