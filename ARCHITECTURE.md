@@ -5500,6 +5500,22 @@ for the ones that switch voices partway (`[voice:ID]`). Only then does the
 session's first message explain them (`voice/session-task.ts`); the
 description of `speak`, which every client reads, says nothing of voice tags.
 
+What a session shows and does not say goes beside the line, as an event of
+its own (`voice/show.ts`): `show` in `speak` takes markdown, and a markdown
+link may stand in a spoken line or question too, where only its label is said.
+Every link leaves the text and is sent apart, https only, with the site it
+opens (its host in ASCII), so that the app shows that site with the label and
+one cannot pass for another; the text that is left holds no link in any form
+markdown has. The app draws no link, image or HTML from it, and none of it as
+an `approval`: opening a link answers nothing in PCP. The event is
+`show {show_id, say_id, text, links: [{label, url, site}], at}`, `say_id` null
+when it came with no line and `text` null when there are only links. It goes
+only to an app that says it can show it: `show: true` as it starts a session,
+which also puts it in the first message, and `show=1` on the stream, which
+still holds after PCP restarted. The answer's `shown` is `yes`, `later` (the
+phone is away) or `no`. A snapshot has the last ten minutes' in `shows`, also
+ones the phone has: it knows them by their id.
+
 A held `listen` or `ask` takes the owner's words only when it can answer with
 them: PCP looks at its token first, and a call whose token was revoked or
 whose client went away leaves them for the next one, so the phone is never

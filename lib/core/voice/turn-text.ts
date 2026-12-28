@@ -35,6 +35,15 @@ export function cleanSpoken(text: string): string {
     .trim()
 }
 
+/** Text to show: its lines stay, and nothing in it that does not show. */
+export function cleanShown(text: string): string {
+  return text
+    .split(/\r\n?|\n/)
+    .map((line) => line.replace(/\t/g, "  ").replace(HIDDEN, "").trimEnd())
+    .join("\n")
+    .trim()
+}
+
 /** What is said aloud: cleaned, with only the closed list of tags kept. */
 export function cleanSay(text: string): string {
   return cleanSpoken(text)

@@ -1,9 +1,10 @@
 import { VoiceError } from "./errors"
-import { newEpoch, newSayId } from "./ids"
+import { newEpoch, newSayId, newShowId } from "./ids"
 import {
   CHANNEL_IDLE_MS,
   MAX_CHANNELS_PER_VAULT,
   MAX_INBOX_TURNS,
+  MAX_KEPT_SHOWS,
   MAX_REMEMBERED_DELETED,
   MAX_REPLAY_EVENTS,
   MAX_WAITING_SAYS,
@@ -17,6 +18,7 @@ import {
   pendingDeviceCalls,
   type RequestOutcome,
 } from "./link"
+import type { ShownContent } from "./show"
 import { turnMessage, wantsReply } from "./turn-text"
 import { keptTurn, type KeptTurn, type TurnBody } from "./turns"
 
@@ -50,6 +52,17 @@ export type SayResult = "finished" | "interrupted"
 
 export type ReportedState =
   "started" | "finished" | "interrupted" | "skipped" | "failed"
+
+/** Links and text on the phone's screen, never spoken. */
+export type Show = ShownContent & {
+  show_id: string
+  /** The line it came with; null when it came alone. */
+  say_id: string | null
+  at: string
+}
+
+/** On the phone's screen, kept for its return, or not shown at all. */
+export type Shown = "yes" | "later" | "no"
 
 type SayEntry = {
   say: Say
@@ -114,6 +127,10 @@ export type Channel = {
   seq: number
   ring: Array<{ seq: number; at: number; event: string; data: unknown }>
   says: Map<string, SayEntry>
+  /** The app said that it can show links and text (`show`). */
+  canShow: boolean
+  /** What was shown lately, for a snapshot: the phone knows it by its id. */
+  shows: Array<{ show: Show; expiresAt: number }>
   inbox: Map<string, TurnEntry>
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
@@ -165,6 +182,7 @@ export function sweep(now = Date.now()): void {
   for (const [key, channel] of channels) {
     expireSays(channel, now)
     expireApprovals(channel, now)
+    channel.shows = channel.shows.filter((each) => each.expiresAt > now)
 
     if (
       !channel.stream &&
@@ -212,6 +230,8 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     seq: 0,
     ring: [],
     says: new Map(),
+    canShow: false,
+    shows: [],
     inbox: new Map(),
     delivered: new Map(),
     deliveredThrough: 0,
@@ -401,6 +421,13 @@ export function openStream(
       "snapshot",
       {
         says: waitingSays(channel).map((entry) => entry.say),
+        ...(channel.canShow
+          ? {
+              shows: channel.shows
+                .filter((each) => each.expiresAt > Date.now())
+                .map((each) => each.show),
+            }
+          : {}),
         tool_calls: [...waiting.values()],
         approvals: [...channel.approvals.values()]
           .filter((each) => !each.own)
@@ -467,8 +494,20 @@ export type Spoken = {
   entry: SayEntry | null
 }
 
+/** Stops what is being said, and takes back what waits to be. */
+export function interruptSays(channel: Channel): void {
+  const dropped = waitingSays(channel)
+  if (dropped.length === 0) return
+
+  emit(channel, "say_cancel", {
+    say_ids: dropped.map((entry) => entry.say.say_id),
+    reason: "interrupt",
+  })
+  for (const entry of dropped) endSay(entry, "interrupted")
+}
+
 /**
- * Something to say or show: kept for a phone that is away (SAY_TTL_MS). A
+ * Something to say, or a status: kept for a phone that is away (SAY_TTL_MS). A
  * line with no text only shows, and waits for nothing.
  */
 export function speak(channel: Channel, input: SayInput): Spoken {
@@ -482,17 +521,7 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     return { sayId: say.say_id, delivered: false, queued: 0, entry: null }
   }
 
-  if (input.interrupt) {
-    const dropped = waitingSays(channel)
-
-    if (dropped.length > 0) {
-      emit(channel, "say_cancel", {
-        say_ids: dropped.map((entry) => entry.say.say_id),
-        reason: "interrupt",
-      })
-      for (const entry of dropped) endSay(entry, "interrupted")
-    }
-  }
+  if (input.interrupt) interruptSays(channel)
 
   const ahead = waitingSays(channel)
 
@@ -526,6 +555,33 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     queued: ahead.length,
     entry,
   }
+}
+
+/**
+ * Something to look at. It is no line: it waits for nothing, no interruption
+ * takes it back, and the owner heard nothing, so a reply stays due. Only for
+ * an app that said it can show it, since an older one would drop it unseen.
+ */
+export function show(
+  channel: Channel,
+  content: ShownContent,
+  sayId: string | null,
+): Shown {
+  if (!channel.canShow || channel.call === "ended") return "no"
+
+  const shown: Show = {
+    show_id: newShowId(),
+    say_id: sayId,
+    ...content,
+    at: new Date().toISOString(),
+  }
+  channel.shows = [
+    ...channel.shows,
+    { show: shown, expiresAt: Date.now() + SAY_TTL_MS },
+  ].slice(-MAX_KEPT_SHOWS)
+  emit(channel, "show", shown)
+
+  return channel.stream ? "yes" : "later"
 }
 
 /** Waits until the phone finished or was interrupted; at most `ms`. */
@@ -900,6 +956,7 @@ export function deleteChannel(
   drop(key, channel, "deleted")
   channel.approvals.clear()
   channel.says.clear()
+  channel.shows = []
   channel.delivered.clear()
   channel.ring = []
   channel.replyDue = false

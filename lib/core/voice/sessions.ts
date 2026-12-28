@@ -544,6 +544,7 @@ export async function startSession(
 ): Promise<StartAnswer> {
   const channel = deviceChannel(scope.vaultId, scope.tokenId, input.voiceId)
   const before = channel.start as Start | undefined
+  if (input.canShow) channel.canShow = true
 
   if (before && "pending" in before) return before.pending
   if (before && "done" in before) return before.done
