@@ -202,11 +202,11 @@ jobs:
             echo "windows=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The Mac that builds: kaperkunde-mac (the org's own runner, group "mac")
-  # whenever it is online, otherwise GitHub's image. A fork's pull request
-  # gets no secrets, so it always builds on GitHub's image. When this job
-  # cannot run at all (no GitHub minutes left), the Mac job falls back to
-  # kaperkunde-mac, which needs no minutes.
+  # The Mac that builds: kaperkunde-mac (the org's own runner, group "mac"),
+  # unless GitHub says it is offline; then GitHub's image. Without the token
+  # (a fork's pull request gets no secrets), or when the check fails, the job
+  # goes to kaperkunde-mac and waits. pcp is public, so GitHub's runners used
+  # here cost no minutes; the check stays on them, off the org's machines.
   pick-mac:
     name: Pick the Mac
     needs: desktop-changes
@@ -218,15 +218,18 @@ jobs:
     steps:
       - id: pick
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           HOSTED: macos-latest
         run: |
-          runner="$HOSTED"
-          if [ -n "$GH_TOKEN" ]; then
-            status=$(gh api "orgs/$OWNER/actions/runners" \
-              --jq '.runners[] | select(.name == "kaperkunde-mac") | .status' 2>/dev/null || true)
-            if [ "$status" = "online" ]; then runner=kaperkunde-mac; fi
+          runner=kaperkunde-mac
+          if [ -n "$TOKEN" ]; then
+            status=$(curl -fsS --max-time 20 \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/orgs/$OWNER/actions/runners?per_page=100" \
+              | jq -r '.runners[] | select(.name == "kaperkunde-mac") | .status' || true)
+            if [ "$status" = "offline" ]; then runner="$HOSTED"; fi
           fi
           echo "Building on $runner"
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
