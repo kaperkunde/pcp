@@ -39,6 +39,7 @@ type EventData = {
   request_id: string
   label: string
   options: Array<{ id: string }>
+  shows?: unknown[]
 }
 
 type Structured = {
@@ -47,6 +48,7 @@ type Structured = {
   answered: boolean
   answer: unknown
   ask_id: string
+  shown: string | null
   reply_due: string | null
   turns: Array<Record<string, unknown> & { heard: string }>
 }
@@ -130,6 +132,8 @@ async function run(
 
 const says = () => events.filter((each) => each.event === "say")
 
+const shows = () => events.filter((each) => each.event === "show")
+
 const eventually = async (check: () => boolean) =>
   vi.waitFor(() => expect(check()).toBe(true))
 
@@ -150,6 +154,21 @@ const turn = (over: Partial<TurnBody> = {}): TurnBody => ({
   session_id: null,
   session_attached: false,
   ...over,
+})
+
+it("shows the link of a question with it", async () => {
+  channel.canShow = true
+  phoneOn()
+  const asking = run("ask", {
+    voice_id: VOICE,
+    question: "Did you open [npm](https://www.npmjs.com/)?",
+    timeout_seconds: 1,
+  })
+  await eventually(() => shows().length > 0)
+
+  expect(says()[0]!.data.text).toBe("Did you open npm?")
+  expect(shows()[0]!.data.say_id).toBe(says()[0]!.data.say_id)
+  expect((await asking).structuredContent.shown).toBe("yes")
 })
 
 describe("speak", () => {
@@ -203,6 +222,133 @@ describe("speak", () => {
     await run("speak", { voice_id: VOICE, text })
 
     expect(says()[0]!.data.text).toBe(text)
+  })
+
+  it("says a link's label, never its address, whatever the app can show", async () => {
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "[sighs] Approve it at [the **npm** page](https://www.npmjs.com/login?next=/a_(b)).",
+    })
+
+    expect(says()[0]!.data.text).toBe("[sighs] Approve it at the **npm** page.")
+    expect(shows()).toEqual([])
+    expect(answer.structuredContent.shown).toBe("no")
+    expect(answer.content[0]!.text).toContain("cannot show")
+  })
+
+  it("shows a spoken line's link on an app that can", async () => {
+    channel.canShow = true
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "Approve it at [npm](https://www.npmjs.com/login).",
+    })
+
+    expect(says()[0]!.data.text).toBe("Approve it at npm.")
+    expect(shows()[0]!.data).toMatchObject({
+      say_id: says()[0]!.data.say_id,
+      text: null,
+      links: [
+        {
+          label: "npm",
+          url: "https://www.npmjs.com/login",
+          site: "www.npmjs.com",
+        },
+      ],
+    })
+    expect(answer.structuredContent.shown).toBe("yes")
+  })
+
+  it("shows text alone, which is no word spoken", async () => {
+    channel.canShow = true
+    channel.replyDue = true
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "# Steps\n\n1. Stop\n2. Start",
+    })
+
+    expect(says()).toEqual([])
+    expect(shows()[0]!.data).toMatchObject({
+      say_id: null,
+      text: "# Steps\n\n1. Stop\n2. Start",
+      links: [],
+    })
+    expect(answer.structuredContent).toMatchObject({
+      say_id: null,
+      delivered: true,
+      shown: "yes",
+    })
+    expect(answer.structuredContent.reply_due).toBeTruthy()
+  })
+
+  it("stops what is said for something to show, when asked to", async () => {
+    channel.canShow = true
+    phoneOn()
+    await run("speak", { voice_id: VOICE, text: "A long story." })
+    await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "Look.",
+      interrupt: true,
+    })
+
+    expect(events.map((each) => each.event).slice(-2)).toEqual([
+      "say_cancel",
+      "show",
+    ])
+  })
+
+  it("keeps what it shows for a phone that is away", async () => {
+    channel.canShow = true
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "[npm](https://www.npmjs.com/)",
+    })
+
+    expect(answer.structuredContent).toMatchObject({
+      shown: "later",
+      delivered: false,
+    })
+    phoneOn()
+    expect(events[1]!.data.shows).toHaveLength(1)
+  })
+
+  it("shows nothing once the call has ended", async () => {
+    channel.canShow = true
+    phoneOn()
+    setCallState(channel, "ended")
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "Late.",
+    })
+
+    expect(answer.structuredContent.shown).toBe("no")
+    expect(shows()).toEqual([])
+  })
+
+  it("refuses a link that is not https before anything is said", async () => {
+    channel.canShow = true
+    phoneOn()
+    for (const args of [
+      { text: "See [this](http://example.com)." },
+      { text: "Hi.", show: "[this](javascript:alert(1))" },
+    ]) {
+      const answer = await run("speak", { voice_id: VOICE, ...args })
+      expect(answer.isError).toBe(true)
+      expect(answer.content[0]!.text).toContain("Only https")
+    }
+    expect([...says(), ...shows()]).toEqual([])
+  })
+
+  it("wants something to say, a status or something to show", async () => {
+    const answer = await run("speak", { voice_id: VOICE, text: "" })
+
+    expect(answer.isError).toBe(true)
   })
 
   it("waits until the phone said it", async () => {

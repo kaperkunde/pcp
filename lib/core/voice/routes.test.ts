@@ -9,7 +9,7 @@ import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
-import { forgetChannels } from "./channel"
+import { deviceChannel, forgetChannels } from "./channel"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
@@ -79,6 +79,25 @@ describe("the stream", () => {
     expect(text).toContain("event: hello")
     expect(text).toContain('event: bye\ndata: {"reason":"revoked"}')
   }, 20_000)
+})
+
+const channelOf = () =>
+  deviceChannel(ctx.vaultId, phone.tokenId, VOICE, { create: false })
+
+it.each([
+  ["", false],
+  ["&show=1", true],
+])("the stream says whether the app shows things (%s)", async (query, can) => {
+  const response = await stream.GET(
+    new Request(`${API}/stream?voice_id=${VOICE}${query}`, {
+      headers: phone.headers,
+    }),
+    { params: Promise.resolve({}) },
+  )
+  const { value } = await response.body!.getReader().read()
+
+  expect(new TextDecoder().decode(value)).toContain("event: hello")
+  expect(channelOf().canShow).toBe(can)
 })
 
 describe("a stream that is open", () => {
@@ -246,6 +265,19 @@ describe("the first message of a session the phone starts", () => {
       expect(task).not.toMatch(/\[voice:|\[model:|list_voices/)
     },
   )
+
+  it("explains what can be shown only to an app that shows it", async () => {
+    expect(await firstMessage({ show: false })).not.toMatch(/"show"/)
+    expect(channelOf().canShow).toBe(false)
+  })
+
+  it("explains what can be shown to an app that shows it", async () => {
+    const task = await firstMessage({ show: true })
+
+    expect(task).toContain("[short label](https://…)")
+    expect(task).toContain("approves nothing in PCP")
+    expect(channelOf().canShow).toBe(true)
+  })
 
   it.each([true, false])(
     "explains voice tags to an app that has them (tone tags: %s)",

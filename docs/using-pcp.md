@@ -629,6 +629,11 @@ turn them on in its Model Garden. A model that acts out tone tags, such as a
 sigh, says so. If Orq does not answer, the page offers the models PCP knows,
 and under **Other…** you can always type one.
 
+During a call an assistant can also show you something instead of saying it: a
+link to open, or text such as a list or steps, if your version of the app can
+show it. Each link comes with the address of the site it opens. Opening one
+approves nothing in PCP; PCP's own requests appear apart, as before.
+
 Your phone's own tools are a server under **Servers**, named after the phone:
 the time where you are, your location, your calendars and your reminders. The
 app asks you on the phone which of them it may use, and only those are there.

@@ -55,7 +55,7 @@ async function voice(
 async function openStream(baseURL: string): Promise<Stream> {
   const abort = new AbortController()
   const response = await fetch(
-    `${baseURL}/api/voice/v1/stream?voice_id=${VOICE_ID}`,
+    `${baseURL}/api/voice/v1/stream?voice_id=${VOICE_ID}&show=1`,
     {
       headers: {
         authorization: `Bearer ${phoneToken}`,
@@ -247,6 +247,24 @@ test("what the session says reaches the phone, and its turn releases listen", as
   )
   expect(await posted.json()).toMatchObject({ route: "listen" })
   expect(text(await listening)).toContain("What time is it?")
+})
+
+test("a link in a spoken line is shown on the phone, its label alone said", async ({
+  baseURL,
+}) => {
+  const spoke = await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: {
+      voice_id: VOICE_ID,
+      text: "Approve it at [npm](https://www.npmjs.com/login).",
+    },
+  })
+  expect(text(spoke)).toContain("on the phone's screen")
+  expect(await stream.next("say")).toMatchObject({ text: "Approve it at npm." })
+  expect(await stream.next("show")).toMatchObject({
+    text: null,
+    links: [{ label: "npm", site: "www.npmjs.com" }],
+  })
 })
 
 test("a tool of the phone's runs on it once the owner allows the call", async ({

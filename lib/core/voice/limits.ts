@@ -47,6 +47,11 @@ export const MAX_WAITING_SAYS = 20
 export const MAX_INBOX_TURNS = 50
 export const MAX_SAY_CHARS = 1_200
 export const MAX_TURN_CHARS = 8_000
+/** What a session shows on the phone at once, and how much a snapshot has. */
+export const MAX_SHOW_CHARS = 4_000
+export const MAX_SHOW_LINKS = 8
+export const MAX_SHOW_URL_CHARS = 2_000
+export const MAX_KEPT_SHOWS = 20
 
 /** Conversations deleted in one request, and how many ids PCP remembers. */
 export const MAX_DELETE_CONVERSATIONS = 20
