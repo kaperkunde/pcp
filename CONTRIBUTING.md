@@ -42,6 +42,12 @@ Next.js host, and a few rules off with the reason beside them), and
 `vitest.config.mts` and `playwright.config.ts` add PCP's tests and projects;
 a change every app should have goes upstream.
 
+TypeScript is installed twice: `@typescript/native` is TypeScript 7, whose
+`tsc` is what `pnpm typecheck` runs, and `typescript` is Microsoft's
+`@typescript/typescript6`, the TypeScript 6 API that typescript-eslint and
+`next build` load, which 7 no longer has. Once typescript-eslint takes 7,
+`typescript` alone is enough again.
+
 GitHub Actions runs the checks (`.github/workflows/ci.yml`) on pull requests
 and on every push to `develop`, in jobs side by side: lint, format,
 shellcheck, typecheck and build; the unit tests (with Chromium installed for
