@@ -338,7 +338,7 @@ describe("turns", () => {
 
     expect(posted).toMatchObject({ route: "message", sessionId: "session_1" })
     expect((posted as { message: string }).message).toContain(
-      "not an approval of anything",
+      "never an approval of anything",
     )
     // While it is being sent no listen takes it.
     expect(takeTurns(channel)).toEqual([])
@@ -347,6 +347,90 @@ describe("turns", () => {
     turnSent(channel, body.turn_id)
     expect(postTurn(channel, body).route).toBe("duplicate")
     expect(channel.deliveredThrough).toBe(body.n)
+  })
+
+  describe("a turn's message", () => {
+    const send = (channel: Channel, over: Partial<TurnBody> = {}) => {
+      const body = turn({
+        session_id: "session_1",
+        session_attached: true,
+        ...over,
+      })
+      const { message } = postTurn(channel, body) as { message: string }
+      turnSent(channel, body.turn_id)
+      return { n: body.n, message }
+    }
+    const answer = (channel: Channel) =>
+      reportSay(channel, speak(channel, line("Right.")).sayId, "finished")
+    const isFull = ({ message }: { message: string }) =>
+      message.includes("speak tool")
+
+    it("is only the turn once the session was told how to answer", () => {
+      const channel = open()
+      const first = send(channel)
+      expect(first.message).toContain(`voice_id ${channel.voiceId}`)
+      answer(channel)
+
+      const next = send(channel, { heard: "What's next?\n(pressed go ahead)" })
+      expect(next.message).toBe(
+        `[voice ${next.n}] What's next? (pressed go ahead)`,
+      )
+    })
+
+    it("says again how to answer after one that got no spoken answer", () => {
+      const channel = open()
+      send(channel)
+      answer(channel)
+      expect(isFull(send(channel))).toBe(false)
+      // A status is no answer.
+      speak(channel, line("", { status: "Looking" }))
+      expect(isFull(send(channel))).toBe(true)
+      expect(isFull(send(channel))).toBe(false)
+    })
+
+    it("says it again every so often, and to another session", () => {
+      const channel = open()
+      const full = Array.from({ length: 23 }, () => {
+        const sent = isFull(send(channel))
+        answer(channel)
+        return sent
+      })
+      expect(full.flatMap((each, index) => (each ? [index] : []))).toEqual([
+        0, 21,
+      ])
+      expect(isFull(send(channel, { session_id: "session_2" }))).toBe(true)
+    })
+
+    it("still says it when the message that did was never sent", () => {
+      const channel = open()
+      const lost = turn({ session_id: "session_1", session_attached: true })
+      postTurn(channel, lost)
+      turnNotSent(channel, lost.turn_id)
+
+      expect(isFull(send(channel))).toBe(true)
+    })
+
+    it("quotes only the last words heard of an interrupted line", () => {
+      const channel = open()
+      send(channel)
+      answer(channel)
+      const spoken = `${"Tomorrow is busy. ".repeat(10)}You start at nine`
+      const { n, message } = send(channel, {
+        heard: "Stop",
+        typed: true,
+        interrupted: {
+          say_id: newSayId(),
+          spoken,
+          unspoken: "with the dentist",
+          dropped: [],
+        },
+      })
+
+      expect(message).toMatch(
+        /^\[voice \d+ typed\] Stop\n\(interrupted you after "….{0,60}You start at nine"\)$/,
+      )
+      expect(message).toContain(`[voice ${n} typed]`)
+    })
   })
 
   it("keeps a turn that could not be sent, to be sent on the next post", () => {

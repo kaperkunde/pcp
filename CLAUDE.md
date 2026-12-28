@@ -1575,7 +1575,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `listen` are PCP's own tools behind execute; the `voice_id` the phone made
   is the credential within its vault, pinned to the first token that uses
   it, and only the phone that opened it streams it. What the phone sends as
-  the owner's words is framed as recognised speech from their phone and
+  the owner's words is framed as recognised speech from their phone (in the
+  session's first message; a turn's own message is `[voice N]` and the words,
+  and `needsFull` in `voice/channel.ts` says when it repeats that) and
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page.
   What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts

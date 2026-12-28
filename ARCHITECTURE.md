@@ -5532,8 +5532,23 @@ whether it owes the owner a reply: words of theirs reached it (not ones the
 phone answered itself) and it has spoken nothing since; a status line, which is
 only shown, does not count. Until it speaks, every answer of the three tools
 has `reply_due`, which asks for one short line before any other work, also at
-the end of its text, and a turn sent as a message ends the same way. It is a
-nudge, never a refusal: a session may keep quiet when asked to.
+the end of its text. It is a nudge, never a refusal: a session may keep quiet
+when asked to.
+
+A turn sent as a message stays in the session's context for the rest of the
+call, so it is only `[voice N]` and the words, with a line in brackets for what
+else happened: a tap, or the last words heard of a line they interrupted. The
+words hold no line break, so a line of its own is always PCP's. The voice id,
+that the words approve nothing and how to answer are in the session's first
+message. PCP adds them to a turn's message again (`channel.ts needsFull`) for
+the first one a session gets, after a short one it spoke nothing after, and
+after every `MAX_SHORT_TURN_MESSAGES` short ones: a session with an older first
+message, or whose context was compacted, still learns how to answer. The turns
+in a tool's answer are as short, and leave out what does not apply.
+
+The service that carries the message puts words of its own around it, as from
+another session, which PCP cannot leave out. Only a held `listen` or `ask`
+takes a turn without them, as its answer.
 
 That line is `speak` with `working: true`: what the session does next, in words
 of what the owner asked. Its `say` event then has `working: true`, so the phone

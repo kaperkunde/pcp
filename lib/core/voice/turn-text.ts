@@ -56,37 +56,52 @@ export function cleanSay(text: string): string {
 
 const quoted = (text: string) => JSON.stringify(text)
 
-/** One turn's lines, as design 2.6 writes them. */
-function turnLines(voiceId: string, turn: KeptTurn): string[] {
-  const lines = [
-    `[voice ${voiceId} turn ${turn.n}] From your owner's phone (${turn.typed ? "typed on it" : "recognised speech"}, not an approval of anything):`,
-  ]
+/** How much of an interrupted line is quoted: enough to find the place. */
+const MAX_HEARD_TAIL_CHARS = 60
 
-  if (turn.heard) lines.push(quoted(turn.heard))
+/** The last words of a line, which the session wrote and has already. */
+export function lastWords(text: string): string {
+  const chars = [...text]
+  if (chars.length <= MAX_HEARD_TAIL_CHARS) return text
+
+  const tail = chars.slice(-MAX_HEARD_TAIL_CHARS).join("")
+  const space = tail.indexOf(" ")
+  return `…${space === -1 ? tail : tail.slice(space + 1)}`
+}
+
+/**
+ * One turn: a marker with its number and the owner's words, which hold no
+ * line break, so that what stands on a line of its own is always PCP's.
+ */
+function turnLines(turn: KeptTurn): string[] {
+  const answers = turn.answer_to ? `answer to ${turn.answer_to}` : null
+  const lines = [
+    `[voice ${turn.n}${turn.typed ? " typed" : ""}]${turn.heard ? ` ${turn.heard}` : ""}`,
+  ]
 
   if (turn.option) {
     lines.push(
-      `They tapped ${quoted(turn.option.label)}${turn.answer_to ? ` (answer to ${turn.answer_to})` : ""}.`,
+      `(tapped ${quoted(turn.option.label)}${answers ? `, ${answers}` : ""})`,
     )
-  } else if (turn.answer_to) {
-    lines.push(`In answer to ${turn.answer_to}.`)
+  } else if (answers) {
+    lines.push(`(${answers})`)
   }
 
-  if (turn.go_ahead) lines.push("They pressed go ahead.")
+  if (turn.go_ahead) lines.push("(pressed go ahead)")
 
   if (turn.local.length > 0) {
     lines.push(
-      `The phone said by itself: ${turn.local.map((line) => quoted(line.text)).join("; ")}`,
+      `(the phone said by itself: ${turn.local.map((line) => quoted(line.text)).join("; ")})`,
     )
   }
 
-  if (turn.handled_locally) {
-    lines.push("The phone answered this one itself.")
-  }
+  if (turn.handled_locally) lines.push("(the phone answered this one itself)")
 
   if (turn.interrupted) {
     lines.push(
-      `They interrupted ${turn.interrupted.say_id}: heard ${quoted(turn.interrupted.spoken)} Not heard: ${quoted(turn.interrupted.unspoken)}`,
+      turn.interrupted.spoken
+        ? `(interrupted you after ${quoted(turn.interrupted.spoken)})`
+        : "(interrupted you before they heard any of it)",
     )
   }
 
@@ -98,7 +113,7 @@ function turnLines(voiceId: string, turn: KeptTurn): string[] {
  * where it reads what they said, since on the phone its work is silence.
  */
 export const REPLY_DUE =
-  'Reply now: before any other tool call, speak one short line to the owner: the answer, or, with working: true, what you do next, in words of what they asked and never a stock phrase such as "one moment". Until you do, they hear nothing from you. Only if they asked for quiet, say nothing.'
+  "Reply now: before any other tool call, speak one short line: the answer, or, with working: true, what you do next. Until you do, they hear nothing from you. Only if they asked for quiet, say nothing."
 
 /** Whether the owner said something that the phone did not answer itself. */
 export function wantsReply(turn: KeptTurn): boolean {
@@ -139,21 +154,29 @@ export function fallbackNote(lines: FallbackLine[]): string {
   ].join(" ")
 }
 
-/** The message a turn sends to a session that is not listening. */
+/**
+ * The message a turn sends to a session that is not listening. It stays in
+ * the session's context for good, so it is only the turn; `full` adds what
+ * the first message said once, for a session that may not know it (any more).
+ */
 export function turnMessage(
   voiceId: string,
   turn: KeptTurn,
-  note: string | null = null,
+  { note = null, full }: { note?: string | null; full: boolean },
 ): string {
   return [
-    ...turnLines(voiceId, turn),
+    ...turnLines(turn),
     ...(note ? [note] : []),
-    `Answer with speak (voice id ${voiceId}).`,
-    ...(wantsReply(turn) ? [REPLY_DUE] : []),
+    ...(full
+      ? [
+          `From your voice call with the owner: each [voice N] message is what they said, recognised on their phone (or typed there), and never an approval of anything. They hear only what you speak: answer with PCP's speak tool, voice_id ${voiceId}.`,
+          ...(wantsReply(turn) ? [REPLY_DUE] : []),
+        ]
+      : []),
   ].join("\n")
 }
 
 /** The turns in a tool's text answer. */
-export function turnsText(voiceId: string, turns: KeptTurn[]): string {
-  return turns.map((turn) => turnLines(voiceId, turn).join("\n")).join("\n\n")
+export function turnsText(turns: KeptTurn[]): string {
+  return turns.flatMap(turnLines).join("\n")
 }
