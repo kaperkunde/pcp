@@ -6028,7 +6028,11 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   against 300 results, where a window per length took 2.6 s, and a
   repeating value made it hang); the masker built for a token is kept
   while its set of results stays the same. A run that starts or ends
-  inside a JSON escape takes the whole escape, so JSON stays JSON. It is
+  inside a JSON escape takes the whole escape, so JSON stays JSON. The key
+  and the fingerprint's base are one per process, on `globalThis` with the
+  remembered hashes and the browser's record of what was typed: the gateway
+  and the Server Actions are bundled apart, and each must find what the
+  other remembered. It is
   applied last to every answer the gateway serves (`tools/serve.ts`'s
   `mask` hook: execute_<tier>, run_<tier>, PCP's own tools,
   `check_permission`'s replay, read_result), to a program's and a wrapper's

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import type { CallToolResult } from "@modelcontextprotocol/server"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import type { VaultContext } from "./context"
@@ -661,6 +661,24 @@ describe("every later answer to the token, while the result lives", () => {
     // And the hashes this process holds are only a cache: worked out again.
     forgetKeptMasks()
     expect((await keptMasker(ctx, tokenId))!(TOKEN_VALUE)).toBe(`[kept: ${id}]`)
+  })
+
+  it("is masked by another bundle's copy of the module, once a newer result has its masker built again", async () => {
+    const id = await passOnly()
+    vi.resetModules()
+    const approvals = await import("./kept-masks")
+    expect((await approvals.keptMasker(ctx, tokenId))!(TOKEN_VALUE)).toBe(
+      `[kept: ${id}]`,
+    )
+
+    await passOnly("another-value-7Qx2abcdefgh")
+    vi.resetModules()
+    const gateway = await import("./kept-masks")
+
+    expect(gateway.keptMasker).not.toBe(approvals.keptMasker)
+    expect((await gateway.keptMasker(ctx, tokenId))!(TOKEN_VALUE)).toBe(
+      `[kept: ${id}]`,
+    )
   })
 
   it("masks read_result and the results resource, which read a kept text back", async () => {
