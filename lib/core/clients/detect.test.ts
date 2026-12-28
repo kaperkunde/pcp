@@ -164,6 +164,47 @@ describe("detectClient", () => {
     )
     expect(takeMemoryReminder(first.sessionKey)).toBe(true)
   })
+
+  it("keeps a session per conversation where the client names it", async () => {
+    const { resolved } = await token()
+    const { resolved: another } = await token()
+    const call = (id: unknown, by = resolved) =>
+      detectClient(
+        by,
+        requestClient(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "search", _meta: { "openai/session": id } },
+          }),
+          new Headers(),
+        ),
+      ).sessionKey
+    const start = (name: string) =>
+      detectClient(resolved, requestClient(initialize(name), new Headers()))
+
+    const shared = start("openai-mcp").sessionKey
+    const one = call("one")
+
+    expect(takeMemoryReminder(one)).toBe(true)
+    expect(takeMemoryReminder(call("two"))).toBe(true)
+    expect(takeMemoryReminder(shared)).toBe(true)
+    // The same id from another token is another session.
+    expect(call("one", another)).not.toBe(one)
+    // Without a usable id, the client's session as before.
+    expect(call(undefined)).toBe(shared)
+    expect(call("")).toBe(shared)
+
+    // An initialize names no conversation: it starts only the shared session
+    // over, and another app on the token does not change the key either.
+    start("openai-mcp")
+    start("claude-ai")
+    expect(call("one")).toBe(one)
+    expect(takeMemoryReminder(one)).toBe(false)
+    expect(takeMemoryReminder(call("two"))).toBe(false)
+    expect(takeMemoryReminder(shared)).toBe(true)
+  })
 })
 
 describe("noteClientSeen", () => {

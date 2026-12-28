@@ -47,7 +47,7 @@ export type DeclaredCall = {
 }
 
 const ARGS_DESCRIPTION =
-  "Arguments this call has exactly, by name (top-level arguments of the tool's inputSchema): a call that matches the entry has each of these with this very value, and any value for the arguments left out. Fix what you know before the run starts, so the owner reads what will happen; plain values only, never a handle, a secret or a [kept: …] placeholder."
+  "Top-level arguments the call has with exactly these values; those left out may be anything. Plain values only: no handle, secret or [kept: …] placeholder."
 
 /** run_<tier>'s `requires`, as its input schema publishes it. */
 export const requiresInput = z

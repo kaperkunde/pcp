@@ -47,6 +47,7 @@ const LISTED = [
   "run_read",
   "run_write",
   "run_destructive",
+  "import_file",
 ]
 
 /**
@@ -212,7 +213,7 @@ afterEach(async () => {
 })
 
 describe("PCP's own tools", () => {
-  it("are listed as the seven entries alone, search first, the rest behind them (#113)", async () => {
+  it("are listed as the entries alone, search first, the rest behind them (#113)", async () => {
     const { tools } = await client.listTools()
 
     expect(tools.map((tool) => tool.name)).toEqual(LISTED)
@@ -230,6 +231,7 @@ describe("PCP's own tools", () => {
       ["run_read", true],
       ["run_write", false],
       ["run_destructive", false],
+      ["import_file", false],
     ])
     expect(
       tools
@@ -315,6 +317,7 @@ describe("PCP's own tools", () => {
         "get_settings",
         "get_version",
         "get_wrapper",
+        "import_file",
         "list_secrets",
         "notify",
         "speak",
@@ -452,7 +455,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -491,6 +494,7 @@ describe("PCP's own tools", () => {
       read_result: /result/,
       share_result: /file/,
       receive_file: /file/,
+      import_file: /^Import a file attached/,
       create_upload_link: /files/,
       check_upload: /upload/,
       register_server: /^Install a container/,
@@ -566,9 +570,58 @@ describe("PCP's own tools", () => {
       tools.find((tool) => tool.name === name)!.description!.length
 
     for (const tier of ["read", "write", "destructive"]) {
-      expect(length(`run_${tier}`)).toBeLessThan(3_000)
+      expect(length(`run_${tier}`)).toBeLessThan(1_500)
     }
     expect(length("register_server")).toBeLessThan(2_500)
+  })
+
+  it("keep what every conversation carries of the seven entries small, each with its own rules", async () => {
+    const { tools } = await client.listTools()
+
+    // 48,800 characters before the guides moved behind search's ref.
+    expect(JSON.stringify(tools).length).toBeLessThan(26_000)
+
+    for (const tool of tools.filter((entry) => entry.name !== "search")) {
+      const said = JSON.stringify(tool)
+
+      // Its guide, asking the owner, and handles.
+      expect(tool.description, tool.name).toContain(
+        `search with ref "${tool.name}"`,
+      )
+      expect(tool.description, tool.name).toMatch(
+        /the owner has not allowed yet .*link/,
+      )
+      expect(said, tool.name).toContain("$result")
+
+      if (tool.name !== "execute_read") {
+        expect(said, tool.name).toContain("duplicate_call")
+      }
+      if (tool.name.startsWith("run_")) {
+        expect(tool.description, tool.name).toMatch(/check it before running/)
+      }
+    }
+  })
+
+  it("give an entry's full guide for its name as search's ref, with an app's prefix too", async () => {
+    const guide = async (ref: string) => {
+      const result = await client.callTool({
+        name: "search",
+        arguments: { ref },
+      })
+      expect(result.isError, ref).toBeFalsy()
+      return (result.content as Array<{ text: string }>)[0]!.text
+    }
+
+    const run = await guide("run_read")
+    expect(run).toContain("pcp.withTimeout")
+    expect(run).toContain("requires: ")
+    for (const ref of ["run_write", "pcp/run_read", "mcp__pcp__run_read"]) {
+      expect(await guide(ref), ref).toBe(run)
+    }
+
+    const execute = await guide("execute_write")
+    expect(execute).toMatch(/fields: [^]*decode: [^]*keep: /)
+    expect(await guide("execute_read")).toBe(execute)
   })
 
   it("says in execute_*'s keep description that a kept part is never read out", async () => {
@@ -1293,11 +1346,14 @@ describe("once a session, for the app on the other end (#53)", () => {
       keepMemories = true,
       instructions = false,
       reuse,
+      conversation,
     }: {
       keepMemories?: boolean
       instructions?: boolean
       /** A token made before, for a second session of it. */
       reuse?: { id: string; token: string }
+      /** A tool call of this ChatGPT conversation, not an initialize. */
+      conversation?: string
     } = {},
   ): Promise<Client> {
     const { id, token } =
@@ -1319,8 +1375,15 @@ describe("once a session, for the app on the other end (#53)", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: 0,
-            method: "initialize",
-            params: { clientInfo: { name: `app-${profile}` } },
+            ...(conversation
+              ? {
+                  method: "tools/call",
+                  params: { _meta: { "openai/session": conversation } },
+                }
+              : {
+                  method: "initialize",
+                  params: { clientInfo: { name: `app-${profile}` } },
+                }),
           }),
           new Headers(),
         ),
@@ -1495,6 +1558,42 @@ describe("once a session, for the app on the other end (#53)", () => {
       await texts(other, "search", { ref: "check_permission" }),
     ).toHaveLength(1)
     await other.close()
+  })
+
+  it("tells each ChatGPT conversation of a token its own rules and answers", async () => {
+    const one = await connectAs("chatgpt", { conversation: "one" })
+    const two = await connectAs("chatgpt", { reuse: made, conversation: "two" })
+
+    for (const conversation of [one, two]) {
+      const first = await texts(conversation, "search", { query: "memory" })
+      expect(first).toHaveLength(3)
+      expect(first[1]).toBe(MEMORY_REMINDER)
+      expect(first[2]).toContain(MIRRORED_LEAD)
+    }
+
+    await one.callTool(
+      entryCall("memory", {
+        command: "create",
+        path: "/memories/shared/coffee.md",
+        file_text: "The owner drinks coffee black.",
+      }),
+    )
+    const row = await db().permissionRequest.findFirstOrThrow()
+    await decidePermission(ctx, row.id, "allow_once", { publicUrl: PUBLIC_URL })
+
+    // Another conversation connecting starts neither of them over.
+    const third = await connectAs("chatgpt", { reuse: made })
+
+    for (const conversation of [two, one]) {
+      const next = await texts(conversation, "search", { query: "memory" })
+      expect(next).toHaveLength(2)
+      expect(next[0]).toContain(row.id)
+      expect(
+        await texts(conversation, "search", { query: "memory" }),
+      ).toHaveLength(1)
+    }
+
+    await Promise.all([one.close(), two.close(), third.close()])
   })
 
   it("brings the owner's instructions along where the standing rules have not", async () => {

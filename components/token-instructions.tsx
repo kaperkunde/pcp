@@ -15,6 +15,27 @@ import {
 import { MAX_INSTRUCTIONS_CHARS } from "@/lib/core/constants"
 
 /**
+ * What to write in an assistant's instructions, beside each place the owner
+ * edits them. Advice only: nothing checks it.
+ */
+export function InstructionsGuidance() {
+  return (
+    <div className="flex flex-col gap-1.5 text-[13px] leading-relaxed text-muted-foreground">
+      <p>
+        These are put into every new session, so keep them short. They work best
+        for how the assistant should work: your preferences, procedures and
+        boundaries.
+      </p>
+      <p>
+        For something you want done, ask for it in the conversation, or write
+        the steps as a skill and ask for that. An assistant may ignore a task it
+        finds here that you did not ask for.
+      </p>
+    </div>
+  )
+}
+
+/**
  * The owner's instructions for one assistant, on its Advanced page: what it
  * is given at the start of every conversation. A token without its own
  * shows PCP's suggestion, marked as not set yet: it gets nothing until the
@@ -47,6 +68,7 @@ export function TokenInstructionsEditor({
           none of it until you save.
         </p>
       )}
+      <InstructionsGuidance />
       <label htmlFor="token-instructions" className="sr-only">
         Instructions
       </label>

@@ -887,17 +887,22 @@ describe("a program's calls", () => {
     expect(ran).toEqual([])
   })
 
-  it("says in its description what the program has, and that no sandbox runs", async () => {
+  it("says in its guide what the program has, and that no sandbox runs", async () => {
     const { tools } = await listEveryTool(client)
     const tool = tools.find((entry) => entry.name === "run_destructive")
-    const code = (
-      tool?.inputSchema.properties as Record<string, { description?: string }>
-    ).code
-    // What a program has is in the code argument's description; the tool's
-    // own stays short.
-    const description = `${tool?.description ?? ""}\n${code?.description ?? ""}`
+    // What a program has is in the guide search gives for the entry's name,
+    // which the description, in every conversation, only points to.
+    expect(tool?.description).toContain('search with ref "run_destructive"')
 
-    expect((tool?.description ?? "").length).toBeLessThan(3_000)
+    const guide = await client.callTool({
+      name: "search",
+      arguments: { ref: "run_destructive" },
+    })
+    const description = (guide.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n")
+
+    expect(guide.isError).toBeFalsy()
 
     for (const part of [
       "crypto.getRandomValues",

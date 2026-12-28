@@ -308,8 +308,8 @@ can also have a tool never held back. Read tools, the browser, SSH commands,
 stores and calls you allowed on PCP's page are not held back.
 
 Options on a token's page, each off until you tick it, add more tools,
-described further down (`run_read`, `run_write` and `run_destructive` are
-entries the app lists; the rest are behind `execute`):
+described further down (`run_read`, `run_write`, `run_destructive` and
+`import_file` are entries the app lists; the rest are behind `execute`):
 
 | Tool                                       | Option (**Let an assistant with this token …**)     | What it does                                                                                                                                                                                                |
 | ------------------------------------------ | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -328,6 +328,7 @@ entries the app lists; the rest are behind `execute`):
 | `check_run`                                | **run code that calls its tools**                   | Says how one of its runs went, by the run's id: still running, with its calls so far, or how it ended.                                                                                                      |
 | `share_result`                             | **move files to and from its own computer by link** | A link the assistant's own computer downloads a file PCP keeps for it from with curl (a browser download, a mail attachment).                                                                               |
 | `receive_file`                             | **move files to and from its own computer by link** | A link its own computer sends one file to with curl, and the handle the file is then kept under.                                                                                                            |
+| `import_file`                              | **move files to and from its own computer by link** | In ChatGPT, takes a file you attached to the conversation into PCP, as a handle the assistant passes on.                                                                                                    |
 | `create_upload_link`                       | **move files to and from its own computer by link** | A link for you: a page where you upload files from your phone or computer (a photo, a scan, a file you dropped into the chat), for an hour, until you tap Done.                                             |
 | `check_upload`                             | **move files to and from its own computer by link** | Which files you uploaded to that page, each as a handle the assistant passes on (an attachment, an upload).                                                                                                 |
 | `share_file`                               | **move files to and from its own computer by link** | A public link to download one file of a store, for at most a week.                                                                                                                                          |
@@ -523,6 +524,14 @@ PCP's instructions also tell an assistant that keeps memories that you keep
 your memories and skills in PCP, so it saves new ones there rather than in
 its app's own memory.
 
+**Instructions** are yours for one assistant, on its page under **Advanced**.
+PCP puts them into every new session, so keep them short. They work best for
+how the assistant should work: your preferences, procedures and boundaries.
+They are a poor place for something you want done, since an assistant may
+ignore a task it finds there that you did not ask for: ask for that in the
+conversation, or write the steps as a skill and ask for it. This is advice;
+PCP does not check what you write.
+
 **Skills** are procedures you approve: how you want a kind of task done,
 step by step, written as a `SKILL.md` the way Claude's Agent Skills are (a
 name, a line on when to use it, the `server/tool` names it uses, and
@@ -643,15 +652,19 @@ an idea. PCP takes out what looks private (addresses, email addresses,
 secrets, your name) and shows you everything that is sent, to the letter,
 before anything leaves. You can still change the text, or discard it.
 
-PCP comes with no key for a support system, so you take a report there
-yourself: **Copy and open the support page** copies the text and opens the
-public page, where you paste it. That page says when it arrived. Under
-**Where reports go** you can:
+Press **Send**, and PCP hands the report to its public support page. Fill in
+your email address if you want answers. The support page may need one: it then
+mails you a link, and the report arrives only once you open it. If no mail
+comes, check the address on the report's page and send it again.
+
+You can also take it there yourself: **Copy and open the support page** copies
+the text and opens the page, where you paste it. Under **Where reports go**
+you can:
 
 - set another support page, for your own version of PCP;
 - fill in the address and key of a [Kaido](https://github.com/kaperkunde/kaido)
-  you have a key for. PCP then sends a report itself once you press **Send**,
-  and says that it arrived. Kaido refuses reports without an email address
+  you have a key for. **Send** then goes there with your key, and
+  PCP says that it arrived. Kaido refuses reports without an email address
   unless its app allows anonymous ones, and PCP sends none;
 - choose what happens with problems your AI agent runs into while it reviews
   requests: **Off**, **Ask me** (they wait here and in the bell), or **Send**.
@@ -757,8 +770,8 @@ screenshot, an attachment) and hands back its handle with its size; the
 original stays as it was, for a tool that needs it whole. PCP decodes the
 image itself, as WebAssembly, the same in the container, a checkout and the
 desktop app, one image at a time and up to 50 million pixels; the copy
-carries no metadata (no camera details or place). The `run` tools' descriptions
-tells the assistant when to crop, when grey is enough, and when to send the
+carries no metadata (no camera details or place). The `run` tools' guide
+(which `search` gives for `run_read`) tells the assistant when to crop, when grey is enough, and when to send the
 original instead. `pcp.video.frames(handle, { at, every, count })` takes
 frames from a kept video as JPEGs, with ffmpeg in the sandbox (below); without
 the sandbox it says so.

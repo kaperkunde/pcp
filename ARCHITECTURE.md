@@ -5560,10 +5560,11 @@ proposes for `update_endpoint`.
 
 An MCP client that connects to `/mcp` receives an `instructions` string
 listing the servers its token can reach, each with the owner's one-line
-description and the number of tools it may see, and a list of seven tools at
+description and the number of tools it may see, and a list of eight tools at
 most (#113): `search`, `execute_read`, `execute_write` and
 `execute_destructive`, and for a token that runs code `run_read`,
-`run_write` and `run_destructive`. Every other tool of PCP's (below, and
+`run_write` and `run_destructive`, and for a token that moves files by link
+`import_file` (File links, below). Every other tool of PCP's (below, and
 two more for a token with the right to manage endpoints, `memory` and
 `read_memory` for a token that keeps memories, `web_fetch` for a token that
 fetches web pages, `check_run` for a token that runs code, and four for a
@@ -5571,9 +5572,14 @@ token that proposes wrappers, all above) is registered on the same server
 but left out of `tools/list` (`tools/serve.ts listOnly`): `search` finds it
 (kind `pcp`) and `execute_<tier>` runs it by name. A list of forty tools
 cost every conversation its definitions and every client's tool picker its
-room, and clients cut long descriptions short; seven entries with honest
+room, and clients cut long descriptions short; a few entries with honest
 annotations keep what a client asks about to the tier a call can do, and
-the longer guidance travels in what `search` answers. A request without a
+the longer guidance travels in what `search` answers: an entry's
+description and schema hold its purpose, tier, how the owner is asked and
+what a repeated call does, and `search` with the entry's name as `ref`
+(`execute_read`, `run_read`…) gives the full guide to its options or to what
+a program has (`tools/entry-guides.ts`), once instead of three times in every
+conversation. A request without a
 valid token is answered 401, and a token makes at most 240 requests a
 minute, one message each (`app/mcp/route.ts`). The tools:
 
@@ -6082,6 +6088,23 @@ attachment with `nosniff` and a `sandbox` CSP, so nothing in it runs under
 PCP's address. Links are not exported, are wiped with the vault, go with
 their token, and the cleanup removes them with the kept results.
 
+**ChatGPT attachments** (`lib/core/client-files.ts`, `import_file`, the same
+token option). ChatGPT hands a tool an attached file only in a top-level
+argument of a tool it lists, one the tool names in
+`_meta["openai/fileParams"]`, as `{download_url, file_id, mime_type?,
+file_name?}`; `execute_<tier>`'s nested `arguments` cannot carry it. So
+`import_file` is an entry, the one tool besides search, execute and run that a
+client lists, and listed for every app, since a token's list never differs by
+app. PCP downloads the file and keeps it as the token's own result, and
+answers with the handle. The reference came through the model, so the address
+is untrusted: https under `oaiusercontent.com` only, each redirect held to the
+same rule, public addresses only (checked as the socket connects), the
+largest-file limit, 45 seconds. The address is a credential: no answer, error
+or log line repeats it. `file_id` is never used. Anything that fails points to
+`create_upload_link`. The other way there is only `share_result`: OpenAI
+documents file references out of a tool for its widgets, none for a server's
+plain answer.
+
 **Upload links** (`lib/core/upload-links.ts`, `app/upload/[secret]/`) go the
 other way, for files the owner has and the assistant cannot reach: a file
 dropped into a chat stays in the assistant's sandbox, and a voice
@@ -6487,9 +6510,18 @@ header but the client's label, and it is not the request log, which lists
 calls.
 
 Sessions are kept in memory too (`clients/sessions.ts`), as /mcp is
-stateless and no request carries a session id: a session is a token and its
-client, begun again by an `initialize` and forgotten after half an hour
-without a request; two conversations at once share one, which is accepted.
+stateless and MCP gives a request no session id. A client may name the
+conversation itself: OpenAI documents `_meta["openai/session"]`, an
+anonymized conversation id, on ChatGPT's tool calls (and on nothing else, so
+not on `initialize`). With one, a session is a token and that conversation,
+whatever other conversations or an `initialize` without an id do; only the
+id's hash is kept, in memory, and it decides only what is said once, never
+what a token may do or read. Without a usable one (visible ASCII, at most 200
+characters), a session is a token and its client, begun again by an
+`initialize`; two conversations at once then share one, which is accepted.
+Either is forgotten after half an hour without a request. Which of OpenAI's
+apps send the id has not been observed: the server log's `[mcp] client` line
+says `"conversation":true` (never the id) for a client that does.
 In it, PCP says three things once. `search` adds a line of its own, after
 its answer, while neither its standing rules (no arguments) nor
 `read_memory` `every` have been read ("Owner's rules: call search with no
@@ -6673,8 +6705,8 @@ both go through; `resolveFetchAccess` for sites, which web fetch and the
 browser's page gate both go through) and lifts that to "allowed" until it
 ends. It never lifts a block, and when it ends the levels decide as they
 were, so a token's own "ask" over an "allowed" for all tokens asks again.
-The gateway has no sessions and nothing a client sends names a
-conversation, so a time is what "for now" can mean. The token's page lists
+The gateway has no sessions, and the conversation id some clients send is
+their own word and no authorization, so a time is what "for now" can mean. The token's page lists
 them, and the owner can end one early; copying access removes the target's,
 cleanup removes the ended ones, and an export carries none (like kept
 results, they belong to the tokens a restore replaces).
@@ -7009,8 +7041,15 @@ the request's arguments; it is a heuristic, so the owner reads the whole
 outgoing text, and a send goes through only while its hash (`basis`) is the
 one they were shown.
 
-PCP ships no key. By default the owner's own browser takes the text to the
-public support page, and PCP sends nothing. With an address and a text secret
+PCP ships no key. By default, on the owner's press, PCP posts the text to the
+app of the support page, whose Kaido takes reports without one (`send.ts
+pageReportsUrl`: `/<org>/<app>` in the page's address). An email address goes
+along only if the owner fills it in. Where Kaido first wants it confirmed, the
+report is `sent` with `confirm` set: it arrives once the owner opens the
+mailed link, which PCP cannot see, so its page can send it again. The same
+words and address go under the same `Idempotency-Key`, so a second try is not
+a second report. The owner's browser can still take the text to the page, and
+does where the page's address names no app or takes no reports. With an address and a text secret
 of theirs (the vault's `support` setting, the secret a `setting` use), PCP
 posts it to that Kaido's intake API (`send.ts`, the header from
 `upstream.ts supportEndpoint`), with a random id as the reporter. Only then

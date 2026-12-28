@@ -5,7 +5,7 @@ import { FormNote } from "@kaperkunde/ui/form-status"
 import { PageColumn, PageHeader } from "@kaperkunde/ui/page"
 import { ReportActions } from "@/components/support-forms"
 import { readSupportConfig } from "@/lib/core/support/config"
-import { readReport, type Report } from "@/lib/core/support/reports"
+import { readReport, sendsBy, type Report } from "@/lib/core/support/reports"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Report" }
@@ -19,6 +19,12 @@ const FROM: Record<Report["source"], string> = {
 function outcome(report: Report): string | null {
   switch (report.status) {
     case "sent":
+      if (report.confirm?.for === "arrives") {
+        return `Open the link that was mailed to ${report.confirm.email} within 48 hours: the report arrives only then. If no mail came, check the address and send it again.`
+      }
+      if (report.confirm) {
+        return `It arrived as number ${report.issue}. Open the link that was mailed to ${report.confirm.email} to get answers.`
+      }
       return `It arrived${report.issue ? ` as number ${report.issue}` : ""}.${report.auto ? " It went by itself, as you set." : ""}`
     case "carried":
       return "You took this to the support page, which says so there once it arrived."
@@ -46,7 +52,10 @@ export default async function ReportPage({
     notFound()
   }
 
-  const open = report.status === "waiting" || report.status === "carried"
+  const again = report.status === "sent" && report.confirm?.for === "arrives"
+  const open =
+    report.status === "waiting" || report.status === "carried" || again
+  const sends = sendsBy(config)
   const site = new URL(config.page).host
 
   return (
@@ -79,7 +88,9 @@ export default async function ReportPage({
           <p className="text-xs text-muted-foreground">
             {config.direct
               ? `Send gives it to ${new URL(config.direct.url).host} with your key and a random ID of this PCP.`
-              : `It goes to ${site}, by your own hand: PCP copies the text and opens the page, where you paste it and can leave an email address for answers.`}
+              : sends
+                ? `Send gives it to ${site}, with your email address if you fill it in and nothing else about you.`
+                : `It goes to ${site}, by your own hand: PCP copies the text and opens the page, where you paste it and can leave an email address for answers.`}
           </p>
         ) : null}
       </section>
@@ -90,8 +101,10 @@ export default async function ReportPage({
           outgoing={report.outgoing}
           body={report.body}
           page={config.page}
-          direct={config.direct !== null}
+          sends={sends}
+          email={report.confirm?.email ?? ""}
           carried={report.status === "carried"}
+          again={again}
         />
       ) : (
         <p className="text-muted-foreground">Reporting is off.</p>

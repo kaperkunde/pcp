@@ -2,7 +2,10 @@ import type { Metadata } from "next"
 
 import { PageColumn } from "@kaperkunde/ui/page"
 import { PageHeader } from "@kaperkunde/ui/page"
-import { InstructionsUpdate } from "@/components/token-instructions"
+import {
+  InstructionsGuidance,
+  InstructionsUpdate,
+} from "@/components/token-instructions"
 import { Card, CardDescription, CardTitle } from "@kaperkunde/ui/card"
 import { outdatedInstructions } from "@/lib/core/instructions"
 import { requireContext } from "@/lib/server/session"
@@ -35,17 +38,20 @@ export default async function InstructionsUpdatesPage() {
           </CardDescription>
         </Card>
       ) : (
-        updates.map((update) => (
-          <InstructionsUpdate
-            key={update.tokenId}
-            tokenId={update.tokenId}
-            tokenName={update.tokenName}
-            mine={update.mine}
-            theirs={update.theirs}
-            merged={update.merge.text}
-            conflicts={update.merge.conflicts}
-          />
-        ))
+        <>
+          <InstructionsGuidance />
+          {updates.map((update) => (
+            <InstructionsUpdate
+              key={update.tokenId}
+              tokenId={update.tokenId}
+              tokenName={update.tokenName}
+              mine={update.mine}
+              theirs={update.theirs}
+              merged={update.merge.text}
+              conflicts={update.merge.conflicts}
+            />
+          ))}
+        </>
       )}
     </PageColumn>
   )
