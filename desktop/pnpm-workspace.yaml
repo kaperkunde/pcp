@@ -7,8 +7,14 @@ packages:
 
 nodeLinker: hoisted
 
+# As in the root: `pnpm run` does not install first.
+verifyDepsBeforeRun: false
+
 # Same supply-chain guard as the root: wait a day before taking a release.
 minimumReleaseAge: 1440
 
+# electron-winstaller's script only prepares Squirrel installers, which PCP
+# does not build (electron-builder.yml: nsis).
 allowBuilds:
   electron: true
+  electron-winstaller: false

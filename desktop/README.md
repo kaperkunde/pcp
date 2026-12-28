@@ -107,7 +107,7 @@ pnpm dist --arch x64         # another arch of this OS
 pnpm dist --dir              # an unpacked app, for a quick look
 ```
 
-On Linux, `pnpm stage && pnpm smoke` (under `xvfb-run -a` without a display)
+On Linux, `pnpm run stage && pnpm smoke` (under `xvfb-run -a` without a display)
 starts the app with a data folder of its own, waits until the server answers
 `/api/health` and quits it; CI does it on every pull request. A unit test
 runs on Electron's Node, whose crypto is BoringSSL, from the repository root:
