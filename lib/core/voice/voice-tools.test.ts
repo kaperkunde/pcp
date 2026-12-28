@@ -19,6 +19,7 @@ import {
 } from "./channel"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
+import { sessionTask } from "./session-task"
 import type { TurnBody } from "./turns"
 
 vi.mock("../request-log", async (original) => ({
@@ -162,6 +163,25 @@ describe("speak", () => {
     expect(answer.content[0]!.text).toContain("offline")
     phoneOn()
     expect(events[1]!.data.says[0].text).toBe("Hello.")
+  })
+
+  it("shows a status the way a session's first message says to", async () => {
+    phoneOn()
+    const task = sessionTask({
+      voiceId: VOICE,
+      lang: "en",
+      expressive: false,
+      deviceTools: [],
+    })
+    const example = /^Show you work: +execute_write (.+)$/m.exec(task)![1]!
+    const call = JSON.parse(example) as {
+      tool: string
+      arguments: Record<string, unknown>
+    }
+    const answer = await run(call.tool, call.arguments)
+
+    expect(answer.isError).toBeFalsy()
+    expect(says()[0]!.data).toMatchObject({ text: "", status: "…" })
   })
 
   it("speaks to a connected phone, keeping only the known tags", async () => {

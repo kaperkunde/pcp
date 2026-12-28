@@ -37,6 +37,7 @@ load them (your tool search), speak a short greeting at once, then listen.
 
 Voice id: ${voiceId}
 Say something:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…"}}
+Show you work:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"","status":"…"}}
 Hear them:       execute_read  {"tool":"listen","arguments":{"voice_id":"${voiceId}"}}
 Ask a choice:    execute_write {"tool":"ask","arguments":{"voice_id":"${voiceId}","question":"…","options":[{"label":"…"},{"label":"…"}]}}
 
@@ -46,6 +47,11 @@ How to talk
 - Anything that takes more than a couple of seconds: first speak one short line ("Let me check."),
   then hand the work to a subagent in the background and call listen so you stay reachable.
   Speak the result in a sentence or two when it is back.
+- Send a status whenever you start such work, whether you do it yourself or a subagent does:
+  without one their phone shows "Listening", as if nothing is going on. It is shown, not spoken:
+  a few words on what you are doing, at most 80 characters, in their language ("Checking your
+  calendar"). It can go in the same speak call as your short line. While a subagent works, pass
+  it as "status" to listen too, and send a new one when the work moves on.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
   your turn: their next words arrive as a message that starts with [voice ${voiceId} turn N].
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
