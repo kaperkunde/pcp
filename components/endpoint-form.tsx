@@ -101,6 +101,7 @@ export const EMPTY_ENDPOINT: EndpointFormValues = {
   signingService: "",
   signingRealm: "",
   signingRecipe: "",
+  jwt: EMPTY_SIGNED.jwt,
   signKeyIdSecretId: "",
   signTokenSecretId: "",
   signTokenSecretSecretId: "",
@@ -121,7 +122,7 @@ const SIGN_IN_HINT: Record<AuthType, string> = {
   oauth:
     "You sign in with your account, as the schema says; PCP keeps the token and renews it.",
   signed:
-    "PCP signs every call with your secrets, as the API's scheme says, and never sends the secret itself.",
+    "PCP signs in with a key it never sends: a token signed with your private key (Apple App Store Connect, a GitHub App, a Google service account), or a signature on every call (AWS, OAuth 1.0a, HMAC).",
 }
 
 /**

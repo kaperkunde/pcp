@@ -267,7 +267,8 @@ import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { SETTING_USES } from "./secret-uses"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
-import { storedSigning } from "./signing/rows"
+import { checkJwtValues, type JwtValues } from "./signing/config"
+import { storedJwtValues, storedSigning } from "./signing/rows"
 import { makeSigner, type RequestSigner } from "./signing/signer"
 import {
   noteVoiceHandoff,
@@ -1650,6 +1651,7 @@ async function credential(
 async function endpointSigner(
   ctx: VaultContext,
   server: OpenServer,
+  reach?: Pick<SendOptions, "dial">,
 ): Promise<RequestSigner> {
   const config = await storedSigning(ctx, server.id)
 
@@ -1657,6 +1659,48 @@ async function endpointSigner(
     throw new PcpError(
       "state",
       `${server.name} signs its requests but has no signing configuration. Choose how it signs on its page in PCP.`,
+    )
+  }
+
+  const endpoint = {
+    id: server.id,
+    name: server.name,
+    url: server.url,
+    publicOnly: server.publicOnly,
+  }
+
+  if (config.scheme === "jwt") {
+    if (!server.authSecretId) {
+      throw new PcpError(
+        "state",
+        `${server.name} has no private key configured. Choose it on its page in PCP.`,
+      )
+    }
+
+    let jwt: JwtValues
+
+    try {
+      // Again: another of the definition's servers may have changed the
+      // settings to ones that take other values.
+      jwt = checkJwtValues(config.jwt, await storedJwtValues(ctx, server.id))
+    } catch (error) {
+      throw new PcpError(
+        "state",
+        `${server.name} cannot sign in: ${error instanceof Error ? error.message : String(error)} Change it on its page in PCP.`,
+      )
+    }
+
+    return makeSigner(
+      config,
+      {
+        keyId: "",
+        secret: await readSecretValue(ctx, server.authSecretId),
+        token: "",
+        tokenSecret: "",
+        jwt,
+      },
+      endpoint,
+      { reach },
     )
   }
 
@@ -1679,7 +1723,7 @@ async function endpointSigner(
       token: await optional(server.signTokenSecretId),
       tokenSecret: await optional(server.signTokenSecretSecretId),
     },
-    { id: server.id, name: server.name, url: server.url },
+    endpoint,
   )
 }
 
@@ -3456,7 +3500,7 @@ async function callEndpoint(
     const reach = await serviceTunnel(ctx, server, publicUrl)
     const signer =
       server.authType === "signed"
-        ? await endpointSigner(ctx, server)
+        ? await endpointSigner(ctx, server, reach ?? undefined)
         : undefined
 
     return await callEndpointTool(ctx, server, toolName, args, {

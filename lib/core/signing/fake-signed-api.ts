@@ -1,4 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto"
+import {
+  createHash,
+  createHmac,
+  type KeyObject,
+  timingSafeEqual,
+  verify,
+} from "node:crypto"
 
 /**
  * An API that wants HYXi's signed requests (#228), for tests: the unit
@@ -382,4 +388,42 @@ export function checkOAuth1(
   return same(field("oauth_signature") ?? "", expected)
     ? "ok"
     : "signature_invalid"
+}
+
+/**
+ * The header and claims of the JWT in a request's Authorization header, or
+ * of `token`, when `publicKey` signed it and it has not run out; else null.
+ */
+export function readJwt(
+  token: string | undefined,
+  publicKey: KeyObject,
+): { header: Record<string, unknown>; claims: Record<string, unknown> } | null {
+  const [header, claims, signature] = (token ?? "")
+    .replace(/^Bearer /, "")
+    .split(".")
+
+  if (
+    !header ||
+    !claims ||
+    !signature ||
+    !verify(
+      "sha256",
+      Buffer.from(`${header}.${claims}`),
+      { key: publicKey, dsaEncoding: "ieee-p1363" },
+      Buffer.from(signature, "base64url"),
+    )
+  ) {
+    return null
+  }
+
+  const read = (part: string) =>
+    JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<
+      string,
+      unknown
+    >
+  const said = read(claims)
+
+  return Number(said.exp) * 1000 > Date.now()
+    ? { header: read(header), claims: said }
+    : null
 }

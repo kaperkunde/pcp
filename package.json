@@ -34,6 +34,7 @@
     "@img/sharp-wasm32": "0.35.5",
     "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "@kaperkunde/backoff": "^0.1.0",
+    "@kaperkunde/jwt-auth": "0.1.0",
     "@kaperkunde/mcp": "0.6.0",
     "@kaperkunde/next-kit": "0.2.1",
     "@kaperkunde/pcpgg-protocol": "0.2.3",

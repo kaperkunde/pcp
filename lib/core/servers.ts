@@ -38,6 +38,8 @@ export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
   checkSigning,
+  checkJwtValues,
+  type JwtValues,
   signingHeaderNames,
   tokenRoles,
   type SigningConfig,
@@ -662,6 +664,8 @@ export type SignedAuthInput = {
   signTokenSecretId?: string | null
   /** OAuth 1.0a's token secret: optional. */
   signTokenSecretSecretId?: string | null
+  /** A JWT's key id, issuer and the like: the server's own, no secrets. */
+  jwtValues?: { [K in keyof JwtValues]?: string | null } | null
 }
 
 export type SignedAuth = {
@@ -672,6 +676,7 @@ export type SignedAuth = {
   signKeyIdSecretId: string | null
   signTokenSecretId: string | null
   signTokenSecretSecretId: string | null
+  jwtValues: JwtValues | null
   newSecret: NewSecret | null
   newKeyIdSecret: NewSecret | null
 }
@@ -711,7 +716,8 @@ async function typedOrHeld(
  * typed into the owner's form), and the token and token secret a scheme
  * takes besides, which must be held already. The configuration is checked
  * through (signing/config.ts); a token or token secret the scheme does not
- * take is dropped.
+ * take is dropped. A JWT takes the private key as that secret, and instead
+ * of the others plain values of the server's own.
  */
 export async function normalizeSignedAuth(
   ctx: VaultContext,
@@ -721,27 +727,38 @@ export async function normalizeSignedAuth(
 ): Promise<SignedAuth> {
   const signing = checkSigning(input.signing)
   const roles = tokenRoles(signing)
+  const jwtValues =
+    signing.scheme === "jwt"
+      ? checkJwtValues(signing.jwt, input.jwtValues ?? {})
+      : null
+  const keyIdSecretId = jwtValues ? null : input.signKeyIdSecretId
 
-  if (!input.signKeyIdSecretId) {
+  if (!jwtValues && !keyIdSecretId) {
     throw invalid(
       "Choose the secret that holds the key id (the access key, client id or consumer key).",
     )
   }
 
   if (!input.authSecretId) {
-    throw invalid("Choose the secret the requests are signed with.")
+    throw invalid(
+      jwtValues
+        ? "Choose the secret that holds the private key."
+        : "Choose the secret the requests are signed with.",
+    )
   }
 
-  const newKeyIdSecret = await typedOrHeld(
-    ctx,
-    input.signKeyIdSecretId,
-    { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
-    {
-      base: `${sender.name} key id`,
-      description: `The key id ${sender.name}'s requests are signed for.`,
-    },
-    null,
-  )
+  const newKeyIdSecret = keyIdSecretId
+    ? await typedOrHeld(
+        ctx,
+        keyIdSecretId,
+        { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
+        {
+          base: `${sender.name} key id`,
+          description: `The key id ${sender.name}'s requests are signed for.`,
+        },
+        null,
+      )
+    : null
   const newSecret = await typedOrHeld(
     ctx,
     input.authSecretId,
@@ -764,12 +781,13 @@ export async function normalizeSignedAuth(
   return {
     signing,
     authSecretId: newSecret ? null : input.authSecretId,
-    signKeyIdSecretId: newKeyIdSecret ? null : input.signKeyIdSecretId,
+    signKeyIdSecretId: newKeyIdSecret ? null : (keyIdSecretId ?? null),
     signTokenSecretId: await optional(input.signTokenSecretId, "token"),
     signTokenSecretSecretId: await optional(
       input.signTokenSecretSecretId,
       "token_secret",
     ),
+    jwtValues,
     newSecret,
     newKeyIdSecret,
   }

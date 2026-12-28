@@ -151,10 +151,15 @@ import {
  * document. Only an endpoint document that signs is written as format 7
  * (`endpointFormat`), and a document of an older format that names it is
  * refused.
+ *
+ * Format 8 adds a scheme to it: a JWT signed with a private key (`signing:
+ * {scheme: jwt, jwt}`), without the key id, issuer and the like, which are
+ * each instance's own. Only an endpoint document that signs so is written as
+ * format 8, and a document of an older format that names it is refused.
  */
 
 /** The newest document format this PCP reads and writes. */
-export const PCP_FORMAT = 7
+export const PCP_FORMAT = 8
 
 /**
  * The format each kind is written in: the first that holds it. A kind
@@ -194,13 +199,18 @@ export function serviceFormat(definition: ServiceDefinition): number {
 }
 
 /**
- * The format of an endpoint's document: 7 when it signs its requests,
- * which format 7 added, else the one its kind was first written in.
+ * The format of an endpoint's document: 8 when it signs in with a JWT and 7
+ * when it signs its requests, which those formats added, else the one its
+ * kind was first written in.
  */
 export function endpointFormat(
   document: Pick<EndpointDocument, "auth">,
 ): number {
-  return document.auth.kind === "signed" ? 7 : FORMAT_OF_KIND.endpoint
+  if (document.auth.kind !== "signed") {
+    return FORMAT_OF_KIND.endpoint
+  }
+
+  return document.auth.signing.scheme === "jwt" ? 8 : 7
 }
 
 /**
@@ -1478,6 +1488,12 @@ async function parseEndpoint(item: ItemFiles): Promise<EndpointDocument> {
   if (auth.kind === "signed" && format < 7) {
     throw invalid(
       `${what} is in format ${format}, which has no signed requests (format 7 added them): write it as format 7.`,
+    )
+  }
+
+  if (auth.kind === "signed" && auth.signing.scheme === "jwt" && format < 8) {
+    throw invalid(
+      `${what} is in format ${format}, which has no JWT sign-in (format 8 added it): write it as format 8.`,
     )
   }
 

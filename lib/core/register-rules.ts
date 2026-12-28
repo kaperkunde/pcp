@@ -61,16 +61,18 @@ export type RegisterShape = {
   env_secrets?: unknown[]
   /** A recipe for the value PCP is to make for the new secret in secret. */
   generate?: unknown
-  /** auth_type signed: the scheme or recipe and the secrets it takes. */
+  /** auth_type signed: the scheme or recipe and what it takes. */
   signing?: {
     scheme?: string
     region?: string
     service?: string
     realm?: string
     recipe?: unknown
+    jwt?: unknown
     key_id?: string
     token?: string
     token_secret?: string
+    jwt_values?: unknown
   }
 }
 
@@ -318,10 +320,22 @@ function checkSignedShape(
   const signing = args.signing
 
   if (!signing) {
-    return "auth_type signed needs signing: the scheme (or recipe) and key_id, the name of the secret holding the key id."
+    return "auth_type signed needs signing: the scheme (or recipe) and key_id, the name of the secret holding the key id (for jwt, jwt_values)."
   }
 
-  if (!signing.key_id?.trim()) {
+  const jwt =
+    signing.scheme === "jwt" ||
+    (args.definition !== undefined && signing.jwt_values !== undefined)
+
+  if (jwt && (signing.key_id ?? signing.token ?? signing.token_secret)) {
+    return "A JWT takes its key id, issuer and the like as plain values in signing.jwt_values: leave key_id, token and token_secret out."
+  }
+
+  if (!jwt && signing.jwt_values !== undefined) {
+    return "signing.jwt_values is for scheme jwt."
+  }
+
+  if (!jwt && !signing.key_id?.trim()) {
     return "signing.key_id names the secret holding the key id (an access key, client id or consumer key)."
   }
 
@@ -329,16 +343,23 @@ function checkSignedShape(
     return "auth_type signed needs the name of the secret the requests are signed with, in secret (stored, or new for the owner to type in)."
   }
 
-  const shape = ["scheme", "region", "service", "realm", "recipe"] as const
+  const shape = [
+    "scheme",
+    "region",
+    "service",
+    "realm",
+    "recipe",
+    "jwt",
+  ] as const
 
   if (args.definition !== undefined) {
     const given = shape.filter((key) => signing[key] !== undefined)
 
     if (given.length > 0) {
-      return `With definition, how requests are signed is the definition's: leave ${given.join(", ")} out of signing, and pass only key_id, token and token_secret.`
+      return `With definition, how requests are signed is the definition's: leave ${given.join(", ")} out of signing, and pass only key_id, token and token_secret, or jwt_values.`
     }
   } else if (!signing.scheme) {
-    return "signing.scheme is recipe, aws-sigv4 or oauth1-hmac-sha1."
+    return "signing.scheme is recipe, aws-sigv4, oauth1-hmac-sha1 or jwt."
   }
 
   if (

@@ -601,6 +601,25 @@ describe("signed requests (#228)", () => {
     ).toMatch(/signing.scheme is/)
   })
 
+  it("takes a JWT's key id and issuer as plain values, and names no other secret for it", () => {
+    const jwt = {
+      scheme: "jwt",
+      jwt: { preset: "app-store-connect" },
+      jwt_values: { key_id: "K", issuer: "I" },
+    }
+
+    expect(check("api", { ...signed, signing: jwt })).toBeNull()
+    expect(
+      check("api", { ...signed, signing: { ...jwt, key_id: "Apple key id" } }),
+    ).toMatch(/leave key_id, token and token_secret out/)
+    expect(
+      check("api", {
+        ...signed,
+        signing: { ...signed.signing, jwt_values: { key_id: "K" } },
+      }),
+    ).toMatch(/is for scheme jwt/)
+  })
+
   it("takes signing only with auth_type signed", () => {
     expect(
       check("api", {

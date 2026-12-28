@@ -78,7 +78,12 @@ so in the summary; the bump itself waits for the request.
   a secret; the key id, the secret and any token are the instance's
   secrets (use `signing`), and a recipe's token lives in memory only
   (`signing/token.ts`). A new part, scheme or field gets a vector in
-  `signing/*.test.ts` and a test against `fake-signed-api.ts`.
+  `signing/*.test.ts` and a test against `fake-signed-api.ts`. A JWT signed
+  with a private key (scheme `jwt`, `signing/jwt.ts`) is made and exchanged
+  by `@kaperkunde/jwt-auth` alone: what it lacks is added there, never here.
+  Its settings are the definition's, whose key it is (`JwtValues`) the
+  server's own and no secret, and the package's token source, which holds
+  the key, is never kept past a call.
 - What an assistant may do to an endpoint through the gateway
   (`lib/core/endpoint-admin.ts`) is narrower than what the owner may do, on
   purpose. It registers one through `register_server` with OpenAPI text or a
@@ -393,7 +398,8 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`auth: {kind: signed, signing}`, the recipe or scheme, never its
   secrets); only an endpoint document that signs is written as format 7
   (`endpointFormat`), an older-format one naming it is refused, and a
-  change to it is shown whole on the review. PCP's common items,
+  change to it is shown whole on the review. Format 8 adds its `jwt`
+  scheme, never whose key it is; only a document with it is written so. PCP's common items,
   `kaperkunde/pcp-gg-common` (`repos/common.ts`), are offered in one click,
   linked read-only and untrusted (pinned imports), read without a sign-in.
   A push is one commit per item, fast-forward only, and
