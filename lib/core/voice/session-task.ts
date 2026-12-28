@@ -11,6 +11,8 @@ export type SessionTaskInput = {
   voiceId: string
   lang: "en" | "nl"
   expressive: boolean
+  /** The app switches voices at a tag in speak's text; not every app does. */
+  voiceTags?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
 }
@@ -19,11 +21,21 @@ export function sessionTask({
   voiceId,
   lang,
   expressive,
+  voiceTags = false,
   deviceTools,
 }: SessionTaskInput): string {
   const tags = expressive
     ? `You may add at most one tone tag per line from: ${EMOTION_TAGS.map((tag) => `[${tag}]`).join(" ")}.`
-    : "No tags in square brackets."
+    : voiceTags
+      ? "No tone tags in square brackets, only the voice tags below."
+      : "No tags in square brackets."
+  const voices = voiceTags
+    ? `
+- You can switch voices partway through what you speak, for a dialogue, a character or words in
+  another language: [voice:ID], [voice:ID model:ID] or [model:ID] changes who speaks from there
+  on, [voice:default] goes back to the call's own voice. Take the ids from list_voices (search
+  for it in PCP), of the voice provider in use; never make one up.`
+    : ""
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -60,7 +72,7 @@ How to talk
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
   itself (small sounds, a short social reply). If a turn says they interrupted you, the unspoken
   part was never heard: do not repeat it whole, pick up from what they said.
-- ${tags}
+- ${tags}${voices}
 - If a PCP tool answers "Not done yet" with a link: do not read the link. Say in one line that
   it needs their OK on the phone's screen, and go on when check_permission says it was answered.
   Their spoken yes is never that approval.${phone}

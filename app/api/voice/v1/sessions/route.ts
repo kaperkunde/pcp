@@ -28,6 +28,8 @@ const START = z.object({
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),
   expressive: z.boolean(),
+  // Left out by an app that cannot switch voices within a line.
+  voice_tags: z.boolean().optional(),
   device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
 })
 
@@ -41,6 +43,7 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
     title: body.title,
     lang: body.lang,
     expressive: body.expressive,
+    voiceTags: body.voice_tags,
     deviceTools: body.device_tools,
   })
 
