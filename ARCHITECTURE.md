@@ -6501,9 +6501,18 @@ header but the client's label, and it is not the request log, which lists
 calls.
 
 Sessions are kept in memory too (`clients/sessions.ts`), as /mcp is
-stateless and no request carries a session id: a session is a token and its
-client, begun again by an `initialize` and forgotten after half an hour
-without a request; two conversations at once share one, which is accepted.
+stateless and MCP gives a request no session id. A client may name the
+conversation itself: OpenAI documents `_meta["openai/session"]`, an
+anonymized conversation id, on ChatGPT's tool calls (and on nothing else, so
+not on `initialize`). With one, a session is a token and that conversation,
+whatever other conversations or an `initialize` without an id do; only the
+id's hash is kept, in memory, and it decides only what is said once, never
+what a token may do or read. Without a usable one (visible ASCII, at most 200
+characters), a session is a token and its client, begun again by an
+`initialize`; two conversations at once then share one, which is accepted.
+Either is forgotten after half an hour without a request. Which of OpenAI's
+apps send the id has not been observed: the server log's `[mcp] client` line
+says `"conversation":true` (never the id) for a client that does.
 In it, PCP says three things once. `search` adds a line of its own, after
 its answer, while neither its standing rules (no arguments) nor
 `read_memory` `every` have been read ("Owner's rules: call search with no
@@ -6687,8 +6696,8 @@ both go through; `resolveFetchAccess` for sites, which web fetch and the
 browser's page gate both go through) and lifts that to "allowed" until it
 ends. It never lifts a block, and when it ends the levels decide as they
 were, so a token's own "ask" over an "allowed" for all tokens asks again.
-The gateway has no sessions and nothing a client sends names a
-conversation, so a time is what "for now" can mean. The token's page lists
+The gateway has no sessions, and the conversation id some clients send is
+their own word and no authorization, so a time is what "for now" can mean. The token's page lists
 them, and the owner can end one early; copying access removes the target's,
 cleanup removes the ended ones, and an export carries none (like kept
 results, they belong to the tokens a restore replaces).

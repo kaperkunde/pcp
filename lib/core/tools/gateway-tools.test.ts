@@ -1281,11 +1281,14 @@ describe("once a session, for the app on the other end (#53)", () => {
       keepMemories = true,
       instructions = false,
       reuse,
+      conversation,
     }: {
       keepMemories?: boolean
       instructions?: boolean
       /** A token made before, for a second session of it. */
       reuse?: { id: string; token: string }
+      /** A tool call of this ChatGPT conversation, not an initialize. */
+      conversation?: string
     } = {},
   ): Promise<Client> {
     const { id, token } =
@@ -1307,8 +1310,15 @@ describe("once a session, for the app on the other end (#53)", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: 0,
-            method: "initialize",
-            params: { clientInfo: { name: `app-${profile}` } },
+            ...(conversation
+              ? {
+                  method: "tools/call",
+                  params: { _meta: { "openai/session": conversation } },
+                }
+              : {
+                  method: "initialize",
+                  params: { clientInfo: { name: `app-${profile}` } },
+                }),
           }),
           new Headers(),
         ),
@@ -1483,6 +1493,42 @@ describe("once a session, for the app on the other end (#53)", () => {
       await texts(other, "search", { ref: "check_permission" }),
     ).toHaveLength(1)
     await other.close()
+  })
+
+  it("tells each ChatGPT conversation of a token its own rules and answers", async () => {
+    const one = await connectAs("chatgpt", { conversation: "one" })
+    const two = await connectAs("chatgpt", { reuse: made, conversation: "two" })
+
+    for (const conversation of [one, two]) {
+      const first = await texts(conversation, "search", { query: "memory" })
+      expect(first).toHaveLength(3)
+      expect(first[1]).toBe(MEMORY_REMINDER)
+      expect(first[2]).toContain(MIRRORED_LEAD)
+    }
+
+    await one.callTool(
+      entryCall("memory", {
+        command: "create",
+        path: "/memories/shared/coffee.md",
+        file_text: "The owner drinks coffee black.",
+      }),
+    )
+    const row = await db().permissionRequest.findFirstOrThrow()
+    await decidePermission(ctx, row.id, "allow_once", { publicUrl: PUBLIC_URL })
+
+    // Another conversation connecting starts neither of them over.
+    const third = await connectAs("chatgpt", { reuse: made })
+
+    for (const conversation of [two, one]) {
+      const next = await texts(conversation, "search", { query: "memory" })
+      expect(next).toHaveLength(2)
+      expect(next[0]).toContain(row.id)
+      expect(
+        await texts(conversation, "search", { query: "memory" }),
+      ).toHaveLength(1)
+    }
+
+    await Promise.all([one.close(), two.close(), third.close()])
   })
 
   it("brings the owner's instructions along where the standing rules have not", async () => {
