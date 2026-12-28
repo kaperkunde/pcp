@@ -102,7 +102,7 @@ export default async function ReportPage({
           body={report.body}
           page={config.page}
           sends={sends}
-          email={report.confirm?.email ?? ""}
+          email={report.confirm?.email ?? config.email ?? ""}
           carried={report.status === "carried"}
           again={again}
         />

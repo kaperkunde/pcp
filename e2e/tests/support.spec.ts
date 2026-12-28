@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 
@@ -188,8 +189,50 @@ test("an assistant's report waits for the owner, who has PCP send it with their 
   expect(got).toHaveLength(1)
   expect(got[0]!.auth).toBe("Bearer support-key-0123456789")
   expect(got[0]!.text).toContain(`Let search sort by name ${RUN}.`)
-  expect(toolText(await report())).toContain("The owner sent this report")
+  expect(toolText(await report())).toContain("This report was sent")
   expect(got).toHaveLength(1)
+})
+
+test("an assistant sends its own report once the owner allowed that call", async ({
+  page,
+  baseURL,
+}) => {
+  const { token } = await connectAssistant(page, `Sender ${RUN}`)
+  const before = got.length
+  await callTool(baseURL!, token, "report_problem", {
+    kind: "problem",
+    text: `The bell counts twice ${RUN}.`,
+  })
+  await page.goto("/support")
+  await page.getByText("Where reports go").click()
+  await expect(
+    page.getByRole("link", { name: /What assistants may do/ }),
+  ).toBeVisible()
+  await page
+    .getByRole("link", { name: new RegExp(`The bell counts twice ${RUN}`) })
+    .click()
+  const text = await page
+    .getByRole("region", { name: "What is sent" })
+    .locator("pre")
+    .innerText()
+  const report = new URL(page.url()).pathname.split("/").pop()!
+  const asked = toolText(
+    await callTool(baseURL!, token, "execute_write", {
+      server: "pcp-support",
+      tool: "send_report",
+      arguments: {
+        report,
+        version: createHash("sha256").update(text).digest("hex"),
+      },
+    }),
+  )
+  await page.goto(/\/permissions\/[\w-]+/.exec(asked)![0])
+  await expect(page.getByText(`The bell counts twice ${RUN}.`)).toBeVisible()
+  await expect(page.getByText(/Goes to: 127\.0\.0\.1/)).toBeVisible()
+  expect(got).toHaveLength(before)
+  await page.getByRole("button", { name: "Allow once" }).click()
+  await expect(page.getByText("You allowed this and it ran.")).toBeVisible()
+  expect(got.slice(before).map((one) => one.text)).toEqual([text])
 })
 
 test("switched off, nobody reports anything", async ({ page, baseURL }) => {

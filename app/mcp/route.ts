@@ -24,6 +24,7 @@ import { checkRateLimit } from "@kaperkunde/security"
 import { publicUrlFor, publicUrlWithoutSession } from "@/lib/server/public-url"
 import { loadResourceLimits } from "@/lib/core/resources/state"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
+import { ensureSupportServer } from "@/lib/core/support/server"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { requestUpkeep } from "@/lib/server/upkeep"
 
@@ -57,6 +58,8 @@ const mcpHandler = createMcpHandler(
     await ensureOwnStore(scope.ctx)
     // So is PCP Voice's server, once the owner has a voice provider.
     await ensureVoiceServer(scope.ctx)
+    // And PCP Support's, once an assistant wrote a report about PCP.
+    await ensureSupportServer(scope.ctx)
 
     const servers = await ensureCatalogue(
       scope,

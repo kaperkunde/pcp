@@ -38,6 +38,7 @@ import {
   callVoiceSettingsTool,
   syncVoiceSettingsTools,
 } from "./voice/settings-server"
+import { callSupportTool, syncSupportTools } from "./support/server"
 import type { MailCredential } from "./mail/types"
 import { fakeGitHubAllowed, type GitHubCredential } from "./repos/github"
 import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
@@ -212,6 +213,7 @@ import {
   isServiceKind,
   isSshKind,
   isStorageKind,
+  isSupportKind,
   isVoiceKind,
   kindNoun,
   renderAuthValue,
@@ -3296,6 +3298,10 @@ async function readServerTools(
     return syncVoiceSettingsTools(ctx, server)
   }
 
+  if (isSupportKind(server.kind)) {
+    return syncSupportTools(ctx, server)
+  }
+
   if (isSshKind(server.kind)) {
     return syncSshTools(ctx, server, await sshIdentity(ctx, server), {
       publicUrl,
@@ -3805,7 +3811,8 @@ async function placeSecrets(
     server.kind === "browser" ||
     server.kind === "wrapper" ||
     isDeviceKind(server.kind) ||
-    isVoiceKind(server.kind)
+    isVoiceKind(server.kind) ||
+    isSupportKind(server.kind)
   ) {
     throw invalid(`A secret cannot go to ${kindNoun(server.kind)}.`)
   }
@@ -3981,6 +3988,16 @@ async function dispatchKind(
       toolName,
       open ? await resolveHandles(args, open) : args,
       { publicUrl },
+    )
+  }
+
+  if (isSupportKind(server.kind)) {
+    return callSupportTool(
+      ctx,
+      server,
+      toolName,
+      open ? await resolveHandles(args, open) : args,
+      { tokenId, publicUrl },
     )
   }
 

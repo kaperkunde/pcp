@@ -15,6 +15,7 @@ import {
 } from "@/lib/core/support/config"
 import { DEFAULT_SUPPORT_PAGE } from "@/lib/core/support/limits"
 import { listReports, sendsBy, type Report } from "@/lib/core/support/reports"
+import { ensureSupportServer } from "@/lib/core/support/server"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Support" }
@@ -40,6 +41,7 @@ export default async function SupportPage() {
     supportSecretChoices(ctx),
     listReports(ctx),
   ])
+  const server = await ensureSupportServer(ctx, { now: true })
 
   return (
     <PageColumn width="narrow">
@@ -89,6 +91,13 @@ export default async function SupportPage() {
       ) : null}
 
       <List>
+        {server ? (
+          <ListRow
+            href={`/servers/${server}`}
+            title="What assistants may do"
+            description="Read, send or discard the reports assistants wrote. They ask you first until you set a level."
+          />
+        ) : null}
         <Disclosure
           inList
           title="Where reports go"

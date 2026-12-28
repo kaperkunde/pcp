@@ -252,6 +252,7 @@ import {
   INTERRUPTED_OUTCOME,
 } from "./permission-close"
 import { RUN_COMMAND, stdinAsText } from "./ssh/tools"
+import { supportCallShown } from "./support/server"
 import { familyError, textAnswer } from "./tools/family"
 import {
   describeBrowseAsk,
@@ -2429,8 +2430,20 @@ async function summarizeRow(
   const kept = row.restoreKept
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
+  // A report about PCP to send or discard: the whole text, and where to.
+  const report =
+    row.server?.kind === "support"
+      ? await supportCallShown(
+          ctx,
+          row.tokenId,
+          row.toolName,
+          args,
+          row.status === "pending",
+        )
+      : null
   const groupAsk = readGroupAsk(ctx, row)
   const shownGroups = [
+    ...(report?.ownerOnly ?? []),
     ...groupLines(groupAsk, await valueAnswerOf(ctx, row, groupAsk)),
     // The folders it reaches or files it hands on that ask (#238): the
     // owner's to read, never the assistant's (which folders have levels).
@@ -2452,25 +2465,32 @@ async function summarizeRow(
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
       ...shownGroups,
       asker,
-      ...previewArgs(args),
+      // The report itself says more than its id and version.
+      ...previewArgs(
+        report ? { ...args, report: undefined, version: undefined } : args,
+      ),
     ],
     // What the groups are is the owner's to read; an assistant is told only
     // that the level depends on the arguments (#232).
     ownerOnly: shownGroups,
     files,
     kept,
-    warning: destructive
-      ? "This is a Destructive tool: it can change or delete things for good."
-      : null,
-    full: argsInFull(
-      args,
-      stdin === null
-        ? []
-        : [{ label: "stdin_base64, decoded as text", text: visible(stdin) }],
-      // A call that carries files shows its arguments as they are under
-      // the chips, so the owner can see where each one goes.
-      { always: files.length > 0 },
-    ),
+    warning:
+      report?.warning ??
+      (destructive
+        ? "This is a Destructive tool: it can change or delete things for good."
+        : null),
+    full:
+      report?.full ??
+      argsInFull(
+        args,
+        stdin === null
+          ? []
+          : [{ label: "stdin_base64, decoded as text", text: visible(stdin) }],
+        // A call that carries files shows its arguments as they are under
+        // the chips, so the owner can see where each one goes.
+        { always: files.length > 0 },
+      ),
   }
 }
 

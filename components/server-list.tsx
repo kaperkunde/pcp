@@ -40,6 +40,7 @@ type Filter =
   | "browser"
   | "device"
   | "voice"
+  | "support"
 
 const FILTERS: Array<{
   value: Exclude<Filter, "all">
@@ -57,6 +58,7 @@ const FILTERS: Array<{
   { value: "browser", label: "Browser", kinds: ["browser"] },
   { value: "device", label: "Phones", kinds: ["device"] },
   { value: "voice", label: "Voice", kinds: ["voice"] },
+  { value: "support", label: "Support", kinds: ["support"] },
 ]
 
 /**

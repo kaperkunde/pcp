@@ -280,6 +280,13 @@ export function SupportSettingsForm({
           description="Off, nobody can report anything: not you, not an assistant and not your AI agent."
           defaultChecked={config.on}
         />
+        <SwitchRow
+          id="support-shared"
+          name="shared"
+          label="Assistants handle each other's reports"
+          description="Off, an assistant lists, reads, sends and discards only what its own token wrote. Never yours or your AI agent's."
+          defaultChecked={config.shared}
+        />
       </List>
       <Field
         label="Support page"
@@ -292,6 +299,19 @@ export function SupportSettingsForm({
           defaultValue={config.page === defaultPage ? "" : config.page}
           placeholder={defaultPage}
           autoComplete="off"
+        />
+      </Field>
+      <Field
+        label="Email address for answers (optional)"
+        htmlFor="support-email"
+        hint="Filled in for you when you send a report, and goes with one an assistant sends. To the support page only, never with a key."
+      >
+        <Input
+          id="support-email"
+          name="email"
+          type="email"
+          defaultValue={config.email ?? ""}
+          autoComplete="email"
         />
       </Field>
       <Field

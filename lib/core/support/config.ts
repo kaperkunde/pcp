@@ -6,7 +6,11 @@ import { invalid } from "../errors"
 import { newId } from "../ids"
 import { byName, SECRET_META_SELECT, secretName } from "../secret-meta"
 import { getSetting, setSetting } from "../settings"
-import { DEFAULT_SUPPORT_PAGE, SUPPORT_MAX_URL_CHARS } from "./limits"
+import {
+  DEFAULT_SUPPORT_PAGE,
+  SUPPORT_MAX_EMAIL_CHARS,
+  SUPPORT_MAX_URL_CHARS,
+} from "./limits"
 
 /**
  * Where reports about PCP go, kept as the vault's setting SETTING_SUPPORT
@@ -33,6 +37,10 @@ export type SupportConfig = {
   agent: AgentReports
   /** Who this PCP is to the support system: random, says nothing else. */
   reporter: string | null
+  /** For answers: goes along to the support page, never with a key. */
+  email: string | null
+  /** Whether an assistant may handle what the others wrote (server.ts). */
+  shared: boolean
 }
 
 export const DEFAULT_SUPPORT: SupportConfig = {
@@ -41,6 +49,8 @@ export const DEFAULT_SUPPORT: SupportConfig = {
   direct: null,
   agent: "ask",
   reporter: null,
+  email: null,
+  shared: false,
 }
 
 const Url = z.string().min(1).max(SUPPORT_MAX_URL_CHARS)
@@ -53,6 +63,14 @@ const ConfigSchema = z.strictObject({
     .nullable(),
   agent: z.enum(AGENT_REPORTS),
   reporter: z.string().min(1).max(100).nullable(),
+  // Added later: a setting from before them reads as it did.
+  email: z
+    .string()
+    .min(1)
+    .max(SUPPORT_MAX_EMAIL_CHARS)
+    .nullable()
+    .default(null),
+  shared: z.boolean().default(false),
 })
 
 /**
@@ -106,6 +124,21 @@ function checkUrl(input: string, what: string): string {
   return trimmed.replace(/\/+$/, "")
 }
 
+/** An email address the owner typed; empty for none. */
+export function checkEmail(input: string): string {
+  const email = input.trim()
+
+  if (
+    email &&
+    (email.length > SUPPORT_MAX_EMAIL_CHARS ||
+      !z.email().safeParse(email).success)
+  ) {
+    throw invalid("Enter a whole email address, or none.")
+  }
+
+  return email
+}
+
 /** The setting as the owner filled it in, checked and written. */
 export async function saveSupportConfig(
   ctx: VaultContext,
@@ -115,6 +148,8 @@ export async function saveSupportConfig(
     directUrl: string
     secretId: string | null
     agent: string
+    email?: string
+    shared?: boolean
   },
 ): Promise<SupportConfig> {
   const agent = AGENT_REPORTS.find((known) => known === input.agent)
@@ -163,6 +198,8 @@ export async function saveSupportConfig(
     direct,
     agent,
     reporter: reporter ?? (direct ? `pcp-${newId()}` : null),
+    email: checkEmail(input.email ?? "") || null,
+    shared: input.shared ?? false,
   }
 
   await setSetting(

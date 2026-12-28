@@ -129,6 +129,8 @@ describe("where reports go", () => {
       direct: null,
       agent: "ask",
       reporter: null,
+      email: null,
+      shared: false,
     })
     expect(pageReportsUrl(DEFAULT_SUPPORT_PAGE)).toBe(
       `${new URL(DEFAULT_SUPPORT_PAGE).origin}/api/v1/apps/kaperkunde/pcp/reports`,
@@ -495,12 +497,12 @@ describe("report_problem", () => {
     expect(await listReports(ctx)).toHaveLength(1)
 
     await sendReport(ctx, kept!.id, kept!.basis)
-    expect(said(await report(from))).toContain("The owner sent this report")
+    expect(said(await report(from))).toContain("This report was sent")
 
     const other = await scope("Other")
     expect(said(await report(other))).toContain("Not sent yet")
     await discardReport(ctx, (await listReports(ctx))[0]!.id)
-    expect(said(await report(other))).toContain("chose not to send it")
+    expect(said(await report(other))).toContain("discarded and not sent")
     expect(got).toHaveLength(1)
   })
 
@@ -513,7 +515,7 @@ describe("report_problem", () => {
     await sendReport(ctx, kept!.id, kept!.basis, "ada@example.org")
 
     const now = said(await report(from))
-    expect(now).toContain("once they open the link")
+    expect(now).toContain("once the owner opens the link")
     expect(now).not.toContain("ada@")
   })
 

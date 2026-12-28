@@ -57,6 +57,7 @@ import {
   deleteSecret,
   validateSecretValue,
 } from "./secrets"
+import { readSupportConfig } from "./support/config"
 import { readVoiceProviders } from "./voice/config"
 
 /**
@@ -67,7 +68,8 @@ import { readVoiceProviders } from "./voice/config"
  * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
  * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
  * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
- * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts).
+ * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts), or
+ * the reports about PCP (kind "support", lib/core/support/server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -93,6 +95,7 @@ export type ServerKind =
   | "storage"
   | "device"
   | "voice"
+  | "support"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -109,6 +112,7 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "storage",
   "device",
   "voice",
+  "support",
 ]
 
 /**
@@ -166,6 +170,17 @@ export function isVoiceKind(kind: string): kind is "voice" {
   return kind === "voice"
 }
 
+/**
+ * PCP Support's url: its tools handle the reports about PCP this vault
+ * keeps (lib/core/support/server.ts), so nothing is reached at an address.
+ */
+export const SUPPORT_URL = "pcp:support"
+
+/** The reports about PCP, as a server of PCP's own. */
+export function isSupportKind(kind: string): kind is "support" {
+  return kind === "support"
+}
+
 /** A mail account rather than an MCP server or an API endpoint. */
 export function isMailKind(kind: string): kind is MailKind {
   return kind === "jmap" || kind === "imap"
@@ -206,6 +221,8 @@ export function kindNoun(kind: string): string {
       return "your phone"
     case "voice":
       return "PCP Voice"
+    case "support":
+      return "PCP Support"
     case "service":
       return "a service"
     case "storage":
@@ -1596,6 +1613,13 @@ export async function deleteServer(ctx: VaultContext, id: string) {
     throw new PcpError(
       "state",
       "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+    )
+  }
+
+  if (isSupportKind(existing.kind) && (await readSupportConfig(ctx)).on) {
+    throw new PcpError(
+      "state",
+      "This stays while reporting is on: turn it off or block its tools instead, or switch reporting off on the Support page first.",
     )
   }
 
