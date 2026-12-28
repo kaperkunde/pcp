@@ -124,5 +124,7 @@ export const TYPED_KEY_RATE: RateLimit = { max: 10, windowMs: HOUR }
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60
+/** A server's or tool's name in a request's details. */
+export const MAX_APPROVAL_NAME_CHARS = 200
 /** Requests whose vault PCP remembers, to say when one ends. */
 export const MAX_REMEMBERED_REQUESTS = 500

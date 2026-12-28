@@ -5528,6 +5528,31 @@ request. When a call needs the owner, the phone is told of the request
 opens PCP's page, where they answer signed in. No route of the voice API
 decides one.
 
+The `approval` event, and each of the snapshot's `approvals`, has a short
+English `label`, the `url`, and optionally `details`
+(`voice/approval-details.ts`): what is asked, for the app to say aloud in the
+call's language. The app reads them leniently: `details` may be missing, any
+field but `kind` and `action` may be null (PCP does not know, or does not say),
+and a value it does not know is one it falls back to the label for.
+
+| Field         | What it is                                                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
+| `action`      | `use`, `create`, `change`, `delete` or `share`                                                                                                                                                  |
+| `server`      | The name of the server it is about, as the vault has it                                                                                                                                         |
+| `server_kind` | That server's kind (`mcp`, `openapi`, `imap`, `wrapper`, …), or the kind of the one to add                                                                                                      |
+| `tool`        | The one tool it is about                                                                                                                                                                        |
+| `access`      | `read`, `write` or `destructive`: the call's tier, the highest of a run's calls, a web request's by its method                                                                                  |
+| `calls`       | How many tool calls a yes covers at most; null for a wrapper's, whose program decides                                                                                                           |
+| `items`       | How many things: the emails, events or reminders a call names by id; the tool levels, tiers and rules of `access`; the settings of `settings_change`; the sites and servers of a secret's scope |
+
+They are made from the request, never from the assistant's words: the name of
+a new server, a wrapper's new name and any reason stay out, as do arguments,
+sites, secrets' names, and what only the owner reads on the page (that a group
+or a folder asks). A waiting request that comes to ask something else, because
+a change was folded into it, is sent as an `approval` again with the same
+`request_id`, in place of the one before.
+
 **Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
 `voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
 session_id}]}`, the session null where the phone does not know it), from any
