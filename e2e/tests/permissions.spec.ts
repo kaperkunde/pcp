@@ -524,6 +524,36 @@ test("an assistant proposes a settings change; you see it before and after, edit
   )
 })
 
+test("an assistant proposes its own instructions; you read both texts whole, edit and save", async ({
+  page,
+  baseURL,
+}) => {
+  const proposer = await createToken(page, `Instructions assistant ${RUN}`)
+  const proposed = await callTool(
+    baseURL!,
+    proposer,
+    "propose_settings_change",
+    {
+      changes: { own_instructions: "Be brief.\nAnswer in Dutch." },
+      note: "You asked me to answer in Dutch.",
+    },
+  )
+  await page.goto(permissionFrom(toolText(proposed)).path)
+  await expect(page.getByTestId("shown-in-full")).toContainText(
+    "Answer in Dutch.",
+  )
+  const text = page.getByLabel("This assistant → Instructions")
+  await expect(text).toHaveValue("Be brief.\nAnswer in Dutch.")
+  await text.fill("Be brief.\nAnswer in English.")
+  await page.getByRole("button", { name: "Save the settings" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "The owner saved",
+  )
+  expect(
+    toolText(await callTool(baseURL!, proposer, "get_settings", {})),
+  ).toContain("Answer in English.")
+})
+
 test("an assistant proposes turning a server off and on; you agree on PCP's page", async ({
   page,
   baseURL,

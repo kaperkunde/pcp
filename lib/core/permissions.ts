@@ -4719,6 +4719,7 @@ export async function decidePermission(
                                             row,
                                           ) as SettingsChangeAsk,
                                           chosenSettings,
+                                          row.tokenId,
                                         ),
                                       )
                                     : kind === "server_change"

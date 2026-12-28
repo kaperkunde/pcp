@@ -5351,6 +5351,26 @@ call on a server that is not connected stops at "needs connecting" without
 contacting the registration endpoint, and a proposal from an assistant
 contacts nothing at that address but the JMAP look above.
 
+A token the server refuses, or that has run out, is renewed by
+`renewedOAuthTokens` in `upstream.ts`, for MCP servers, endpoints and mail and
+calendar accounts alike: one renewal at a time for each server, which the calls
+that come in meanwhile wait for, because a rotated refresh token works once.
+The SDK's transport gets its token from there and never renews by itself. The
+owner is asked to connect only when there is nothing to renew with, the
+sign-in server says no (an OAuth error such as `invalid_grant`, or HTTP 400,
+401 or 403), or the server moved to another authorization server. One that is
+down, restarting or answers anything else leaves the sign-in as it is (status
+`error`), and the next call tries again. A renewal writes only while PCP still
+holds the refresh token it spent, so it never undoes a sign-in or a
+disconnect of the owner's.
+
+`auth_required` on a server PCP still holds a sign-in for (`oauth_connected_at`
+is set) is a mark, not a verdict: the next call that goes well clears it, and
+its tools are still read again, also by `check_server` with `refresh`, which
+hands over the link to connect it only once that sign-in failed
+(`waitsForOwner` in `server-meta.ts`). An API endpoint's schema is read without
+the sign-in, so only a call clears its mark.
+
 ## Letting assistants sign in: PCP's authorization server
 
 An API token suits a client that takes a header. Custom connectors in
@@ -7318,8 +7338,10 @@ An assistant reads and proposes a short, closed list of the owner's
 settings (#264, `lib/core/settings-changes.ts`): the AI agent's model, steps
 and time limit; the image model's provider, model and key; web search's
 provider and key; search's embeddings model and what it embeds; the
-browser's time zone and language; and the default time the duplicate guard
-remembers a call. `get_settings` (Read) answers each with its value now in
+browser's time zone and language; the default time the duplicate guard
+remembers a call, and one tool's own; the cleanup's schedule and how many
+days of the log are kept; the machine's resources; the update check and its
+channel; and the asking token's own instructions. `get_settings` (Read) answers each with its value now in
 words, its bounds or choices, and whether it can be proposed yet (the AI
 agent's and the embeddings' only once the owner set them up), with a key by
 the secret's name only for a token that may list secrets (else "set").
@@ -7332,7 +7354,8 @@ filled in and editable beside the approval (`checkChosenSettings`), and the
 yes (Save the settings; Not now; never a standing answer) writes them
 through each area's own checks and writes (`checkAgentConnection`,
 `checkWebSearchConfig`, `checkEmbeddingsConfig`, `checkBrowserRegion`,
-`setDuplicateCallDefault`) only while the settings shown are as they were
+`setDuplicateCallDefault`, `setDuplicateCallWindow`, `saveCleanupConfig`,
+`saveResourceConfig`, `followChannel`, `saveTokenInstructions`) only while the settings shown are as they were
 (`basis`). A key is named by the secret's name and found through
 `resolveSecretRef` with the `setting` use and the setting as its consumer
 (`secret-uses.ts SETTING_USES`): a key outside its scope is shown as "also
@@ -7347,8 +7370,19 @@ types, a server or a service is never proposed (search's embeddings
 connection, a SearXNG address, a custom image model), and neither is
 anything the owner alone changes (`OWNER_ONLY_SETTINGS`): the password,
 recovery key, Touch ID and sessions; secrets' values; credentials and
-public-only; the machine's settings; export, restore and deleting the
+public-only; how the machine is reached (dynamic DNS, HTTPS, pcp.gg, the
+public address); export, restore and deleting the
 vault; the persistent browser profile; every level and a token's options;
-the AI agent's connection, tools, instructions and on switch; pacing,
-which is the floor an assistant's own pace never goes below; and repeated
-calls' per-tool times.
+the AI agent's connection, tools, instructions and on switch; and pacing,
+which is the floor an assistant's own pace never goes below.
+
+A tool's own time is a change with a key per tool
+(`repeated_calls_tool:<server id>/<tool>`), named only for a tool the token
+reaches that is not blocked and that the guard watches; `get_settings` lists
+the ones the owner set among those (`repeated_calls_tools`). Resources left to
+PCP show what it picks on this machine. A shorter log, a check turned off,
+develop's channel and a tool never held back each carry a warning. The
+instructions are shown whole, now and as proposed, and are only ever the
+asking token's: there is no text shared by every token's instructions, and
+what every assistant should read is a shared memory (the `memory` tool's
+`every`).

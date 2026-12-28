@@ -21,13 +21,39 @@ import { setupVault } from "./vault"
 // gateway against a schema at an address that changes.
 
 describe("refreshBlockedReason", () => {
-  const base = { kind: "mcp", specSource: null, status: "ok" }
+  const base = {
+    kind: "mcp",
+    specSource: null,
+    status: "ok",
+    authType: "none",
+    oauthConnectedAt: null,
+  }
 
   it("lets an MCP server and a downloaded schema be read again", () => {
     expect(refreshBlockedReason(base)).toBeNull()
     expect(
       refreshBlockedReason({ ...base, kind: "openapi", specSource: "url" }),
     ).toBeNull()
+  })
+
+  it("tries a sign-in PCP still holds, where reading the tools uses it", () => {
+    const marked = {
+      ...base,
+      status: "auth_required",
+      authType: "oauth",
+      oauthConnectedAt: new Date(),
+    }
+    expect(refreshBlockedReason(marked)).toBeNull()
+    expect(refreshBlockedReason({ ...marked, oauthConnectedAt: null })).toMatch(
+      /owner/,
+    )
+    expect(
+      refreshBlockedReason({ ...marked, status: "client_required" }),
+    ).toMatch(/owner/)
+    // Reading a schema says nothing about the sign-in.
+    expect(
+      refreshBlockedReason({ ...marked, kind: "openapi", specSource: "url" }),
+    ).toMatch(/only a call/)
   })
 
   it("leaves a server that waits for the owner, and one that cannot change", () => {
