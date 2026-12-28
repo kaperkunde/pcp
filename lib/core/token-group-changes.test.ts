@@ -21,6 +21,10 @@ import {
   listTokenGroups,
 } from "./token-groups"
 import { setToolAccess } from "./tool-access"
+import {
+  applyTokenGroupChange,
+  proposeTokenGroupChange,
+} from "./token-group-changes"
 import { setupVault } from "./vault"
 import {
   decideSite,
@@ -354,6 +358,36 @@ describe("propose_token_group", () => {
 
     const { id: again } = await propose({ ...args, note: "Once more." })
     await decidePermission(ctx, again, "decline", { publicUrl: PUBLIC_URL })
+    expect(await members()).toEqual([])
+  })
+
+  it("changes nothing when something moves just before the change is made", async () => {
+    const ask = (await proposeTokenGroupChange(ctx, {
+      group: "Chats",
+      create_from: "Claude",
+      add: ["ChatGPT"],
+      note: "To keep them in step.",
+    }))!
+    const client = db()
+    const start = client.$transaction.bind(client) as (
+      ...args: unknown[]
+    ) => Promise<unknown>
+    const spy = vi.spyOn(client, "$transaction").mockImplementationOnce((async (
+      ...args: unknown[]
+    ) => {
+      await setToolAccess(ctx, claude.id, mail, "wipe", "allowed")
+      return start(...args)
+    }) as never)
+
+    try {
+      await expect(applyTokenGroupChange(ctx, ask)).rejects.toThrow(
+        "nothing was changed",
+      )
+      expect(spy).toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+
     expect(await members()).toEqual([])
   })
 

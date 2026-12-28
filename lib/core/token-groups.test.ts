@@ -391,6 +391,31 @@ describe("a group of tokens", () => {
     ])
   })
 
+  it("does not share a site that goes by method, which would lift a block for all tokens", async () => {
+    const { claude, chatgpt } = await pair({ webFetch: true })
+    const other = await token("Other")
+    const target = { kind: "site", key: "example.com" } as const
+    const site = async (id: string) =>
+      (await decideSite({ ctx, tokenId: id }, "example.com", "GET")).access
+
+    // Claude only met it; the block for all tokens came later.
+    expect(await site(claude.id)).toBe("ask")
+    await setFetchSite(ctx, other.id, "example.com", "blocked")
+    await setFetchRuleShared(ctx, other.id, "site", "example.com", true)
+    expect(await site(chatgpt.id)).toBe("blocked")
+
+    await expect(shareWithGroup(ctx, claude.id, target)).rejects.toThrow(
+      "no level to share",
+    )
+    expect(await site(chatgpt.id)).toBe("blocked")
+    expect(await site(claude.id)).toBe("ask")
+
+    // A level the owner set is still theirs to share.
+    await setFetchSite(ctx, claude.id, "example.com", "allowed")
+    await shareWithGroup(ctx, claude.id, target)
+    expect(await site(chatgpt.id)).toBe("allowed")
+  })
+
   it("keeps a site blocked for all tokens blocked, whoever only met it before", async () => {
     const claude = await token("Claude", { webFetch: true })
     const chatgpt = await token("ChatGPT", { webFetch: true })

@@ -1,6 +1,6 @@
 import YAML from "yaml"
 
-import type { Skill } from "@/lib/generated/prisma/client"
+import type { Prisma, Skill } from "@/lib/generated/prisma/client"
 
 import { requireLiveToken } from "./api-tokens"
 import {
@@ -698,8 +698,11 @@ function unseal(ctx: VaultContext, row: Skill): SkillEntry {
   }
 }
 
-async function load(ctx: VaultContext): Promise<SkillEntry[]> {
-  const rows = await db().skill.findMany({ where: { vaultId: ctx.vaultId } })
+async function load(
+  ctx: VaultContext,
+  client: Prisma.TransactionClient = db(),
+): Promise<SkillEntry[]> {
+  const rows = await client.skill.findMany({ where: { vaultId: ctx.vaultId } })
 
   return rows
     .map((row) => unseal(ctx, row))
@@ -863,12 +866,13 @@ export type SkillSummary = SkillEntry & {
 async function summaries(
   ctx: VaultContext,
   entries: SkillEntry[],
+  client: Prisma.TransactionClient = db(),
 ): Promise<SkillSummary[]> {
   const tokenIds = [...new Set(entries.flatMap((entry) => entry.tokenId ?? []))]
   const names = new Map(
     tokenIds.length
       ? (
-          await db().apiToken.findMany({
+          await client.apiToken.findMany({
             where: { vaultId: ctx.vaultId, id: { in: tokenIds } },
             select: TOKEN_NAME_SELECT,
           })
@@ -894,10 +898,12 @@ export async function listSkills(ctx: VaultContext): Promise<SkillSummary[]> {
  */
 export async function listSharedSkills(
   ctx: VaultContext,
+  client: Prisma.TransactionClient = db(),
 ): Promise<SkillSummary[]> {
   return summaries(
     ctx,
-    (await load(ctx)).filter((entry) => entry.visibility === "shared"),
+    (await load(ctx, client)).filter((entry) => entry.visibility === "shared"),
+    client,
   )
 }
 

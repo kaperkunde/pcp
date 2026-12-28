@@ -806,8 +806,9 @@ export type FolderLevelView = {
 export async function listFolderLevels(
   ctx: VaultContext,
   { storeId, tokenId }: { storeId?: string; tokenId?: string | null } = {},
+  client: Prisma.TransactionClient = db(),
 ): Promise<FolderLevelView[]> {
-  const rows = await db().folderLevel.findMany({
+  const rows = await client.folderLevel.findMany({
     where: {
       vaultId: ctx.vaultId,
       ...(storeId ? { serverId: storeId } : {}),

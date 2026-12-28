@@ -143,14 +143,15 @@ const ACCESS_SELECT = {
 export async function loadToolAccess(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<StoredAccess> {
-  const groupId = await groupIdOf(tokenId)
+  const groupId = await groupIdOf(tokenId, client)
   const [rows, shared] = await Promise.all([
-    db().apiTokenToolAccess.findMany({
+    client.apiTokenToolAccess.findMany({
       where: { tokenId: { in: groupId ? [tokenId, groupId] : [tokenId] } },
       select: { ...ACCESS_SELECT, tokenId: true },
     }),
-    db().vaultToolAccess.findMany({
+    client.vaultToolAccess.findMany({
       where: { vaultId: ctx.vaultId },
       select: ACCESS_SELECT,
     }),
@@ -634,13 +635,14 @@ export async function copyTokenAccess(
 export async function listTokenToolAccess(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<TokenServerAccess[]> {
-  await requireToken(ctx, tokenId)
-  const token = await db().apiToken.findUniqueOrThrow({
+  await requireToken(ctx, tokenId, client)
+  const token = await client.apiToken.findUniqueOrThrow({
     where: { id: tokenId },
     include: { servers: { select: { serverId: true } } },
   })
-  const servers = await db().mcpServer.findMany({
+  const servers = await client.mcpServer.findMany({
     where: {
       vaultId: ctx.vaultId,
       ...(token.allowAllServers
@@ -651,12 +653,13 @@ export async function listTokenToolAccess(
       tools: { select: TOOL_ABOUT_SELECT },
     },
   })
-  const stored = await loadToolAccess(ctx, tokenId)
+  const stored = await loadToolAccess(ctx, tokenId, client)
   const groupings = await loadGroupings(
     ctx,
     servers.map((server) => server.id),
+    client,
   )
-  const groupLevels = await loadGroupLevels(ctx, tokenId)
+  const groupLevels = await loadGroupLevels(ctx, tokenId, client)
 
   return servers
     .map((row) => ({

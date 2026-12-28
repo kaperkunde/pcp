@@ -80,8 +80,9 @@ export type TokenGroup = {
 
 export async function listTokenGroups(
   ctx: VaultContext,
+  client: Prisma.TransactionClient = db(),
 ): Promise<TokenGroup[]> {
-  const rows = await db().apiToken.findMany({
+  const rows = await client.apiToken.findMany({
     where: {
       vaultId: ctx.vaultId,
       OR: [{ isGroup: true }, { groupId: { not: null }, revokedAt: null }],
@@ -101,8 +102,12 @@ export async function listTokenGroups(
     }))
 }
 
-async function requireGroup(ctx: VaultContext, id: string) {
-  const group = await db().apiToken.findFirst({
+async function requireGroup(
+  ctx: VaultContext,
+  id: string,
+  client: Prisma.TransactionClient = db(),
+) {
+  const group = await client.apiToken.findFirst({
     where: { id, vaultId: ctx.vaultId, isGroup: true },
   })
 
@@ -114,8 +119,12 @@ async function requireGroup(ctx: VaultContext, id: string) {
 }
 
 /** A token that may be in a group: live, an assistant's, and no group itself. */
-async function requireGroupable(ctx: VaultContext, id: string) {
-  const token = await requireLiveToken(ctx, id)
+async function requireGroupable(
+  ctx: VaultContext,
+  id: string,
+  client: Prisma.TransactionClient = db(),
+) {
+  const token = await requireLiveToken(ctx, id, client)
 
   if (token.isGroup) {
     throw notFound("That token")
@@ -129,8 +138,12 @@ async function requireGroupable(ctx: VaultContext, id: string) {
 }
 
 /** A member of a group. */
-async function requireMember(ctx: VaultContext, id: string) {
-  const token = await requireLiveToken(ctx, id)
+async function requireMember(
+  ctx: VaultContext,
+  id: string,
+  client: Prisma.TransactionClient = db(),
+) {
+  const token = await requireLiveToken(ctx, id, client)
 
   if (token.groupId === null) {
     throw new PcpError("state", "This assistant is in no group.")
@@ -295,32 +308,30 @@ export async function changeTokenGroup(
     add: string[]
     remove: string[]
   },
+  /** Runs first in the transaction: what it throws leaves all as it was. */
+  check?: (tx: Prisma.TransactionClient) => Promise<void>,
 ): Promise<{ id: string }> {
   const { group } = change
-  const made =
-    "id" in group
-      ? null
-      : {
-          name: checkGroupName(group.name),
-          baseId: (await requireGroupable(ctx, group.baseId)).id,
-        }
-
-  if ("id" in group) {
-    await requireGroup(ctx, group.id)
-  }
-
-  const joining = await Promise.all(
-    change.add.map((id) => requireGroupable(ctx, id)),
-  )
-  const leaving = await Promise.all(
-    change.remove.map((id) => requireMember(ctx, id)),
-  )
+  const name = "id" in group ? null : checkGroupName(group.name)
 
   return db().$transaction(async (tx) => {
+    await check?.(tx)
+
+    const base =
+      "id" in group ? null : await requireGroupable(ctx, group.baseId, tx)
+
+    if ("id" in group) {
+      await requireGroup(ctx, group.id, tx)
+    }
+
+    const joining = await Promise.all(
+      change.add.map((id) => requireGroupable(ctx, id, tx)),
+    )
+    const leaving = await Promise.all(
+      change.remove.map((id) => requireMember(ctx, id, tx)),
+    )
     const id =
-      "id" in group
-        ? group.id
-        : await makeGroup(ctx, tx, made!.name, made!.baseId)
+      "id" in group ? group.id : await makeGroup(ctx, tx, name!, base!.id)
 
     for (const token of joining) {
       if (token.groupId !== id) {
@@ -599,7 +610,18 @@ export async function shareWithGroup(
     case "site": {
       const { sites } = await listFetchRules(ctx, tokenId)
       const line = sites.find((site) => site.host === target.key)
-      await setFetchSite(ctx, groupId, target.key, own(line?.own))
+      const level = own(line?.own)
+
+      // By method is no level: most often a site it only met. In the group
+      // the line would hide a block for all tokens from every token in it.
+      if (level === "default") {
+        throw new PcpError(
+          "state",
+          "This site goes by method here, which is no level to share. To have the whole group follow the methods there, whatever is set for all tokens, set the site to By method on the group's page.",
+        )
+      }
+
+      await setFetchSite(ctx, groupId, target.key, level)
       break
     }
     case "private": {

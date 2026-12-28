@@ -163,6 +163,30 @@ test("a change to the group reaches both, except where one has its own", async (
   expect(await outcome(baseURL!, first.token)).toBe("blocked")
 })
 
+test("a site is shared with the group only with a level of its own", async ({
+  page,
+}) => {
+  await page.goto(groupPath)
+  await page.getByRole("switch", { name: /^Read web pages/ }).check()
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved." }),
+  ).toBeVisible()
+
+  await page.goto(`/tokens/${second.id}/advanced`)
+  await page.getByLabel("Add a site").fill("met.example.com")
+  await page.getByLabel("Level", { exact: true }).selectOption("default")
+  await page.getByRole("button", { name: "Add site" }).click()
+  const row = page.getByRole("listitem", { name: "met.example.com" })
+  const share = row.getByRole("button", { name: /^Share the level/ })
+  await expect(row.getByText("Its own")).toBeVisible()
+  await expect(share).toHaveCount(0)
+
+  await chooseLevel(page, "Web fetch met.example.com", "allowed")
+  await share.click()
+  await expect(row.getByText("from its group")).toBeVisible()
+})
+
 test("deleting the group changes nothing for its assistants", async ({
   page,
   baseURL,

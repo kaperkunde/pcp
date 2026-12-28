@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
-import type { WebFetchRule } from "@/lib/generated/prisma/client"
+import type { Prisma, WebFetchRule } from "@/lib/generated/prisma/client"
 
 import { loadSiteAllowances } from "./allowances"
 import { requireLiveToken, requireToken } from "./api-tokens"
@@ -143,11 +143,12 @@ function opened(ctx: VaultContext, rows: WebFetchRule[]): WebFetchRule[] {
 async function ruleRows(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<WebFetchRule[]> {
-  const groupId = await groupIdOf(tokenId)
+  const groupId = await groupIdOf(tokenId, client)
   const rows = opened(
     ctx,
-    await db().webFetchRule.findMany({
+    await client.webFetchRule.findMany({
       where: {
         vaultId: ctx.vaultId,
         scope: { in: [tokenId, ALL_TOKENS, ...(groupId ? [groupId] : [])] },
@@ -747,11 +748,12 @@ function viewRules(
 export async function listFetchRules(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<TokenFetchRules> {
-  await requireToken(ctx, tokenId)
+  await requireToken(ctx, tokenId, client)
   return {
-    ...viewRules(await ruleRows(ctx, tokenId), tokenId),
-    exits: await listExitLevels(ctx, tokenId),
+    ...viewRules(await ruleRows(ctx, tokenId, client), tokenId),
+    exits: await listExitLevels(ctx, tokenId, client),
   }
 }
 
