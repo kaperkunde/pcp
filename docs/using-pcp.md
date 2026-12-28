@@ -524,6 +524,14 @@ PCP's instructions also tell an assistant that keeps memories that you keep
 your memories and skills in PCP, so it saves new ones there rather than in
 its app's own memory.
 
+**Instructions** are yours for one assistant, on its page under **Advanced**.
+PCP puts them into every new session, so keep them short. They work best for
+how the assistant should work: your preferences, procedures and boundaries.
+They are a poor place for something you want done, since an assistant may
+ignore a task it finds there that you did not ask for: ask for that in the
+conversation, or write the steps as a skill and ask for it. This is advice;
+PCP does not check what you write.
+
 **Skills** are procedures you approve: how you want a kind of task done,
 step by step, written as a `SKILL.md` the way Claude's Agent Skills are (a
 name, a line on when to use it, the `server/tool` names it uses, and
@@ -758,8 +766,8 @@ screenshot, an attachment) and hands back its handle with its size; the
 original stays as it was, for a tool that needs it whole. PCP decodes the
 image itself, as WebAssembly, the same in the container, a checkout and the
 desktop app, one image at a time and up to 50 million pixels; the copy
-carries no metadata (no camera details or place). The `run` tools' descriptions
-tells the assistant when to crop, when grey is enough, and when to send the
+carries no metadata (no camera details or place). The `run` tools' guide
+(which `search` gives for `run_read`) tells the assistant when to crop, when grey is enough, and when to send the
 original instead. `pcp.video.frames(handle, { at, every, count })` takes
 frames from a kept video as JPEGs, with ffmpeg in the sandbox (below); without
 the sandbox it says so.

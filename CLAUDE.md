@@ -222,6 +222,11 @@ so in the summary; the bump itself waits for the request.
   `call_tool_<tier>`, `run_code_<tier>`, and each of PCP's own tools by
   its name) are retired: refused as unknown tools, and PCP's own tools
   answer only through execute (docs/breaking-changes.md).
+  An entry's description and schema are in every conversation, once per
+  tier: they hold its purpose, tier, how the owner is asked and what a
+  repeated call does; the reference to its options and programs goes in
+  `tools/entry-guides.ts`, which `search` answers for the entry's name as
+  ref (`gateway-tools.test.ts` bounds the whole list).
 - `execute_read`, `execute_write` and `execute_destructive` take one of
   the owner's tools only as a `call_handle` from `search`'s ref
   (`lib/core/call-handles.ts`: an HMAC under the vault key over the token,
