@@ -167,6 +167,47 @@ describe("clientSeen", () => {
 })
 
 describe("requestClient", () => {
+  const named = (id: unknown) =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "search", _meta: { "openai/session": id } },
+    })
+
+  it("tells conversations apart by ChatGPT's id, kept only as a hash", () => {
+    const one = requestClient(named("v1/conv-one"), new Headers())
+
+    expect(one.conversation).toMatch(/^[0-9a-f]{64}$/)
+    expect(requestClient(named("v1/conv-one"), new Headers())).toEqual(one)
+    expect(
+      requestClient(named("v1/conv-two"), new Headers()).conversation,
+    ).not.toBe(one.conversation)
+
+    // The server log says that there was one, never which.
+    const seen = clientSeen("token-f", named("v1/conv-one"), new Headers())
+    expect(seen?.conversation).toBe(true)
+    expect(JSON.stringify([one, seen])).not.toContain("conv-one")
+    expect(
+      clientSeen("token-f", named("v1/conv-two"), new Headers()),
+    ).toBeNull()
+  })
+
+  it.each([
+    [""],
+    ["  "],
+    ["a\nb"],
+    ["a".repeat(201)],
+    [7],
+    [null],
+    [{}],
+    [["a"]],
+  ])("takes %j for no conversation id", (id) => {
+    expect(requestClient(named(id), new Headers())).not.toHaveProperty(
+      "conversation",
+    )
+  })
+
   it("names the client of an initialize, and says it is one", () => {
     expect(
       requestClient(
