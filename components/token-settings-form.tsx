@@ -137,7 +137,20 @@ export function TokenSettingsForm({
         ).map((option) => (
           <input key={option} type="hidden" name={option} value="on" />
         ))}
-        <fieldset disabled={locked || draft !== null} className="m-0 contents">
+        {/* The controls hold what they started with: settings changed
+            elsewhere (a member takes its group's again) start them over, or
+            the next save would write the old ones back. */}
+        <fieldset
+          key={JSON.stringify([
+            token.name,
+            token.allowAllServers,
+            token.servers.map((server) => server.id),
+            token.builtinTools,
+            TOKEN_OPTION_NAMES.map((option) => token[option]),
+          ])}
+          disabled={locked || draft !== null}
+          className="m-0 contents"
+        >
           {children}
         </fieldset>
         {locked || draft !== null ? null : (

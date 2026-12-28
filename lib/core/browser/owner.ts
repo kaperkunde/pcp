@@ -229,6 +229,7 @@ export async function browserTokens(
   const rows = await db().apiToken.findMany({
     where: {
       vaultId: ctx.vaultId,
+      isGroup: false,
       revokedAt: null,
       AND: [
         { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },

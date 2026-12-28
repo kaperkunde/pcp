@@ -223,6 +223,16 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    at once, or copies all of it from another token. Tick **All tokens** beside a
    level to make it the one every token follows; a token's own level still wins
    over it.
+
+   To keep assistants in step, put them in a **group** (Assistants → New
+   group). A group starts with the permissions of one assistant you pick, and
+   the others you add take them in place of their own: servers, skills, options
+   and every level. A change on the group's page reaches each of them. What you
+   change on an assistant's own page, or answer when it asks, is its own and
+   holds whatever the group has, until you press **Use the group's**; **Share
+   with the group** gives such a level to all of them. An assistant that leaves,
+   or whose group you delete, keeps the permissions it has then.
+
 8. **Connect an assistant** to `https://<your-pcp>/mcp`, in one of two ways.
 
    **With a token.** Give it the token as a bearer token. For Claude Code:

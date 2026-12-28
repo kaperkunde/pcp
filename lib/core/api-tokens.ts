@@ -17,6 +17,7 @@ import { newTokenInstructions, openInstructions } from "./instructions"
 import { createCredentialGrant, unlockWithCredential } from "./keys"
 import { sealedTokenName, tokenName } from "./token-names"
 import { parseBuiltinTools, storeBuiltinTools } from "./program-tools"
+import { settleReach } from "./token-group-rows"
 import { endTokenChannels } from "./voice/channel"
 import { cancelDeviceCalls } from "./voice/link"
 
@@ -75,6 +76,10 @@ export type ApiTokenSummary = {
   voiceKeys: boolean
   /** The server with this phone's own tools, once it announced itself. */
   deviceServerId: string | null
+  /** A group of tokens (token-groups.ts), not a token. */
+  isGroup: boolean
+  /** The group it shares permissions with; null for none. */
+  groupId: string | null
 }
 
 export type TokenInput = {
@@ -188,6 +193,8 @@ type SummaryRow = {
   voiceDevice: boolean
   voiceKeys: boolean
   deviceServerId: string | null
+  isGroup: boolean
+  groupId: string | null
   servers: Array<{ server: Parameters<typeof serverName>[1] }>
   _count: { permissionRequests: number }
 }
@@ -224,14 +231,17 @@ function toSummary(ctx: VaultContext, row: SummaryRow): ApiTokenSummary {
     voiceDevice: row.voiceDevice,
     voiceKeys: row.voiceKeys,
     deviceServerId: row.deviceServerId,
+    isGroup: row.isGroup,
+    groupId: row.groupId,
   }
 }
 
+/** Every token; groups of tokens are listTokenGroups' (token-groups.ts). */
 export async function listApiTokens(
   ctx: VaultContext,
 ): Promise<ApiTokenSummary[]> {
   const rows = await db().apiToken.findMany({
-    where: { vaultId: ctx.vaultId },
+    where: { vaultId: ctx.vaultId, isGroup: false },
     include: summaryInclude(new Date()),
     orderBy: { createdAt: "desc" },
   })
@@ -499,29 +509,28 @@ export async function updateApiToken(
     builtinTools: input.builtinTools ?? parseBuiltinTools(token.builtinTools),
   })
 
-  await db().$transaction([
-    db().apiToken.update({
+  await db().$transaction(async (tx) => {
+    // In a group, what differs from the group becomes the token's own; a
+    // group's own row hands it on to its members (token-group-rows.ts).
+    await settleReach(ctx, tx, id, {
+      servers: { all: input.allowAllServers, ids: new Set(serverIds) },
+      switches: {
+        manageEndpoints: input.manageEndpoints,
+        keepMemories: input.keepMemories,
+        webFetch: input.webFetch,
+        runCode: input.runCode,
+        manageWrappers: input.manageWrappers,
+        shareFiles: input.shareFiles,
+        webSearch:
+          input.builtinTools === undefined
+            ? undefined
+            : builtinTools?.includes("web_search"),
+      },
+    })
+    await tx.apiToken.update({
       where: { id },
       data: {
         ...sealedTokenName(ctx, id, name),
-        allowAllServers: input.allowAllServers,
-        ...(input.manageEndpoints !== undefined
-          ? { manageEndpoints: input.manageEndpoints }
-          : {}),
-        ...(input.keepMemories !== undefined
-          ? { keepMemories: input.keepMemories }
-          : {}),
-        ...(input.webFetch !== undefined ? { webFetch: input.webFetch } : {}),
-        ...(input.runCode !== undefined ? { runCode: input.runCode } : {}),
-        ...(input.manageWrappers !== undefined
-          ? { manageWrappers: input.manageWrappers }
-          : {}),
-        ...(input.shareFiles !== undefined
-          ? { shareFiles: input.shareFiles }
-          : {}),
-        ...(input.builtinTools !== undefined
-          ? { builtinTools: storeBuiltinTools(builtinTools ?? []) }
-          : {}),
         ...(input.clientProfile !== undefined
           ? { clientProfile: checkedProfile(input.clientProfile) }
           : {}),
@@ -529,16 +538,8 @@ export async function updateApiToken(
           ? { expiresAt: input.expiresAt }
           : {}),
       },
-    }),
-    db().apiTokenServer.deleteMany({ where: { tokenId: id } }),
-    ...(serverIds.length > 0
-      ? [
-          db().apiTokenServer.createMany({
-            data: serverIds.map((serverId) => ({ tokenId: id, serverId })),
-          }),
-        ]
-      : []),
-  ])
+    })
+  })
 }
 
 /** A client profile the owner chose, checked: an unknown id is refused. */
@@ -719,7 +720,7 @@ export async function revokeApiToken(
   id: string,
 ): Promise<void> {
   const record = await db().apiToken.findFirst({
-    where: { id, vaultId: ctx.vaultId },
+    where: { id, vaultId: ctx.vaultId, isGroup: false },
   })
 
   if (!record) {
@@ -768,7 +769,7 @@ async function revokeTokenRecord(record: {
  */
 export async function revokeAllApiTokens(ctx: VaultContext): Promise<number> {
   const live = await db().apiToken.findMany({
-    where: { vaultId: ctx.vaultId, revokedAt: null },
+    where: { vaultId: ctx.vaultId, revokedAt: null, isGroup: false },
     select: { id: true, grantId: true },
   })
 
@@ -860,7 +861,7 @@ export async function deleteApiToken(
   id: string,
 ): Promise<void> {
   const record = await db().apiToken.findFirst({
-    where: { id, vaultId: ctx.vaultId },
+    where: { id, vaultId: ctx.vaultId, isGroup: false },
   })
 
   if (!record) {

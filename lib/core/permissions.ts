@@ -386,6 +386,7 @@ import {
   writeSiteAccess,
 } from "./web-fetch"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
+import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 import {
   applySecretChange,
@@ -5959,17 +5960,8 @@ async function executeRegister(
     await writeServerLimits(ctx, id, limits)
   }
 
-  const token = await db().apiToken.findUniqueOrThrow({
-    where: { id: row.tokenId },
-    select: { allowAllServers: true },
-  })
-
   // A token scoped to chosen servers reaches the one it just added.
-  if (!token.allowAllServers) {
-    await db().apiTokenServer.create({
-      data: { tokenId: row.tokenId, serverId: id },
-    })
-  }
+  await addToReach(ctx, row.tokenId, { serverId: id })
 
   await db().permissionRequest.update({
     where: { id: row.id },

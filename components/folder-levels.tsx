@@ -2,6 +2,7 @@
 
 import { useActionState, useState, useTransition } from "react"
 
+import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Button } from "@kaperkunde/ui/button"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
@@ -226,6 +227,10 @@ export function TokenFolderLevels({
       effective: FolderAccessView
       /** The level for all tokens, where the token's own overrides one. */
       overrides: FolderAccessView | null
+      /** The level is its group's (token-groups.ts). */
+      fromGroup: boolean
+      /** Its group's level there, where the token's own overrides one. */
+      inGroup: FolderAccessView | null
     }
   >
   locked: boolean
@@ -235,13 +240,19 @@ export function TokenFolderLevels({
     { status: "idle" },
   )
   const [removed, setRemoved] = useState<FolderLevelResult>({ status: "idle" })
+  const isGroup = useGroupScope() === "group"
+  const own = isGroup ? "This group's own" : "This assistant's own"
 
   if (stores.length === 0) return null
 
   return (
     <ListSection
       title="Store folders"
-      description="Folders of your stores this assistant may reach, is asked about first, or is blocked from, with the folders under them. Its own level wins over the one for all tokens."
+      description={
+        isGroup
+          ? "Folders of your stores these assistants may reach, are asked about first, or are blocked from, with the folders under them. The group's level wins over the one for all tokens."
+          : "Folders of your stores this assistant may reach, is asked about first, or is blocked from, with the folders under them. Its own level wins over the one for all tokens."
+      }
       footer={removed.status === "error" ? removed.error : undefined}
     >
       {levels.length > 0 ? (
@@ -258,14 +269,31 @@ export function TokenFolderLevels({
               description={
                 item.tokenId === null
                   ? "For all tokens"
-                  : item.overrides
-                    ? `This assistant's own, over ${WORDS[item.overrides].toLowerCase()} for all tokens`
-                    : "This assistant's own"
+                  : item.fromGroup
+                    ? "Its group's"
+                    : item.overrides
+                      ? `${own}, over ${WORDS[item.overrides].toLowerCase()} for all tokens`
+                      : own
               }
               trailing={
-                <span className="flex items-center gap-2">
+                <span className="flex flex-wrap items-center justify-end gap-2">
+                  {item.tokenId !== null && !item.fromGroup && !locked ? (
+                    <GroupLevelNote
+                      tokenId={tokenId}
+                      target={{
+                        kind: "folder",
+                        storeId: item.storeId,
+                        path: item.path,
+                      }}
+                      label={`${item.storeName}: ${where(item.path)}`}
+                      own
+                      inGroup={
+                        item.inGroup ? WORDS[item.inGroup].toLowerCase() : null
+                      }
+                    />
+                  ) : null}
                   <LevelBadge access={item.effective} />
-                  {item.tokenId !== null && !locked ? (
+                  {item.tokenId !== null && !item.fromGroup && !locked ? (
                     <RemoveButton item={item} onDone={setRemoved} />
                   ) : null}
                 </span>

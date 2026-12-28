@@ -38,6 +38,7 @@ import {
   guarded,
 } from "@/lib/server/action-state"
 import { confirmOwner } from "@/lib/server/password-attempts"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext, requireSession } from "@/lib/server/session"
 
 export type CreateTokenResult = ActionState<{ token: string; id: string }>
@@ -45,17 +46,6 @@ export type CreateTokenResult = ActionState<{ token: string; id: string }>
 export type UpdateTokenResult = ActionState<{ message: string }>
 
 const DAY_MS = 24 * 60 * 60 * 1000
-
-function revalidateToken(id: string) {
-  revalidatePath("/tokens")
-  revalidatePath(`/tokens/${id}`)
-}
-
-/** A level for all tokens shows on every token's page. */
-function revalidateEveryToken() {
-  revalidatePath("/tokens")
-  revalidatePath("/tokens/[id]", "page")
-}
 
 export async function createTokenAction(
   _previous: CreateTokenResult,
@@ -86,7 +76,7 @@ export async function createTokenAction(
     })
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -99,7 +89,7 @@ export async function revokeTokenAction(id: string): Promise<ActionState> {
     return {}
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -112,7 +102,7 @@ export async function deleteTokenAction(id: string): Promise<ActionState> {
     return {}
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -165,7 +155,7 @@ export async function updateTokenAction(
     return { message: "Saved." }
   })
 
-  revalidateToken(id)
+  revalidateTokenPages()
 
   return result
 }
@@ -197,7 +187,7 @@ export async function setVoiceKeysAction(
     }
   })
 
-  revalidateToken(id)
+  revalidateTokenPages()
 
   return result
 }
@@ -282,7 +272,7 @@ export async function setToolAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -318,7 +308,7 @@ export async function endAllowanceAction(
     return {}
   })
 
-  revalidatePath(`/tokens/${tokenId}`)
+  revalidateTokenPages()
   revalidatePath("/secrets")
 
   return result
@@ -338,7 +328,7 @@ export async function setToolAccessSharedAction(
     return {}
   })
 
-  revalidateEveryToken()
+  revalidateTokenPages()
 
   return result
 }
@@ -360,7 +350,7 @@ export async function setServerToolAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -376,7 +366,7 @@ export async function copyTokenAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -400,7 +390,7 @@ export async function setClientProfileAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -428,7 +418,7 @@ export async function setGroupAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -446,7 +436,7 @@ export async function setGroupAccessSharedAction(
     return {}
   })
 
-  revalidateEveryToken()
+  revalidateTokenPages()
 
   return result
 }

@@ -1,7 +1,5 @@
 "use server"
 
-import { revalidatePath } from "next/cache"
-
 import {
   addFetchSite,
   removeFetchSite,
@@ -12,6 +10,7 @@ import {
   type FetchRuleKind,
 } from "@/lib/core/web-fetch"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext } from "@/lib/server/session"
 
 /**
@@ -21,15 +20,6 @@ import { requireContext } from "@/lib/server/session"
  */
 
 export type AddFetchSiteResult = ActionState<{ message: string }>
-
-/**
- * Every token's page: a line for all tokens shows on each, and a token's
- * own line can hide one.
- */
-function revalidateTokens() {
-  revalidatePath("/tokens")
-  revalidatePath("/tokens/[id]", "page")
-}
 
 export async function setFetchMethodAction(
   tokenId: string,
@@ -43,7 +33,7 @@ export async function setFetchMethodAction(
     return {}
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }
@@ -59,7 +49,7 @@ export async function setFetchPrivateAction(
     return {}
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }
@@ -76,7 +66,7 @@ export async function setFetchSiteAction(
     return {}
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }
@@ -94,7 +84,7 @@ export async function setFetchRuleSharedAction(
     return {}
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }
@@ -115,7 +105,7 @@ export async function addFetchSiteAction(
     return { message: `Saved ${site}.` }
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }
@@ -131,7 +121,7 @@ export async function removeFetchSiteAction(
     return {}
   })
 
-  revalidateTokens()
+  revalidateTokenPages()
 
   return result
 }

@@ -1,5 +1,5 @@
 import type { VaultContext } from "../context"
-import { db } from "../db"
+import { addToReach } from "../token-group-rows"
 import { findServer } from "../server-meta"
 import { definitionBasis } from "../definitions"
 import { invalid, isPcpError, PcpError } from "../errors"
@@ -465,20 +465,9 @@ export async function settleLaunch(
     access: AccessRule[]
   },
 ): Promise<string> {
-  const token = await db().apiToken.findUniqueOrThrow({
-    where: { id: tokenId },
-    select: { allowAllServers: true },
-  })
-
-  if (!token.allowAllServers) {
-    for (const serverId of [serviceId, registeredId]) {
-      if (serverId) {
-        await db().apiTokenServer.upsert({
-          where: { tokenId_serverId: { tokenId, serverId } },
-          create: { tokenId, serverId },
-          update: {},
-        })
-      }
+  for (const serverId of [serviceId, registeredId]) {
+    if (serverId) {
+      await addToReach(ctx, tokenId, { serverId })
     }
   }
 

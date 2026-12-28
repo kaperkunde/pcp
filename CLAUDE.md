@@ -1439,6 +1439,22 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   as allow-once runs it, its outcome naming the answer (#211), but never as a
   call the owner read (`ownerAllowed: false`): a browser site still asks, and
   a wrapper's run is not an approved one.
+- Groups of tokens (`lib/core/token-groups.ts`) share one set of permissions:
+  servers, skills, switches and every level. A group is an `api_token` row
+  with `isGroup` (empty grant, no value; every list, count or revocation of
+  tokens leaves it out), so its levels are rows under its id like a token's.
+  A level is the token's own, else its group's, else all tokens': anything new
+  with a level per token reads all three, clears and copies with the rest
+  (`addLevelsOf`, `clearLevels`, a kind in `LevelTarget`), stores an own `ask`
+  in a group, and refuses "All tokens" where the group decides
+  (`groupDecides`). A member's servers, skills and switches are written only
+  through `settleReach` and `addToReach` (`token-group-rows.ts`), never to the
+  columns or links directly, or a change to the group would undo them. An
+  answer to a request writes the asking token's own; the group changes only by
+  the owner's hand (its page, or `shareWithGroup`): no tool, request or linked
+  repository makes, changes or names one, and an assistant is never told it is
+  in one. The owner's phone is in none. Add a test for each new level or
+  switch (`token-groups.test.ts`).
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
@@ -1754,7 +1770,8 @@ assistant reads it; a procedure the owner approved for assistants to follow
 is a "skill" ("Skills" in the UI); a wrapper whose tools drive the browser
 is a "browser flow"; a GitHub repository PCP shares items with is a "linked
 repository"; what web_fetch reaches is a "site" (a host), and a level
-every token follows is "for all tokens" ("All tokens" in the UI); the
+every token follows is "for all tokens" ("All tokens" in the UI); assistants that
+share one set of permissions are a "group"; the
 owner's iPhone with the voice app is "your phone" ("the owner's iPhone" to
 an assistant), and the key of a voice provider that PCP may hand it is a
 "voice key"; unlocking

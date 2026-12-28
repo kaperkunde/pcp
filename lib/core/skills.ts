@@ -30,6 +30,7 @@ import {
 import { openRequestFor, type OpenRequest } from "./permission-fold"
 import { canonicalJson } from "./permission-rules"
 import { readStrictYaml } from "./strict-yaml"
+import { addToReach, settleReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 
 /**
@@ -1186,15 +1187,8 @@ async function makeShared(
   keeper: string | null,
   change: { author: SkillAuthor; ciphertext: Uint8Array<ArrayBuffer> | null },
 ): Promise<void> {
-  const token = keeper
-    ? await db().apiToken.findFirst({
-        where: { id: keeper, vaultId: ctx.vaultId },
-        select: { allSkills: true },
-      })
-    : null
-
-  await db().$transaction([
-    db().skill.update({
+  await db().$transaction(async (tx) => {
+    await tx.skill.update({
       where: { id },
       data: {
         visibility: "shared",
@@ -1202,11 +1196,12 @@ async function makeShared(
         author: change.author,
         ...(change.ciphertext ? { ciphertext: change.ciphertext } : {}),
       },
-    }),
-    ...(keeper && token && !token.allSkills
-      ? [db().apiTokenSkill.create({ data: { tokenId: keeper, skillId: id } })]
-      : []),
-  ])
+    })
+
+    if (keeper) {
+      await addToReach(ctx, keeper, { skillId: id }, tx)
+    }
+  })
 }
 
 // ---- Which tokens see which skills ----------------------------------------
@@ -1259,20 +1254,11 @@ export async function setTokenSkills(
     }
   }
 
-  await db().$transaction([
-    db().apiToken.update({
-      where: { id: tokenId },
-      data: { allSkills: input.all },
+  await db().$transaction((tx) =>
+    settleReach(ctx, tx, tokenId, {
+      skills: { all: input.all, ids: new Set(skillIds) },
     }),
-    db().apiTokenSkill.deleteMany({ where: { tokenId } }),
-    ...(skillIds.length > 0
-      ? [
-          db().apiTokenSkill.createMany({
-            data: skillIds.map((skillId) => ({ tokenId, skillId })),
-          }),
-        ]
-      : []),
-  ])
+  )
 }
 
 // ---- An assistant's change, through the memory tool ------------------------
@@ -2516,27 +2502,22 @@ export async function applySkillChange(
     }
 
     const skill = asShown(ask.after)
+    const { version } = ask.after
     await roomForOneMore(ctx)
     const id = newId()
-    const token = await db().apiToken.findUnique({
-      where: { id: tokenId },
-      select: { allSkills: true },
-    })
 
-    await db().$transaction([
-      db().skill.create({
+    await db().$transaction(async (tx) => {
+      await tx.skill.create({
         data: {
           id,
           vaultId: ctx.vaultId,
           author: "assistant",
-          ciphertext: seal(ctx, id, { ...skill, version: ask.after.version }),
+          ciphertext: seal(ctx, id, { ...skill, version }),
         },
-      }),
+      })
       // A token that sees only some skills sees the one it proposed.
-      ...(token && !token.allSkills
-        ? [db().apiTokenSkill.create({ data: { tokenId, skillId: id } })]
-        : []),
-    ])
+      await addToReach(ctx, tokenId, { skillId: id }, tx)
+    })
 
     return `The owner agreed: the skill ${skill.name} is added, at version ${ask.after.version}. Read it with search and ref "${SKILL_REF}${skill.name}".`
   }

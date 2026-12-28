@@ -323,6 +323,7 @@ helper, and change it there.
 | `lib/core/search.ts`, `gateway.ts`   | Ranking tools, skills and memories; the MCP server the gateway serves |
 | `lib/core/gateway/`                  | PCP's own tools by family, each module registering its own            |
 | `lib/core/tool-access.ts`            | Tool levels per token and for all tokens; copying them                |
+| `lib/core/token-groups.ts`           | Groups of tokens that share permissions; `token-group-rows.ts` below  |
 | `lib/core/tool-groups/`              | A tool's groups by argument value, their levels, the programs (#232)  |
 | `lib/core/access-requests.ts`        | Tool levels an assistant proposes; the owner's save                   |
 | `lib/core/permissions.ts`            | Asking the owner before a call runs; running it once                  |
