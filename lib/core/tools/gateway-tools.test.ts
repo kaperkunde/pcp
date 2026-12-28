@@ -13,6 +13,7 @@ import {
   MEMORY_REMINDER,
   MIRRORED_LEAD,
   ownToolsOf,
+  keyRules,
   STANDING_LEAD,
   TRY_PROGRAM_RULE,
   type GatewayScope,
@@ -388,6 +389,18 @@ describe("PCP's own tools", () => {
         tools.find((tool) => tool.name === name)!.description,
         name,
       ).toMatch(/next message[^.]*whatever it says/)
+    }
+  })
+
+  it("let a check be kept in the background once the link is delivered, wherever the rule is given", () => {
+    const rules = [
+      everyTool.find((tool) => tool.name === "check_permission")!.description!,
+      keyRules({ skills: false, memories: false }).join("\n"),
+    ]
+
+    for (const rule of rules) {
+      expect(rule).toMatch(/keep (it|that check) running there/)
+      expect(rule).toMatch(/If you are not sure the link stays visible/)
     }
   })
 

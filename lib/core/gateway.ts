@@ -122,6 +122,7 @@ import { connectResult, type ServerState } from "./connect"
 import { SIGNIN_POLL_MS } from "./services/limits"
 import { connectAccount, signinCheck } from "./services/signin"
 import {
+  backgroundCheck,
   CHECK_PERMISSION_NEXT,
   linkLastText,
   markdownLink,
@@ -1005,7 +1006,7 @@ export function buildInstructions(
   return [
     ...lead,
     `PCP is a gateway to the owner's MCP servers, APIs, mail and calendar accounts. Tool names are not listed here: ${discovery(hasSkills, memories !== null)} For the owner's tools execute_* take no server or tool name, only the call_handle, and check the arguments before anything runs. Refer to tools as server/tool.`,
-    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} withdraw_request takes back a request you no longer need. A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${BLOCKED_FETCH_RULE}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
+    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")} withdraw_request takes back a request you no longer need. A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${BLOCKED_FETCH_RULE}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
     'An answer too long to pass on whole ends with a result id: read_result reads all of it, a slice at a time. Files and long values in an answer come back as handles, {"$result": "<id>", …}: pass one as it is in any later call\'s arguments, or as a send_email or create_draft attachment, and PCP puts the value there, so it never has to pass through you.',
     "Servers:",
     ...lines,
@@ -1055,7 +1056,7 @@ export function keyRules({
 }): string[] {
   return [
     `- To use the owner's tools, ${discovery(skills, memories)}`,
-    `- The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    `- The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")}`,
     "- An answer too long to pass on whole ends with a result id: read_result reads the rest, a slice at a time.",
     `- ${SET_UP_RULE}`,
     `- ${SERVICE_RULE}`,
@@ -5356,8 +5357,7 @@ export function buildGatewayServer(
   register({
     name: "check_permission",
     title: "Check a permission request",
-    description:
-      "Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; never in the same reply as the link (that would hide the link in some apps). If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; waiting is only for a reply that has not handed over a link yet, never after it. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour.",
+    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; never in the same reply as the link (that would hide the link in some apps). ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; in the background, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour.`,
     input: z
       .object({
         id: z

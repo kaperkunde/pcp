@@ -6696,7 +6696,13 @@ The result also says to call `check_permission` on the owner's next message,
 whatever it says, before sending the link again or assuming the request is
 still open (`owner-link.ts: nextMessageCheck`): the owner's words rarely say
 whether they answered, and an assistant that waited to be told sent links
-again for requests already decided. In case they are still on it, the check holds the call while
+again for requests already decided. Where the app lets the assistant work on
+once the link is delivered (a background task, a voice call whose link went to
+the chat as a message of its own), it is told to keep that check running there
+instead, without sending the link again, so the owner need not say they are
+done (`backgroundCheck`). Nothing a client sends says whether it can, and it
+differs between surfaces of one app, so the assistant judges it and falls back
+to the next message when unsure. In case they are still on it, the check holds the call while
 the request is open (`waitForOwner`, `@kaperkunde/mcp/owner`: up to 45 seconds, under the
 minute at which clients and proxies give up, checking every second, and
 dropping out when the client goes away) and answers as soon as they have.
