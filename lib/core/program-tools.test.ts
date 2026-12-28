@@ -41,6 +41,8 @@ describe("PCP's own tools a program may call", () => {
       "link_repository",
       "unlink_repository",
       "sync_repository",
+      "change_server",
+      "remove_server",
       "get_settings",
       "propose_settings_change",
       "update_endpoint",

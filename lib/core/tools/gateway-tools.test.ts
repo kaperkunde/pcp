@@ -69,6 +69,8 @@ const OWN_TOOLS = [
   "link_repository",
   "unlink_repository",
   "sync_repository",
+  "change_server",
+  "remove_server",
   "get_settings",
   "propose_settings_change",
   "create_notification",
@@ -151,7 +153,7 @@ function described(tool: Tool): Described {
 
 /**
  * Proposals: nothing happens until the owner agrees, and each is new.
- * delete_secret's is Destructive all the same.
+ * delete_secret's and remove_server's are Destructive all the same.
  */
 const PROPOSALS = [
   "register_server",
@@ -164,6 +166,8 @@ const PROPOSALS = [
   "link_repository",
   "unlink_repository",
   "sync_repository",
+  "change_server",
+  "remove_server",
   "propose_settings_change",
   "request_secret",
   "edit_secret",
@@ -289,9 +293,9 @@ describe("PCP's own tools", () => {
 
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: false,
-        // Deleting a secret is Destructive, so it runs only through
-        // execute_destructive, though it asks the owner first (#162).
-        destructiveHint: name === "delete_secret",
+        // Deleting a secret or a server is Destructive, so it runs only
+        // through execute_destructive, though it asks the owner first (#162).
+        destructiveHint: ["delete_secret", "remove_server"].includes(name),
         idempotentHint: false,
       })
     }
@@ -345,6 +349,8 @@ describe("PCP's own tools", () => {
         "link_repository",
         "unlink_repository",
         "sync_repository",
+        "change_server",
+        "remove_server",
         "propose_tool_access",
         "propose_tool_groups",
         "list_token_groups",
@@ -402,6 +408,8 @@ describe("PCP's own tools", () => {
       "link_repository",
       "unlink_repository",
       "sync_repository",
+      "change_server",
+      "remove_server",
       "request_secret",
       "edit_secret",
       "rotate_secret",
@@ -481,7 +489,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask|Link|Unlink|Sync) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|Remove|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask|Link|Unlink|Sync) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -511,6 +519,8 @@ describe("PCP's own tools", () => {
       link_repository: /^Link a GitHub repository/,
       unlink_repository: /^Unlink a GitHub repositor/,
       sync_repository: /^Sync a linked GitHub repo/,
+      change_server: /^Change a server's name/,
+      remove_server: /^Remove a server from PCP/,
       get_settings: /^Get PCP's settings/,
       propose_settings_change: /^Propose settings changes/,
       create_notification: /^Make a notification ID/,
