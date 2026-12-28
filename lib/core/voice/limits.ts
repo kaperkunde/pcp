@@ -48,6 +48,17 @@ export const MAX_INBOX_TURNS = 50
 export const MAX_SAY_CHARS = 1_200
 export const MAX_TURN_CHARS = 8_000
 
+/** Conversations deleted in one request, and how many ids PCP remembers. */
+export const MAX_DELETE_CONVERSATIONS = 20
+export const MAX_REMEMBERED_DELETED = 1_000
+/**
+ * A deletion waits this long for a session that is just starting, and this
+ * long for the sessions service to put one away: together within the minute
+ * a phone waits for an answer.
+ */
+export const DELETE_START_WAIT_MS = 15 * SECOND
+export const DELETE_SESSION_TIMEOUT_MS = 35 * SECOND
+
 /** Starting a session, and speech PCP passes on from a self-hosted voice. */
 export const START_SESSION_TIMEOUT_MS = 120 * SECOND
 export const RELAY_SPEECH_TIMEOUT_MS = 60 * SECOND
@@ -97,6 +108,8 @@ export const MAX_VOICE_BODY_BYTES = 64 * 1024
 
 /** Every request of one phone, whatever the route. */
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
+/** POST /conversations/delete. */
+export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** PUT /device. */
 export const ANNOUNCE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 export const KEY_HANDOFF_RATE: RateLimit = {

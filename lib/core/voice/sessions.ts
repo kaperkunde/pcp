@@ -9,6 +9,7 @@ import {
   type GatewayScope,
   type GatewayServer,
 } from "../gateway"
+import { closePendingRequests } from "../permission-close"
 import { answeredCall, withPermission } from "../permissions"
 import { loadResourceLimits } from "../resources/state"
 import {
@@ -19,10 +20,14 @@ import {
 } from "../services/signin"
 import { permissionLinkIn } from "../tools/serve"
 import { signinCaller } from "../upstream"
-import { deviceChannel } from "./channel"
+import { type Channel, deviceChannel } from "./channel"
 import type { VoiceScope } from "./device-token"
-import { fromOutcome, VoiceError } from "./errors"
-import { START_SESSION_TIMEOUT_MS } from "./limits"
+import { asVoiceError, fromOutcome, VoiceError } from "./errors"
+import {
+  DELETE_SESSION_TIMEOUT_MS,
+  DELETE_START_WAIT_MS,
+  START_SESSION_TIMEOUT_MS,
+} from "./limits"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
 
@@ -45,6 +50,13 @@ const ALLOWED_TOOLS = [
   "answer_question",
 ]
 const ASKED_TOOLS = ["answer_permission"]
+
+/**
+ * What puts a session away as the owner deletes its conversation, best
+ * first. Asked for with the rest, but not part of "ready": a phone without
+ * it works, and is asked about it at the first deletion.
+ */
+export const REMOVAL_TOOLS = ["delete_session", "archive_session"]
 
 export const ACCESS_LABEL = "Let this phone use Claude sessions"
 
@@ -227,7 +239,10 @@ export async function sessionsAccessMark({
 export async function requestAccess(scope: VoiceScope) {
   const { server } = await requireProvider(scope)
   const levels = [
-    ...ALLOWED_TOOLS.map((tool) => ({ tool, access: "allowed" as const })),
+    ...[...ALLOWED_TOOLS, ...REMOVAL_TOOLS].map((tool) => ({
+      tool,
+      access: "allowed" as const,
+    })),
     ...ASKED_TOOLS.map((tool) => ({ tool, access: "ask" as const })),
   ]
     .filter(({ tool }) => server.tools.some((each) => each.name === tool))
@@ -455,15 +470,19 @@ async function doStart(
   return startAnswer(scope, input, started as Record<string, unknown>, until)
 }
 
-/** What `work` came to, or nothing once `ms` passed. */
-async function within<T>(work: Promise<T[]>, ms: number): Promise<T[]> {
+/** What `work` came to, or `otherwise` once `ms` passed. */
+async function within<T, O>(
+  work: Promise<T>,
+  ms: number,
+  otherwise: O,
+): Promise<T | O> {
   let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     return await Promise.race([
       work,
-      new Promise<T[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), Math.max(0, ms))
+      new Promise<O>((resolve) => {
+        timer = setTimeout(() => resolve(otherwise), Math.max(0, ms))
       }),
     ])
   } finally {
@@ -501,6 +520,7 @@ async function startAnswer(
     const sessions = await within(
       listed(scope, 20).catch(() => []),
       until - Date.now(),
+      [],
     )
     const found = sessions.find((session) => session.routine_id === routineId)
 
@@ -540,9 +560,24 @@ export async function startSession(
   try {
     const done = await pending
     channel.start = { done } satisfies Start
+
+    if (channel.deleted) {
+      if (channel.removeLate) await removeStarted(scope, done)
+      throw new VoiceError("not_found", "That voice conversation was deleted.")
+    }
+
     return done
   } catch (error) {
     channel.start = afterFailure(error, before)
+    const asked = askedRequest(error)
+
+    if (channel.removeLate && asked) {
+      await closePendingRequests(
+        { id: asked, vaultId: scope.vaultId },
+        "withdrawn",
+      )
+    }
+
     throw error
   }
 }
@@ -564,6 +599,180 @@ function afterFailure(
   if (code === "conflict") return before
 
   return { failed: true }
+}
+
+// ---- Putting a session away --------------------------------------------------
+
+export type Removal =
+  | { result: "deleted" | "archived"; session_id: string }
+  /** It is still there, and why. */
+  | { result: "left"; session_id: string | null; error: VoiceError }
+  /** PCP knows of no session behind the conversation. */
+  | { result: "none"; session_id: null }
+
+const asLeft = (error: unknown, session_id: string | null): Removal => {
+  const known = asVoiceError(error)
+
+  if (!known) console.error("[voice] putting a session away failed", error)
+
+  return {
+    result: "left",
+    session_id,
+    error:
+      known ??
+      new VoiceError("internal", "PCP could not put the session away."),
+  }
+}
+
+/**
+ * Deletes a session where its service can, else archives it, at the phone's
+ * own levels; never a throw. Doing it twice changes nothing, so a repeat is
+ * always meant, and one the owner just allowed answers with that run.
+ */
+export async function removeSession(
+  scope: VoiceScope,
+  sessionId: string,
+): Promise<Removal> {
+  const run = async (): Promise<Removal> => {
+    const { server } = await requireProvider(scope)
+    const has = REMOVAL_TOOLS.flatMap((name) =>
+      server.tools.filter((tool) => tool.name === name),
+    )
+    const tool = has.find((each) => each.access !== "blocked") ?? has[0]
+
+    if (!tool) {
+      throw new VoiceError(
+        "upstream",
+        "The sessions service can neither delete nor archive a session.",
+      )
+    }
+
+    const said = fromOutcome(
+      await call(scope, tool.name, { session_id: sessionId }, { rerun: true }),
+    ) as { archived?: unknown; deleted?: unknown }
+    const deletes = tool.name === "delete_session"
+
+    if ((deletes ? said.deleted : said.archived) === false) {
+      throw new VoiceError("upstream", "The sessions service kept the session.")
+    }
+
+    return {
+      result: deletes ? "deleted" : "archived",
+      session_id: sessionId,
+    }
+  }
+
+  try {
+    return await within(
+      run(),
+      DELETE_SESSION_TIMEOUT_MS,
+      asLeft(
+        new VoiceError("timeout", "The sessions service did not answer yet."),
+        sessionId,
+      ),
+    )
+  } catch (error) {
+    return asLeft(error, sessionId)
+  }
+}
+
+/** The session a start came to; looked up when the start did not see it. */
+async function removeStarted(
+  scope: VoiceScope,
+  { session_id: seen, routine_id: routine }: StartAnswer,
+): Promise<Removal> {
+  try {
+    const id =
+      seen ?? (routine && (await lookupSession(scope, routine)).session_id)
+
+    return id
+      ? await removeSession(scope, id)
+      : asLeft(
+          new VoiceError("not_found", "PCP does not see the session yet."),
+          null,
+        )
+  } catch (error) {
+    return asLeft(error, seen)
+  }
+}
+
+/**
+ * What the start of a deleted conversation came to, waited for a while: the
+ * session is known by it when the phone does not name one. A start that
+ * takes longer puts its session away itself.
+ */
+export async function settledStart(
+  scope: VoiceScope,
+  channel: Channel,
+): Promise<StartAnswer | VoiceError | null> {
+  const start = channel.start as Start | undefined
+
+  if (!start || "failed" in start) return null
+  if ("done" in start) return start.done
+
+  const late = new VoiceError(
+    "timeout",
+    "The session is still starting; PCP puts it away once it has.",
+  )
+
+  if ("pending" in start) {
+    const came = await within(
+      start.pending.catch(() => null),
+      DELETE_START_WAIT_MS,
+      late,
+    )
+    if (came === late) channel.removeLate = true
+    return came
+  }
+
+  // The owner's yes may have started it with the phone away.
+  const ran = await answeredCall(
+    { ...gatewayScope(scope), tokenId: channel.deviceTokenId },
+    start.asked,
+    DELETE_START_WAIT_MS,
+  )
+
+  if (ran === "running") {
+    return new VoiceError(
+      "timeout",
+      "The session you allowed is still starting; delete it again in a minute.",
+    )
+  }
+
+  if (!ran?.ok) return null
+  const value = answerOf(ran.value) as Record<string, unknown>
+
+  return {
+    session_id: text(value.session_id, 200),
+    routine_id: text(value.routine_id, 200),
+    url: null,
+    title: "",
+    connectors: [],
+    note: null,
+  }
+}
+
+/** Puts away the session a phone named, else the one its start came to. */
+export async function removeBehind(
+  scope: VoiceScope,
+  named: string | null,
+  start: StartAnswer | VoiceError | null,
+): Promise<Removal> {
+  if (named) return removeSession(scope, named)
+  if (start instanceof VoiceError) return asLeft(start, null)
+  if (start && (start.session_id || start.routine_id)) {
+    return removeStarted(scope, start)
+  }
+
+  return { result: "none", session_id: null }
+}
+
+/** Forgets the owner's answers to this session that wait for a yes. */
+export function forgetAnswers(vaultId: string, sessionId: string): void {
+  for (const key of PENDING.keys()) {
+    const [vault, , , session] = key.split("\n")
+    if (vault === vaultId && session === sessionId) PENDING.delete(key)
+  }
 }
 
 export async function lookupSession(

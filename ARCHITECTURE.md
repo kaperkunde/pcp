@@ -5522,6 +5522,26 @@ request. When a call needs the owner, the phone is told of the request
 opens PCP's page, where they answer signed in. No route of the voice API
 decides one.
 
+**Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
+`voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
+session_id}]}`, the session null where the phone does not know it), from any
+of the owner's phones and never from an assistant: no tool does it. A call
+that is on ends (`bye`, reason `deleted`), the channel goes with all it
+holds, and its id opens nothing again while PCP runs. The phones' own
+requests of that conversation carry the owner's words, so they are withdrawn
+and their rows deleted, answered ones too; the requests its session made and
+the phone was shown are withdrawn, unless another open conversation shows them
+too: the owner's chats share one token, so PCP cannot tell whose they are. For
+the same reason one that another chat made while the call was on is taken back
+as well. Then the session itself: `delete_session` where the sessions service
+has it, else `archive_session` (all that the common one offers), as the
+phone's token at its own levels. Each answer says which it was
+(`session.result`: `deleted`, `archived`, `none`, `left`) and names what did
+not go in `left` with why, a link to the owner's yes included; that never
+keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
+of conversations: the app's is its own, and an archived session is not in the
+service's.
+
 **What remains.** All of the owner's claude.ai chats reach PCP with one
 connector, so one token: a phone's tool set to Allowed for it can be called
 from any of them while a call is on, not only from the one the owner is
