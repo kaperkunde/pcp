@@ -226,11 +226,17 @@ test("an assistant sends its own report once the owner allowed that call", async
       },
     }),
   )
-  await page.goto(/\/permissions\/[\w-]+/.exec(asked)![0])
+  const request = /\/permissions\/[\w-]+/.exec(asked)![0]
+  await page.goto(request)
   await expect(page.getByText(`The bell counts twice ${RUN}.`)).toBeVisible()
   await expect(page.getByText(/Goes to: 127\.0\.0\.1/)).toBeVisible()
   expect(got).toHaveLength(before)
   await page.getByRole("button", { name: "Allow once" }).click()
+  // Shown on the next request when another spec left one waiting, else here.
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    "PCP's support has it as number 7",
+  )
+  await page.goto(request)
   await expect(page.getByText("You allowed this and it ran.")).toBeVisible()
   expect(got.slice(before).map((one) => one.text)).toEqual([text])
 })
