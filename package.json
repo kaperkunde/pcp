@@ -42,7 +42,7 @@
     "@mixmark-io/domino": "^2.3.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@peculiar/x509": "^1.14.3",
+    "@peculiar/x509": "^3.1.0",
     "@prisma/adapter-better-sqlite3": "7.10.1",
     "@prisma/client": "7.10.1",
     "acme-client": "^5.4.0",
