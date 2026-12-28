@@ -41,10 +41,12 @@ export const MAX_RERUN_REASON_CHARS = 300
  * Kinds of server whose calls are never guarded: the browser (a page is
  * driven step by step, and a click or a key repeats on purpose), SSH's
  * run_command (a command run again is the usual way to look again) and
- * stores (a file saved, moved or deleted twice fails or does the same).
+ * stores (a file saved, moved or deleted twice fails or does the same), and
+ * PCP Voice (a voice set again, after another was tried, is a new choice).
  */
 export const UNGUARDED_KINDS: ReadonlySet<string> = new Set([
   "browser",
   "ssh",
   "storage",
+  "voice",
 ])

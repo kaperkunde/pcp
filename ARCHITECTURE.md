@@ -379,7 +379,7 @@ It is read up to its own cap, the smaller of `MAX_FILE_RESPONSE_BYTES`
 (`openapi/limits.ts`) and the largest file PCP keeps (`resourceLimits()`),
 and a larger one is refused, never cut (a `Content-Length` past it is refused
 before any of it is read). Its bytes are not text to scrub: a file that holds
-the credential as it was sent is refused, the type is kept only as a plain
+the credential, in any form the redactor takes out of text, is refused, the type is kept only as a plain
 `type/subtype` without it, and the name is scrubbed; text declared as a file
 is scrubbed like any text and kept as UTF-8. Without a keeper (no token), a
 file is described, not dumped, as before.
@@ -447,7 +447,8 @@ and the many that copied it, HYXi's among them), AWS Signature Version 4, or
 OAuth 1.0a. An endpoint of `auth_type` `signed` holds three things apart:
 
 - **How it signs** (`signing/config.ts`): one of the built-in schemes, AWS
-  Signature V4 (`sigv4.ts`, checked against AWS's own test suite) and OAuth
+  Signature V4 (`sigv4.ts`, checked against AWS's own test suite; it signs
+  every `x-amz-*` header the request carries) and OAuth
   1.0a with HMAC-SHA1 (`oauth1.ts`, RFC 5849's vectors; no three-legged
   sign-in, the token is one the owner already holds), or a **recipe**: a
   closed JSON shape over a fixed vocabulary of parts (method, path, query,
@@ -1057,9 +1058,11 @@ address a server names (the principal, the home, an object's href) is taken
 only on the typed origin, or over `https://` on a host under the typed host's
 own domain (`caldav/addresses.ts: acceptedAddress`): iCloud answers at
 `caldav.icloud.com` and keeps each account's calendars on
-`p<n>-caldav.icloud.com`. A typed host with no domain to share (two labels, or
-right under a country's second level, as `example.co.uk`) allows its own
-origin only, and a home on another host is reached on public addresses only.
+`p<n>-caldav.icloud.com`. The domain is told by the public suffix list, its
+private part included: a typed host that is itself a registrable domain
+(`example.com`, `example.co.uk`, `you.duckdns.org`) allows its own origin only.
+A kept home is checked against the same rule before it is used, and a home on
+another host is reached on public addresses only.
 `http://` is for a server on the owner's own network only, checked when the
 address is saved or proposed and on every request, as a JMAP session URL is.
 
@@ -1156,7 +1159,8 @@ desktop app gains no native code, and Next keeps it out of the bundle
 (`serverExternalPackages`). PCP narrows it to modern algorithms (curve25519 or
 ECDH and SHA-2 group exchange, Ed25519, ECDSA and RSA-SHA2 host keys,
 ChaCha20-Poly1305, AES-GCM and AES-CTR with SHA-2 MACs); `ssh2` adds strict key
-exchange (the Terrapin countermeasure) to any offer.
+exchange (the Terrapin countermeasure) to any offer. The desktop app offers the
+AES ciphers only: Electron's crypto has no plain ChaCha20.
 
 - **PCP's own key.** Adding a server makes an Ed25519 key for it
   (`ssh/keys.ts`). The private half is a managed secret of kind `ssh_key`
@@ -1212,7 +1216,8 @@ browser's exit proxy, between requests) only an open connection is used, so
 nothing reconnects in the background. A server that refuses the channel
 ("administratively prohibited": `AllowTcpForwarding no`, or `restrict` /
 `no-port-forwarding` on PCP's key) is said to, in those words. A changed
-address, login, host key or PCP key closes the server's connection. The
+address, login, host key or PCP key closes the server's connection, and so
+does turning the server off or removing one of its exits. The
 long-lived connection sets TCP_NODELAY: its traffic is many small requests
 and answers (SFTP's, a proxy's handshake), and Nagle's algorithm held each
 for a delayed acknowledgement.
@@ -1279,8 +1284,9 @@ once it is empty; making it plain writes each file back under its name
 go, and removes `.pcp-store` with the last. While `storage_root.converting`
 is set every tool and the file browser refuse the store, so nothing changes
 it between batches; a batch cut short is picked up where it stopped, and a
-file a cut-short batch had already put in the index is recognised by name
-and size. Links and anything else that is not a file or folder stay where
+file a cut-short batch had already carried over is recognised by name, size
+and content (both copies are read). Another file under that name, even of
+the same size, is never taken for it: both stay, and it is named. Links and anything else that is not a file or folder stay where
 they are and are named. An encrypted store with files cannot be removed
 until it is made plain or emptied: its files go with its keys.
 
@@ -1330,8 +1336,12 @@ folder there could swap a folder for a link); PCP has no `openat` over SFTP.
 root's umask (after the server's own umask had its say), and renames it into
 place. SFTP's own rename fails when the name is taken (OpenSSH links and
 unlinks), so a file is never replaced unless the call says `overwrite`, which
-uses OpenSSH's `posix-rename` where the server has it and otherwise removes
-the old file first. A failed write removes its part file. SFTP writes as the
+uses OpenSSH's `posix-rename` where the server has it and otherwise puts the
+old file aside (`<name>.<random>.pcp-old`) until the new one is in place. A
+failed write removes its part file. One a cut connection left behind is never
+listed, and is removed once it is older than a day (`PART_FILE_AGE_MS`) by
+the next listing, find or conversion that comes across it, never in a
+read-only folder and never on a timer. SFTP writes as the
 SSH login: "write as" is what the owner wants, and the page says so when
 that is not the login (sign PCP in as that user, or give the login the
 folder's group); PCP adds no sudo and no chown.
@@ -1911,10 +1921,10 @@ per exit for their TTL (10 seconds to 10 minutes, 512 entries).
 **From the exit's side** (`exits/check.ts`): never the exit's loopback or
 its own address (where PCP's connection went), whatever the levels say;
 never a link-local address (169.254.0.0/16, fe80::/10) or a cloud metadata
-service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16,
-in their IPv4-mapped and NAT64 spellings too) either, whatever the levels
-say: through an exit those are the exit machine's own, its cloud
-credentials among them; its private and other non-public ranges only for a
+service's (169.254.169.254, fd00:ec2::254, 100.100.100.200, 168.63.129.16)
+either, whatever the levels say: through an exit those are the exit
+machine's own, its cloud credentials among them (each of these is known in
+its IPv4-mapped and NAT64 spellings too); its private and other non-public ranges only for a
 token whose `private` line allows private addresses; never PCP's own
 addresses; everything public passes. The one way to the exit's loopback is
 the port of a container PCP started, which never comes through `dial`.
@@ -1939,7 +1949,10 @@ state, never saved, no downloads, its proxy a `proxy.ts` of its own whose
 exit's context has one). Its pages pass the same gate as any tab's. The
 proxy holds the exit's keyless side; each call on one of its tabs opens the
 exit again, which keeps the connection up and refuses an exit no longer
-allowed. Popups of its tabs are tabs of the same exit.
+allowed. Popups of its tabs are tabs of the same exit. Between calls, every
+connection first checks that the exit is still there and its SSH server and
+VPN service are on (`exits.ts assertExitOn`); turning one off or removing the
+exit also ends the connections already open.
 
 **The request log** names the exit a call went out through (`exit`), never
 the site.
@@ -2040,7 +2053,9 @@ another one reads:
   turned it off does not turn it back on. These steps are PCP's own text,
   the same for every token, so every text in the instructions is still one
   the owner read or PCP wrote.
-- **Bounded.** 500 memories per vault, 10,000 characters each, 60 writes and
+- **Bounded.** 500 memories per vault, 50,000 characters each (as much as a
+  skill's text; a shared one, or one read in every conversation, 2,000, since
+  those go into the instructions), 60 writes and
   share requests per token per ten minutes. Path and text are encrypted
   together, so uniqueness of paths is checked in code after decrypting the
   vault's memories, as `search.ts` scores every tool. A memory outlives the
@@ -2052,7 +2067,7 @@ A skill is a procedure the owner approved, for an assistant to follow when a
 task matches (`lib/core/skills.ts`). It is modelled on Anthropic's Agent
 Skills: a `SKILL.md` with YAML frontmatter (`name`, a slug; `description`,
 the line an assistant picks it by; `version`; `tools`, the `server/tool`
-names it uses) and Markdown steps, plus at most ten reference text files.
+names it uses) and Markdown steps, plus at most 30 reference text files.
 Nothing in a skill is ever run: a "script" among its files is text.
 
 A memory is a note an assistant weighs, written by assistants as they go;
@@ -2065,15 +2080,18 @@ the owner's or one they read:
   `assistant` once the owner agreed to an assistant's text). Shared names
   are unique per vault, an own skill's per token (below), by checking after
   decrypting, as memory paths are.
-  Limits are in `lib/core/constants.ts` (`MAX_SKILL_*`, `MAX_SKILLS`), and
-  text with characters that do not show on screen is refused, as for a
+  Limits are in `lib/core/constants.ts` (`MAX_SKILL_*`, `MAX_SKILLS`), set
+  so that a single skill valid under the Agent Skills specification fits as
+  it is: a description of 1,024 characters, the specification's own limit, a
+  body and each file of 50,000, and 250,000 for the body and files together.
+  Text with characters that do not show on screen is refused, as for a
   memory (`hiddenCharacter`). The frontmatter is read with `yaml` in its
   core schema, plain (`lib/core/strict-yaml.ts`: no anchors, aliases or
   tags of any kind). Keys other tools write (`license`, `allowed-tools`,
   `metadata`, `compatibility`, any other) are kept in the ciphertext as
   `extra` and written back out after PCP's own, so a skill imported from
   elsewhere goes back the way it came; they are checked like the rest
-  (nothing hidden, plain values, within the frontmatter's size) and shown
+  (nothing hidden, plain values, 4,000 characters together) and shown
   in the SKILL.md the owner reads. Nothing in PCP acts on them.
 - **Versions.** Every change, the owner's or an approved one, is the next
   version; the SKILL.md PCP serializes carries it.
@@ -2084,7 +2102,8 @@ the owner's or one they read:
   chooses it. A skill an assistant added through a request is added to its
   token's list when the token sees only some.
 - **Found and read.** The gateway's instructions frame skills apart from
-  memories and name each visible one with its description while they fit in
+  memories and name each visible one with its description (its first
+  `MAX_LISTED_DESCRIPTION` characters) while they fit in
   `SKILL_INSTRUCTIONS_CHARS`, past it by name alone, and past
   `MAX_INSTRUCTION_SKILLS` not at all ("search finds the rest"). `search`
   ranks them beside tools and memories; `search` with the ref `skill:<name>`
@@ -2113,7 +2132,9 @@ the owner's or one they read:
   its `before` and `basis` (`fold`), so the owner reads one diff against
   what they have and approves every change at once; a note proposed again
   replaces the waiting one. A page the owner had open answers only the
-  version they read (`revision`, the row's `args_hash`). Another token's
+  version they read (`revision`, the row's `args_hash`), and an answer
+  takes the row only while it still has that hash (`claim`), so a change
+  that folds in at that moment leaves it waiting. Another token's
   waiting request for the same item is shown on both pages as a conflict:
   approving one makes the other stale, and check_permission then says why
   and, for a skill, the version it is at now.
@@ -2368,13 +2389,20 @@ items at once.
   Adding one shows the owner every file and flag first (`reviewItem`
   against the vault's item of that name, or none) and applies only on their
   confirm, read again at the commit they were shown and only if it hashes
-  the same.
+  the same, and while the vault's side is as they were shown it (`basis`,
+  `reviewAdd`: the vault's item, or none, and the flags).
 - **Sync** (`repos/sync.ts`) compares by hash: the item's git id against
   the stored `remoteSha`, `localHash` against the stored one. Only the
   repository's changed: pulled. Only the vault's, with two-way on: pushed;
-  otherwise kept. Both: a conflict, nothing applied, and a notice with keep
-  mine, take theirs, or let an assistant help. Neither: nothing. The latest
-  change wins only when one side changed.
+  otherwise kept. Every push sync makes (also keep mine's, and an approved
+  merge's) first asks GitHub again who reads the repository and runs the
+  push's review's own check (`needsShareReview`): when it is not private
+  and anything in the files it would change looks personal, nothing is
+  pushed, and the item stays a local change whose note says so until the
+  owner confirms it in the push's review. A tick there is for that push
+  only. Both: a conflict, nothing applied, and a notice with keep mine, take
+  theirs, or let an assistant help. Neither: nothing. The latest change wins
+  only when one side changed.
 - **Trust on a pull.** From a trusted repository the owner pushes to (read
   and write), a change that is text only (`textOnly`) is applied at once.
   An item imported from a read-only repository is **pinned** to the commit
@@ -2416,7 +2444,8 @@ items at once.
   the merged files and the review one `repo_change` request that shows the
   owner the final files in full, against the vault's and the repository's,
   with every flag; allowing it applies those files, only if neither side
-  moved since, and with two-way sync pushes them too.
+  moved since, and with two-way sync pushes them too (as sync does,
+  above).
 - **Assistants proposing a push** (`repos/assist-share.ts`), the same
   tokens, through the memory tool under `/repos/share/`: `view` lists the
   repositories PCP pushes to, and then the items of the vault the token sees
@@ -2493,9 +2522,9 @@ token's page (or its create form or consent page). The provider is the vault's s
 Web search, `lib/actions/web-search.ts`, which tries one search before it
 saves). With none set the tool answers `needs_owner` reason `setup` with a
 link to `/settings#web-search`. Each provider is an adapter of two pure
-functions (`websearch/providers.ts`: the request, and the results read from an
+functions (`@kaperkunde/mcp/web`: the request, and the results read from an
 untrusted answer: http(s) addresses only, hidden characters out, texts
-bounded); the HTTP is `websearch/request.ts`, which is handed its finished
+bounded); `websearch/providers.ts` says what each provider is. The HTTP is `websearch/request.ts`, which is handed its finished
 header by `upstream.ts webSearchProvider` (the only place the key is read)
 and follows no redirect. `websearch/search.ts` keeps a bounded in-memory
 answer for five minutes under a hash, takes pacing (`paceSite`, class
@@ -2599,8 +2628,8 @@ points, so that site gets its own decision when the assistant fetches it. A
 303 (and a 301 or 302 after a POST) becomes a GET without the body, as in a
 browser.
 
-**What comes back** (`fetch/html.ts`). The bytes are decoded with the
-charset the answer declares (a byte order mark, the content type, a
+**What comes back** (`htmlToMarkdown`, `@kaperkunde/mcp/web`). The bytes are
+decoded with the charset the answer declares (a byte order mark, the content type, a
 `<meta charset>`, then UTF-8). HTML is parsed into a document that is never
 rendered (domino), stripped of scripts, styles, frames and embedded objects,
 its links and images made absolute, and converted to Markdown (turndown);
@@ -2721,7 +2750,8 @@ three parts:
   PCP wrote into an answer is made bare (`{"$result"}`) before a call, so a
   program passes on what it was handed as it is. Limits are in
   `code/limits.ts`: 3 minutes in all, 100 calls with 5 under way at once,
-  50 reads and 50 keeps, 4 million characters of JSON per answer, and 4
+  50 reads and 50 keeps, 620 requests of every kind together (counted in the
+  bridge, for either executor), 4 million characters of JSON per answer, and 4
   runs at once per process; the gateway allows a token 60 runs in ten
   minutes.
 - **The caller** is the gateway's: `resolveCall` looks the tool up among
@@ -2975,7 +3005,8 @@ checkSyntax`), nothing has a character that does not show on screen
   it in. The values
   are taken out of the answer (`scrubResult`, `openapi/redact.ts`: text,
   structured content, text resources, and an endpoint's or a mail account's
-  own redaction), out of errors and out of the status the server page shows,
+  own redaction; each value as it is, JSON-escaped, percent-encoded and with
+  HTML's entities), out of errors and out of the status the server page shows,
   before the program or the assistant sees them. A placeholder in an
   assistant's own call is refused by `resolveCall`, but as the browser's
   `type` text (Browser, Secrets in pages). Scrubbing cannot catch a
@@ -3336,7 +3367,7 @@ real Chromium profile instead. The browser is then started with
 `launchPersistentContext` on that profile's folder: Chromium's own default
 context is the persistent one, and the snapshot context, the exits' and
 web_fetch's are made beside it as before, in the same Chromium, behind the
-same proxy, gate, address checks and downloads policy. The blank page
+same gate, address checks and downloads policy. The blank page
 Chromium opens there stays as PCP's own (never a tab): without a window,
 Chromium quits with its last tab.
 
@@ -3434,10 +3465,32 @@ a forward proxy on 127.0.0.1 (`--proxy-server`, with loopback not
 bypassed; QUIC off and WebRTC kept to the proxy, since UDP would go around
 it). PCP resolves each name, checks every address, and dials the one it
 checked, for pages, redirects, scripts and images alike, as web fetch's
-transport does. Public addresses pass; private ones pass while an open tab
-belongs to a token whose `private` line allows them (the proxy cannot tell
-which tab a connection is for, so this is per browser; tabs the owner opens
-follow the line for all tokens); PCP's own address never. Refusals are
+transport does. Public addresses pass; private ones only for a tab whose
+token's `private` line allows them (tabs the owner opens follow the line for
+all tokens); PCP's own address never. A proxy knows which context a
+connection is for, not which tab, so each context has its own proxy, and
+where a tab is decides what it reaches:
+
+- The snapshot context reaches public addresses only.
+- A private address PCP opens in a tab that may reach it opens in the
+  private context, made on first use; a tab elsewhere moves there, and back
+  for a public address, as with the persistent profile (`placementOf`,
+  `placeTab`). The look-up only places the tab: the proxy checks again. What
+  a page does itself stays in its tab's context, so a public page's link to
+  a private address is refused until `navigate` opens it. The private
+  context starts from the snapshot's sign-ins and shares them
+  (`shared-sign-ins.ts`): cookies both ways as tabs are placed and at each
+  save, local storage and IndexedDB put together in the saved profile (per
+  origin, from the context that opened a page there last), so the other
+  context has those once the browser starts again.
+- The persistent profile is one context for every token: it reaches private
+  addresses only while every tab in it may.
+- An exit has one context for the tabs that may (on the exit's side) and one
+  for the others, and so has web_fetch.
+
+A context's reach is worked out again whenever a tab comes, goes or changes
+hands or its token's line is read (`recomputePrivate`); when it ends, the
+connections open to private addresses there are closed. Refusals are
 remembered for half a minute so an answer can say why a page did not open.
 Hosts are never logged.
 
@@ -3569,8 +3622,17 @@ read), which is why every part of it is narrow:
   the site, the page and the whole script, unfolded. Its answers are Run it
   once, Allow scripts at this site, Block scripts at this site and Not now;
   none changes the tool's own level, and a blocked tool stays blocked.
-- It is refused while a field holds a secret PCP typed (`held.ts`), as
-  `screenshot` is.
+- A document has an assistant's script or a secret PCP typed, never both
+  (`traces.ts`). `evaluate` is refused in a document a secret was typed into,
+  whatever its fields hold now, and, as `screenshot` is, while the page shows
+  one (`held.ts typedShown`); `type` refuses a secret (its password or code,
+  not the login name) in a document a script ran in, before the owner is
+  asked and again right before the text goes in. A document is known by its
+  main frame's loader id, which `history.pushState`, `document.open` and a
+  `javascript:` address keep, and which comes back with a page Chromium
+  restores from its back/forward cache. A window and the page that opened it
+  (not with `noopener`) share one record: a script in either keeps secrets out
+  of both until the tab is reset, which gives its new page a record of its own.
 - While it runs the tab reaches its own site only. The tab's DevTools
   session enables request interception (`Fetch`) for every request its
   frames and dedicated workers make and fails the ones to another site;
@@ -3581,7 +3643,7 @@ read), which is why every part of it is narrow:
   reached for (`Network.webSocketCreated`) at once. A proxy cannot tell tabs
   apart, so another tab's new connection elsewhere waits those few seconds
   too. What the script leaves running (a timer) goes on as the page's own
-  scripts would.
+  scripts would, for as long as its document does; the request says so.
 - It is bounded (`EVALUATE_TIMEOUT_MS`, its own work and any promise), its
   result handed over by value (a node or a cycle in words), as JSON with
   any secret PCP typed in the tab masked (`maskTyped`, below), and a long
@@ -3613,7 +3675,7 @@ are masked, in the entry and in `Referer`, `Location` and `Origin`.
 `NETWORK_BUFFER_BYTES` a tab) as results of the token's and answers with
 their handles, never inline. Every text there, and `evaluate`'s result,
 shows a secret PCP typed into the tab as `[secret: name]`: `held.ts`
-remembers the keyed hash of each for the page's life (`typedInto`), and
+remembers the keyed hash of each for the tab's life (`typedInto`), and
 `maskTyped` hashes each word (and its URL-decoded form) against them, then
 looks for it as a page may write it its own way (below). A
 request a page sent after PCP typed a secret into it gives no body, since
@@ -3659,10 +3721,13 @@ refused (a tool error): both are pictures of the page. They are refused
 too while any frame of the page shows, in its text or a field, a secret
 PCP typed into one of the token's tabs (`held.ts typedShown`: each frame's
 `innerText` and field values through `maskTyped`'s matcher, read in PCP's
-own world; a frame that cannot be read refuses as well): an answer's text
+own world; a frame that cannot be read refuses as well, and so does a page
+with more than `MAX_MASKED_FRAMES` frames, which also lets go of nothing it
+holds): an answer's text
 is masked, a picture or a PDF's text layer could not be. It lets go when no field has the value any more: the field changed,
 or a new document does not have it. For as long as the tab lives, whatever
-document it shows, every answer to the token (`callBrowserTool`'s
+document it shows and also once PCP replaced its page (a reset, a move
+between contexts: `carrySecrets`), every answer to the token (`callBrowserTool`'s
 `maskHeld`, so the snapshot, `find`, `read_page`, the logs and `evaluate`
 alike) also masks each secret PCP typed into any of its tabs wherever the
 text has it once normalised, within a word or across several (a summary
@@ -3673,7 +3738,9 @@ original text it came from. That is arithmetic per character, so it has no
 cap to leave text unmasked past; a value shorter than
 `MIN_NORMALISED_MASK_CHARS` once normalised is masked as a whole word only.
 Every password field's value reads as `[password]` in a snapshot,
-typed by anyone. `upstream.ts` scrubs the value from the answer and any error
+typed by anyone, in every frame however many the page has; where a frame
+could not be read, a field inside a frame whose value no ordinary field that
+was read has reads as `[not read]`. `upstream.ts` scrubs the value from the answer and any error
 too, and the request log notes the secret's name and the origin on the
 call's line (`noteSecretTyped`; a use the owner's answer made gets a line of
 its own), never the value. `request_secret` (name, purpose, origins, kind
@@ -3683,10 +3750,12 @@ then throws `OwnerNeeded` for a `secret_request`: the owner types the value
 (or the seed) on PCP's page, or turns on Generate, ticks the origins asked
 for and may add more, and saves it with the requesting token's allowance at
 each (one use, an hour, or always); the assistant hears the name. The page
-is marked up for password managers: a text secret's login name
-(`autocomplete="username"`, filled in from `username`) and its value
-(`autocomplete="new-password"`) sit in a form of their own, so a password a
-manager suggests is saved with the right login, and the sites are checkboxes
+keeps PCP's own sign-in out of it: a text secret's login name (filled in
+from `username`) and its value sit in a form of their own, both
+`autocomplete="off"` with the password managers' ignore hints, and the value
+is a text field whose dots CSS draws (`components/secret-input.tsx`), since
+Safari fills PCP's saved password into any `type="password"` field and offers
+to save what was typed there; the sites are checkboxes
 and a box outside it (`autocomplete="off"`, `data-1p-ignore`,
 `data-lpignore`), so autofill has nothing of theirs to write over; the
 origins are parsed again before anything is saved. Generate
@@ -3777,7 +3846,8 @@ a tab does not wait behind a call that hangs on it: that call ends with
 the page. `tabs` list and the owner's own input wait for nothing. A caller
 that gives up (an `AbortSignal` on the call, which run_code passes) stops
 waiting at once and passes its turn on; what Playwright was already doing
-finishes alone. One call waits for a download at a time, whichever its
+finishes alone. Only `evaluate` keeps its turn then (`keepTurn`), until the
+script has ended: what the tab may reach is that script's while it runs. One call waits for a download at a time, whichever its
 tab; another meanwhile is told to try again. Profile saves run one at a
 time, and none once the browser has closed, so a call that finished past
 its deadline cannot write over a restore.
@@ -4716,6 +4786,14 @@ nothing of them and the file is written as it is. A newer export of a vault
 restored here from an older one has tokens this vault never had; they come
 back revoked too, and the owner makes them again.
 
+**A restore keeps the owner's credentials.** In that same case, an export of
+the very vault being replaced, the file's `password` and `recovery` grants
+are left out and the vault's own are written back unchanged
+(`keptOwnerGrants`, read in the same transaction before the wipe). They wrap
+the same DEK, so they open the file's rows, and a password or recovery key
+the owner replaced after the export stays replaced. At setup, or for another
+PCP's export, the file's are the ones that open its rows and come with it.
+
 **Who may.** The export asks for the owner's password again (or Touch ID in
 the Mac app: `confirmOwner`), as making a token does: a copied session
 cookie may use the vault but not walk off with it. The restore, when signed
@@ -4784,7 +4862,10 @@ in. While HTTPS is on, PCP opens two listeners of its own next to Next's:
 name is PCP's either with HTTP-01 (a file on port 80) or with TLS-ALPN-01
 (RFC 8737: a handshake on port 443 asking for the protocol `acme-tls/1`
 alone, answered with a self-signed certificate for the name that carries the
-key authorization's SHA-256 in its acmeIdentifier extension). A name of the
+key authorization's SHA-256 in its acmeIdentifier extension). PCP makes that
+certificate itself (`alpnCertificate`): acme-client's lacks the
+digitalSignature key usage, and the desktop app's crypto (Electron's
+BoringSSL) refuses to serve it. A name of the
 owner's own tries HTTP-01 first, since a router forwards port 80 as readily
 as 443 and some providers block only 80; a pcp.gg name tries TLS-ALPN-01
 first, because pcp.gg carries port 443 to PCP untouched, while a proxy in
@@ -4962,7 +5043,10 @@ installer with `update`, which pulls the image, checks its signature, and
 starts PCP again only when the container runs another image. Under Quadlet too: Podman's
 own `podman-auto-update.timer`, which an older installer turned on with the
 unit's autoupdate label, checks no signature and cannot follow an image
-pinned by digest, so the unit no longer carries the label.
+pinned by digest, so the unit no longer carries the label. A run that pins a
+version (`PCP_VERSION`, not remembered) removes the timer, which would run
+without the pin and undo it, and keeps the setting, so the next run without
+a pin sets it up again.
 
 **Every image the installer runs is one PCP's workflow signed** (#98).
 `build-images.yml` signs each image's digest with cosign, keyless (GitHub's
@@ -4989,8 +5073,8 @@ skips the check for one run, with a warning, and is not remembered. A
 written: Podman reads one policy file per user (or the system's), so a rule
 for PCP's image would mean rewriting the host's policy for every other
 image. Compose checks nothing; the guide pins digests instead. The
-installer passes `PCP_AUTO_UPDATE=1` into the container, so Settings says
-there is nothing to do. PCP itself still pulls and restarts nothing.
+installer passes `PCP_AUTO_UPDATE=1` into the container while the daily
+update is set up, so Settings says there is nothing to do. PCP itself still pulls and restarts nothing.
 
 **The Linux installer also installs it when the owner asks** (on unless
 `PCP_UPDATE_BUTTON=0`, and only for a channel's tag, `latest` or `develop`,
@@ -5032,6 +5116,23 @@ what changed. Anything else, including an image from before this, leaves the
 update to the copy with a note. With no copy (no timer of PCP's) nothing is
 read, and the unit changes when the installer next runs. `write_unit` leaves drop-ins in `pcp.container.d/` alone
 and names them, since one may do what the unit now does itself.
+
+**A new version that does not start is taken back.** Before it starts the
+new container the installer sets the running one aside
+(`set_previous_aside`): stopped and renamed to `pcp-previous`, or, under
+Quadlet, where systemd removes a unit's container as it stops, the unit's
+text. It is dropped only once `/api/health` answers;
+otherwise `give_up` puts it back on the port it had and the run fails. A
+rollback must not start an older PCP on a migrated database (migrations apply
+at boot and are not undone, and one cut short leaves a line no PCP starts
+on), so where the new PCP ran, `database_state` first asks the previous
+image, in a container with no network and the volume mounted, whether every
+migration in `_prisma_migrations` finished and is one it carries: before the
+new PCP is stopped, so a slow migration is not interrupted, and again after.
+Anything but a clear yes leaves the new PCP in place and says so. Podman
+finds an image by its digest only while it has a name of its repository,
+which the pull moved to the new image, so the previous one is tagged
+`:previous` before its unit starts again.
 
 **Assistants read the version and ask for an install** (#161). Two of
 PCP's own tools, behind `execute_read` and `execute_write`
@@ -5214,8 +5315,11 @@ The authorization response carries `iss` (RFC 9207).
   when the signed-in owner opens the sign-in page and again when they
   approve: public addresses only (the pinned transport API endpoints use),
   no redirect followed, 5 KB at most, JSON. Its `client_id` must be its own
-  URL, it must list its `redirect_uris`, and it must not claim a secret or a
-  key (`token_endpoint_auth_method` `none`). Nothing about it is stored; no
+  URL, it must list its `redirect_uris`, and it must be able to go without a
+  secret or a key: `token_endpoint_auth_method` is `none`, or
+  `token_endpoint_auth_methods_supported` lists it (ChatGPT's prefers
+  `private_key_jwt` and lists both; PCP's metadata does not offer that one, so
+  it uses `none`, with PKCE as every client). Nothing about it is stored; no
   one who has not signed in can make PCP fetch anything.
 - **Dynamic registration** (RFC 7591) at `/oauth/register`, for the others.
   It is open, so it is rate-limited per address, registrations that no
@@ -5274,6 +5378,154 @@ grant, so deleting the token row alone would leave copies of the key). An app
 can revoke itself at `/oauth/revoke` (RFC 7009): its refresh token stands for
 the sign-in and revokes the token, an access token only itself. `/mcp`
 checks the token on every request, so a revoked one stops at once.
+
+## Voice
+
+PCP Voice is an iPhone app that lets the owner talk with a Claude Code cloud
+session. PCP is what stands between the two: the app never signs in to
+Claude, and the session never reaches the phone.
+
+```
+iPhone app ── OAuth, scope "voice" ──► PCP /oauth/*        consent page: "This is your phone"
+iPhone app ── /api/voice/v1/* ───────► PCP                 one stream (SSE) out, small posts in
+iPhone app ── text to speech ────────► the voice provider  with the key PCP handed it, or through PCP
+PCP ── the sessions service ─────────► Claude              starts a session, sends it messages
+the session ── its PCP connector ────► PCP /mcp            speak, ask, listen; the phone's own tools
+```
+
+Recognising speech, taking turns and playing sound happen on the phone. PCP
+passes text both ways and hands out one key, or none.
+
+**The phone's token.** The app is an OAuth client of PCP's own authorization
+server like any other. What makes its sign-in a voice sign-in is the scope
+`voice` (`lib/core/voice/app-identity.ts`), and the token it makes is marked
+for good (`api_token.voice_device`): the consent page writes the mark, no
+tool, form or later edit does, and a sign-in of one sort never takes over a
+token of the other. A phone's token is no assistant's. `/mcp` refuses it with
+a 403 before the gateway is built, and it works only on `/api/voice/v1/`,
+whose routes are all made by one wrapper (`lib/server/voice-route.ts`): the
+access token of a live phone, the protocol it speaks, how often it asks, its
+body's size and shape, then the route. An assistant's token is refused there
+in turn, so nothing the API does can be reached with an MCP tool.
+
+**The voice key.** The app speaks through a voice provider (ElevenLabs, say)
+and needs its key to do so without sending every sentence's sound through
+PCP. Handing it out is the one exception to "nothing returns a secret's
+value", and it is kept as small as it can be:
+
+- Only the key of a provider in the vault's `voice` setting, never another
+  secret and never a managed one (a one-time code's seed, an OAuth token).
+- Only to a phone's token, while "Share voice keys with this phone"
+  (`api_token.voice_keys`) is on. The box is on the consent page and on the
+  token's page. Any client can call itself PCP Voice, so the name counts for
+  nothing: the box starts ticked only when the sign-in returns to the app's
+  own address, `gg.pcp.voice:/oauth/callback`, which is the only place PCP
+  then sends the code. Any other voice sign-in shows it unticked, with a
+  warning. A tick is only where the box starts: it is written by the owner's
+  approval, confirmed with their password, and turning it on later asks for
+  the password again (`confirmOwner`). Turning it off is at once.
+- From one function in `upstream.ts`, over one route of the phone's API, at
+  most ten times an hour, each with a line in the request log that names the
+  secret and never holds the value.
+- With the address the owner saw beside it. A provider's address is PCP's own
+  (ElevenLabs, Orq) or typed once and never changed. One of the owner's API
+  endpoints becomes a provider only by "Use for voice" on Settings → Voice,
+  and once its address or key moves, that press is asked again before the key
+  goes out.
+
+A phone that has a key keeps its copy. Turning the box off, or revoking the
+token, stops the next hand-off only, so the page says so: to end it for
+certain, replace the key at the provider.
+
+A key can also be typed in the app. It becomes a new text secret that only
+the voice setting may use, never over one PCP holds, so the owner's next
+phone gets it too. PCP sends nothing to an address typed there. The phone
+learns that a key's value changed from its `version`, a keyed hash of the
+stored form that says nothing of the value.
+
+**A voice the owner runs** (PCP's common item Kokoro, or another service with
+OpenAI's `/v1/audio/speech`) needs no key on the phone: the phone asks PCP
+(`POST /api/voice/v1/voice/speech`), PCP asks the service through the SSH
+connection and passes its sound on as it is made, one JSON object a line
+(`voice/speech-relay.ts`). The voice is read no faster than the phone takes
+it, two at once per phone, for at most a minute, and nothing is kept. Kokoro
+also says when each word was spoken, of the text as it reads it aloud;
+`voice/word-times.ts` puts those times on the words as they were written.
+
+**Changing the voice from a conversation.** Once the vault has a voice
+provider it has one server of kind `voice`, "PCP Voice"
+(`voice/settings-server.ts`), made on its next request as PCP's own store is.
+It is a server, and not two more of PCP's own tools, because those have no
+levels: here `list_voices` (Read) and `change_voice` (Write) ask to start with
+and take any level the owner sets, with a line in the request log for each
+call. `change_voice` takes a provider that is there, a model and a voice, and
+nothing else, through `config.ts chooseVoice` and the page's own checks. As on
+the page, a voice is not kept with another maker's model at Orq's. A change
+reaches a phone in a call as `config_changed`; what was chosen in the app is
+not known to PCP, and the answer says so. The duplicate guard leaves these
+tools alone: going back to a voice tried before is no repeat.
+
+**The phone's own tools.** After signing in, the app says what it is and
+which of four groups it may use: time, location, calendars and reminders
+(`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`
+(`lib/core/voice/device/`), one per phone, named by `api_token.device_server_id`
+and removed with the token. The phone sends states only. Every tool's name,
+description, input and output is PCP's own fixed catalogue
+(`device/catalogue.ts`), so a phone, or something posing as one, cannot put
+words in front of an assistant as a tool's text. Otherwise it is an ordinary
+server: found by `search`, each tool at the owner's levels (asking to start
+with), watched by the duplicate guard, paced and gated.
+
+A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
+by vault and token) and waits at most thirty seconds for the phone's answer,
+which is checked against the tool's output: fields the catalogue does not
+know are dropped, and an answer of another shape is left out. With no stream
+the call fails at once as `device_offline`; nothing is stored to run later.
+A stream that drops leaves its calls waiting until their time is up, and a
+phone that is back in time is sent them again with the time they have left. A
+call given up meanwhile is not: its caller was told that it did not come
+through, so the phone must not make the event after all.
+
+**The conversation.** `speak`, `ask` and `listen` are PCP's own tools, behind
+`execute_<tier>` as the others are. A conversation is found by its
+`voice_id`, which the phone makes and the session is told: a random id that
+is the credential within its vault, pinned to the first token that uses it,
+and only the phone that opened it streams it. What is being said, what the
+owner said and has not been read yet, and the events a reconnecting phone is
+sent again are in memory only, bounded in `voice/limits.ts`; a restart
+forgets them, and none of it is logged or exported. What is kept is what any
+tool call keeps: a turn, a session's first message or an answer whose call has
+to ask the owner is stored, sealed, in that permission request until it is
+pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
+keyed hash of its arguments for its window. The session's own transcript is
+Claude's.
+
+A held `listen` or `ask` takes the owner's words only when it can answer with
+them: PCP looks at its token first, and a call whose token was revoked or
+whose client went away leaves them for the next one, so the phone is never
+told that a turn arrived that nobody read. Revoking or deleting a phone's
+token ends its stream and forgets its conversations; revoking a session's
+releases what it holds, and no other token takes its place in that
+conversation. A stream also ends once the sign-in it was opened with does.
+
+The owner's yes to a request of the phone's (start this session, answer that
+prompt) runs the call there and then. The phone makes the same request again
+once it hears of the yes, and gets what that run answered
+(`permissions.ts answeredCall`), so a yes never starts a second session.
+
+What the phone sends as the owner's words reaches the session as recognised
+speech from their phone, said to be so, and it never answers a permission
+request. When a call needs the owner, the phone is told of the request
+(`permissions.ts` says so through `voice/link.ts`) and shows a button that
+opens PCP's page, where they answer signed in. No route of the voice API
+decides one.
+
+**What remains.** All of the owner's claude.ai chats reach PCP with one
+connector, so one token: a phone's tool set to Allowed for it can be called
+from any of them while a call is on, not only from the one the owner is
+talking to. The phone's page says so. And a `voice_id` is in the session's
+transcript; someone who has it, and a token of this vault, could speak to the
+phone during that call. Pinning narrows that to the token that used it first.
 
 ## The gateway's tools
 
@@ -5740,6 +5992,7 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   `check_permission`'s replay, read_result), to a program's and a wrapper's
   `pcp.call` values and errors (`permissions.ts runCodeCall`) and to what a
   program's repeat of a call the owner allowed is handed (`askCodeCall`), to
+  what the duplicate guard quotes of an earlier answer (`guardCall`), to
   `pcp.read` as text and to the `pcp://results` resource. A masking that
   fails answers "Something went wrong inside PCP." rather than the answer
   unmasked, and since it runs after the answer was checked against the
@@ -5972,7 +6225,12 @@ a taken name gets " (2)" and so on. Then the slot keeps the path it got
 (encrypted) for `check_upload` until its day is up; a slot that is both
 kept and saved drops its bytes, and `claimUploads` marks such a slot
 `claimed_at` instead of deleting it. Nothing is saved on a timer, and a
-store made read-only since gets nothing.
+store made read-only since gets nothing. The link's token's folder levels
+apply as they are when a file is saved, whoever's request saves it, on the
+real path the folder comes to (`pathGuard`): a folder blocked since, or a
+link into one, gets nothing, and `check_upload` says why. A folder that
+asks takes files only from an upload page, which named it to the owner
+(`namedPass`); `receive_file` refuses one, and `save_file` asks.
 
 Kept results themselves stay what they were: `tool_result` rows for a day.
 A file meant to last goes into a store with `save_file`.
@@ -6351,7 +6609,10 @@ with allowances, the site lines, the exit's level, scripts and the hosts they
 reach, the secret's lasting allowance), never by comparing names, claims each
 as allow-once does (one winner, however many answers race) and runs it as
 allow-once runs it, after the answer has gone (`after-answer.ts`), its
-outcome led by the id of the answer that allowed it. A call that puts kept
+outcome led by the id of the answer that allowed it. The owner did not read
+a settled call, though, so it runs as one at Always allow does: a browser
+site the token has no line for is still asked about, and a wrapper's run is
+not an approved one. A call that puts kept
 values back (#208), a hand-over, a tab's pace and every proposal stay
 waiting, as does another token's request (an answer writes this token's
 level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
@@ -6370,7 +6631,12 @@ the link to `/permissions/<id>` to end its reply with, and to call
 owner answers on that page, and only there (the header's bell lists every
 request still waiting, `listPendingRequests`, and links to each); `decidePermission()` claims the row (pending to running, one winner)
 and runs the call once. "Always allow" and "Block" also write the tool's
-level.
+level. A run lives in PCP's one process, so a request still marked running
+as PCP starts, or in a restored export, has nothing running it:
+`endInterruptedRuns` (`permission-close.ts`) ends it as failed with no
+stored outcome, which reads as "it may have run", and `storeOutcome` does
+the same for a run whose outcome could not be stored. Never by age: a
+request settled by another answer may wait long for its turn.
 
 An assistant can take back a request of its own token's while it is still
 pending and unexpired (`withdraw_request`, `withdrawPermission`): one
@@ -6566,9 +6832,13 @@ public-only too (`mcp_server.public_only`, as for an endpoint): every request
 PCP makes for it, the MCP transport's and its OAuth discovery, registration
 and token requests, goes through `upstream.ts: serverFetch`, which sends it
 over `openapi/transport.ts` with the address checked as the socket connects,
-refusing private, loopback, link-local and PCP's own addresses. It follows
-redirects as fetch does (`checkedFetch`), each hop a request of its own that
-is checked again, so a redirect cannot lead past the check. The owner clears
+refusing private, loopback, link-local and PCP's own addresses. A redirect
+is followed (`checkedFetch`) with each hop a request of its own that is
+checked again, so it cannot lead past the check. The MCP transport's requests,
+which carry the server's sign-in, follow one within the server's origin only
+(or from http to https on the same host), for every MCP server: the SDK's
+rule, which asks for each redirect back (`redirect: "manual"`). One to
+elsewhere is an error that names the address. The owner clears
 it with the "Public addresses only" switch on the server's page (outside
 Advanced, `#public-only`), for a server on their own network; a server the
 owner adds is not public-only unless they tick it on the add form.
@@ -6639,7 +6909,14 @@ output that untrusted text may have shaped, written only as the owner
 leaves it and saves. The same save may put the asking token at Agent
 approves for the tool (`agent/request-rule.ts saveReviewRule`, through
 `setToolAccess`; never for a tool with a grouping, which the agent never
-approves); then the request is reviewed again, and it may approve it.
+approves). With that press, a decision the agent already made on the
+request as it stands is taken without asking the model again
+(`agent/review.ts applyReview`: a call it recommended runs through
+`approveByAgent`, any other stays the owner's), when it was made under the
+instructions just saved (the review keeps the ones it `followed`) or they
+are the ones it suggested, unchanged. Otherwise, and when only the
+instructions are saved, the request is reviewed again, and it may approve
+it.
 The same rule says whether the agent reviews the tool's calls at all (#254,
 `review: false` in the sealed rule; a rule from before reads as on): with it
 off, `runReview` leaves the request before it takes a slot or a claim, the
@@ -6677,7 +6954,9 @@ A review stops once its request no longer waits (`agent/stop.ts`): what
 ends a request (the owner's answer, the assistant withdrawing it, its tab
 closing) aborts the model call under way in this process, without waiting
 for it, and every review reads whether its request still waits before each
-turn and tool call, which also covers another process and an expiry. A tool
+turn and tool call, which also covers another process, an expiry and a
+token revoked or expired meanwhile (its requests wait for nobody, so none is
+reviewed, by the catch-up or its page either). A tool
 call under way ends on its own, so the stop never counts against a server
 at the gate. It is kept as `stopped`, never as failed, and still counts in
 the token's reviews an hour, since it spent the owner's credit: asking and
@@ -6693,7 +6972,10 @@ Ask, or presses Review again later. It ends by calling
 `submit_review` (summary, recommendation, reasons, risks); no
 `tool_choice` is forced and no temperature sent, since some models refuse
 either. A run is bounded by its steps, its time and the calls a step may
-make; one that went past a bound is `cut`. The review is a
+make; one that went past a bound is `cut`. It reads at most
+`AGENT_MAX_REQUEST_TEXT_CHARS` of the request; a longer one is cut there and
+its review kept with `requestCut`, which the agent is told and the page says:
+such a review only advises, and the call stays the owner's. The review is a
 `permission_review` row, sealed under the vault key with the request's id
 as associated data, keyed by the request's `args_hash` (a changed request
 reads as stale and is reviewed again), claimed so two processes never run

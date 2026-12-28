@@ -58,7 +58,8 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(__dirname),
   poweredByHeader: false,
   // A build for the e2e suite (PCP_TEST_BUILD=1 pnpm build) may be pointed
-  // at the fake GitHub (lib/core/repos/github.ts fakeGitHubAllowed). The
+  // at the fake GitHub (lib/core/repos/github.ts fakeGitHubAllowed) and a
+  // fake Orq (lib/core/upstream.ts voiceProviderHeader). The
   // value is written into the build here, so a release, built without it,
   // ignores the variable when it runs.
   // The commit and the time of a release's or a build of develop's build
@@ -71,7 +72,8 @@ const nextConfig: NextConfig = {
   },
   // Required at runtime, not bundled: better-sqlite3 is a native module;
   // acme-client (HTTPS, lib/core/network/tls.ts) brings axios and
-  // node-forge, which are happier required than bundled; the mail libraries
+  // node-forge, which are happier required than bundled, and @peculiar/x509,
+  // which PCP makes its challenge certificate with; the mail libraries
   // (lib/core/mail/imap.ts) load parts of themselves dynamically and only
   // ever run on the server; patchright-core drives the browser's Chromium
   // (lib/core/browser/) and is never bundled; QuickJS (run_code,
@@ -89,6 +91,7 @@ const nextConfig: NextConfig = {
     "better-sqlite3",
     "@prisma/adapter-better-sqlite3",
     "acme-client",
+    "@peculiar/x509",
     "imapflow",
     "nodemailer",
     "patchright-core",
@@ -110,6 +113,11 @@ const nextConfig: NextConfig = {
     "/**": [patchrightBrowsersJson, sharpWasm, yamlWorker],
   },
   experimental: {
+    // Next.js keeps what it renders again (a static page after a
+    // revalidatePath, an optimised image) in memory only, never in .next: in
+    // the image the app's files are root's and read-only for PCP's user
+    // (Dockerfile), and in the desktop app they are part of the signed app.
+    isrFlushToDisk: false,
     // An uploaded OpenAPI schema (up to the owner's limit, `resourceLimits().specBytes`) and an export
     // file to restore (up to MAX_EXPORT_FILE_BYTES, 64 MB) travel in a
     // Server Action's body; Next's default limit is 1 MB. This applies to

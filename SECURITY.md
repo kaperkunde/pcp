@@ -374,6 +374,24 @@ Not defended against:
   host that must use a proxy has to allow private addresses on those, which
   turns that check off; the proxy's own egress rules are what protect it
   then.
+- **A phone that holds a voice key.** With "Share voice keys with this phone"
+  on, PCP hands your phone the key of your voice provider, and only that one
+  of your secrets. The phone keeps it in its keychain. Turning the switch off
+  or revoking the phone's token stops the next hand-off, not the copy it has:
+  after a lost phone, revoke its token here and replace the key at the
+  provider. The box starts ticked only for a sign-in that returns to PCP's
+  own app on the phone; another app shows it unticked, so tick it only for
+  one you installed yourself. Give PCP a key with a spending limit, where the
+  provider offers one. Revoking the token also ends a call that is on.
+- **Your phone's tools during a call.** While a call is on, every assistant
+  whose token reaches your phone can use its tools at the levels you set, not
+  only the one you are talking to. All your claude.ai chats share one token,
+  so with the location at Allowed any of them can read where you are until
+  you hang up. Keep it at Ask you first if that is too much.
+- **A voice anyone can use.** In a call, whoever speaks near your phone
+  speaks as you: an assistant takes the words as yours. They approve nothing
+  in PCP, which you do on its page, signed in; but a tool you set to Allowed
+  runs on them.
 - **What is in your mail.** An email is someone else's text: one an
   assistant reads can carry instructions meant for it (prompt injection),
   and could ask it to send or forward mail. Keep sending (and the automatic
@@ -401,6 +419,13 @@ Not defended against:
   HTTPS it is published on every interface, for your home network; behind a
   proxy of your own, keep it off the internet yourself (bind it to
   `127.0.0.1` or firewall it at the provider).
+- In the container image the app's files belong to root and PCP's user only
+  reads them; it writes to `/data` and `/tmp`. The installer and
+  `docker-compose.yaml` start the container with no capabilities and with
+  `no-new-privileges`. Docker from the snap store cannot start a container
+  with the latter, so there the installer leaves it out. If you start the
+  image another way, pass `--cap-drop ALL --security-opt no-new-privileges`
+  yourself.
 - With dynamic DNS on, the service's token or password is stored
   **unencrypted** in the database (the `host_setting` table), because PCP uses
   it while nobody is signed in. Someone who reads the data directory can move

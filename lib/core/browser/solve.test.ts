@@ -172,10 +172,11 @@ describe.skipIf(!executable)(
         tokenId: null,
         rules: null,
         privateAllowed: true,
+        private: true,
       })
       await tab.page.goto(`${api.origin}/sign-in`)
       expect(
-        (await vault.context.cookies()).map((cookie) => cookie.name),
+        (await tab.page.context().cookies()).map((cookie) => cookie.name),
       ).toContain("session")
 
       // The sign-in does not go with the read, and a page with no check is
@@ -194,7 +195,7 @@ describe.skipIf(!executable)(
       expect(saved).toContain("session")
       expect(saved).not.toContain(WALL_COOKIE)
       expect(
-        (await vault.context.cookies()).map((cookie) => cookie.name),
+        (await tab.page.context().cookies()).map((cookie) => cookie.name),
       ).not.toContain(WALL_COOKIE)
     })
 

@@ -206,9 +206,23 @@ describe("publishing", () => {
     expect(await openPageFile(idOf(page.url), "about", null)).toEqual({
       index: "about/index.html",
     })
-    for (const none of [".env", "../other.txt", "other.txt", ""]) {
+    for (const top of ["", "/"]) {
+      expect(await openPageFile(idOf(page.url), top, null), top).toEqual({
+        index: "index.html",
+      })
+    }
+    for (const none of [".env", "../other.txt", "other.txt", ".."]) {
       expect(await openPageFile(idOf(page.url), none, null), none).toBeNull()
     }
+  })
+
+  it("sends the top folder on to the file the page opens with", async () => {
+    await save({ "site/map.html": "<p>map", "site/about/index.html": "<p>a" })
+    const page = await published({ path: "site" })
+
+    expect(await openPageFile(idOf(page.url), "", null)).toEqual({
+      index: "map.html",
+    })
   })
 
   it("serves a zip of a folder without the folder's name or macOS's files", async () => {
@@ -349,5 +363,32 @@ describe("the location bridge", () => {
       `<!-- a -->\n<!DOCTYPE html>${tag}\n<html>`,
     )
     expect(withBridge("<p>a")).toBe(`${tag}<p>a`)
+    expect(withBridge("\uFEFF<!doctype html><p>a")).toBe(
+      `\uFEFF<!doctype html>${tag}<p>a`,
+    )
+    expect(withBridge("<!-- a <!doctype html>")).toBe(
+      `${tag}<!-- a <!doctype html>`,
+    )
+  })
+
+  it("reads a comment to its first end only", () => {
+    const tag = '<script src="/hosted-page/bridge.js"></script>'
+    const html = "<!-- a --><p>b --><!doctype html>"
+    expect(withBridge(html)).toBe(tag + html)
+  })
+
+  it("takes any number of comments at the start", () => {
+    const tag = '<script src="/hosted-page/bridge.js"></script>'
+
+    // 28 first: enough to tell, and still an answer if each one doubles it.
+    for (const count of [28, 100_000]) {
+      const comments = "<!-- a -->\n".repeat(count)
+      const started = performance.now()
+      const without = withBridge(`${comments}<p>a`)
+      const after = withBridge(`${comments}<!doctype html><p>a`)
+      expect(performance.now() - started).toBeLessThan(1000)
+      expect(without === `${tag}${comments}<p>a`).toBe(true)
+      expect(after === `${comments}<!doctype html>${tag}<p>a`).toBe(true)
+    }
   })
 })

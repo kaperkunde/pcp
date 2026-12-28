@@ -37,6 +37,7 @@ export const CATALOGUE_IDS = [
   "ssh",
   "google",
   "whisper",
+  "voice",
   "dynamic_dns",
 ] as const
 
@@ -85,7 +86,7 @@ export type CatalogueEntry = {
    * Set up only by the owner's choice on a settings page, never by a
    * service that merely runs (search by meaning: Settings → Search).
    */
-  setting?: "embeddings" | "web_search" | "dynamic_dns"
+  setting?: "embeddings" | "web_search" | "voice" | "dynamic_dns"
   /** Only the owner sets it up: an assistant never proposes it. */
   ownerOnly?: boolean
   /** The capability it provides, whose own search line says it first. */
@@ -130,6 +131,14 @@ const BUNQ: CommonItem = {
   about:
     "Kaperkunde's own bunq client: your accounts, balances, payments, payment requests and cards (last four digits only), and draft payments in EUR that only you can accept in the bunq app. It moves no money and connects to api.bunq.com only.",
   sources: ["bunq-mcp"],
+}
+
+const KOKORO: CommonItem = {
+  name: "kokoro-tts",
+  title: "Kokoro",
+  about:
+    "Kokoro, a small open speech model, on CPU. It speaks English, Spanish, French, Hindi, Italian, Japanese, Portuguese and Chinese, not Dutch, and says when each word is spoken. Only PCP reaches it, through your SSH server. Once it runs, choose it on Settings → Voice.",
+  sources: ["kokoro-fastapi"],
 }
 
 /**
@@ -456,6 +465,29 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
       "speaches",
       "whisper",
     ],
+  },
+  {
+    id: "voice",
+    title: "A voice for PCP Voice",
+    does: "Gives the PCP Voice app on your phone a voice to speak with: a provider with your own key (ElevenLabs, Orq or an OpenAI-compatible one), or one you run yourself.",
+    takes:
+      "Either an API key of a speech provider, chosen on Settings → Voice; or an SSH server you added to PCP with Docker or Podman on it, where you launch PCP's common item Kokoro and then choose it on Settings → Voice.",
+    queryWords: [
+      "text to speech",
+      "speech synthesis",
+      "tts",
+      "elevenlabs",
+      "kokoro",
+      "pcp voice",
+      "speaking voice",
+    ],
+    kind: "common_item",
+    page: "/plugins/voice",
+    label: "Set up a voice in PCP",
+    how: "Only the owner chooses a voice and its key: hand them the link to its page, where they launch Kokoro or go on to Settings → Voice. Never ask for the key in the conversation.",
+    item: KOKORO,
+    setting: "voice",
+    ownerOnly: true,
   },
   {
     id: "dynamic_dns",

@@ -1,3 +1,10 @@
+import {
+  decodeBody,
+  htmlToMarkdown,
+  isHtml,
+  looksLikeHtml,
+  sliceText,
+} from "@kaperkunde/mcp/web"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { PcpError } from "../errors"
@@ -20,13 +27,6 @@ import { send, type SendOptions } from "../openapi/transport"
 import { PCP_VERSION } from "../version"
 import { CHALLENGE_LINE, isChallenge } from "./challenge"
 import { hardPageReason, type HardPageReason } from "./hard-page"
-import {
-  decodeBody,
-  htmlToMarkdown,
-  isHtml,
-  looksLikeHtml,
-  sliceText,
-} from "./html"
 import {
   DEFAULT_FETCH_LENGTH,
   FETCH_ACCEPT,

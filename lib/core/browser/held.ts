@@ -31,11 +31,12 @@ export { normalised }
  * shows those fields as [secret: name] and the value as that wherever it
  * appears (snapshot.ts, call.ts), and no screenshot is taken.
  *
- * Kept by page, in memory only: a reopened tab has a new page and holds
- * nothing, and nothing of it is saved anywhere.
+ * Kept by page, in memory only, and saved nowhere. A tab whose page PCP
+ * replaces (a reset, a move to another context) takes it all along to the
+ * new page (carrySecrets), as it would keep it through a navigation.
  *
  * Besides what the page holds now, it remembers every secret PCP typed into
- * it for as long as the page lives (typed), by the same keyed hashes: a page
+ * it for as long as the tab lives (typed), by the same keyed hashes: a page
  * that moved on may still repeat the value (a summary page, its console, a
  * response, an address), and every answer about the token's tabs, the logs
  * and evaluate's result mask any word of theirs whose hash is one of these,
@@ -66,14 +67,38 @@ export function holdSecret(page: Page, name: string, value: string): void {
   )
   list.push(held)
   HELD.set(page, list)
-  const typed = (TYPED.get(page) ?? []).filter(
-    (other) => other.digest !== held.digest,
-  )
+  const typed = typedOf(page)
+  const known = typed.findIndex((other) => other.digest === held.digest)
+  if (known >= 0) typed.splice(known, 1)
   typed.push(held)
-  TYPED.set(page, typed)
 }
 
-/** Whether PCP has typed a secret into the page since it opened. */
+/** The page's list of what was typed into it, made on first use. */
+function typedOf(page: Page): Held[] {
+  let typed = TYPED.get(page)
+
+  if (!typed) {
+    typed = []
+    TYPED.set(page, typed)
+  }
+
+  return typed
+}
+
+/**
+ * Hands what PCP typed into a tab's page to the page that takes its place.
+ * Both share one list from then on, so a secret whose typing ends on the
+ * old page while it is replaced counts for the new one too. What the old
+ * page's fields held is looked for in the new one's, and let go when they
+ * do not have it (heldValues).
+ */
+export function carrySecrets(from: Page, to: Page): void {
+  TYPED.set(to, typedOf(from))
+  const held = HELD.get(from)
+  if (held) HELD.set(to, held)
+}
+
+/** Whether PCP has typed a secret into the page's tab since it opened. */
 export function typedInto(page: Page): boolean {
   return (TYPED.get(page)?.length ?? 0) > 0
 }
@@ -122,11 +147,18 @@ function typedMasker(pages: Iterable<Page>): ((text: string) => string) | null {
   })
 }
 
-/** Every field's value in the page's frames; null when one could not be read. */
-async function fieldValues(page: Page): Promise<string[] | null> {
+/**
+ * The values of the fields in the page's frames, and whether those are all
+ * of them: not when a frame could not be read, nor when the page has more
+ * frames than are read.
+ */
+async function fieldValues(
+  page: Page,
+): Promise<{ values: string[]; complete: boolean }> {
   const values: string[] = []
+  const frames = page.frames()
 
-  for (const frame of page.frames().slice(0, MAX_MASKED_FRAMES)) {
+  for (const frame of frames.slice(0, MAX_MASKED_FRAMES)) {
     const found = await bounded(
       frame
         .locator("input, textarea")
@@ -143,7 +175,7 @@ async function fieldValues(page: Page): Promise<string[] | null> {
       // A frame gone since it was listed holds nothing; a page that does
       // not answer may still hold it.
       if (!frame.isDetached()) {
-        return null
+        return { values, complete: false }
       }
 
       continue
@@ -152,15 +184,16 @@ async function fieldValues(page: Page): Promise<string[] | null> {
     values.push(...found)
   }
 
-  return values
+  return { values, complete: frames.length <= MAX_MASKED_FRAMES }
 }
 
 /**
  * The secrets the page still holds, and their values as its fields have
  * them now (for the answers to show as [secret: name]): a field holds one
  * when its value is the one typed, as it is or once normalised (the page
- * reformatted it). One no field has any more is let go; while the fields
- * cannot be read (a busy page), every one is kept, without values.
+ * reformatted it). One no field has any more is let go; while not every
+ * field can be read (a busy page, or one with more than MAX_MASKED_FRAMES
+ * frames), every one is kept, with the values of those that were found.
  */
 export async function heldValues(page: Page): Promise<{
   names: string[]
@@ -172,12 +205,7 @@ export async function heldValues(page: Page): Promise<{
     return { names: [], values: [] }
   }
 
-  const fields = await fieldValues(page)
-
-  if (fields === null) {
-    return { names: list.map((held) => held.name), values: [] }
-  }
-
+  const { values: fields, complete } = await fieldValues(page)
   const byDigest = new Map<string, string>()
   const byNormal = new Map<string, string>()
 
@@ -192,7 +220,8 @@ export async function heldValues(page: Page): Promise<{
   const valueOf = (held: Held) =>
     byDigest.get(held.digest) ??
     (held.normal ? byNormal.get(held.normal.digest) : undefined)
-  const kept = list.filter((held) => valueOf(held) !== undefined)
+  const found = list.filter((held) => valueOf(held) !== undefined)
+  const kept = complete ? found : list
 
   if (kept.length > 0) {
     HELD.set(page, kept)
@@ -202,18 +231,19 @@ export async function heldValues(page: Page): Promise<{
 
   return {
     names: [...new Set(kept.map((held) => held.name))],
-    values: kept.map((held) => ({ name: held.name, value: valueOf(held)! })),
+    values: found.map((held) => ({ name: held.name, value: valueOf(held)! })),
   }
 }
 
-/** What typedShown answers when a frame of the page could not be read. */
+/** What typedShown answers when not every frame of the page could be read. */
 export const UNREAD = Symbol("unread")
 
 /**
  * The name of a secret PCP typed into any of `pages` that `page` shows,
  * in a frame's text or a field's value, as maskTyped finds it (as typed
  * or written the page's own way); null for none, UNREAD when a frame that
- * is still there could not be read. A picture or a PDF of the page would
+ * is still there could not be read, or the page has more than
+ * MAX_MASKED_FRAMES and those read show none. A picture or a PDF of the page would
  * carry what masking an answer's text cannot reach.
  */
 export async function typedShown(
@@ -226,7 +256,9 @@ export async function typedShown(
     return null
   }
 
-  for (const frame of page.frames().slice(0, MAX_MASKED_FRAMES)) {
+  const frames = page.frames()
+
+  for (const frame of frames.slice(0, MAX_MASKED_FRAMES)) {
     const texts = await bounded(
       frame
         .locator("html")
@@ -259,7 +291,7 @@ export async function typedShown(
     }
   }
 
-  return null
+  return frames.length > MAX_MASKED_FRAMES ? UNREAD : null
 }
 
 /** The name of a secret the page still holds; null for none. */

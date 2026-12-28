@@ -13,6 +13,11 @@ import {
 } from "@/lib/core/oauth-server/authorize"
 import { listServers } from "@/lib/core/servers"
 import { getVault, isSetUp } from "@/lib/core/vault"
+import {
+  isKnownVoiceApp,
+  isVoiceSignIn,
+  voiceKeysStartTicked,
+} from "@/lib/core/voice/app-identity"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { currentSession } from "@/lib/server/session"
 
@@ -21,7 +26,8 @@ import { currentSession } from "@/lib/server/session"
  * ChatGPT, …) sends the owner here to let it connect to /mcp. The owner
  * signs in first if they are not, sees which app asks and where it sends
  * them back to, chooses what its token may reach, and confirms with their
- * password or Touch ID. See lib/core/oauth-server/.
+ * password or Touch ID. The voice app signs in here too, as the owner's
+ * phone (lib/core/voice/app-identity.ts). See lib/core/oauth-server/.
  */
 
 export const metadata: Metadata = { title: "Connect an assistant" }
@@ -145,6 +151,9 @@ export default async function AuthorizePage({
   }
 
   const { client, redirectUri } = check.request
+  const phone = isVoiceSignIn(check.request)
+    ? { known: isKnownVoiceApp(check.request) }
+    : null
   const [servers, vault, tokens] = await Promise.all([
     listServers(session.ctx),
     getVault(session.ctx.vaultId),
@@ -155,10 +164,17 @@ export default async function AuthorizePage({
     <AuthShell
       title={`Connect ${client.name}?`}
       intro={
-        <p>
-          It asks to use PCP as an assistant: to reach your servers through{" "}
-          <code>{`${publicUrl}/mcp`}</code> with a token of its own.
-        </p>
+        phone ? (
+          <p>
+            It asks to be your phone: to hold voice calls with your assistants
+            through PCP at <code>{publicUrl}</code>, with a token of its own.
+          </p>
+        ) : (
+          <p>
+            It asks to use PCP as an assistant: to reach your servers through{" "}
+            <code>{`${publicUrl}/mcp`}</code> with a token of its own.
+          </p>
+        )
       }
     >
       <SignInConsent
@@ -169,13 +185,19 @@ export default async function AuthorizePage({
           fromDocument: client.fromDocument,
           returnHost: new URL(redirectUri).host || redirectUri,
         }}
-        tokens={tokens.map((token) => ({
-          id: token.id,
-          name: token.name,
-          createdAt: token.createdAt.toISOString(),
-        }))}
+        // A phone signs in again to a phone's token only, an assistant to
+        // an assistant's.
+        tokens={tokens
+          .filter((token) => token.voiceDevice === (phone !== null))
+          .map((token) => ({
+            id: token.id,
+            name: token.name,
+            createdAt: token.createdAt.toISOString(),
+            voiceKeys: voiceKeysStartTicked(check.request, token),
+          }))}
         servers={servers.map(({ id, name, kind }) => ({ id, name, kind }))}
         username={vault.name}
+        phone={phone}
       />
     </AuthShell>
   )

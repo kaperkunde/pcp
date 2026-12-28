@@ -1,3 +1,4 @@
+import type { Frame, Page } from "patchright-core"
 import { describe, expect, it } from "vitest"
 
 import { MAX_FIND_MATCHES } from "./limits"
@@ -9,8 +10,10 @@ import {
   nodeByRef,
   parseSnapshot,
   PASSWORD_MASK,
+  readFields,
   secretMask,
   snapshotText,
+  UNREAD_MASK,
 } from "./snapshot"
 
 // Playwright's AI snapshot read into elements: what find answers with, and
@@ -252,5 +255,74 @@ describe("a snapshot's words", () => {
       "f",
     ])
     expect(text).not.toContain("ref")
+  })
+  it("knows a value by how the snapshot writes it, its spaces tidied", () => {
+    expect(
+      maskFields(
+        `- textbox "Password" [ref=e1]: my pass phrase`,
+        new Map([["my  pass\u00a0phrase ", PASSWORD_MASK]]),
+      ),
+    ).toBe(`- textbox "Password" [ref=e1]: [password]`)
+  })
+
+  const FRAMED = `- generic [ref=e1]:
+  - textbox "Note" [ref=e2]: outside
+  - iframe [ref=e3]:
+    - textbox "City" [ref=f1e2]: Utrecht
+    - textbox "Key" [ref=f1e3]:
+      - /placeholder: Your key
+      - text: hunter2
+    - paragraph [ref=f1e4]: hunter2
+  - textbox "After" [ref=e4]: outside too`
+
+  it("shows no field's value in a frame when one was not read, but those known to be ordinary", () => {
+    expect(
+      maskFields(FRAMED, new Map(), {
+        main: false,
+        plain: new Set(["Utrecht"]),
+      }),
+    ).toBe(FRAMED.replace("- text: hunter2", `- text: ${UNREAD_MASK}`))
+  })
+
+  it("does so everywhere when the page's own document was not read", () => {
+    const masked = maskFields(FRAMED, new Map(), {
+      main: true,
+      plain: new Set(),
+    })
+
+    expect(masked).toContain(`"Note" [ref=e2]: ${UNREAD_MASK}`)
+    expect(masked).toContain(`"City" [ref=f1e2]: ${UNREAD_MASK}`)
+    expect(masked).toContain(`"After" [ref=e4]: ${UNREAD_MASK}`)
+  })
+})
+
+describe("the fields read for a snapshot", () => {
+  type Field = { value: string; password: boolean }
+  const frame = (read: () => Promise<Field[]>) =>
+    ({ locator: () => ({ evaluateAll: read }) }) as unknown as Frame
+  const holding = (...fields: Field[]) => frame(() => Promise.resolve(fields))
+  const page = (frames: Frame[]) =>
+    ({ frames: () => frames, mainFrame: () => frames[0] }) as unknown as Page
+
+  it("are those of every frame, however many", async () => {
+    const frames = Array.from({ length: 120 }, (_, i) =>
+      holding({ value: `value ${i}`, password: true }),
+    )
+    const { masks, unread } = await readFields(page(frames))
+
+    expect(masks.size).toBe(120)
+    expect(masks.get("value 119")).toBe(PASSWORD_MASK)
+    expect(unread).toBeNull()
+  })
+
+  it("say when a frame could not be read, also one gone since the snapshot", async () => {
+    const main = holding({ value: "Utrecht", password: false })
+    const gone = frame(() => Promise.reject(new Error("Frame was detached")))
+
+    expect((await readFields(page([main]), [main, gone])).unread).toEqual({
+      main: false,
+      plain: new Set(["Utrecht"]),
+    })
+    expect((await readFields(page([gone, main]))).unread?.main).toBe(true)
   })
 })

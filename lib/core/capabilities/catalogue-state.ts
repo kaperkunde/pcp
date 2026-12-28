@@ -2,6 +2,7 @@ import { chromiumExecutable } from "../browser/executable"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { readEmbeddingsConfig } from "../embeddings/config"
+import { readVoiceProviders } from "../voice/config"
 import { readWebSearchConfig } from "../websearch/config"
 import { getDdnsConfig } from "../network/ddns"
 import { readServiceDefinition } from "../services/definition"
@@ -21,7 +22,8 @@ import type { CapabilityId } from "./list"
  *   (catalogue.ts imageName, matched whole), however it was launched;
  * - an entry that provides a capability: also any provider of it among the
  *   token's tools (`hasProvider`), whoever's server it is;
- * - search by meaning: only a provider the owner chose on Settings → Search;
+ * - search by meaning: only a provider the owner chose on Settings → Search,
+ *   as a voice is one on Settings → Voice;
  * - dynamic DNS: the machine's own setting, on or off.
  */
 export async function setUpEntries(
@@ -31,10 +33,11 @@ export async function setUpEntries(
 ): Promise<Set<CatalogueId>> {
   const ids = servers.map((server) => server.id)
   const kinds = new Set(servers.map((server) => server.kind))
-  const [images, embeddings, webSearch, ddns] = await Promise.all([
+  const [images, embeddings, webSearch, voice, ddns] = await Promise.all([
     serviceImages(ctx, ids),
     readEmbeddingsConfig(ctx),
     readWebSearchConfig(ctx),
+    readVoiceProviders(ctx),
     getDdnsConfig(),
   ])
   const done = new Set<CatalogueId>(
@@ -87,6 +90,13 @@ export async function setUpEntries(
 
   if (webSearch) {
     done.add("web_search")
+  }
+
+  // So is PCP Voice's.
+  done.delete("voice")
+
+  if (voice.length > 0) {
+    done.add("voice")
   }
 
   if (ddns) {

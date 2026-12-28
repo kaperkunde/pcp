@@ -1,7 +1,8 @@
-import { registrableDomain, type SecretSitesShown } from "../browser-secrets"
+import type { SecretSitesShown } from "../browser-secrets"
 import { siteKey } from "../fetch/rules"
 import { describeRecipe } from "../generate-password"
 import { visible, type ShownText } from "../permission-rules"
+import { registrableDomain } from "../registrable-domain"
 import { BROWSER_CLASS_WORDS, describeRange } from "../pacing/input"
 import { BROWSER_PACING_CLASSES, PACE_KEY_OF } from "../pacing/limits"
 import { EVALUATE_TIMEOUT_MS, SECRET_SIGN_IN_WINDOW_MS } from "./limits"
@@ -221,6 +222,7 @@ export function describeScriptUseAsk(ask: ScriptUseAsk): {
       `In tab ${ask.tabId}`,
       `The script: ${ask.script.length.toLocaleString("en")} characters, ${lines} line${lines === 1 ? "" : "s"}, shown in full below`,
       `While it runs the tab reaches only the hosts under ${registrableOf(ask.site)}${(ask.reach ?? []).length > 0 ? " and the ones you tick below" : ""}, and it stops after ${EVALUATE_TIMEOUT_MS / 1000} seconds.`,
+      "What it leaves in the page (a timer, a listener) goes on after that, without those limits, until the page is closed or loaded anew. PCP types none of your secrets into the page until then.",
       ...((ask.reach ?? []).length > 0
         ? [
             `It asks to reach: ${ask.reach!.join(", ")}. Run it once lets it reach the ones you tick for this run; Allow scripts at this site keeps them for this site's scripts.`,

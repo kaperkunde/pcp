@@ -14,7 +14,11 @@ import { PcpError } from "../errors"
 import { closePendingRequests } from "../permission-close"
 import { isPcpSite } from "../fetch/fetch"
 import { resolveFetchAccess, siteKey, type FetchRuleSet } from "../fetch/rules"
-import { isOwnAddress, isPublicAddress } from "../openapi/address"
+import {
+  isOwnAddress,
+  isPublicAddress,
+  resolvesPrivate,
+} from "../openapi/address"
 import { loadResourceLimits, resourceLimits } from "../resources/state"
 import { watchDocuments, type DocumentWatch } from "./challenge"
 import {
@@ -34,16 +38,17 @@ import {
 } from "./downloads"
 import { chromiumExecutable } from "./executable"
 import { watchFavicon } from "./favicon"
+import { carrySecrets } from "./held"
 import { handoverWaiting, waitIdle } from "./idle"
 import type { ExitDialer } from "../exits/dial"
 import {
   contextOptions,
-  exitContextOptions,
   keepOffScreen,
   launchOptions,
   modesToTry,
   newBrowserContext,
   openPage,
+  proxiedContextOptions,
   rememberDefaultContext,
   wantedMode,
   type BrowserMode,
@@ -75,6 +80,7 @@ import { loadProfile, newContextFromProfile, saveProfile } from "./profile"
 import { writeProfile, type ProfileArchive } from "./profile-archive"
 import { readBrowserRegion, resolveRegion, type ResolvedRegion } from "./region"
 import { makeScratchDir, removeScratchDir } from "./scratch"
+import { shareSignIns, type SharedSignIns } from "./shared-sign-ins"
 import {
   startBrowserProxy,
   type AddressVerdict,
@@ -82,6 +88,7 @@ import {
 } from "./proxy"
 import { bounded, inLane, newLane, type Lane, type LaneOptions } from "./queue"
 import type { TabRun } from "./sweep"
+import { newTraces, type PageTraces } from "./traces"
 import { noteTrail } from "./trail"
 import type { TabControl, TabView } from "./types"
 
@@ -119,6 +126,17 @@ import type { TabControl, TabView } from "./types"
  * (downloads.ts), whose file is read off the scratch folder and removed
  * before the call answers.
  *
+ * Private addresses (the owner's network) are reached only from a context
+ * whose every tab may reach them, since a proxy knows which context a
+ * connection is for and not which tab: each context has its own proxy, and
+ * the snapshot context's never lets a private address through. A tab whose
+ * token has the line opens an address that is private in the private
+ * context (PrivateContext) instead, which starts from the same sign-ins and
+ * shares them (shared-sign-ins.ts); as with the persistent profile, the
+ * address PCP opens decides (placementOf), and what a page does itself
+ * stays in its tab's context. recomputePrivate closes a context to private
+ * addresses while any tab in it may not reach them.
+ *
  * Every connection goes through PCP's proxy (proxy.ts), and every page a
  * tab's main frame opens passes the gate here first: the sites the token
  * that drives the tab may reach (its web fetch lines), the sites the owner
@@ -132,8 +150,9 @@ import type { TabControl, TabView } from "./types"
  * holds the whole browser, briefly (withVault).
  *
  * Besides its tabs, the browser reads pages for web_fetch when a site
- * checks its visitors first (solve.ts): each in a page of a second context
- * of its own, which starts from none of the vault's sign-ins and is never
+ * checks its visitors first (solve.ts): each in a page of a context made for
+ * them (one for the requests that may reach private addresses, one for the
+ * others), which starts from none of the vault's sign-ins and is never
  * saved, and which the gate lets open its one site and nothing else. Such
  * a page is not a tab: no token or owner sees, drives or lists it.
  *
@@ -197,16 +216,41 @@ export type ScriptRun = {
 /** The exit a tab goes out through. */
 export type TabExit = { id: string; name: string; label: string }
 
-/** A context whose tabs go out through one exit, and its proxy. */
-export type ExitContext = {
+/**
+ * What a context's proxy lets its tabs reach: private addresses only while
+ * every tab in the context may (recomputePrivate).
+ */
+type PrivateReach = { proxy: BrowserProxy; privateAllowed: boolean }
+
+/**
+ * A context whose tabs go out through one exit, and its proxy. An exit has
+ * one for tabs that may reach private addresses (on the exit's side) and
+ * one for those that may not.
+ */
+export type ExitContext = PrivateReach & {
   exit: TabExit
   context: Promise<BrowserContext>
-  proxy: BrowserProxy
   /** The exit's keyless side, renewed by every call on one of its tabs. */
   dialer: ExitDialer
-  /** Any of its tabs' tokens may reach private addresses (on the exit's side). */
-  privateAllowed: boolean
+  /** The one for tabs that may reach private addresses. */
+  private: boolean
 }
+
+/**
+ * The context of tabs at a private address: made with the first, from the
+ * snapshot context's sign-ins, which it shares from then on
+ * (shared-sign-ins.ts), and kept while the browser runs.
+ */
+export type PrivateContext = PrivateReach & {
+  context: BrowserContext
+  signIns: SharedSignIns
+}
+
+/** A context web_fetch's pages open in, and its proxy. */
+type FetchContext = { context: BrowserContext; proxy: BrowserProxy }
+
+/** Which context a tab without an exit is in: neither is the snapshot's. */
+export type Placement = { persistent: boolean; private: boolean }
 
 export type Tab = {
   id: string
@@ -231,6 +275,11 @@ export type Tab = {
   exit: TabExit | null
   /** Its pages are in the persistent profile (#205), not the snapshot. */
   persistent: boolean
+  /**
+   * Its pages are in the context that may reach private addresses: the
+   * private context, or its exit's own such one.
+   */
+  private: boolean
   /** Sites the owner allowed once for this tab, open while it is. */
   allowedHosts: Set<string>
   control: TabControl
@@ -285,6 +334,8 @@ export type Tab = {
   reopening: Promise<Reopened> | null
   /** Windows its page opened (popups), said in its next answer. */
   popups: PopupNote[]
+  /** Which of its documents had a script or a typed secret (traces.ts). */
+  traces: PageTraces
   /** The assistant's script running in it now, if one is (evaluate.ts). */
   script: ScriptRun | null
   createdAt: number
@@ -299,6 +350,8 @@ export type Tab = {
  */
 export type Solve = {
   page: Page
+  /** Its context's. */
+  proxy: BrowserProxy
   mainFrameId: string
   /** The site (siteKey: host, and a port that is not the default). */
   host: string
@@ -316,7 +369,7 @@ export type Solve = {
  * default context, on a folder in memory, and what changed in it since it
  * was last saved.
  */
-export type PersistentContext = {
+export type PersistentContext = PrivateReach & {
   context: BrowserContext
   /** The folder Chromium runs on as its profile, in memory. */
   dir: string
@@ -350,7 +403,10 @@ export type VaultBrowser = {
    * browser (settleIdleBrowser), unless something happens first.
    */
   idleDue: boolean
+  /** The snapshot context's: public addresses only. */
   proxy: BrowserProxy
+  /** Every context's, and the one Chromium was started with. */
+  proxies: Set<BrowserProxy>
   /** Chromium's own sandbox: off when the machine cannot give it one. */
   sandbox: boolean
   /** How it runs (launch.ts): what started, not what was wanted. */
@@ -362,13 +418,18 @@ export type VaultBrowser = {
   /** Downloads, refused but while a download call waits (downloads.ts). */
   downloads: Downloads
   tabs: Map<string, Tab>
-  /** The contexts of tabs that go out through an exit, by the exit's id. */
+  /** The context of tabs at a private address, once one was opened. */
+  privateContext: PrivateContext | null
+  /** It is being made. */
+  privateStarting: Promise<PrivateContext> | null
+  /** The contexts of tabs that go out through an exit (exitKey). */
   exitContexts: Map<string, ExitContext>
   /**
-   * The context web_fetch's pages open in: made on the first, from none of
-   * the vault's sign-ins, never saved, gone with the browser.
+   * The contexts web_fetch's pages open in, by whether their requests may
+   * reach private addresses: made on the first, from none of the vault's
+   * sign-ins, never saved, gone with the browser.
    */
-  fetchContext: Promise<BrowserContext> | null
+  fetchContexts: Map<boolean, Promise<FetchContext>>
   /** Pages read for web_fetch, by their main frame. */
   solves: Map<string, Solve>
   /** Solves started, counting those still opening their page. */
@@ -380,7 +441,6 @@ export type VaultBrowser = {
   clearances: Map<string, number>
   /** PCP's own public address, never opened. */
   publicUrl: string | null
-  privateAllowed: boolean
   idleTimer: NodeJS.Timeout | null
   /** What holds the whole browser: the set of tabs changing. */
   lock: Lane
@@ -532,11 +592,12 @@ function bareName(hostname: string): string {
   return hostname.replace(/^\[|\]$/g, "").toLowerCase()
 }
 
+/** Decides one address for a context that may reach private ones, or not. */
 function verdict(
   vault: VaultBrowser,
   address: string,
   port: number,
-  host: string,
+  privateAllowed: boolean,
 ): AddressVerdict {
   const test = runtime().addressCheck
 
@@ -544,26 +605,51 @@ function verdict(
     return test(address, port) ? "ok" : "private"
   }
 
-  if (isOwnAddress(address, port, [vault.proxy.port])) {
+  const own = [...vault.proxies].map((proxy) => proxy.port)
+
+  if (isOwnAddress(address, port, own)) {
     return "own"
   }
 
-  if (isPublicAddress(address)) {
-    return "ok"
+  return privateAllowed || isPublicAddress(address) ? "ok" : "private"
+}
+
+/** A proxy for one more of the browser's contexts, closed with the browser. */
+async function contextProxy(
+  vault: VaultBrowser,
+  options: Omit<Parameters<typeof startBrowserProxy>[0], "admit">,
+): Promise<BrowserProxy> {
+  const proxy = await startBrowserProxy({
+    ...options,
+    admit: (site) => admitConnection(vault, site),
+  })
+
+  if (runningBrowser(vault.vaultId) !== vault) {
+    await proxy.close()
+    throw new PcpError("state", "The browser has closed. Try again.")
   }
 
-  // The site of a page read for web_fetch follows that request's token
-  // alone: a tab's private line does not open it, and its own opens nothing
-  // else.
-  const solves = [...vault.solves.values()].filter(
-    (solve) => solve.hostname === host,
+  vault.proxies.add(proxy)
+  return proxy
+}
+
+async function closeProxy(
+  vault: VaultBrowser,
+  proxy: BrowserProxy,
+): Promise<void> {
+  vault.proxies.delete(proxy)
+  await proxy.close()
+}
+
+/** The options of a context that goes out through `proxy`. */
+function optionsThrough(vault: VaultBrowser, proxy: BrowserProxy) {
+  return proxiedContextOptions(
+    vault.browser.version(),
+    vault.mode,
+    proxy.port,
+    process.platform,
+    vault.region.timeZone,
   )
-
-  if (solves.length > 0) {
-    return solves.every((solve) => solve.privateAllowed) ? "ok" : "private"
-  }
-
-  return vault.privateAllowed ? "ok" : "private"
 }
 
 /**
@@ -826,7 +912,37 @@ async function preparePersistent(
   }
 }
 
+/** What a start has opened so far, each as the way to take it back. */
+type Undo = (() => unknown)[]
+
+/**
+ * Starts the vault's browser, or leaves nothing of it: until the browser is
+ * the vault's, nothing else would close Chromium or its proxies, or remove
+ * its folders (the persistent profile's is plaintext).
+ */
 async function start(
+  ctx: VaultContext,
+  publicUrl: string | null,
+): Promise<VaultBrowser> {
+  const undo: Undo = []
+
+  try {
+    return await startInto(undo, ctx, publicUrl)
+  } catch (error) {
+    // The newest first: Chromium closes before the folders it writes to go.
+    for (const step of undo.reverse()) {
+      try {
+        await step()
+      } catch {
+        // The rest is taken back all the same.
+      }
+    }
+    throw error
+  }
+}
+
+async function startInto(
+  undo: Undo,
   ctx: VaultContext,
   publicUrl: string | null,
 ): Promise<VaultBrowser> {
@@ -839,24 +955,34 @@ async function start(
     )
   }
 
-  // The proxy decides with the vault's state, which exists only once the
-  // browser does: until then it refuses everything.
+  // The proxies decide with the vault's state, which exists only once the
+  // browser does: until then they refuse everything.
   let vault: VaultBrowser | null = null
-  const proxy = await startBrowserProxy({
-    check: (address, port, host) =>
-      vault ? verdict(vault, address, port, host) : "private",
-    admit: (site) => (vault ? admitConnection(vault, site) : true),
-  })
+  const startProxy = (privateAllowed: () => boolean) =>
+    startBrowserProxy({
+      check: (address, port) =>
+        vault ? verdict(vault, address, port, privateAllowed()) : "private",
+      admit: (site) => (vault ? admitConnection(vault, site) : true),
+    })
+  // The one Chromium starts with, which its default context goes through:
+  // the persistent profile's, when there is one.
+  const launchProxy = await startProxy(
+    () => vault?.persistent?.privateAllowed ?? false,
+  )
+  undo.push(() => launchProxy.close())
 
   const scratchDir = await makeScratchDir("chromium")
+  undo.push(() => removeScratchDir(scratchDir))
   const wanted = wantedMode()
   const screen = wanted === "virtual" ? await acquireDisplay() : null
+  undo.push(() => screen?.release())
   const display = screen?.display ?? null
   // The machine's GPU on the virtual display, when the container has one.
   const renderer: Renderer = display ? await displayRenderer() : "software"
   const region = resolveRegion(await readBrowserRegion(ctx))
   // The persistent profile's folder, in memory, filled from its archive.
   const profile = await preparePersistent(ctx)
+  if (profile) undo.push(() => removeScratchDir(profile.scratchDir))
   const modes = modesToTry(
     // A virtual display that did not start leaves the browser headless.
     wanted === "virtual" && !display ? "headless" : wanted,
@@ -868,7 +994,7 @@ async function start(
       launched = await launchFirst(
         modes,
         executable,
-        proxy.port,
+        launchProxy.port,
         scratchDir,
         display,
         renderer,
@@ -888,7 +1014,7 @@ async function start(
       launched = await launchFirst(
         modes,
         executable,
-        proxy.port,
+        launchProxy.port,
         scratchDir,
         display,
         renderer,
@@ -897,10 +1023,6 @@ async function start(
       )
     }
   } catch (error) {
-    screen?.release()
-    await proxy.close()
-    removeScratch(scratchDir)
-    if (profile) removeScratch(profile.scratchDir)
     console.error("[browser] Chromium did not start", error)
     throw new PcpError(
       "state",
@@ -909,6 +1031,7 @@ async function start(
   }
 
   const { browser, mode, sandbox } = launched
+  undo.push(() => browser.close())
   const persistentContext =
     profile && !profile.failed ? launched.persistent : null
 
@@ -919,46 +1042,40 @@ async function start(
     if (profile) removeScratch(profile.scratchDir)
   })
 
-  let downloads: Downloads
-
-  try {
-    await startGate(browser, () => vault)
-    downloads = await openDownloads(
-      browser,
-      path.join(scratchDir, "downloads"),
-      (frameId, name) => {
-        // The tab's, or the tab whose window offered it.
-        const tab = vault
-          ? (tabOfFrame(vault, frameId) ?? findPopup(vault, frameId)?.parent)
-          : undefined
-        if (tab) tab.offeredFile = name
+  const proxy = await startProxy(() => false)
+  undo.push(() => proxy.close())
+  await startGate(browser, () => vault)
+  const downloads = await openDownloads(
+    browser,
+    path.join(scratchDir, "downloads"),
+    (frameId, name) => {
+      // The tab's, or the tab whose window offered it.
+      const tab = vault
+        ? (tabOfFrame(vault, frameId) ?? findPopup(vault, frameId)?.parent)
+        : undefined
+      if (tab) tab.offeredFile = name
+    },
+    {
+      // Its address only once the gate let it through (startGate), or
+      // as it shows it (moved): never one it was refused.
+      opened: (targetId, openerId) => {
+        if (vault) notePopup(vault, targetId, openerId)
       },
-      {
-        // Its address only once the gate let it through (startGate), or
-        // as it shows it (moved): never one it was refused.
-        opened: (targetId, openerId) => {
-          if (vault) notePopup(vault, targetId, openerId)
-        },
-        moved: (targetId, url) => {
-          const note = vault && findPopup(vault, targetId)?.note
-          if (note && isShownUrl(url)) note.url = url
-        },
-        gone: (targetId) => {
-          const note = vault && findPopup(vault, targetId)?.note
-          if (note) note.ended ??= { by: "itself" }
-        },
+      moved: (targetId, url) => {
+        const note = vault && findPopup(vault, targetId)?.note
+        if (note && isShownUrl(url)) note.url = url
       },
-    )
-  } catch (error) {
-    await browser.close().catch(() => {})
-    await proxy.close()
-    removeScratch(scratchDir)
-    throw error
-  }
+      gone: (targetId) => {
+        const note = vault && findPopup(vault, targetId)?.note
+        if (note) note.ended ??= { by: "itself" }
+      },
+    },
+  )
 
-  const baseOptions = contextOptions(
+  const baseOptions = proxiedContextOptions(
     browser.version(),
     mode,
+    proxy.port,
     process.platform,
     region.timeZone,
   )
@@ -989,6 +1106,8 @@ async function start(
       changes: 0,
       savedChanges: 0,
       lastSavedAt: 0,
+      proxy: launchProxy,
+      privateAllowed: false,
     }
   }
 
@@ -1000,19 +1119,21 @@ async function start(
     region,
     idleDue: false,
     proxy,
+    proxies: new Set([launchProxy, proxy]),
     sandbox,
     mode,
     display: display?.display ?? null,
     scratchDir,
     downloads,
     tabs: new Map(),
+    privateContext: null,
+    privateStarting: null,
     exitContexts: new Map(),
-    fetchContext: null,
+    fetchContexts: new Map(),
     solves: new Map(),
     solving: 0,
     clearances: new Map(),
     publicUrl,
-    privateAllowed: false,
     idleTimer: null,
     lock: newLane(),
     saving: Promise.resolve(),
@@ -1022,15 +1143,7 @@ async function start(
   }
 
   const self = vault
-  const onPage = (page: Page) => {
-    // A page the browser opened itself (a popup, target=_blank): a tab of
-    // the one that opened it, if there is room. Until then the gate decides
-    // its pages by that tab (judge), so it has loaded nothing else.
-    if ([...self.tabs.values()].some((tab) => tab.page === page)) return
-    void withVault(self, () => adoptPopup(self, page)).catch(() =>
-      closePopupPage(self, page, "it could not be made a tab"),
-    )
-  }
+  const onPage = (page: Page) => adoptPage(self, page)
   context.on("page", onPage)
 
   if (persistent) {
@@ -1056,6 +1169,18 @@ async function start(
   return vault
 }
 
+/**
+ * A page the browser opened itself (a popup, target=_blank): a tab of the
+ * one that opened it, if there is room. Until then the gate decides its
+ * pages by that tab (judge), so it has loaded nothing else.
+ */
+function adoptPage(vault: VaultBrowser, page: Page): void {
+  if ([...vault.tabs.values()].some((tab) => tab.page === page)) return
+  void withVault(vault, () => adoptPopup(vault, page)).catch(() =>
+    closePopupPage(vault, page, "it could not be made a tab"),
+  )
+}
+
 /** The browser is gone, and its tabs with it: their hand-overs close. */
 function forget(vault: VaultBrowser): Promise<void> {
   const tabs = [...vault.tabs.values()]
@@ -1064,8 +1189,7 @@ function forget(vault: VaultBrowser): Promise<void> {
   runtime().vaults.delete(vault.vaultId)
   vault.tabs.clear()
   vault.solves.clear()
-  void vault.proxy.close()
-  for (const entry of vault.exitContexts.values()) void entry.proxy.close()
+  for (const proxy of vault.proxies) void proxy.close()
   vault.exitContexts.clear()
   return closeHandovers(vault.vaultId, tabs)
 }
@@ -1183,7 +1307,9 @@ export function saveVaultProfile(
     vault.lastSavedAt = Date.now()
     // A read that never answers must not hold every save behind it.
     vault.lastSavedHash = await bounded(
-      saveProfile(ctx, vault.context, { unless: vault.lastSavedHash }),
+      saveProfile(ctx, vault.privateContext?.signIns ?? vault.context, {
+        unless: vault.lastSavedHash,
+      }),
       PROFILE_SAVE_TIMEOUT_MS,
       "saving the sign-ins",
     )
@@ -1266,18 +1392,92 @@ function newTabId(): string {
 }
 
 /**
- * The private-address setting each proxy follows: any of its tabs' that
- * has it (the browser's own for tabs without an exit, an exit's for its).
+ * Opens each context's proxy to private addresses while every tab in the
+ * context may reach them, and closes it (with the connections it has there)
+ * once one may not. The snapshot context's is never open to them.
  */
 export function recomputePrivate(vault: VaultBrowser): void {
   const tabs = [...vault.tabs.values()]
-  vault.privateAllowed = tabs.some((tab) => !tab.exit && tab.privateAllowed)
-
-  for (const [id, entry] of vault.exitContexts ?? []) {
-    entry.privateAllowed = tabs.some(
-      (tab) => tab.exit?.id === id && tab.privateAllowed,
-    )
+  const follow = (
+    reach: PrivateReach | null,
+    inIt: (tab: Tab) => boolean,
+  ): void => {
+    if (!reach) return
+    const mine = tabs.filter(inIt)
+    const allowed = mine.length > 0 && mine.every((tab) => tab.privateAllowed)
+    const closes = reach.privateAllowed && !allowed
+    reach.privateAllowed = allowed
+    if (closes) reach.proxy.closePrivate()
   }
+
+  follow(vault.persistent, (tab) => tab.persistent)
+  follow(vault.privateContext, (tab) => tab.private && !tab.exit)
+
+  for (const entry of vault.exitContexts.values()) {
+    if (entry.private) follow(entry, (tab) => inExitContext(entry, tab))
+  }
+}
+
+/**
+ * Why the tab's proxy refused a host since a time, if it did. An exit's
+ * refusals are its own side's, and not told apart.
+ */
+export function refusalFor(
+  vault: VaultBrowser,
+  tab: Tab,
+  host: string,
+  since: number,
+): ReturnType<BrowserProxy["refusal"]> {
+  if (tab.exit) return null
+  const reach = tab.persistent
+    ? vault.persistent
+    : tab.private
+      ? vault.privateContext
+      : null
+  return (reach?.proxy ?? vault.proxy).refusal(host, since)
+}
+
+/** The private context, made on the first tab that needs it. */
+function privateContextFor(vault: VaultBrowser): Promise<PrivateContext> {
+  vault.privateStarting ??= (async () => {
+    let made: PrivateContext | null = null
+    const proxy = await contextProxy(vault, {
+      check: (address, port) =>
+        verdict(vault, address, port, made?.privateAllowed ?? false),
+    })
+
+    try {
+      const state = await vault.context.storageState({ indexedDB: true })
+      const context = await newContextFromProfile(state, (storageState) =>
+        newBrowserContext(vault.browser, vault.mode, {
+          ...optionsThrough(vault, proxy),
+          storageState,
+        }),
+      )
+      const signIns = await shareSignIns(vault.context, context)
+      context.on("page", (page) => adoptPage(vault, page))
+      made = { context, proxy, signIns, privateAllowed: false }
+      vault.privateContext = made
+      return made
+    } catch (error) {
+      await closeProxy(vault, proxy)
+      throw error
+    }
+  })().catch((error) => {
+    vault.privateStarting = null
+    throw error
+  })
+
+  return vault.privateStarting
+}
+
+/** An exit's contexts are kept by the exit and what their tabs may reach. */
+function exitKey(exitId: string, isPrivate: boolean): string {
+  return `${exitId}:${isPrivate ? "private" : "public"}`
+}
+
+function inExitContext(entry: ExitContext, tab: Tab): boolean {
+  return tab.exit?.id === entry.exit.id && tab.private === entry.private
 }
 
 /**
@@ -1287,8 +1487,10 @@ export function recomputePrivate(vault: VaultBrowser): void {
 async function exitContextFor(
   vault: VaultBrowser,
   exit: TabExit & { dialer: ExitDialer },
+  isPrivate: boolean,
 ): Promise<BrowserContext> {
-  const existing = vault.exitContexts.get(exit.id)
+  const key = exitKey(exit.id, isPrivate)
+  const existing = vault.exitContexts.get(key)
 
   if (existing) {
     existing.dialer = exit.dialer
@@ -1297,34 +1499,29 @@ async function exitContextFor(
   }
 
   let entry: ExitContext | null = null
-  const proxy = await startBrowserProxy({
+  const proxy = await contextProxy(vault, {
     check: () => "private",
-    admit: (site) => admitConnection(vault, site),
-    connect: (host, port) => {
-      if (!entry) return Promise.reject(new Error("closed"))
-      return entry.dialer.dial(host, port, {
-        allowPrivate: entry.privateAllowed,
-      })
+    connect: async (host, port) => {
+      if (!entry) throw new Error("closed")
+      const allowPrivate = entry.privateAllowed
+      const socket = await entry.dialer.dial(host, port, { allowPrivate })
+
+      // Closed to private addresses while it was dialled.
+      if (allowPrivate && !entry.privateAllowed) {
+        socket.destroy()
+        throw new Error("closed")
+      }
+
+      return socket
     },
   })
   const context = newBrowserContext(
     vault.browser,
     vault.mode,
-    exitContextOptions(
-      vault.browser.version(),
-      vault.mode,
-      proxy.port,
-      process.platform,
-      vault.region.timeZone,
-    ),
+    optionsThrough(vault, proxy),
   ).then((made) => {
     // A popup of one of its tabs is a tab of the same exit (adoptPopup).
-    made.on("page", (page) => {
-      if ([...vault.tabs.values()].some((tab) => tab.page === page)) return
-      void withVault(vault, () => adoptPopup(vault, page)).catch(() =>
-        closePopupPage(vault, page, "it could not be made a tab"),
-      )
-    })
+    made.on("page", (page) => adoptPage(vault, page))
     return made
   })
 
@@ -1333,15 +1530,16 @@ async function exitContextFor(
     context,
     proxy,
     dialer: exit.dialer,
+    private: isPrivate,
     privateAllowed: false,
   }
-  vault.exitContexts.set(exit.id, entry)
+  vault.exitContexts.set(key, entry)
 
   try {
     return await context
   } catch (error) {
-    vault.exitContexts.delete(exit.id)
-    await proxy.close()
+    vault.exitContexts.delete(key)
+    await closeProxy(vault, proxy)
     throw error
   }
 }
@@ -1352,17 +1550,31 @@ export function renewExit(
   exitId: string,
   dialer: ExitDialer,
 ): void {
-  const entry = vault.exitContexts.get(exitId)
-  if (entry) entry.dialer = dialer
+  for (const entry of vault.exitContexts.values()) {
+    if (entry.exit.id === exitId) entry.dialer = dialer
+  }
 }
 
 /** The context a tab's pages are in. */
 async function tabContext(
   vault: VaultBrowser,
-  tab: Pick<Tab, "exit" | "persistent">,
+  tab: Pick<Tab, "exit"> & Placement,
 ): Promise<BrowserContext> {
   if (!tab.exit) {
-    if (!tab.persistent) return vault.context
+    if (!tab.persistent) {
+      const made = tab.private
+        ? await privateContextFor(vault)
+        : vault.privateContext
+
+      // What signed in in the one is signed in in the other.
+      await made?.signIns
+        .shareCookies()
+        .catch((error) =>
+          console.error("[browser] sharing the sign-ins failed", error),
+        )
+      return tab.private && made ? made.context : vault.context
+    }
+
     if (vault.persistent) return vault.persistent.context
     throw new PcpError(
       "state",
@@ -1370,7 +1582,7 @@ async function tabContext(
     )
   }
 
-  const entry = vault.exitContexts.get(tab.exit.id)
+  const entry = vault.exitContexts.get(exitKey(tab.exit.id, tab.private))
 
   if (!entry) {
     throw new PcpError("state", "The tab's exit is closed. Open a new tab.")
@@ -1381,13 +1593,16 @@ async function tabContext(
 
 /** Closes an exit's context once none of its tabs is left. */
 function closeUnusedExits(vault: VaultBrowser): void {
-  for (const [id, entry] of vault.exitContexts ?? []) {
-    if ([...vault.tabs.values()].some((tab) => tab.exit?.id === id)) continue
-    vault.exitContexts.delete(id)
+  for (const [key, entry] of vault.exitContexts) {
+    if ([...vault.tabs.values()].some((tab) => inExitContext(entry, tab))) {
+      continue
+    }
+
+    vault.exitContexts.delete(key)
     void entry.context
       .then((context) => context.close())
       .catch(() => {})
-      .finally(() => void entry.proxy.close())
+      .finally(() => void closeProxy(vault, entry.proxy))
   }
 }
 
@@ -1790,7 +2005,7 @@ async function startGate(
 async function pageParts(
   vault: VaultBrowser,
   page: Page,
-): Promise<Pick<Tab, "page" | "cdp" | "mainFrameId" | "documents">> {
+): Promise<Pick<Tab, "page" | "cdp" | "mainFrameId" | "documents" | "traces">> {
   // Every wait on the page ends: none of Playwright's has no timeout.
   page.setDefaultTimeout(ACTION_TIMEOUT_MS)
   page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS)
@@ -1802,7 +2017,28 @@ async function pageParts(
   // Every tab and popup, before PCP lets it load anything.
   if (vault.mode === "window") await keepOffScreen(cdp)
 
-  return { page, cdp, mainFrameId: frameTree.frame.id, documents }
+  return {
+    page,
+    cdp,
+    mainFrameId: frameTree.frame.id,
+    documents,
+    traces: newTraces(),
+  }
+}
+
+/**
+ * Gives a tab a new page in place of the one it has, which the caller
+ * closes. The secrets PCP typed into the tab go along (held.ts).
+ */
+async function replacePage(
+  vault: VaultBrowser,
+  tab: Tab,
+  page: Page,
+): Promise<void> {
+  const parts = await pageParts(vault, page)
+  carrySecrets(tab.page, page)
+  Object.assign(tab, parts, { dialog: null })
+  await listen(vault, tab, page)
 }
 
 /** What a tab listens for on its page, for as long as it is the tab's. */
@@ -1872,6 +2108,7 @@ async function attach(
     allowedHosts?: Iterable<string>
     exit?: TabExit | null
     persistent?: boolean
+    private?: boolean
     run?: TabRun | null
   },
 ): Promise<Tab> {
@@ -1885,6 +2122,7 @@ async function attach(
     privateAllowed: meta.privateAllowed,
     exit: meta.exit ?? null,
     persistent: meta.persistent ?? false,
+    private: meta.private ?? false,
     allowedHosts: new Set(meta.allowedHosts ?? []),
     control: "assistant",
     handoverSince: null,
@@ -1940,6 +2178,9 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
     parent = tabOfFrame(vault, openerId)
   }
 
+  // As of now: the parent's page may be another once the window is a tab.
+  const traces = opener ? parent?.traces : undefined
+
   // A popup a running script opened is closed as it comes: the script
   // reaches nothing but its own tab's site.
   if (!parent || parent.script || vault.tabs.size >= MAX_TABS) {
@@ -1964,9 +2205,17 @@ async function adoptPopup(vault: VaultBrowser, page: Page): Promise<void> {
     exit: parent.exit,
     // A window opens in its opener's context, whichever site it goes to.
     persistent: parent.persistent,
+    private: parent.private,
     run: parent.run,
   })
   tab.control = parent.control
+
+  // Pages that can reach into each other: not a "noopener" window's.
+  if (traces) {
+    traces.shared = true
+    tab.traces = traces
+  }
+
   const note = notePopup(vault, tab.mainFrameId, parent.mainFrameId)
 
   if (note) {
@@ -1991,16 +2240,38 @@ export function wantsPersistent(
 }
 
 /**
+ * The context PCP opens this address in for a tab without an exit: the
+ * persistent profile for one of its sites, the private context for a private
+ * address where the tab may reach those, else the snapshot context. The
+ * look-up only places the tab; the context's proxy checks every address
+ * again as it connects.
+ */
+export async function placementOf(
+  vault: VaultBrowser,
+  address: string | URL,
+  privateAllowed: boolean,
+): Promise<Placement> {
+  if (wantsPersistent(vault, address)) {
+    return { persistent: true, private: false }
+  }
+
+  return {
+    persistent: false,
+    private:
+      privateAllowed && (await resolvesPrivate(new URL(address).hostname)),
+  }
+}
+
+/**
  * A new, empty tab, through `exit` when given (in that exit's context), else
- * in the persistent profile with `persistent` (wantsPersistent of the
- * address it is opened for). Call it under withVault.
+ * in the context of `persistent` and `private` (placementOf the address it
+ * is opened for). Call it under withVault.
  */
 export async function openTab(
   vault: VaultBrowser,
   meta: Pick<Tab, "openedBy" | "tokenId" | "rules" | "privateAllowed"> & {
     run?: TabRun | null
-    persistent?: boolean
-  },
+  } & Partial<Placement>,
   exit?: TabExit & { dialer: ExitDialer },
 ): Promise<Tab> {
   if (vault.tabs.size >= MAX_TABS) {
@@ -2012,17 +2283,19 @@ export async function openTab(
 
   const persistent =
     !exit && meta.persistent === true && vault.persistent !== null
+  // Through an exit, what the tab may reach decides, whatever the address:
+  // names are looked up on the exit's side.
+  const isPrivate = exit ? meta.privateAllowed : meta.private === true
   const context = exit
-    ? await exitContextFor(vault, exit)
-    : persistent
-      ? vault.persistent!.context
-      : vault.context
+    ? await exitContextFor(vault, exit, isPrivate)
+    : await tabContext(vault, { exit: null, persistent, private: isPrivate })
   const page = await openPage(context, vault.mode)
 
   try {
     return await attach(vault, page, {
       ...meta,
       persistent,
+      private: isPrivate,
       exit: exit ? { id: exit.id, name: exit.name, label: exit.label } : null,
     })
   } catch (error) {
@@ -2052,8 +2325,7 @@ export function reopenTab(vault: VaultBrowser, tab: Tab): Promise<Reopened> {
     const page = await openPage(await tabContext(vault, tab), vault.mode)
 
     try {
-      Object.assign(tab, await pageParts(vault, page), { dialog: null })
-      await listen(vault, tab, page)
+      await replacePage(vault, tab, page)
     } catch (error) {
       await page.close().catch(() => {})
       throw error
@@ -2093,40 +2365,54 @@ export function reopenTab(vault: VaultBrowser, tab: Tab): Promise<Reopened> {
 
 /**
  * Puts a tab in the context the address PCP is about to open in it belongs
- * to (#205): a tab in the snapshot context that is to open one of the
- * persistent profile's sites moves there, and the reverse. A move closes
+ * to (placementOf): a tab in the snapshot context that is to open one of the
+ * persistent profile's sites (#205) moves there, one that is to open a
+ * private address it may reach to the private context, and the reverse. A
+ * move closes
  * its page and opens a blank one in the other context in its place, as a
  * reset does: the tab keeps its id, its token and the sites allowed for
  * it; what the page held (its history, a form) is gone. A tab with an exit
  * never moves. Call it in the tab's turn (or with the owner holding it),
- * right before the address is opened. Says whether it moved, and where.
+ * right before the address is opened. Says whether it moved: into the
+ * persistent profile, out of it, or between the other two.
  */
 export async function placeTab(
   vault: VaultBrowser,
   tab: Tab,
   address: string | URL,
-): Promise<"persistent" | "snapshot" | null> {
+): Promise<"persistent" | "snapshot" | "network" | null> {
   if (tab.exit) return null
-  const want = wantsPersistent(vault, address)
-  if (want === tab.persistent) return null
+  const want = await placementOf(vault, address, tab.privateAllowed)
+
+  if (want.persistent === tab.persistent && want.private === tab.private) {
+    return null
+  }
 
   noteTrail(tab, "moved", String(address))
   const old = tab.page
-  tab.persistent = want
-  const page = await openPage(await tabContext(vault, tab), vault.mode)
+  const from = { persistent: tab.persistent, private: tab.private }
+  const page = await openPage(
+    await tabContext(vault, { exit: null, ...want }),
+    vault.mode,
+  )
 
   try {
-    Object.assign(tab, await pageParts(vault, page), { dialog: null })
-    await listen(vault, tab, page)
+    await replacePage(vault, tab, page)
   } catch (error) {
-    tab.persistent = !want
     await page.close().catch(() => {})
     throw error
   }
 
+  // It counts in the context it leaves until its page there is gone.
   await bounded(old.close(), ACTION_TIMEOUT_MS, "page.close").catch(() => {})
+  Object.assign(tab, want)
+  recomputePrivate(vault)
   if (vault.persistent) vault.persistent.changes++
-  return want ? "persistent" : "snapshot"
+  return want.persistent
+    ? "persistent"
+    : from.persistent
+      ? "snapshot"
+      : "network"
 }
 
 /** Marks a call on a tab of the persistent profile: a change to save. */
@@ -2170,17 +2456,35 @@ export function solveMayOpen(
   )
 }
 
-function fetchContext(vault: VaultBrowser): Promise<BrowserContext> {
-  vault.fetchContext ??= newBrowserContext(
-    vault.browser,
-    vault.mode,
-    contextOptions(
-      vault.browser.version(),
+function fetchContext(
+  vault: VaultBrowser,
+  privateAllowed: boolean,
+): Promise<FetchContext> {
+  const existing = vault.fetchContexts.get(privateAllowed)
+  if (existing) return existing
+
+  const made = (async () => {
+    // A private address only as the site a page here was opened for.
+    const proxy = await contextProxy(vault, {
+      check: (address, port, host) =>
+        verdict(
+          vault,
+          address,
+          port,
+          privateAllowed &&
+            [...vault.solves.values()].some(
+              (solve) => solve.privateAllowed && solve.hostname === host,
+            ),
+        ),
+    })
+    const context = await newBrowserContext(
+      vault.browser,
       vault.mode,
-      process.platform,
-      vault.region.timeZone,
-    ),
-  ).then((context) => {
+      optionsThrough(vault, proxy),
+    ).catch(async (error) => {
+      await closeProxy(vault, proxy)
+      throw error
+    })
     // A page read for web_fetch opens no windows: the gate refuses what a
     // popup would load, and the window is closed.
     context.on("page", (page) => {
@@ -2189,17 +2493,16 @@ function fetchContext(vault: VaultBrowser): Promise<BrowserContext> {
         .then((opener) => (opener ? page.close() : undefined))
         .catch(() => {})
     })
-    return context
-  })
-  vault.fetchContext.catch(() => {
-    vault.fetchContext = null
-  })
+    return { context, proxy }
+  })()
+  vault.fetchContexts.set(privateAllowed, made)
+  made.catch(() => vault.fetchContexts.delete(privateAllowed))
 
-  return vault.fetchContext
+  return made
 }
 
 /**
- * A blank page in the fetch context, allowed to open `url`'s site only:
+ * A blank page in the request's fetch context, allowed to open `url`'s site only:
  * for web_fetch (solve.ts). Close it with closeSolvePage.
  */
 export async function openSolvePage(
@@ -2217,7 +2520,8 @@ export async function openSolvePage(
   let page: Page | null = null
 
   try {
-    page = await openPage(await fetchContext(vault), vault.mode)
+    const { context, proxy } = await fetchContext(vault, privateAllowed)
+    page = await openPage(context, vault.mode)
     const documents = watchDocuments(page)
     const cdp = await page.context().newCDPSession(page)
     const { frameTree } = await cdp.send("Page.getFrameTree")
@@ -2228,6 +2532,7 @@ export async function openSolvePage(
     else await cdp.detach().catch(() => {})
     const solve: Solve = {
       page,
+      proxy,
       mainFrameId: frameTree.frame.id,
       host: siteKey(url),
       hostname: bareName(url.hostname),

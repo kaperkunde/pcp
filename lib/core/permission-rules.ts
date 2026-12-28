@@ -30,6 +30,12 @@ export const PERMISSION_KEEP_MS = 7 * 24 * 60 * 60_000
 export const REUSE_EXECUTED_MS = 15 * 60_000
 
 /**
+ * How long that identical call waits for a run the owner just allowed that
+ * is still going, rather than asking them again.
+ */
+export const RUNNING_CALL_WAIT_MS = 20_000
+
+/**
  * The most other waiting requests one answer that leaves a standing rule
  * settles (#211); the rest it covers stay waiting, and the owner is told.
  */
@@ -175,6 +181,21 @@ export function isOpen(
   now = new Date(),
 ): boolean {
   return row.status === "pending" && row.expiresAt.getTime() > now.getTime()
+}
+
+/**
+ * Whether the token that made a request may still be used. A dead token's
+ * request can stay open but waits for nobody: no answer to it runs
+ * anything (owner-queue.ts `waitingRequestsWhere` is the same as a query).
+ */
+export function tokenIsLive(
+  token: { revokedAt: Date | null; expiresAt: Date | null },
+  now = new Date(),
+): boolean {
+  return (
+    token.revokedAt === null &&
+    (token.expiresAt === null || token.expiresAt.getTime() > now.getTime())
+  )
 }
 
 /**

@@ -57,7 +57,8 @@ so in the summary; the bump itself waits for the request.
 - Secrets are decrypted in `lib/core/secrets.ts` and used in
   `lib/core/upstream.ts` (headers, a wrapper's bound placeholders, and a
   secret the browser types). Nothing returns a secret value to an assistant;
-  `revealSecret` and `revealTotpCode` are for the owner's own screen. A
+  `revealSecret` and `revealTotpCode` are for the owner's own screen; the one
+  other way a value leaves is the voice key hand-off, below. A
   field that takes a secret by name finds it only through
   `secret-refs.ts resolveSecretRef` with its use (text everywhere, one-time
   codes only where the browser types, managed kinds never, and with its
@@ -168,7 +169,10 @@ so in the summary; the bump itself waits for the request.
   becomes shared only by the owner's hand (`shareSkill`) or a `skill_change`
   with `share` (renaming it out of `/skills/mine/`), written as shown. A
   deleted token's stay, the owner's alone. A change to the SKILL.md shape
-  stays backward compatible.
+  stays backward compatible. A skill valid under the Agent Skills
+  specification fits as it is (`MAX_SKILL_*` in `constants.ts`, each with
+  its reason); what a listing shows of a long description is cut
+  (`MAX_LISTED_DESCRIPTION`), never refused.
 - Every tool PCP exposes is defined through `lib/core/tools/` (PCP's
   layer over `@kaperkunde/mcp`: its meta keys, error codes, placeholders,
   owner reasons and permission links): PCP's own
@@ -384,8 +388,12 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   (`repos/personal-data.ts`, pure), which a public repository waits on
   until each hit is fixed or ticked; Confirm pushes exactly what was shown
   (its `basis`) or opens the review again. Never a push of several items
-  at once. From a trusted read-and-write repository only a `textOnly`
-  change applies by itself; an item imported from a read-only repository
+  at once. An item linked two-way is pushed by sync after that (`sync.ts`:
+  a due sync, keep mine, an approved merge), and each of those pushes asks
+  `needsShareReview` first: where the repository is not private and a file
+  it would change has a hit, nothing is pushed and the item waits as
+  `local`, its note saying so, for the push's review.
+  From a trusted read-and-write repository only a `textOnly` change applies by itself; an item imported from a read-only repository
   is pinned, and everything else waits on the item (`pending`, named by
   its git id) and applies only as the owner was shown it, while its
   `basis` holds. Nothing syncs without a
@@ -474,7 +482,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   on the request's page (`applyAccessRequest`), with what they chose there:
   levels for its token, tiers through `setToolTier` (every server of the
   definition, which the page says) or the vault's setting, the agent's
-  rule through `writeToolRule` over the rule as proposed (`was`).
+  rule through `writeToolRule` over the rule as proposed (`was`), all in
+  one transaction (`writeSavedAccess`: every read and write in it takes
+  its `tx`).
   No decision and nothing the assistant sends writes them, and blocked
   tools stay out of what it can name. The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`
@@ -674,7 +684,9 @@ storageConnect`), never in the background, and SFTP for nothing else;
   only on the owner's own answer), Always allow or Block (the token's
   folder level, never the tool's), never Allow for, never by the AI agent.
   Underneath, the store checks the real path each name resolves to
-  (`pathGuard` in `files.ts` and `encrypted.ts`): a link never leads past
+  (`pathGuard` in `files.ts` and `encrypted.ts`), its names as the server
+  lists them (`storedNames`: a server may ignore case, and REALPATH may
+  answer the spelling it was given): a link never leads past
   a level, a listing or find never shows a blocked folder, and a find does
   not enter one that asks (`not_searched`); and `openResult` refuses a
   kept file whose folder no longer allows the use (`as`: "use" for a
@@ -1023,6 +1035,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
 - `lib/core/openapi` never fetches a remote `$ref`, never follows a redirect
   on a call, and never lets an argument set a header or leave the base URL.
   A schema is untrusted input: new limits go in `openapi/limits.ts`.
+  An MCP server's requests follow a redirect within its origin only, the
+  SDK's rule (`redirect: "manual"`, which `checkedFetch` honours): never set
+  the transport's `redirectPolicy` to `follow`.
   The size of a schema is the owner's limit (`resourceLimits().specBytes`,
   Settings → Resources), never a constant; YAML is read by js-yaml in a worker
   thread (`prepareSpecText`, `openapi/yaml-worker.cjs`) and kept as JSON text
@@ -1127,7 +1142,7 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   on the Browser page (only there: no tool, argument or linked repository
   sets them; `persistent-sites.ts`, a host or its subdomains by
   `siteCovers`'s rule) open in Chromium's own default context, a real
-  profile (`launchPersistentContext`, one Chromium, the same proxy, gate,
+  profile (`launchPersistentContext`, one Chromium, the same gate,
   address checks and downloads policy). While the browser runs, that
   profile is plaintext in a folder of kind `profile` (`scratch.ts`, mode 0700) under a folder in memory (`memoryBase`: a tmpfs, the container's
   `/tmp` or `/dev/shm`; none on a Mac, and then there is no persistent
@@ -1152,14 +1167,22 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through its proxy (`proxy.ts`), which checks the address it dials as web
   fetch does, and every page a tab's main frame opens passes the gate in
   `runtime.ts`: the driving token's web fetch site lines, a site the owner
-  allowed for that tab, or the owner's own control; PCP's own site never. Service
+  allowed for that tab, or the owner's own control; PCP's own site never. A
+  proxy knows the context, not the tab, so every context has its own and
+  reaches private addresses only while every tab in it may
+  (`recomputePrivate`): the snapshot context never, the private context
+  (`placementOf`; sign-ins shared by `shared-sign-ins.ts`) for the tabs that
+  may, an exit's and web_fetch's one of each. A new context gets its proxy
+  from `contextProxy` and a test in `private-reach.test.ts`. Service
   workers are refused at that gate, not by a browser option. No tool
   reads or sets cookies or storage directly. JavaScript runs only through
   `evaluate` (`browser/evaluate.ts`): Destructive, asked of the owner per
   site with the whole script shown (`script_use`, with `noteOwnerAsked`;
   Run it once, or a level for the site kept as a `web_fetch_rule` of kind
-  `script`, `browser-scripts.ts`), refused while a field holds a typed
-  secret, and while it runs the tab reaches its own site's registrable
+  `script`, `browser-scripts.ts`), refused in a document PCP typed a
+  secret into or that shows one, as `type` refuses a secret in a document a
+  script ran in (`browser/traces.ts`: by the main frame's loader id, a window
+  and its opener sharing one record until a reset), and while it runs the tab reaches its own site's registrable
   domain (`scriptReaches` in `browser-scripts.ts`: any host of the same
   eTLD+1 by the public suffix list, never an IP address, localhost, a
   public suffix or PCP's own address) and the extra hosts the owner allowed
@@ -1348,7 +1371,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   and every address PCP reaches is `google/endpoints.ts` (public addresses
   only). A refused refresh token (`invalid_grant`) marks the account
   `needs_reconnect`, deletes its tokens and makes the servers read as not
-  connected; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
+  connected; a refused client (`invalid_client`) keeps the tokens and asks the
+  owner to check it; a 429 is a `pcpThrottle` for the gate. Tools keep the normal
   levels (nothing is allowed by connecting). Google's servers ask per call
   (form elicitation, `approval_choice`): PCP declares form elicitation for
   them only (revision 2026-07-28 where a server offers it, negotiated:
@@ -1387,7 +1411,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`decidePermission` → `settleCovered`, checked by `permission-cover.ts`
   with the gateway's own reads, never by name; never `restoreKept`, a
   hand-over or a proposal; at most `MAX_SETTLED_WITH`), each claimed and run
-  as allow-once runs it, its outcome naming the answer (#211).
+  as allow-once runs it, its outcome naming the answer (#211), but never as a
+  call the owner read (`ownerAllowed: false`): a browser site still asks, and
+  a wrapper's run is not an approved one.
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes
@@ -1417,7 +1443,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through `pcp_request_tools` (#251), which grants nothing: the request's
   page offers the ask unticked and only the owner's save there
   (`agent/grant.ts`) adds a tool, then it reviews again; a review that
-  asked never approves. The owner's instructions per tool (#252,
+  asked never approves, nor one of a request longer than it reads
+  (`requestCut`). The owner's instructions per tool (#252,
   `agent/tool-rules.ts`, sealed under `agent_tool_rule:<id>`, written only
   from the owner's pages) go into every review of the tool's calls as the
   owner's, outside the fences; instructions a review suggests
@@ -1458,6 +1485,68 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   and settles nothing else; proposals only get a recommendation. Limits go
   in `agent/limits.ts`, and a new way the agent acts gets a test against
   `agent/fake-llm.ts` (`agent/review.test.ts`).
+- Voice (`lib/core/voice/`, the iOS app): a token made by a sign-in that
+  asked for the `voice` scope is the owner's phone (`api_token.voice_device`,
+  set once on the consent page, never by a tool or a later edit) and is not
+  an assistant's: `/mcp` refuses it, and it works only on `/api/voice/v1/`
+  (`lib/server/voice-route.ts`, the one wrapper). "Share voice keys with
+  this phone" (`voice_keys`) is the owner's alone: ticked to start only for
+  the app's own return address (`voice/app-identity.ts`), written only by
+  their confirmed approval of the sign-in or the token page's switch behind
+  `confirmOwner`. The one secret value PCP hands out is the key of a
+  provider in the vault's `voice` setting, to such a token while the box is
+  ticked, from `upstream.ts voiceKeyForDevice` alone, over
+  `POST /api/voice/v1/voice/providers/<id>/key`: never through an MCP tool,
+  never a secret the setting does not use, never a managed kind, with a
+  request-log line that names the secret and never holds the value, at most
+  `VOICE_KEY_HANDOFFS_PER_HOUR`. A key typed in the app is stored as a new
+  text secret scoped to the voice setting (`handoff.ts storeTypedKey`; never
+  over a name PCP holds), and an address typed there is one PCP never
+  requests itself: of the direct providers it asks only ElevenLabs, for its
+  voices, and Orq, for its models as Settings → Voice opens, at the address
+  `voice/providers.ts` names (`voiceProviderHeader`); an assistant's
+  `list_voices` asks the same lists, no more often than `VOICE_LIST_RATE`. An API endpoint of the
+  owner's at Orq's router (`orqOrigin`) has Orq's models and voices too, asked
+  with its own secret at its own origin (`orqEndpointHeader`). Orq's catalog is
+  read without a key, both its lists as untrusted text, bounded and in memory
+  for a minute (`voice/orq-models.ts`).
+  A provider's address is never changed afterwards, and an API endpoint of
+  the owner's becomes one only by their press on Settings → Voice (the use
+  is the grant), for the address and key it had then: `voice/target.ts`,
+  which says what each provider comes to now, asks for the press again once
+  either moved. The setting is the owner's alone (`OWNER_ONLY_SETTINGS`), but
+  for a provider's model and voice: `change_voice`, a tool at the owner's
+  levels of the vault's server of kind `voice` (`voice/settings-server.ts`),
+  sets those two through `config.ts chooseVoice` and never takes a provider,
+  address, key or phone; and
+  each provider's key a use of its secret (`SETTING_USES.voice`). A
+  self-hosted voice is reached only through the SSH connection
+  (`upstream.ts voiceService`, as `searchService`) and re-framed by
+  `voice/speech-relay.ts`, bounded and kept nowhere. `speak`, `ask` and
+  `listen` are PCP's own tools behind execute; the `voice_id` the phone made
+  is the credential within its vault, pinned to the first token that uses
+  it, and only the phone that opened it streams it. What the phone sends as
+  the owner's words is framed as recognised speech from their phone and
+  never answers a permission request: the phone gets the link
+  (`voice/approvals.ts`) and the owner presses the button on PCP's page.
+  Channels, inboxes and waiting calls are memory only, bounded in
+  `voice/limits.ts`, never stored, logged or exported; the one thing of a
+  call that is kept is what any tool call keeps (the arguments of one that
+  asks the owner, sealed in its request; the duplicate guard's short
+  answer). Turns are marked delivered only once a live token's call that
+  still has its client takes them; a phone's token that is revoked or
+  deleted takes its conversations with it (`channel.ts endTokenChannels`),
+  and its stream ends with the sign-in that opened it. What the owner's yes
+  ran for the phone is never run again by its retry
+  (`permissions.ts answeredCall`), and an identical call made while that
+  run is under way waits for it, whoever makes it, never asking again
+  (`stillRunning`). A device's tools are
+  PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
+  which groups it offers and never a name, description or schema; they are
+  an ordinary server's tools (kind `device`, levels start at ask, the
+  owner's alone to change), reach the phone only while its stream is open,
+  and are never in a linked repository. A new route, tool or catalogue
+  entry gets a test (`voice/*.test.ts`, against `voice/fake-phone.ts`).
 - Server Actions live in `lib/actions/`, read the session with
   `requireContext()`, call `lib/core`, and return an `ActionState`. Forms
   use `useActionState`. Route handlers exist only for the gateway, OAuth
@@ -1471,6 +1560,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (`app/api/files/[secret]/`: curl from an assistant's own computer, a
   `share_file` link's download with its Range, and the upload page's PUTs
   and Done, the link's secret its only credential),
+  the voice app's API (`app/api/voice/v1/`: a stream and its posts, which a
+  Server Action cannot carry; a bearer token of a voice device, no session,
+  no cookie),
   the browser's live view
   (`app/api/browser/tabs/[id]/`: a stream of a tab's pictures and the
   owner's input, which an action cannot carry; the same origin check and
@@ -1479,10 +1571,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   can be larger than an action's answer, a sound or a video a byte range;
   streamed from the SSH server or the data folder, decrypted as it is read,
   kept nowhere; `?inline=1` as `storage/browse.ts servedPreview` says,
-  sandboxed and nosniff; the same origin check and session), and the files a waiting call
+  sandboxed and nosniff; the same origin check and session), the files a waiting call
   carries (`app/api/permissions/[id]/files/[result]/`: a preview or download
   needs Content-Type and Content-Disposition; the same origin check and
-  session).
+  session), and published pages (`app/pages/[id]/`: PCP's own page around
+  one, which must carry none of the app, its styles or its scripts;
+  `app/pages/[id]/site/`: its files, each with its own Content-Type, the
+  sandbox of `PAGE_CSP` and byte ranges; no session, the random id the
+  credential).
 - The owner is asked by link only: a result hands the assistant a link to
   PCP's page, to end its reply with (`linkLastText`: nothing after it, or
   Claude's apps fold it out of sight; several links in one reply all go at
@@ -1506,7 +1602,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   confirmed it with their password (or Touch ID). It never undoes a
   revocation: into an existing vault, a token the file has live that the
   vault revoked or deleted since is written revoked with its grant blanked
-  (`carriedRevocations`), and the preview marks it. A
+  (`carriedRevocations`), and the preview marks it; and the vault's own
+  export never changes its password or recovery key, which stay the ones in
+  use now (`keptOwnerGrants`). A
   migration that adds a column fails `pnpm typecheck` in
   `lib/core/backup-format.ts` until the format carries it, with the column's
   default so older files still restore.
@@ -1628,7 +1726,10 @@ assistant reads it; a procedure the owner approved for assistants to follow
 is a "skill" ("Skills" in the UI); a wrapper whose tools drive the browser
 is a "browser flow"; a GitHub repository PCP shares items with is a "linked
 repository"; what web_fetch reaches is a "site" (a host), and a level
-every token follows is "for all tokens" ("All tokens" in the UI); unlocking
+every token follows is "for all tokens" ("All tokens" in the UI); the
+owner's iPhone with the voice app is "your phone" ("the owner's iPhone" to
+an assistant), and the key of a voice provider that PCP may hand it is a
+"voice key"; unlocking
 or confirming with a fingerprint in the Mac app is "Touch ID". No operator
 vocabulary in the UI: no "DEK", "grant", "KEK" outside code comments and
 ARCHITECTURE.md.

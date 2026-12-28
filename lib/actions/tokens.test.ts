@@ -14,6 +14,7 @@ import {
 } from "@/lib/core/sessions"
 import { scratchDatabase } from "@/lib/core/test-db"
 import { setupVault } from "@/lib/core/vault"
+import { signInPhone } from "@/lib/core/voice/fake-phone"
 
 // A new expiry brings an expired token back: a lasting way into the vault,
 // so a session alone, which can be copied, must not give it one.
@@ -30,7 +31,7 @@ vi.mock("@/lib/server/session", () => ({
   requireContext: async () => (signedIn.session as ResolvedSession).ctx,
 }))
 
-const { updateTokenAction } = await import("./tokens")
+const { setVoiceKeysAction, updateTokenAction } = await import("./tokens")
 
 const PASSWORD = "correct horse battery staple"
 const IDLE = { status: "idle" } as const
@@ -164,5 +165,68 @@ describe("updateTokenAction", () => {
     // A form that does not show it leaves it alone.
     await updateTokenAction(IDLE, form({ ...fields, memoryMigration: "on" }))
     expect(await migrating()).toBe(false)
+  })
+})
+
+describe("setVoiceKeysAction", () => {
+  const shares = async (id: string) =>
+    (await getApiToken(session.ctx, id)).voiceKeys
+
+  it("takes the owner to share the voice keys, and only their press to stop", async () => {
+    const { tokenId: id } = await signInPhone(session.ctx)
+
+    for (const password of [undefined, "wrong"]) {
+      expect(
+        await setVoiceKeysAction(
+          IDLE,
+          form({ id, voiceKeys: "on", ...(password ? { password } : {}) }),
+        ),
+      ).toMatchObject({ status: "error" })
+      expect(await shares(id)).toBe(false)
+    }
+
+    expect(
+      await setVoiceKeysAction(
+        IDLE,
+        form({ id, voiceKeys: "on", password: PASSWORD }),
+      ),
+    ).toMatchObject({ status: "ok" })
+    expect(await shares(id)).toBe(true)
+
+    const stopped = await setVoiceKeysAction(IDLE, form({ id }))
+    expect(stopped).toMatchObject({
+      status: "ok",
+      message:
+        "This phone may still hold a copy. To end it for certain, replace the key at the provider.",
+    })
+    expect(await shares(id)).toBe(false)
+  })
+
+  it("refuses an assistant's token, and the token's other form never sets it", async () => {
+    const { id } = await createApiToken(session.ctx, {
+      name: "Claude",
+      allowAllServers: true,
+    })
+    expect(
+      await setVoiceKeysAction(
+        IDLE,
+        form({ id, voiceKeys: "on", password: PASSWORD }),
+      ),
+    ).toMatchObject({ status: "error" })
+    await updateTokenAction(
+      IDLE,
+      form({
+        id,
+        name: "Claude",
+        access: "all",
+        expiresIn: "keep",
+        voiceKeys: "on",
+        voiceDevice: "on",
+      }),
+    )
+    expect(await getApiToken(session.ctx, id)).toMatchObject({
+      voiceDevice: false,
+      voiceKeys: false,
+    })
   })
 })

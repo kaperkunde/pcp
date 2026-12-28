@@ -44,6 +44,12 @@ services:
     # larger file under Settings → Resources. install.sh does the same.
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=1g
+    # PCP runs as an ordinary user on ports above 1024 and needs none of
+    # root's capabilities, nor a program that would give it more rights.
+    # install.sh does the same. Docker from the snap store starts no container
+    # with no-new-privileges: take the security_opt line out there.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Optional. The time zone and language of the browser PCP runs follow the
     # container's, which has neither and so shows sites UTC and en-US, however
     # far from that you are. install.sh passes the host's on; here, set yours

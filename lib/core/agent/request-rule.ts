@@ -79,7 +79,8 @@ export async function reviewRuleFor(
  * The owner's save on a request's page: the tool's instructions as they
  * left them (empty clears them), and with `agentApproves` the asking
  * token's own level for the tool at Agent approves. Answers whether the
- * request still waits, for the caller to have it reviewed again.
+ * request still waits, for the caller to take the decision the agent made
+ * (review.ts applyReview) or have it reviewed again.
  */
 export async function saveReviewRule(
   ctx: VaultContext,

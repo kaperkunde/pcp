@@ -4,6 +4,7 @@ import { canonicalJson } from "../permission-rules"
 
 import { serializeItem, type ItemDocument } from "./documents"
 import type { RepoFiles } from "./layout"
+import type { ReviewFlag } from "./review"
 
 /**
  * A fingerprint of an item, for sync to tell whether it changed since it
@@ -15,6 +16,25 @@ import type { RepoFiles } from "./layout"
  */
 export function localHash(document: ItemDocument): string {
   return filesHash(serializeItem(document))
+}
+
+/**
+ * What an item's review rests on in the vault: the item it would write over
+ * (null: none), and every flag as the owner reads it, since what the vault
+ * says of an item (found-review.ts) can change while the item does not.
+ */
+export function reviewBasis(
+  current: ItemDocument | null,
+  flags: ReviewFlag[],
+): string {
+  return createHash("sha256")
+    .update(
+      canonicalJson({
+        current: current && localHash(current),
+        flags: flags.map((flag) => flag.message),
+      }),
+    )
+    .digest("hex")
 }
 
 /** SHA-256 of a file set, in canonical JSON, hex. */

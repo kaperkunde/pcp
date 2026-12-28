@@ -557,6 +557,125 @@ describe("an MCP server limited to public addresses", () => {
   })
 })
 
+describe("an MCP server that redirects, signed in to with a header", () => {
+  let mcp: TestApi
+  let other: TestApi
+
+  /** A stateless server with one tool; `redirects` sends paths elsewhere. */
+  const answering = (redirects: () => Record<string, string> = () => ({})) =>
+    startTestApi((request, res) => {
+      const location = redirects()[request.url]
+
+      if (location) {
+        res.statusCode = 307
+        res.setHeader("location", location)
+        return res.end()
+      }
+
+      if (request.method !== "POST") {
+        res.statusCode = 405
+        return res.end()
+      }
+
+      const { id, method } = JSON.parse(request.body) as {
+        id?: number
+        method: string
+      }
+
+      if (id === undefined) {
+        res.statusCode = 202
+        return res.end()
+      }
+
+      return json(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result:
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "moved", version: "1" },
+              }
+            : { tools: [{ name: "ping", inputSchema: { type: "object" } }] },
+      })
+    })
+
+  beforeEach(async () => {
+    other = await answering()
+    mcp = await answering(() => ({
+      "/old": "/mcp",
+      "/away": `${other.origin}/mcp`,
+    }))
+  })
+
+  afterEach(async () => {
+    await mcp.close()
+    await other.close()
+  })
+
+  /** Connects as openUpstream does for a public-only server. */
+  async function listChecked(path: string) {
+    const client = new Client(PCP_CLIENT_INFO)
+
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${mcp.origin}${path}`), {
+          requestInit: { headers: { "X-Api-Key": "key-1" } },
+          fetch: checkedFetch(
+            { publicOnly: true, addressCheck: () => true },
+            { followRedirects: true },
+          ),
+        }),
+      )
+      return (await client.listTools()).tools.map((tool) => tool.name)
+    } finally {
+      await client.close()
+    }
+  }
+
+  async function syncOwned(path: string) {
+    const { id } = await createServer(ctx, {
+      name: "Moved",
+      url: `${mcp.origin}${path}`,
+      authType: "header",
+      authHeaderName: "X-Api-Key",
+      authValueTemplate: "{{secret}}",
+      authSecretId: NEW_SECRET,
+      authSecretValue: "key-1",
+    })
+    return syncServerTools(ctx, await getServer(ctx, id), PUBLIC)
+  }
+
+  it("keeps the header within the server's origin", async () => {
+    expect(await listChecked("/old")).toEqual(["ping"])
+    expect(await syncOwned("/old")).toMatchObject({ status: "ok" })
+
+    const arrived = mcp.requests.filter((request) => request.url === "/mcp")
+    expect(arrived.length).toBeGreaterThan(0)
+    for (const request of arrived) {
+      expect(request.headers["x-api-key"]).toBe("key-1")
+    }
+  })
+
+  it("does not follow one to another origin, and names the address", async () => {
+    await expect(listChecked("/away")).rejects.toThrow(
+      `Redirect to ${other.origin}/mcp not followed`,
+    )
+    expect(other.requests).toHaveLength(0)
+  })
+
+  it("does the same for a server the owner added", async () => {
+    const result = await syncOwned("/away")
+
+    expect(result.status).toBe("error")
+    expect(result.message).toContain(
+      `Moved redirects to ${other.origin}/mcp (HTTP 307), which PCP does not follow.`,
+    )
+    expect(other.requests).toHaveLength(0)
+  })
+})
+
 describe("an MCP server as it describes and answers its tools", () => {
   let mcp: TestApi
 

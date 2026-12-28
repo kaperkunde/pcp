@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto"
+import { createHash, X509Certificate } from "node:crypto"
 import { promises as dnsPromises } from "node:dns"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -350,25 +350,59 @@ export const acmeIssuer: Issuer = async ({
   return { key: key.toString(), cert }
 }
 
+/** id-pe-acmeIdentifier, RFC 8737. */
+const ACME_IDENTIFIER_OID = "1.3.6.1.5.5.7.1.31"
+const DAY_MS = 24 * 60 * 60 * 1000
+
 /**
  * The certificate that answers a TLS-ALPN-01 challenge for `domain`:
  * self-signed, naming it, carrying the key authorization's SHA-256 in the
  * acmeIdentifier extension (RFC 8737). Its key is made for it and thrown
  * away with it.
+ *
+ * Made here, not by acme-client's createAlpnCertificate: that one's key usage
+ * leaves out digitalSignature, and the desktop app's crypto (Electron's
+ * BoringSSL) refuses to serve such a certificate (KEY_USAGE_BIT_INCORRECT).
  */
 export async function alpnCertificate(
   domain: string,
   keyAuthorization: string,
 ): Promise<{ key: string; cert: string }> {
-  const acme = await import("acme-client")
-  const [key, cert] = await acme.crypto.createAlpnCertificate(
-    { identifier: { type: "dns", value: domain } } as Parameters<
-      typeof acme.crypto.createAlpnCertificate
-    >[0],
-    keyAuthorization,
-    await acme.crypto.createPrivateEcdsaKey(),
-  )
-  return { key: key.toString(), cert: cert.toString() }
+  const x509 = await import("@peculiar/x509")
+  const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" }
+  const keys = await crypto.subtle.generateKey(algorithm, true, [
+    "sign",
+    "verify",
+  ])
+  const digest = createHash("sha256").update(keyAuthorization).digest()
+  const cert = await x509.X509CertificateGenerator.createSelfSigned({
+    keys,
+    signingAlgorithm: algorithm,
+    name: [{ CN: [domain] }],
+    notBefore: new Date(Date.now() - DAY_MS),
+    notAfter: new Date(Date.now() + DAY_MS),
+    extensions: [
+      new x509.BasicConstraintsExtension(false, undefined, true),
+      new x509.KeyUsagesExtension(x509.KeyUsageFlags.digitalSignature, true),
+      new x509.SubjectAlternativeNameExtension([
+        { type: "dns", value: domain },
+      ]),
+      // The value is a DER OCTET STRING (tag 4) of the 32 bytes.
+      new x509.Extension(
+        ACME_IDENTIFIER_OID,
+        true,
+        Buffer.concat([Buffer.from([0x04, digest.length]), digest]),
+      ),
+    ],
+  })
+
+  return {
+    key: x509.PemConverter.encode(
+      await crypto.subtle.exportKey("pkcs8", keys.privateKey),
+      "PRIVATE KEY",
+    ),
+    cert: cert.toString("pem"),
+  }
 }
 
 /** Advice when the name does not point at this network: PCP asks anyway. */

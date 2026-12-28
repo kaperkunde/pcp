@@ -29,7 +29,7 @@ What you end up with:
   ```
 
   On a Mac or Windows PC, the PCP app needs no Docker at all: download it
-  from the [README](../README.md#on-your-own-computer), set up your vault
+  from the [install guide](install.md#on-your-own-computer), set up your vault
   (step 3) and carry on with step 4, which works the same for it. If you
   would rather run the container there, install
   [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start
@@ -75,7 +75,8 @@ installer again):
 - `PCP_CHANNEL=develop`: follow develop's builds, every change as soon as it
   is built and ahead of the releases (they may break); `PCP_CHANNEL=stable`
   goes back to the releases from the next one on.
-- `PCP_VERSION=1.2.3`: a release other than the latest, for this run only.
+- `PCP_VERSION=1.2.3`: a release other than the latest. PCP stays at it, with
+  no daily update, until you run the installer again without it.
 - `PCP_INSECURE_SKIP_VERIFY=1`: start an image whose signature does not
   check out, for this run only (see [Signed images](#6-keeping-it-running)).
 
@@ -254,7 +255,7 @@ claude mcp add --transport http pcp https://yourname.duckdns.org/mcp \
   --header "Authorization: Bearer pcp_…"
 ```
 
-The [README](../README.md#use-it) explains servers, secrets, tokens and
+[Using PCP](using-pcp.md#in-pcp) explains servers, secrets, tokens and
 permissions.
 
 ## 6. Keeping it running
@@ -294,12 +295,16 @@ line for your crontab. The timer runs a copy of the installer, kept in
 `~/.local/share/pcp/install.sh`; as root, in `/usr/local/lib/pcp/install.sh`,
 whatever `HOME` is, so that only root can change what root runs.
 `PCP_AUTO_UPDATE=0` takes it away again: `pcp-update.timer` and the copy.
+A run with a pinned `PCP_VERSION` takes the timer away too, so the daily update
+does not undo the pin, but keeps the setting: the next run without
+`PCP_VERSION` brings it back. If the daily update is a line in your crontab,
+take that line out yourself while PCP is pinned.
 Under Podman too: an installer from before images were signed left the
 daily update to Podman's own `podman-auto-update.timer`, which starts
 whatever the tag names with nothing checked. That goes on until the
 installer runs again: run the install line once more, or use **Install and
 restart**, and it takes PCP's unit off that timer (the timer itself stays
-on, since other containers may use it).
+on, since other containers may use it) and sets up its own instead.
 
 **Install and restart** works through a second timer, `pcp-update-request.timer`,
 which runs a copy of the installer every 30 seconds. It looks into the
@@ -312,10 +317,22 @@ and the button away; a pinned `PCP_VERSION` has no button.
 Both timers run the installer that comes with the new image: after pulling
 it, the copy reads `install.sh` out of that image (never out of the running
 PCP) and, when it differs, takes it as the copy and lets it finish the
-update, so what a newer installer sets up (the graphics card, say) reaches
-an existing install without running the line again. If you added drop-ins of your own in
+update, so what a newer installer sets up (the graphics card, or a change to
+the timers themselves) reaches an existing install without running the line
+again. If you added drop-ins of your own in
 `~/.config/containers/systemd/pcp.container.d/`, the installer keeps them and
 lists them when it writes the unit, so you can check they are still needed.
+
+**When a new version does not start.** The installer keeps the PCP that was
+running until the new one answers. If the new one cannot be started, or does
+not answer within 90 seconds, it puts the previous one back with its
+settings and says so (for the timers, in the journal: `journalctl --user -u
+pcp-update` or `-u pcp-update-request`, without `--user` as root); the next
+update tries again. The exception is a new version that has already changed
+PCP's database: an older PCP may not be able to use it, so the installer
+leaves the new one trying to start and says that instead. Your vault stays in
+its volume either way, and a later version, installed with the install line,
+takes over from there.
 
 **Signed images.** Every image PCP publishes, `ghcr.io/kaperkunde/pcp` and
 `ghcr.io/kaperkunde/pcp-sandbox`, releases and develop's builds alike, is

@@ -58,6 +58,45 @@ describe("find_files's name pattern", () => {
     expect(globMatcher("A.txt", { caseSensitive: true })("a.txt")).toBe(false)
   })
 
+  it("fits what is around several stars, in order and without overlap", () => {
+    expect(globMatcher("*")("")).toBe(true)
+    expect(globMatcher("a*a")("a")).toBe(false)
+    expect(globMatcher("a*a")("aa")).toBe(true)
+    expect(globMatcher("*ab*ab")("ab")).toBe(false)
+    expect(globMatcher("*ab*ab")("xababab")).toBe(true)
+    expect(globMatcher("*b*a*")("ab")).toBe(false)
+    expect(globMatcher("*?*?*")("a")).toBe(false)
+    expect(globMatcher("*?.[jp]*g")("scan.1.PNG")).toBe(true)
+    expect(globMatcher("*.*")("a/b.c")).toBe(false)
+    // One character, however it is stored.
+    expect(globMatcher("*?😀?")("a😀é")).toBe(true)
+    expect(globMatcher("??")("😀")).toBe(false)
+
+    // The same matcher, asked again.
+    const scan = globMatcher("*scan*.pdf")
+    expect(["scan.pdf", "x", "my scan 2.pdf"].map(scan)).toEqual([
+      true,
+      false,
+      true,
+    ])
+  })
+
+  it("answers at once however many stars the pattern has", () => {
+    const name = "a".repeat(255)
+    const started = performance.now()
+
+    for (const glob of [
+      `${"*?".repeat(20)}z`,
+      `${"*?".repeat(99)}z`,
+      `${"*a".repeat(99)}z`,
+      `*${"a".repeat(198)}z`,
+    ]) {
+      expect(globMatcher(glob)(name)).toBe(false)
+    }
+
+    expect(performance.now() - started).toBeLessThan(100)
+  })
+
   it("refuses a slash and an empty pattern", () => {
     expect(() => globMatcher("scans/*.pdf")).toThrow(/without a slash/)
     expect(() => globMatcher("")).toThrow(/1 to/)

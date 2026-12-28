@@ -14,6 +14,7 @@ import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 import { setFetchPrivate, setFetchRuleShared } from "../web-fetch"
 import { chromiumExecutable } from "./executable"
+import { holdSecret, maskTyped } from "./held"
 import {
   browserOverview,
   forgetPersistentProfile,
@@ -159,7 +160,9 @@ describe.skipIf(!executable)(
       expect(persistent.persistent).toBe(true)
       expect(snapshot.persistent).toBe(false)
       expect(persistent.page.context()).toBe(vault().persistent!.context)
-      expect(snapshot.page.context()).toBe(vault().context)
+      // The test's site is on this machine: the private context, which shares
+      // the snapshot's sign-ins.
+      expect(snapshot.page.context()).toBe(vault().privateContext!.context)
       // Its folder is under the memory folder while the browser runs.
       expect(vault().persistent!.dir.startsWith(base)).toBe(true)
       expect(profileFolders()).toHaveLength(1)
@@ -199,12 +202,17 @@ describe.skipIf(!executable)(
       await savePersistentSites(ctx, ["127.0.0.2"])
       const tab = await open(`${api.origin}/first`)
       expect(tab.persistent).toBe(false)
+      holdSecret(tab.page, "Shop", "hunter2-hunter2")
 
       await ownerNavigate(ctx, tab.id, {
         url: `${keptOrigin}/set`,
         publicUrl: PUBLIC_URL,
       })
       expect(tabOf(tab.id)).toBe(tab)
+      // What PCP typed into the tab goes along to its new page.
+      expect(maskTyped(tab.page, "is hunter2-hunter2")).toBe(
+        "is [secret: Shop]",
+      )
       expect(tab.persistent).toBe(true)
       expect(tab.page.context()).toBe(vault().persistent!.context)
 
@@ -218,7 +226,7 @@ describe.skipIf(!executable)(
         publicUrl: PUBLIC_URL,
       })
       expect(tab.persistent).toBe(false)
-      expect(tab.page.context()).toBe(vault().context)
+      expect(tab.page.context()).toBe(vault().privateContext!.context)
     })
 
     it("is saved only with a key: a close without one keeps what was there", async () => {

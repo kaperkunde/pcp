@@ -221,7 +221,7 @@ try { if (parent !== window) { parent.document.title; reached.push("parent") } }
 try { await fetch("/files", { credentials: "include" }); reached.push("files") } catch {}
 document.querySelector("#pcp").textContent = "reached: " + reached.join()`,
     "zone.json": `{"zone":"Zuid"}`,
-    "about/index.html": `<p>About this map</p>`,
+    "about/index.html": `<p>About this map</p><a href="../">Home</a>`,
   }
   for (const [name, text] of Object.entries(files)) {
     await run("save_file", { path: `map-${RUN}/${name}`, text })
@@ -247,6 +247,8 @@ document.querySelector("#pcp").textContent = "reached: " + reached.join()`,
   await expect(frame.locator("#out")).toHaveText("Zuid 52.35")
   await frame.getByRole("link", { name: "About" }).click()
   await expect(frame.getByText("About this map")).toBeVisible()
+  await frame.getByRole("link", { name: "Home" }).click()
+  await expect(frame.locator("#out")).toHaveText("Zuid 52.35")
 
   // The owner, signed in, gives it no more; nor does its file on its own.
   await page.goto(at)

@@ -203,7 +203,9 @@ export async function addCommonRepoAction(
 export async function syncRepoAction(id: string): Promise<RepoActionResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
-    const results = await syncRepo(ctx, id)
+    const results = await syncRepo(ctx, id, {
+      publicUrl: await publicUrlFor(ctx),
+    })
 
     return {
       message:
@@ -222,7 +224,8 @@ export async function syncRepoAction(id: string): Promise<RepoActionResult> {
 export async function syncItemAction(id: string): Promise<RepoActionResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => ({
-    message: (await syncItem(ctx, id)).message,
+    message: (await syncItem(ctx, id, { publicUrl: await publicUrlFor(ctx) }))
+      .message,
   }))
 
   revalidate()
@@ -275,6 +278,7 @@ export async function addItemsAction(
       items: items.map((item) => ({
         root: String(item.root),
         hash: String(item.hash),
+        basis: String(item.basis),
         ...(Array.isArray(item.alsoAllow)
           ? { alsoAllow: item.alsoAllow.map(String) }
           : {}),
@@ -465,7 +469,7 @@ export async function setExcludedAction(
  */
 export async function importItemAction(
   repoId: string,
-  choice: { commit: string; root: string; hash: string },
+  choice: { commit: string; root: string; hash: string; basis: string },
   _previous: RepoActionResult,
   formData: FormData,
 ): Promise<RepoActionResult> {
@@ -477,6 +481,7 @@ export async function importItemAction(
         {
           root: String(choice.root),
           hash: String(choice.hash),
+          basis: String(choice.basis),
           instance: {
             ...instanceInputFrom(formData),
             // Only where the form showed them (an endpoint's); otherwise
@@ -522,7 +527,7 @@ export async function importItemAction(
  */
 export async function importServiceAction(
   repoId: string,
-  choice: { commit: string; root: string; hash: string },
+  choice: { commit: string; root: string; hash: string; basis: string },
   _previous: RepoActionResult,
   formData: FormData,
 ): Promise<RepoActionResult> {
@@ -542,6 +547,7 @@ export async function importServiceAction(
             {
               root: String(choice.root),
               hash: String(choice.hash),
+              basis: String(choice.basis),
               service: {
                 input: { ...input, env },
                 launch: (launchCtx, launchInput) =>
@@ -599,7 +605,16 @@ export async function answerChangeAction(
           return { message: "Applied as you were shown it.", lines: notes }
         }
         case "keep":
-          return { message: (await keepMine(ctx, itemId, { sha })).message }
+          return {
+            message: (
+              await keepMine(
+                ctx,
+                itemId,
+                { sha },
+                { publicUrl: await publicUrlFor(ctx) },
+              )
+            ).message,
+          }
         default:
           await declineChange(ctx, itemId, { sha })
           return {

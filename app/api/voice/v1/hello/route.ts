@@ -1,0 +1,45 @@
+import { deviceSummary } from "@/lib/core/voice/device/server"
+import {
+  MAX_HOLD_SECONDS,
+  MAX_SAY_CHARS,
+  MAX_TURN_CHARS,
+  STREAM_HEARTBEAT_MS,
+  VOICE_MIN_PROTOCOL,
+  VOICE_PROTOCOL,
+} from "@/lib/core/voice/limits"
+import { sessionsSetup } from "@/lib/core/voice/sessions"
+import { voiceSummary } from "@/lib/core/voice/setup"
+import { PCP_VERSION } from "@/lib/core/version"
+import { voiceRoute } from "@/lib/server/voice-route"
+
+export const runtime = "nodejs"
+export const dynamic = "force-dynamic"
+
+/** What the app asks first: who it is to PCP, and what is set up. */
+export const GET = voiceRoute({}, async (scope) => {
+  const [server, sessions, voice] = await Promise.all([
+    deviceSummary(scope),
+    sessionsSetup(scope),
+    voiceSummary(scope),
+  ])
+
+  return {
+    protocol: VOICE_PROTOCOL,
+    min_protocol: VOICE_MIN_PROTOCOL,
+    pcp_version: PCP_VERSION,
+    device: {
+      token_id: scope.tokenId,
+      token_name: scope.tokenName,
+      share_keys: scope.shareKeys,
+      server,
+    },
+    sessions,
+    voice,
+    limits: {
+      say_chars: MAX_SAY_CHARS,
+      turn_chars: MAX_TURN_CHARS,
+      hold_s: MAX_HOLD_SECONDS,
+      heartbeat_s: STREAM_HEARTBEAT_MS / 1_000,
+    },
+  }
+})

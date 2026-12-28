@@ -9,10 +9,8 @@ import { Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { createPickedSecretAction } from "@/lib/actions/secrets"
 import { suggestSecretName } from "@/lib/secret-suggestion"
-import {
-  loginNameHints,
-  secretFieldHints,
-} from "@/components/secret-field-hints"
+import { loginNameHints } from "@/components/secret-field-hints"
+import { SecretInput } from "@/components/secret-input"
 
 export type SecretOption = { id: string; name: string }
 
@@ -191,14 +189,12 @@ export function SecretPicker({
               htmlFor={`${id}-new-value`}
               hint="Saved encrypted under Secrets, where you can rotate it later."
             >
-              <Input
+              <SecretInput
                 id={`${id}-new-value`}
                 ref={valueField}
-                type="password"
                 value={newValue}
                 onChange={(event) => setNewValue(event.target.value)}
                 onKeyDown={onEnter}
-                {...secretFieldHints}
               />
             </Field>
           </div>

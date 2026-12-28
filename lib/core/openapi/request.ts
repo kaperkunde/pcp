@@ -452,7 +452,10 @@ export function buildRequest(
   const basePath = base.pathname.replace(/\/+$/, "")
   const url = new URL(base.origin)
   url.pathname = `${basePath}${path}`
-  url.search = query.toString()
+  // URLSearchParams writes a space as "+", which only a form decoder reads as
+  // one: RFC 3986, and so a Signature V4 check, takes it as a plus. A plus in
+  // a value is %2B by now, so every "+" here is a space.
+  url.search = query.toString().replace(/\+/g, "%20")
 
   const inside =
     url.origin === base.origin &&

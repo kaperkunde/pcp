@@ -57,7 +57,7 @@ export default async function TokenAdvancedPage({
       readAgentConfig(ctx),
     ])
   const otherTokens = tokens
-    .filter((other) => other.id !== id)
+    .filter((other) => other.id !== id && !other.voiceDevice)
     .map(({ id, name }) => ({ id, name }))
   // The app it was last used from, and the profile it is answered with.
   const seen = token.clientSeen
@@ -74,7 +74,9 @@ export default async function TokenAdvancedPage({
         description={
           locked
             ? "This token is revoked; nothing about it can change."
-            : "Everything this assistant may do, tool by tool. A level set here is this token's own, and wins over the one for all tokens."
+            : token.voiceDevice
+              ? "Everything this phone may do, tool by tool. A level set here is this token's own, and wins over the one for all tokens."
+              : "Everything this assistant may do, tool by tool. A level set here is this token's own, and wins over the one for all tokens."
         }
       />
 
@@ -141,16 +143,18 @@ export default async function TokenAdvancedPage({
           </List>
         </TokenSettingsForm>
         <List>
-          {otherTokens.length > 0 && !locked ? (
+          {otherTokens.length > 0 && !locked && !token.voiceDevice ? (
             <TokenCopyAccess tokenId={id} otherTokens={otherTokens} />
           ) : null}
-          <TokenClientProfile
-            tokenId={id}
-            chosen={token.clientProfile}
-            detectedLabel={detected.label}
-            profiles={CLIENT_PROFILES.map(({ id, label }) => ({ id, label }))}
-            locked={locked}
-          />
+          {token.voiceDevice ? null : (
+            <TokenClientProfile
+              tokenId={id}
+              chosen={token.clientProfile}
+              detectedLabel={detected.label}
+              profiles={CLIENT_PROFILES.map(({ id, label }) => ({ id, label }))}
+              locked={locked}
+            />
+          )}
           <ListRow
             title="Detected as"
             description={
@@ -189,41 +193,43 @@ export default async function TokenAdvancedPage({
         </List>
       </ListSection>
 
-      <ListSection
-        title="Instructions"
-        description="What this assistant is told at the start of every conversation, before anything else PCP says. Write it as you would to a person."
-        action={
-          instructions.outdated ? (
-            <Link
-              href="/tokens/instructions"
-              className="text-[13px] text-warning"
-            >
-              PCP&apos;s suggestion changed
-            </Link>
-          ) : undefined
-        }
-      >
-        <Card>
-          <TokenInstructionsEditor
-            tokenId={id}
-            text={instructions.text}
-            saved={instructions.saved}
-            locked={locked}
-          />
-        </Card>
-        <Disclosure
-          title="What it receives"
-          description={
-            answeredAs.mirrorInstructions
-              ? `Exactly what PCP gives this assistant when a conversation starts, as it would be now. It is answered as ${answeredAs.label}, which does not show these to the assistant, so PCP also repeats the key rules in its answers.`
-              : "Exactly what PCP gives this assistant when a conversation starts, as it would be now."
+      {token.voiceDevice ? null : (
+        <ListSection
+          title="Instructions"
+          description="What this assistant is told at the start of every conversation, before anything else PCP says. Write it as you would to a person."
+          action={
+            instructions.outdated ? (
+              <Link
+                href="/tokens/instructions"
+                className="text-[13px] text-warning"
+              >
+                PCP&apos;s suggestion changed
+              </Link>
+            ) : undefined
           }
         >
-          <pre className="max-h-[28rem] overflow-auto rounded-lg bg-field p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
-            {preview}
-          </pre>
-        </Disclosure>
-      </ListSection>
+          <Card>
+            <TokenInstructionsEditor
+              tokenId={id}
+              text={instructions.text}
+              saved={instructions.saved}
+              locked={locked}
+            />
+          </Card>
+          <Disclosure
+            title="What it receives"
+            description={
+              answeredAs.mirrorInstructions
+                ? `Exactly what PCP gives this assistant when a conversation starts, as it would be now. It is answered as ${answeredAs.label}, which does not show these to the assistant, so PCP also repeats the key rules in its answers.`
+                : "Exactly what PCP gives this assistant when a conversation starts, as it would be now."
+            }
+          >
+            <pre className="max-h-[28rem] overflow-auto rounded-lg bg-field p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+              {preview}
+            </pre>
+          </Disclosure>
+        </ListSection>
+      )}
 
       <TokenTools
         tokenId={id}
@@ -234,7 +240,7 @@ export default async function TokenAdvancedPage({
         agentOn={reviewsOn(agent)}
       />
 
-      {fetchRules ? (
+      {fetchRules && !token.voiceDevice ? (
         <WebFetchCard
           tokenId={id}
           rules={fetchRules}
@@ -244,39 +250,41 @@ export default async function TokenAdvancedPage({
         />
       ) : null}
 
-      <ListSection
-        title="It may propose"
-        description="What it proposes waits for you: you read it whole and decide on PCP's own page."
-      >
-        <TokenSettingsForm
-          token={token}
-          shows={["manageEndpoints", "manageWrappers"]}
-          locked={locked}
-          saveLabel="Save"
+      {token.voiceDevice ? null : (
+        <ListSection
+          title="It may propose"
+          description="What it proposes waits for you: you read it whole and decide on PCP's own page."
         >
-          <List>
-            <TokenOptionRow
-              option="manageEndpoints"
-              id="token-manage"
-              label="Changes to API endpoints"
-              caption={TOKEN_OPTIONS.manageEndpoints.detail}
-              defaultChecked={token.manageEndpoints}
-            />
-            <TokenOptionRow
-              option="manageWrappers"
-              id="token-wrappers"
-              label="Wrappers"
-              caption={TOKEN_OPTIONS.manageWrappers.detail}
-              defaultChecked={token.manageWrappers}
-            />
-            <ListRow
-              title="New servers and tool levels"
-              description="Any token may propose a server, an API endpoint or a mail account, and which tools it may run. You review and save them yourself."
-              trailing={<RowValue>Always on</RowValue>}
-            />
-          </List>
-        </TokenSettingsForm>
-      </ListSection>
+          <TokenSettingsForm
+            token={token}
+            shows={["manageEndpoints", "manageWrappers"]}
+            locked={locked}
+            saveLabel="Save"
+          >
+            <List>
+              <TokenOptionRow
+                option="manageEndpoints"
+                id="token-manage"
+                label="Changes to API endpoints"
+                caption={TOKEN_OPTIONS.manageEndpoints.detail}
+                defaultChecked={token.manageEndpoints}
+              />
+              <TokenOptionRow
+                option="manageWrappers"
+                id="token-wrappers"
+                label="Wrappers"
+                caption={TOKEN_OPTIONS.manageWrappers.detail}
+                defaultChecked={token.manageWrappers}
+              />
+              <ListRow
+                title="New servers and tool levels"
+                description="Any token may propose a server, an API endpoint or a mail account, and which tools it may run. You review and save them yourself."
+                trailing={<RowValue>Always on</RowValue>}
+              />
+            </List>
+          </TokenSettingsForm>
+        </ListSection>
+      )}
     </PageColumn>
   )
 }

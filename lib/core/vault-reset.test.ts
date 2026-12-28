@@ -37,6 +37,7 @@ import {
 import { setToolTier } from "./tool-tiers"
 import { isSetUp, ownerVault, setupVault, unlockOwnerVault } from "./vault"
 import { deleteVault } from "./vault-reset"
+import { announce, signInPhone } from "./voice/fake-phone"
 
 // Deleting the vault against a scratch database: every row of it goes, the
 // request log with it, the machine's settings stay, and PCP is back to
@@ -201,6 +202,8 @@ async function populate() {
     cookies: [],
     bytes: 2,
   })
+  // The owner's phone, its server and its tools.
+  await announce(await signInPhone(ctx, { keys: true }))
   await createMemory(ctx, { path: "notes.md", text: "Remember this." })
   const skill = await createSkill(ctx, {
     name: "release-notes",

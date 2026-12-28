@@ -58,6 +58,8 @@ export type FakeSshOptions = {
    * Off unless set: the server refuses the subsystem.
    */
   sftp?: boolean
+  /** SFTP finds names whatever their case, as a Mac's file system does. */
+  sftpIgnoresCase?: boolean
 }
 
 export type FakeSsh = {
@@ -226,7 +228,7 @@ export async function startFakeSsh(options: FakeSshOptions): Promise<FakeSsh> {
 
           if (options.sftp) {
             session.on("sftp", (accept) => {
-              serveSftp(accept(), sftpRequests)
+              serveSftp(accept(), sftpRequests, options.sftpIgnoresCase)
             })
           }
 
@@ -351,7 +353,9 @@ function openFlags(flags: number): number {
  * and unlinks), READDIR answers in batches and then EOF, an open with EXCL
  * fails on a name that is there. No extensions, so no posix-rename.
  */
-function serveSftp(sftp: SFTPWrapper, log: string[]): void {
+function serveSftp(sftp: SFTPWrapper, log: string[], ignoreCase = false): void {
+  const at = (path: string) => (ignoreCase ? onDisk(path) : path)
+
   const handles = new Map<
     string,
     { fd?: number; dir?: string[]; path: string }
@@ -369,7 +373,10 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("REALPATH", (reqid, path) => {
     log.push(`REALPATH ${path}`)
     try {
-      const real = fs.realpathSync(path === "" ? "." : path)
+      const given = path === "" ? "." : path
+      const found = fs.realpathSync(at(given))
+      // As OpenSSH's: links followed, other names answered as given.
+      const real = ignoreCase && found === at(given) ? given : found
       sftp.name(reqid, [{ filename: real, longname: real, attrs: {} as never }])
     } catch (error) {
       fail(reqid, error)
@@ -383,7 +390,7 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
     sftp.on(event, (reqid: number, path: string) => {
       log.push(`${event} ${path}`)
       try {
-        sftp.attrs(reqid, attrsOf(read(path)))
+        sftp.attrs(reqid, attrsOf(read(at(path))))
       } catch (error) {
         fail(reqid, error)
       }
@@ -393,8 +400,8 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("OPENDIR", (reqid, path) => {
     log.push(`OPENDIR ${path}`)
     try {
-      const names = fs.readdirSync(path)
-      sftp.handle(reqid, handle({ dir: names, path }))
+      const names = fs.readdirSync(at(path))
+      sftp.handle(reqid, handle({ dir: names, path: at(path) }))
     } catch (error) {
       fail(reqid, error)
     }
@@ -418,7 +425,11 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("OPEN", (reqid, filename, flags, attrs) => {
     log.push(`OPEN ${filename}`)
     try {
-      const fd = fs.openSync(filename, openFlags(flags), attrs?.mode ?? 0o644)
+      const fd = fs.openSync(
+        at(filename),
+        openFlags(flags),
+        attrs?.mode ?? 0o644,
+      )
       sftp.handle(reqid, handle({ fd, path: filename }))
     } catch (error) {
       fail(reqid, error)
@@ -452,7 +463,7 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
     log.push(`SETSTAT ${path}`)
     try {
       if (typeof attrs.mode === "number")
-        fs.chmodSync(path, attrs.mode & 0o7777)
+        fs.chmodSync(at(path), attrs.mode & 0o7777)
       ok(reqid)
     } catch (error) {
       fail(reqid, error)
@@ -462,7 +473,7 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("MKDIR", (reqid, path, attrs) => {
     log.push(`MKDIR ${path}`)
     try {
-      fs.mkdirSync(path, { mode: attrs?.mode ?? 0o755 })
+      fs.mkdirSync(at(path), { mode: attrs?.mode ?? 0o755 })
       ok(reqid)
     } catch (error) {
       fail(reqid, error)
@@ -472,7 +483,7 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("RMDIR", (reqid, path) => {
     log.push(`RMDIR ${path}`)
     try {
-      fs.rmdirSync(path)
+      fs.rmdirSync(at(path))
       ok(reqid)
     } catch (error) {
       fail(reqid, error)
@@ -482,7 +493,7 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
   sftp.on("REMOVE", (reqid, path) => {
     log.push(`REMOVE ${path}`)
     try {
-      fs.unlinkSync(path)
+      fs.unlinkSync(at(path))
       ok(reqid)
     } catch (error) {
       fail(reqid, error)
@@ -493,15 +504,37 @@ function serveSftp(sftp: SFTPWrapper, log: string[]): void {
     log.push(`RENAME ${from} ${to}`)
     try {
       // As OpenSSH's sftp-server: never over a name that is taken.
-      if (fs.existsSync(to) || isLink(to)) {
+      if (fs.existsSync(at(to)) || isLink(at(to))) {
         return sftp.status(reqid, STATUS_CODE.FAILURE)
       }
-      fs.renameSync(from, to)
+      fs.renameSync(at(from), at(to))
       ok(reqid)
     } catch (error) {
       fail(reqid, error)
     }
   })
+}
+
+/** The path as it is on disk, each name found whatever its case. */
+function onDisk(path: string): string {
+  let real = ""
+
+  for (const name of path.split("/").filter(Boolean)) {
+    let names: string[] = []
+
+    try {
+      names = fs.readdirSync(real || "/")
+    } catch {
+      // Not a folder: the name stays as given.
+    }
+
+    const found = names.includes(name)
+      ? name
+      : names.find((each) => each.toLowerCase() === name.toLowerCase())
+    real += `/${found ?? name}`
+  }
+
+  return real || "/"
 }
 
 function isLink(path: string): boolean {

@@ -8,6 +8,7 @@ import {
   type HostLookup,
 } from "../openapi/address"
 import type { SendOptions } from "../openapi/transport"
+import { registrableDomain } from "../registrable-domain"
 
 /**
  * The addresses a calendar account has: the CalDAV server the owner typed
@@ -134,32 +135,24 @@ export function davSendOptions(
   return elsewhere ? { publicOnly: true } : {}
 }
 
-/** The domain a host belongs to for the home rule: it without its first label. */
-function parentDomain(host: string): string | null {
-  if (isIP(host) !== 0) {
+/**
+ * What a home on another host has to be under: the typed host without its
+ * first label (caldav.icloud.com → icloud.com), and the registrable domain
+ * both belong to. Null for an IP address and for a host that is itself a
+ * registrable domain (example.com, example.co.uk, you.duckdns.org): what is
+ * above it is a public suffix, whose other names belong to others.
+ */
+function homeDomain(
+  typedHost: string,
+): { parent: string; registrable: string } | null {
+  const host = typedHost.toLowerCase().replace(/\.$/, "")
+  const registrable = registrableDomain(host)
+
+  if (registrable === null || host === registrable) {
     return null
   }
 
-  const labels = host.toLowerCase().replace(/\.$/, "").split(".")
-
-  // caldav.icloud.com → icloud.com; never a bare top-level domain, and
-  // never a two-letter second level under a country (example.co.uk's
-  // parent is example.co.uk itself, not co.uk).
-  if (labels.length < 3) {
-    return null
-  }
-
-  const parent = labels.slice(1)
-
-  if (
-    parent.length === 2 &&
-    parent[0]!.length <= 3 &&
-    parent[1]!.length === 2
-  ) {
-    return null
-  }
-
-  return parent.join(".")
+  return { parent: host.slice(host.indexOf(".") + 1), registrable }
 }
 
 /**
@@ -193,14 +186,14 @@ export function acceptedAddress(
     return url.toString()
   }
 
-  const parent = parentDomain(bareHostname(origin))
+  const domain = homeDomain(bareHostname(origin))
   const host = bareHostname(url).toLowerCase()
 
   if (
     url.protocol === "https:" &&
-    parent !== null &&
-    isIP(host) === 0 &&
-    host.endsWith(`.${parent}`)
+    domain !== null &&
+    host.endsWith(`.${domain.parent}`) &&
+    registrableDomain(host) === domain.registrable
   ) {
     return url.toString()
   }
@@ -211,4 +204,35 @@ export function acceptedAddress(
 /** Whether an address is somewhere other than the typed origin. */
 export function isElsewhere(address: string, typed: string): boolean {
   return new URL(address).origin !== new URL(typed).origin
+}
+
+/**
+ * Whether an id's object part names one object in its calendar, also once a
+ * server has decoded it: no backslash (a separator to URL parsing), and no
+ * empty, `.` or `..` part, percent-encoded or with a path parameter. Other
+ * percent-encoding is fine: ids carry names as the server spells them.
+ */
+export function isObjectName(name: string): boolean {
+  return (
+    !name.includes("\\") &&
+    !name
+      .replace(/%2e/gi, ".")
+      .split(/\/|%2f|%5c/i)
+      .some((part) => /^\.{0,2}(;.*)?$/.test(part))
+  )
+}
+
+/** An object's address, directly inside its calendar; null for any other. */
+export function objectAddress(calendar: string, name: string): string | null {
+  const base = calendar.endsWith("/") ? calendar : `${calendar}/`
+
+  if (!isObjectName(name)) {
+    return null
+  }
+
+  const href = new URL(`./${name}`, base).toString()
+
+  return href.startsWith(base) && /^[^/?#]+$/.test(href.slice(base.length))
+    ? href
+    : null
 }

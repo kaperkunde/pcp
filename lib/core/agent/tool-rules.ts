@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import type { VaultContext } from "../context"
 import { asBytes, decryptString, encryptString } from "../crypto"
 import { db } from "../db"
@@ -23,6 +25,8 @@ import { HIDDEN } from "./text"
  * tool found by a keyed hash of its name, bound to its server. A tool with
  * no instructions and reviews on has no row.
  */
+
+type Client = Prisma.TransactionClient | ReturnType<typeof db>
 
 type Sealed = { tool: string; instructions: string; review?: boolean }
 
@@ -73,8 +77,13 @@ export function cleanInstructions(text: string): string {
   return clean
 }
 
-async function ruleRow(ctx: VaultContext, serverId: string, tool: string) {
-  const row = await db().agentToolRule.findFirst({
+async function ruleRow(
+  ctx: VaultContext,
+  serverId: string,
+  tool: string,
+  client: Client = db(),
+) {
+  const row = await client.agentToolRule.findFirst({
     where: {
       vaultId: ctx.vaultId,
       serverId,
@@ -251,21 +260,22 @@ export async function writeToolRule(
   serverId: string,
   tool: string,
   change: { instructions?: string; review?: boolean },
+  client: Client = db(),
 ): Promise<void> {
   const instructions =
     change.instructions === undefined
       ? undefined
       : cleanInstructions(change.instructions)
-  const server = await db().mcpServer.findFirst({
+  const server = await client.mcpServer.findFirst({
     where: { id: serverId, vaultId: ctx.vaultId },
     select: { id: true },
   })
 
-  if (!server || !(await findTool(ctx, serverId, tool))) {
+  if (!server || !(await findTool(ctx, serverId, tool, client))) {
     throw notFound("That tool")
   }
 
-  const found = await ruleRow(ctx, serverId, tool)
+  const found = await ruleRow(ctx, serverId, tool, client)
   const next: Sealed = {
     tool,
     instructions: instructions ?? found?.opened.instructions ?? "",
@@ -273,7 +283,7 @@ export async function writeToolRule(
   }
   const existing =
     found?.row ??
-    (await db().agentToolRule.findFirst({
+    (await client.agentToolRule.findFirst({
       where: {
         vaultId: ctx.vaultId,
         serverId,
@@ -284,7 +294,7 @@ export async function writeToolRule(
 
   if (!next.instructions && next.review) {
     if (existing) {
-      await db().agentToolRule.delete({ where: { id: existing.id } })
+      await client.agentToolRule.delete({ where: { id: existing.id } })
     }
     return
   }
@@ -299,12 +309,12 @@ export async function writeToolRule(
   )
 
   if (existing) {
-    await db().agentToolRule.update({ where: { id }, data: { sealed } })
+    await client.agentToolRule.update({ where: { id }, data: { sealed } })
     return
   }
 
   if (
-    (await db().agentToolRule.count({ where: { vaultId: ctx.vaultId } })) >=
+    (await client.agentToolRule.count({ where: { vaultId: ctx.vaultId } })) >=
     AGENT_MAX_TOOL_RULES
   ) {
     throw invalid(
@@ -312,7 +322,7 @@ export async function writeToolRule(
     )
   }
 
-  await db().agentToolRule.create({
+  await client.agentToolRule.create({
     data: {
       id,
       vaultId: ctx.vaultId,

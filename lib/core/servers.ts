@@ -57,14 +57,17 @@ import {
   deleteSecret,
   validateSecretValue,
 } from "./secrets"
+import { readVoiceProviders } from "./voice/config"
 
 /**
  * The registry of servers a vault can reach, and how each one is
  * authenticated to. A server is an MCP server, an API endpoint (kind
  * "openapi", lib/core/endpoints.ts), a mail account (kinds "jmap" and
  * "imap", lib/core/mail/), a calendar account (kind "caldav",
- * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/) or a storage
- * root, a folder on an SSH server (kind "storage", lib/core/storage/).
+ * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
+ * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
+ * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
+ * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -88,6 +91,8 @@ export type ServerKind =
   | "wrapper"
   | "service"
   | "storage"
+  | "device"
+  | "voice"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -102,6 +107,8 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "wrapper",
   "service",
   "storage",
+  "device",
+  "voice",
 ]
 
 /**
@@ -135,6 +142,28 @@ export const STORAGE_URL = "pcp:storage"
 /** A folder on one of the owner's SSH servers, read and written over SFTP. */
 export function isStorageKind(kind: string): kind is "storage" {
   return kind === "storage"
+}
+
+/**
+ * A phone's url: its tools run on the phone, over the stream it opens to
+ * PCP (lib/core/voice/), so nothing is reached at an address.
+ */
+export const DEVICE_URL = "pcp:device"
+
+/** The owner's phone with the voice app, whose own tools are its server's. */
+export function isDeviceKind(kind: string): kind is "device" {
+  return kind === "device"
+}
+
+/**
+ * PCP Voice's url: its tools read and change the vault's own voice setting
+ * (lib/core/voice/settings-server.ts), so nothing is reached at an address.
+ */
+export const VOICE_URL = "pcp:voice"
+
+/** The model and voice PCP Voice speaks with, as a server of PCP's own. */
+export function isVoiceKind(kind: string): kind is "voice" {
+  return kind === "voice"
 }
 
 /** A mail account rather than an MCP server or an API endpoint. */
@@ -173,6 +202,10 @@ export function kindNoun(kind: string): string {
       return "the browser"
     case "wrapper":
       return "a wrapper"
+    case "device":
+      return "your phone"
+    case "voice":
+      return "PCP Voice"
     case "service":
       return "a service"
     case "storage":
@@ -1475,8 +1508,19 @@ export async function setServerEnabled(
   id: string,
   enabled: boolean,
 ): Promise<void> {
-  await getServer(ctx, id)
+  const existing = await getServer(ctx, id)
   await db().mcpServer.update({ where: { id }, data: { enabled } })
+  if (enabled) return
+
+  // What is open through it ends with it: an SSH server's own connection,
+  // and for a VPN service the one its exit goes out on. A store or service
+  // on the same SSH server opens it again with its next call.
+  if (existing.kind === "ssh") closeSshConnections(id)
+  const exits = await db().exit.findMany({
+    where: { serviceId: id },
+    select: { serverId: true },
+  })
+  for (const exit of exits) closeSshConnections(exit.serverId)
 }
 
 /**
@@ -1544,6 +1588,17 @@ export async function deleteServer(ctx: VaultContext, id: string) {
     }
   }
 
+  // It would be made again with the next request, its levels forgotten.
+  if (
+    isVoiceKind(existing.kind) &&
+    (await readVoiceProviders(ctx)).length > 0
+  ) {
+    throw new PcpError(
+      "state",
+      "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+    )
+  }
+
   // Its exits go with it (a cascade), and their levels with them.
   const exits = await db().exit.findMany({
     where: { OR: [{ serverId: id }, { serviceId: id }] },
@@ -1556,6 +1611,13 @@ export async function deleteServer(ctx: VaultContext, id: string) {
         kind: "exit",
         key: { in: exits.map((exit) => exit.id) },
       },
+    })
+  }
+  // The phone keeps its token: it makes a server anew when it next calls.
+  if (isDeviceKind(existing.kind)) {
+    await db().apiToken.updateMany({
+      where: { vaultId: ctx.vaultId, deviceServerId: id },
+      data: { deviceServerId: null },
     })
   }
   await db().mcpServer.delete({ where: { id } })

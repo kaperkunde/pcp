@@ -85,6 +85,9 @@ export async function approveSignInAction(
             },
           },
       publicUrl,
+      // Read only for a phone (approveAuthorization), which the request
+      // says, never this form; confirmed with the password above.
+      { keys: field(formData, "voiceKeys") === "on" },
     )
 
     return { redirect }

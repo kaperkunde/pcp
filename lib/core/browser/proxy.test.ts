@@ -112,6 +112,28 @@ describe("the browser's proxy", () => {
     expect(proxy.refusal("example.com")).toBeNull()
   })
 
+  it("closes what is open to private addresses when told to", async () => {
+    api = await startTestApi((_, res) => res.end("ok"))
+    proxy = await startBrowserProxy({ check: () => "ok" })
+    const { host } = new URL(api.origin)
+    const socket = net.connect(proxy.port, "127.0.0.1")
+    const closed = new Promise<void>((resolve) =>
+      socket.once("close", () => resolve()),
+    )
+    socket.on("error", () => {})
+    await new Promise<void>((resolve) => {
+      socket.once("data", () => resolve())
+      socket.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`)
+    })
+    expect(socket.destroyed).toBe(false)
+
+    proxy.closePrivate()
+
+    await closed
+    // A new one is the check's to decide, as before.
+    expect((await viaProxy(`${api.origin}/page`)).status).toBe(200)
+  })
+
   it("checks every address a name resolves to", async () => {
     api = await startTestApi((_, res) => res.end("secret"))
     const port = new URL(api.origin).port

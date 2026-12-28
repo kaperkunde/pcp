@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { htmlToMarkdown } from "../fetch/html"
+import { htmlToMarkdown } from "@kaperkunde/mcp/web"
 import {
   isJsonData,
   leftOutNote,
@@ -85,5 +85,47 @@ describe("read_page's text", () => {
     expect(isJsonData("[1]")).toBe(false)
     expect(isJsonData(`"${"x".repeat(MIN_JSON_BLOCK_CHARS)}"`)).toBe(false)
     expect(isJsonData(`{${"x".repeat(MIN_JSON_BLOCK_CHARS)}}`)).toBe(false)
+  })
+})
+
+describe("what a page hides, however deep it is", () => {
+  const HIDDEN =
+    '<p hidden>SECRET</p><p style="display:none">SECRET</p><p aria-hidden="true">SECRET</p>'
+
+  it.each([
+    ["div", 5],
+    ["div", 99],
+    ["div", 150],
+    ["li", 20],
+    ["blockquote", 40],
+  ])("stays out inside nested <%s>, %i deep", (tag, depth) => {
+    const [open, close] =
+      tag === "li" ? ["<ul><li>", "</li></ul>"] : [`<${tag}>`, `</${tag}>`]
+    const { markdown } = readableMarkdown(
+      `<body>${open.repeat(depth)}<p>seen</p>${HIDDEN}${close.repeat(depth)}</body>`,
+      "https://example.com/",
+    )
+
+    expect(markdown).toContain("seen")
+    expect(markdown).not.toContain("SECRET")
+  })
+})
+
+describe("a page made to be slow", () => {
+  // Each took from seconds to minutes; the bound leaves room for a busy machine.
+  it.each([
+    ["spaces in a block of code", `<pre>a${" ".repeat(500_000)}b</pre>`],
+    ["non-breaking spaces", `<p>a${"\u00a0".repeat(500_000)}b</p>`],
+    ["many hidden elements", "<p hidden>x</p>".repeat(30_000)],
+    [
+      "code inside code",
+      `${"<code>".repeat(300)}[${"1,".repeat(200_000)}x]${"</code>".repeat(300)}`,
+    ],
+  ])("reads %s within a few seconds", (_name, html) => {
+    const started = performance.now()
+
+    readableMarkdown(html, "https://example.com/")
+
+    expect(performance.now() - started).toBeLessThan(5_000)
   })
 })

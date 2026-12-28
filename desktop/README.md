@@ -107,6 +107,16 @@ pnpm dist --arch x64         # another arch of this OS
 pnpm dist --dir              # an unpacked app, for a quick look
 ```
 
+On Linux, `pnpm stage && pnpm smoke` (under `xvfb-run -a` without a display)
+starts the app with a data folder of its own, waits until the server answers
+`/api/health` and quits it; CI does it on every pull request. A unit test
+runs on Electron's Node, whose crypto is BoringSSL, from the repository root:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 desktop/node_modules/electron/dist/electron \
+  node_modules/vitest/vitest.mjs run lib/core/ssh
+```
+
 `scripts/stage.mjs` writes `./server` and keeps only the better-sqlite3
 binary for the platform and arch being packaged. better-sqlite3 13 is built
 on Node-API, so the binary it ships loads in any Electron's Node and nothing
@@ -166,8 +176,9 @@ unsigned update. A checkout (`pnpm start`) never updates itself.
 Releases are signed on macOS: the repository holds the macOS secrets below,
 so both Mac apps carry PCP's Developer ID signature, are notarized, and open
 without a warning. The Windows secrets are not set, so the installer is
-unsigned and SmartScreen needs **More info → Run anyway**. The README says so
-where the links are.
+unsigned and SmartScreen needs **More info → Run anyway**. The
+[install guide](../docs/install.md#on-your-own-computer) says so where the
+links are.
 
 Without certificates (a fork, or `pnpm dist` in a checkout) a build is not
 signed by anyone, deliberately (`CSC_IDENTITY_AUTO_DISCOVERY=false`). On
@@ -233,5 +244,6 @@ secret, releases build as before and Touch ID uses the file.
 The app leaves the vault behind on purpose: the Windows uninstaller keeps
 `%APPDATA%\PCP` (`deleteAppDataOnUninstall: false`), and dragging the Mac
 app to the Trash keeps `~/Library/Application Support/PCP`. The owner's steps
-are in the main README, under "Starting over or uninstalling"; **Settings →
-Delete vault** empties the data folder's vault without removing the app.
+are in the install guide, under
+[Starting over or uninstalling](../docs/install.md#starting-over-or-uninstalling);
+**Settings → Delete vault** empties the data folder's vault without removing the app.

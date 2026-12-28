@@ -5,11 +5,12 @@ import type { VaultContext } from "../context"
 import { startTestApi, type TestApi } from "../openapi/test-api"
 import { createSecret } from "../secrets"
 import { getServer, listServers } from "../servers"
+import { writeServer } from "../server-meta"
 import { scratchDatabase } from "../test-db"
 import { callServerTool, syncServerTools } from "../upstream"
 import { setupVault } from "../vault"
 import { createCalendarAccount, updateCalendarAccount } from "./accounts"
-import { acceptedAddress, validateCalDavUrl } from "./addresses"
+import { acceptedAddress, objectAddress, validateCalDavUrl } from "./addresses"
 import { createFakeCalDav, type FakeCalDav } from "./fake-caldav"
 
 /** The words of a refusal PCP wrote (isError): nothing was done. */
@@ -203,6 +204,17 @@ describe("adding an account", () => {
     expect(row.statusMessage).toMatch(/refused the credentials/)
   })
 
+  it("finds a kept home again when it is not one it would accept", async () => {
+    const id = await account()
+    const home = `${api.origin}/dav/123456/calendars/`
+
+    await writeServer(ctx, id, { davHomeUrl: "https://calendars.example/1/" })
+    const { calendars } = await call(id, "list_calendars")
+
+    expect(calendars).toHaveLength(4)
+    expect((await getServer(ctx, id)).davHomeUrl).toBe(home)
+  })
+
   it("forgets the home when the address or sign-in changes", async () => {
     const id = await account()
     const { reconnect } = await updateCalendarAccount(ctx, id, {
@@ -280,6 +292,31 @@ describe("addresses", () => {
         "https://dav.co.uk/",
       ),
     ).toBeNull()
+  })
+
+  it("tells a host's own domain by the public suffix list", () => {
+    const accepted = (home: string, typed: string) =>
+      acceptedAddress(
+        `https://${home}/`,
+        `https://${typed}/`,
+        `https://${typed}/`,
+      )
+
+    // Names under a private public suffix are each their own.
+    expect(accepted("other.duckdns.org", "you.duckdns.org")).toBeNull()
+    expect(accepted("other.herokuapp.com", "dav.herokuapp.com")).toBeNull()
+    expect(accepted("other.com.au", "dav.com.au")).toBeNull()
+    expect(accepted("a.b.github.io", "dav.x.github.io")).toBeNull()
+    expect(accepted("you.github.io", "github.io")).toBeNull()
+    // Also where the suffix is further down than the typed host's parent.
+    expect(accepted("b.s3.amazonaws.com", "dav.amazonaws.com")).toBeNull()
+
+    // A host under one's own name there, and a short domain, are fine.
+    expect(accepted("p1.you.duckdns.org", "dav.you.duckdns.org")).not.toBeNull()
+    expect(accepted("p1.abc.de", "dav.abc.de")).not.toBeNull()
+    // Only under the typed host's parent, not all of its domain.
+    expect(accepted("p1.example.com", "dav.team.example.com")).toBeNull()
+    expect(accepted("p1.example.com", "example.com")).toBeNull()
   })
 })
 
@@ -534,6 +571,89 @@ describe("calendars and events", () => {
       ),
     ).toMatch(/occurrence/)
     expect(fake.requests.length).toBe(sent)
+  })
+
+  it("takes only ids that name one object in their calendar", async () => {
+    const id = await account()
+    const sent = fake.requests.length
+    const objects = [
+      "%2e%2e",
+      ".%2E",
+      "%2e",
+      "..\\work\\a.ics",
+      "x\\a.ics",
+      "%2e%2e\\work\\a.ics",
+      "..%2fwork%2fa.ics",
+      "%2e%2e%5cwork%5ca.ics",
+      "%2f",
+      "..;x",
+    ]
+
+    for (const object of objects) {
+      const event = `home/${object}`
+      const reminder = `tasks/${object}`
+      const calls: Array<[string, Record<string, unknown>]> = [
+        ["get_event", { id: event }],
+        ["update_event", { id: event, title: "x" }],
+        ["update_event", { id: event, calendar: "Work" }],
+        ["delete_event", { id: event }],
+        ["delete_event", { id: event, occurrence: "20261101T090000Z" }],
+        ["update_reminder", { id: reminder, title: "x" }],
+        ["update_reminder", { id: reminder, list: "Reminders" }],
+        ["complete_reminder", { id: reminder }],
+        ["complete_reminder", { ids: [reminder] }],
+        ["delete_reminder", { id: reminder }],
+      ]
+
+      for (const [tool, args] of calls) {
+        expect((await call(id, tool, args)).error, `${tool} ${object}`).toMatch(
+          /An id as list_events gives it/,
+        )
+      }
+
+      expect(objectAddress("https://dav.test/cal/home/", object)).toBeNull()
+    }
+
+    expect(fake.requests.length).toBe(sent)
+  })
+
+  it("reads, moves and deletes an event whose name the server percent-encodes", async () => {
+    const id = await account()
+    const { created } = (await call(id, "create_event", {
+      title: "Call",
+      start: "2026-10-20T09:00",
+    })) as { created: Record<string, string> }
+    const home = fake.calendars.get("home")!.objects
+    const { data } = home.get(created.id.split("/")[1]!)!
+    home.clear()
+    const name = "a%2Fb..c%40example.com.ics"
+    fake.put("home", name, data)
+    const listed = (await call(id, "list_events", {
+      from: "2026-10-20",
+      to: "2026-10-20",
+    })) as { events: Array<Record<string, string>> }
+
+    expect(listed.events.map((event) => event.id)).toEqual([`home/${name}`])
+    expect(objectAddress("https://dav.test/cal/home", name)).toBe(
+      `https://dav.test/cal/home/${name}`,
+    )
+
+    home.clear()
+    fake.put("home", "c@example.com.ics", data)
+    const moved = (await call(id, "update_event", {
+      id: "home/c%40example.com.ics",
+      calendar: "Work",
+    })) as { updated: Record<string, string> }
+    expect(moved.updated.id).toBe("work/c%40example.com.ics")
+    expect(await call(id, "get_event", { id: moved.updated.id })).toMatchObject(
+      {
+        event: { title: "Call" },
+      },
+    )
+    expect(
+      await call(id, "delete_event", { id: moved.updated.id }),
+    ).toMatchObject({ deleted: { title: "Call" } })
+    expect(fake.calendars.get("work")!.objects.size).toBe(0)
   })
 
   it("does not overwrite an event changed in between", async () => {

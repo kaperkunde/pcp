@@ -170,6 +170,12 @@ export function PermissionReview({
               Looked at: {review.review.looked.join(", ")}
             </p>
           ) : null}
+          {review.review.requestCut ? (
+            <p className="text-xs text-muted-foreground">
+              This request is longer than your agent reads: it saw only the
+              start, so it does not approve this itself. Read the end yourself.
+            </p>
+          ) : null}
           {review.review.cut ? (
             <p className="text-xs text-muted-foreground">
               A limit cut its research short, so it does not approve this

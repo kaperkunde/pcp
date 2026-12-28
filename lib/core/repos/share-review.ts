@@ -36,6 +36,7 @@ import { sha256Hex } from "../crypto"
 import { readServiceOwn, SERVICE_OWN_SELECT } from "../services/own-values"
 
 import { refOf, serializeItem, type ItemDocument } from "./documents"
+import { blobSha, branchHead, readTree, type GitHub } from "./github"
 import { localHash } from "./hash"
 import {
   checkItemName,
@@ -663,6 +664,56 @@ export async function confirmShare(
       ? `Pushed to ${review.root}.`
       : `${review.root} was the same already.`,
   }
+}
+
+/**
+ * Why an item cannot go to the repository without the owner reading it
+ * first, or null when it can: for a push that no review was opened for
+ * (sync.ts). The same check Confirm makes, against what GitHub says of the
+ * repository right now: anyone can read it, and something in the files a
+ * push would change looks personal. The answer never quotes what was found,
+ * since an assistant may read it.
+ */
+export async function needsShareReview(
+  ctx: VaultContext,
+  gh: GitHub,
+  stored: RepoView,
+  document: ItemDocument,
+  { root, publicUrl }: { root: string; publicUrl?: string | null },
+): Promise<string | null> {
+  const repo = await refreshVisibility(ctx, stored, gh)
+
+  if (repo.visibility === "private") {
+    return null
+  }
+
+  const files = placeFiles(refOf(document), root, serializeItem(document))
+  const hits = findPersonalData(
+    files,
+    await vaultOwnerFacts(ctx, { publicUrl }),
+  )
+
+  if (hits.length === 0) {
+    return null
+  }
+
+  // A file the repository has the same already is not pushed.
+  const head = await branchHead(gh, repo, repo.branch)
+  const theirs = new Map(
+    (await readTree(gh, repo, head.tree)).map((entry) => [
+      entry.path,
+      entry.sha,
+    ]),
+  )
+  const count = hits.filter((hit) =>
+    hit.locations.some(
+      ({ path }) => theirs.get(path) !== blobSha(files[path] ?? ""),
+    ),
+  ).length
+
+  return count === 0
+    ? null
+    : `Not pushed: ${count === 1 ? "one thing in it looks" : `${count} things in it look`} personal, and anyone can read ${repo.owner}/${repo.name}. It waits until you review and push it.`
 }
 
 // ---- What fixes a hit -----------------------------------------------------------

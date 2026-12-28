@@ -8,6 +8,9 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto"
  * and answers HYXi's codes: A000002 for a token it does not know (expired
  * or revoked), A000005 for a bad signature, A000006 for a time too far
  * from its own clock. Everything is in memory.
+ *
+ * checkSigV4 and checkOAuth1, at the end, check the built-in schemes'
+ * requests the same way: from what arrived, not through PCP's signers.
  */
 
 export type FakeSignedRequest = {
@@ -232,4 +235,151 @@ export function createFakeSignedApi({
       },
     }),
   }
+}
+
+/** RFC 3986 percent-encoding, written apart from the signers' own. */
+function rfc3986(text: string): string {
+  return encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  )
+}
+
+/** The query of a request target as raw name and value pairs. */
+function rawPairs(target: string): Array<[string, string]> {
+  const at = target.indexOf("?")
+
+  return (at === -1 ? "" : target.slice(at + 1))
+    .split("&")
+    .filter(Boolean)
+    .map((pair) => {
+      const [name, ...value] = pair.split("=")
+      return [name!, value.join("=")]
+    })
+}
+
+function sortedPairs(pairs: Array<[string, string]>): string {
+  return pairs
+    .map(([name, value]) => [rfc3986(name), rfc3986(value)] as const)
+    .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : 1) : a < b ? -1 : 1))
+    .map((pair) => pair.join("="))
+    .join("&")
+}
+
+/**
+ * AWS's check of a Signature V4 request, from the request as it arrived and
+ * not through sigv4.ts: "ok", or why it is refused. A "+" in the query is a
+ * plus (only percent-escapes are decoded), and an x-amz-* header that is not
+ * signed is refused, as S3 does. Paths are taken as already normalized.
+ */
+export function checkSigV4(
+  request: FakeSignedRequest,
+  keys: { accessKeyId: string; secretAccessKey: string },
+): string {
+  const parsed =
+    /^AWS4-HMAC-SHA256 Credential=([^/]+)\/(\d{8})\/([^/]+)\/([^/]+)\/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$/.exec(
+      header(request, "authorization"),
+    )
+
+  if (!parsed) return "MissingAuthenticationToken"
+
+  const [, keyId, day, region, service, names, signature] = parsed
+  const signed = names!.split(";")
+  const date = header(request, "x-amz-date")
+  const sha256 = (text: string) =>
+    createHash("sha256").update(text).digest("hex")
+  const bodyHash = sha256(request.body)
+
+  if (keyId !== keys.accessKeyId) return "InvalidAccessKeyId"
+  if (!date.startsWith(day!)) return "SignatureDoesNotMatch"
+  if (!signed.includes("host")) return "AccessDenied: host is not signed"
+
+  for (const name of Object.keys(request.headers)) {
+    if (name.startsWith("x-amz-") && !signed.includes(name)) {
+      return `AccessDenied: ${name} is not signed`
+    }
+  }
+
+  if (
+    service === "s3" &&
+    header(request, "x-amz-content-sha256") !== bodyHash
+  ) {
+    return "XAmzContentSHA256Mismatch"
+  }
+
+  const path = request.url.split("?", 1)[0]!
+  const canonical = [
+    request.method,
+    path
+      .split("/")
+      .map((part) =>
+        rfc3986(service === "s3" ? decodeURIComponent(part) : part),
+      )
+      .join("/"),
+    sortedPairs(
+      rawPairs(request.url).map(([name, value]) => [
+        decodeURIComponent(name),
+        decodeURIComponent(value),
+      ]),
+    ),
+    ...signed.map(
+      (name) => `${name}:${header(request, name).trim().replace(/ +/g, " ")}`,
+    ),
+    "",
+    names,
+    bodyHash,
+  ].join("\n")
+  const scope = [day, region, service, "aws4_request"]
+  const key = scope.reduce<string | Buffer>(
+    (previous, part) => createHmac("sha256", previous).update(part!).digest(),
+    `AWS4${keys.secretAccessKey}`,
+  )
+  const expected = createHmac("sha256", key)
+    .update(
+      ["AWS4-HMAC-SHA256", date, scope.join("/"), sha256(canonical)].join("\n"),
+    )
+    .digest("hex")
+
+  return same(signature!, expected) ? "ok" : "SignatureDoesNotMatch"
+}
+
+/**
+ * RFC 5849's check of an OAuth 1.0a HMAC-SHA1 request without a form body,
+ * from the request as it arrived at `origin`: "ok", or why it is refused.
+ */
+export function checkOAuth1(
+  request: FakeSignedRequest,
+  origin: string,
+  keys: { consumerKey: string; consumerSecret: string },
+): string {
+  const fields = [
+    ...header(request, "authorization").matchAll(/(oauth_\w+)="([^"]*)"/g),
+  ].map((match): [string, string] => [match[1]!, decodeURIComponent(match[2]!)])
+  const field = (name: string) => fields.find(([key]) => key === name)?.[1]
+
+  if (field("oauth_consumer_key") !== keys.consumerKey) {
+    return "consumer_key_unknown"
+  }
+
+  const form = (text: string) => decodeURIComponent(text.replace(/\+/g, " "))
+  const base = [
+    request.method,
+    `${origin}${request.url.split("?", 1)[0]}`,
+    sortedPairs([
+      ...rawPairs(request.url).map(([name, value]): [string, string] => [
+        form(name),
+        form(value),
+      ]),
+      ...fields.filter(([name]) => name !== "oauth_signature"),
+    ]),
+  ]
+    .map(rfc3986)
+    .join("&")
+  const expected = createHmac("sha1", `${rfc3986(keys.consumerSecret)}&`)
+    .update(base)
+    .digest("base64")
+
+  return same(field("oauth_signature") ?? "", expected)
+    ? "ok"
+    : "signature_invalid"
 }

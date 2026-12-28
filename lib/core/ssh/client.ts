@@ -1,3 +1,4 @@
+import { getCiphers } from "node:crypto"
 import type { Duplex } from "node:stream"
 
 import {
@@ -71,7 +72,11 @@ const ALGORITHMS: ConnectConfig["algorithms"] = {
     "rsa-sha2-256",
   ],
   cipher: [
-    "chacha20-poly1305@openssh.com",
+    // Not in the desktop app: Electron's crypto (BoringSSL) has no plain
+    // ChaCha20, and ssh2 throws on a list that names a cipher it cannot use.
+    ...(getCiphers().includes("chacha20")
+      ? (["chacha20-poly1305@openssh.com"] as const)
+      : []),
     "aes256-gcm@openssh.com",
     "aes128-gcm@openssh.com",
     "aes256-ctr",
@@ -203,6 +208,11 @@ async function open(
         },
         ...extra,
       })
+      // Signing in and running a command are small packets that each wait for
+      // an answer: held back to fill a packet, each costs the other side's
+      // delayed acknowledgement (40 ms on Linux). SFTP's are the same. Only
+      // once connect() has made the socket: before, ssh2 ignores it.
+      client.setNoDelay(true)
     })
   } catch (error) {
     client.end()
@@ -478,8 +488,6 @@ async function connectPooled(
     keepaliveInterval: SSH_KEEPALIVE_INTERVAL_MS,
     keepaliveCountMax: SSH_KEEPALIVE_COUNT,
   })
-  // Many small requests and answers (SFTP's): no waiting to fill a packet.
-  client.setNoDelay(true)
   const socket = (client as unknown as { _sock?: { remoteAddress?: string } })
     ._sock
   const entry: Pooled = {

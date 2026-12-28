@@ -1,0 +1,195 @@
+import { resetRateLimits } from "@kaperkunde/security"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { revokeApiToken } from "../api-tokens"
+import type { VaultContext } from "../context"
+import { db } from "../db"
+import { decidePermission } from "../permissions"
+import { createServer } from "../servers"
+import { scratchDatabase } from "../test-db"
+import { setToolAccess } from "../tool-access"
+import { setupVault } from "../vault"
+import { forgetChannels } from "./channel"
+import { type FakePhone, signInPhone } from "./fake-phone"
+import { type FakeSessions, startFakeSessions } from "./fake-sessions"
+import { newTurnId } from "./ids"
+import { forgetVoiceLink } from "./link"
+import { sessionsSetup } from "./sessions"
+
+// The stream and a turn as the phone's requests meet them.
+
+vi.mock("server-only", () => ({}))
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined }),
+}))
+vi.mock("next/server", async (original) => ({
+  ...(await original<typeof import("next/server")>()),
+  after: () => {},
+}))
+
+const stream = await import("@/app/api/voice/v1/stream/route")
+const turns =
+  await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route")
+
+const API = "https://alice.pcp.gg/api/voice/v1"
+const VOICE = `vc_${"f".repeat(26)}`
+
+let cleanup: () => Promise<void>
+let ctx: VaultContext
+let phone: FakePhone
+
+beforeEach(async () => {
+  resetRateLimits()
+  forgetVoiceLink()
+  forgetChannels()
+  ;({ cleanup } = await scratchDatabase())
+  ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
+  phone = await signInPhone(ctx, { keys: false })
+})
+
+afterEach(async () => {
+  forgetVoiceLink()
+  forgetChannels()
+  await cleanup()
+})
+
+describe("the stream", () => {
+  it("says bye and ends once the token is revoked", async () => {
+    const response = await stream.GET(
+      new Request(`${API}/stream?voice_id=${VOICE}`, {
+        headers: phone.headers,
+      }),
+      { params: Promise.resolve({}) },
+    )
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = decoder.decode((await reader.read()).value)
+    await revokeApiToken(ctx, phone.tokenId)
+
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value)
+    }
+
+    expect(text).toContain("event: hello")
+    expect(text).toContain('event: bye\ndata: {"reason":"revoked"}')
+  }, 20_000)
+})
+
+describe("a stream that is open", () => {
+  const listen = async () => {
+    const response = await stream.GET(
+      new Request(`${API}/stream?voice_id=${VOICE}`, {
+        headers: phone.headers,
+      }),
+      { params: Promise.resolve({}) },
+    )
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ""
+
+    return {
+      reader,
+      async until(part: string) {
+        while (!text.includes(part)) {
+          const { done, value } = await reader.read()
+          if (done) throw new Error(`The stream ended without ${part}`)
+          text += decoder.decode(value)
+        }
+      },
+    }
+  }
+
+  it("does not outlive the sign-in it was opened with", async () => {
+    const { until } = await listen()
+    await until("event: snapshot")
+    await db().oAuthCredential.delete({ where: { id: phone.scope.accessId } })
+
+    await until('event: bye\ndata: {"reason":"token_expiring"}')
+  }, 20_000)
+
+  it("tells the phone when what it may use changed", async () => {
+    const { reader, until } = await listen()
+    await until("event: snapshot")
+    await createServer(ctx, {
+      name: "Claude sessions",
+      url: "https://sessions.example/mcp",
+      authType: "none",
+    }).catch(() => {})
+
+    await until('event: config_changed\ndata: {"what":"sessions"}')
+    await reader.cancel()
+  }, 20_000)
+})
+
+describe("a turn for a session that may not be written to yet", () => {
+  let fake: FakeSessions
+
+  beforeEach(async () => {
+    fake = await startFakeSessions()
+  })
+  afterEach(async () => {
+    await fake.close()
+  })
+
+  it("asks the owner, keeps the turn and sends it when posted again", async () => {
+    const { id } = await createServer(ctx, {
+      name: "Claude sessions",
+      url: fake.url,
+      authType: "none",
+    })
+    await sessionsSetup(phone.scope)
+    const body = {
+      turn_id: newTurnId(),
+      n: 1,
+      at: new Date().toISOString(),
+      lang: "en",
+      heard: "Carry on",
+      typed: false,
+      go_ahead: false,
+      local: [],
+      handled_locally: false,
+      interrupted: null,
+      answer_to: null,
+      option_id: null,
+      session_id: "session_1",
+      session_attached: true,
+    }
+    const post = async () => {
+      const response = await turns.POST(
+        new Request(`${API}/conversations/${VOICE}/turns`, {
+          method: "POST",
+          headers: phone.headers,
+          body: JSON.stringify(body),
+        }),
+        { params: Promise.resolve({ voice_id: VOICE }) },
+      )
+
+      return { status: response.status, ...(await response.json()) }
+    }
+
+    await setToolAccess(ctx, phone.tokenId, id, "send_message", "ask")
+    expect(await post()).toMatchObject({
+      status: 403,
+      error: { code: "needs_owner" },
+    })
+
+    const asked = (await post()).error.request_id as string
+    // The request still waits: the turn is neither sent nor dropped.
+    await setToolAccess(ctx, phone.tokenId, id, "send_message", "allowed")
+    expect(await post()).toMatchObject({
+      status: 409,
+      error: { code: "conflict" },
+    })
+    await setToolAccess(ctx, phone.tokenId, id, "send_message", "ask")
+    await decidePermission(ctx, asked, "allow_once", {
+      publicUrl: "https://alice.pcp.gg",
+    })
+    expect(await post()).toMatchObject({ status: 200, route: "message" })
+    expect(await post()).toMatchObject({ status: 200, route: "duplicate" })
+    expect(fake.calls.filter((c) => c.tool === "send_message")).toHaveLength(1)
+  })
+})

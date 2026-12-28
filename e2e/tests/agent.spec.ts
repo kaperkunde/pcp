@@ -324,6 +324,47 @@ test("the review comes first; its suggested instructions, edited, and Agent appr
   ).toBeVisible()
 })
 
+test("letting it approve from now on takes the decision it already made, with no second review", async ({
+  page,
+  baseURL,
+}) => {
+  await openToken(page, TOKEN_NAME)
+  await showTools(page, SLUG)
+  const ask = page
+    .getByRole("group", {
+      name: `Access to ${SLUG}/send_postcard`,
+      exact: true,
+    })
+    .getByRole("radio", { name: "Ask", exact: true })
+  await ask.check()
+  await expect(ask).toBeChecked()
+
+  const asked = await callTool(baseURL!, token, "execute_destructive", {
+    server: SLUG,
+    tool: "send_postcard",
+    arguments: { to: "Dave", message: "Hello again" },
+  })
+  const { path } = permissionFrom(toolText(asked))
+  const before = callsOf("send_postcard")
+
+  await page.goto(path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  await expect(review).toContainText("Recommends approving", {
+    timeout: 30_000,
+  })
+  const turns = upstream.llmRequests.length
+  await review
+    .getByRole("button", { name: "Let your agent approve it from now on" })
+    .click()
+
+  await expect(page.getByTestId("permission-outcome")).toBeVisible({
+    timeout: 30_000,
+  })
+  await expect(review).toContainText("Approved and ran it")
+  expect(callsOf("send_postcard")).toBe(before + 1)
+  expect(upstream.llmRequests).toHaveLength(turns)
+})
+
 test("a tool at Agent approves runs when the agent recommends it, and asks the owner when not", async ({
   page,
   baseURL,

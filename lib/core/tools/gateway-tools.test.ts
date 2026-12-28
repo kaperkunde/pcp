@@ -22,6 +22,7 @@ import { decidePermission } from "../permissions"
 import { appendRequestLog } from "../request-log"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { setFetchSite } from "../web-fetch"
 import { undescribedProperties, type Tool } from "./define"
 import { ERROR_META_KEY } from "./outcome"
 import { entryCall } from "../test-handles"
@@ -65,6 +66,9 @@ const OWN_TOOLS = [
   "create_notification",
   "wait_for_notification",
   "notify",
+  "speak",
+  "listen",
+  "ask",
   "get_version",
   "update_pcp",
   "report_problem",
@@ -312,6 +316,9 @@ describe("PCP's own tools", () => {
         "get_wrapper",
         "list_secrets",
         "notify",
+        "speak",
+        "listen",
+        "ask",
         "propose_server_limits",
         "propose_settings_change",
         "change_sign_in",
@@ -432,7 +439,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -461,6 +468,9 @@ describe("PCP's own tools", () => {
       create_notification: /^Make a notification ID/,
       wait_for_notification: /^Wait for a notification/,
       notify: /^Send a notification to/,
+      speak: /^Speak to the owner's phon/,
+      listen: /^Listen for the owner's vo/,
+      ask: /^Ask the owner by voice/,
       get_version: /^Get PCP's version/,
       update_pcp: /^Update PCP to the newes/,
       report_problem: /^Report a problem with PCP/,
@@ -632,6 +642,29 @@ describe("PCP's own tools", () => {
     expect(
       JSON.stringify(vi.mocked(appendRequestLog).mock.calls),
     ).not.toContain("colour")
+  })
+
+  it("keep the site out of the request log when web_fetch cannot reach it", async () => {
+    const { id } = await db().apiToken.findFirstOrThrow()
+    await setFetchSite(ctx, id, "127.0.0.1:9", "allowed")
+    const result = await client.callTool(
+      entryCall("web_fetch", { url: "http://127.0.0.1:9/page" }),
+    )
+
+    expect(result.isError).toBe(true)
+    expect((result.content as Array<{ text: string }>)[0]!.text).toContain(
+      "127.0.0.1 is, or resolves to, a private or local address",
+    )
+    expect(appendRequestLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: "web_fetch",
+        ok: false,
+        error: "The tool reported an error.",
+      }),
+    )
+    expect(
+      JSON.stringify(vi.mocked(appendRequestLog).mock.calls),
+    ).not.toContain("127.0.0.1")
   })
 
   it("answer check_permission and check_server in the shapes they declare", async () => {
@@ -1074,6 +1107,8 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         manageWrappers: true,
         shareFiles: true,
         builtinTools: [...PROGRAM_TOOL_NAMES],
+        voiceDevice: false,
+        voiceKeys: false,
         instructions: null,
         clientProfile: null,
         oauthClientName: null,
@@ -1098,6 +1133,8 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         "read_image",
         "describe_image",
         "view_image",
+        "ask",
+        "speak",
         "convert_document",
         "edit_pdf",
         // Its request is found again while it waits; a refusal is asked anew.

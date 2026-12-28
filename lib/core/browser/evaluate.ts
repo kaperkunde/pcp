@@ -15,11 +15,12 @@ import { handleOf, type ResultKeeper } from "../tool-results"
 import { familyError } from "../tools/family"
 import { MAX_STRUCTURED_CHARS } from "../openapi/limits"
 import { makeRedactor } from "../openapi/redact"
-import { heldSecret, heldValues, maskTyped } from "./held"
+import { heldSecret, heldValues, maskTyped, typedShown, UNREAD } from "./held"
 import {
   EVALUATE_INLINE_CHARS,
   EVALUATE_TIMEOUT_MS,
   MAX_EVALUATE_RESULT_CHARS,
+  MAX_MASKED_FRAMES,
 } from "./limits"
 import { bounded } from "./queue"
 import {
@@ -31,6 +32,7 @@ import {
   type Tab,
 } from "./runtime"
 import { secretMask } from "./snapshot"
+import { noteScript, typedDocument } from "./traces"
 import { OwnerNeeded } from "./types"
 
 /**
@@ -42,8 +44,10 @@ import { OwnerNeeded } from "./types"
  *   scripts at the tab's site for the token (browser-scripts.ts), or let
  *   this very script run once, it throws OwnerNeeded, a `script_use`
  *   request that shows them the site, the page and the whole script.
- * - Refused while a field of the page holds a secret PCP typed (held.ts),
- *   as screenshot is.
+ * - Refused in a document PCP typed a secret into (traces.ts), whatever its
+ *   fields hold now, and while the page shows one (held.ts), as screenshot
+ *   is. The other way round, type puts no secret into a document a script
+ *   ran in: it takes the page loaded anew.
  * - While it runs, the tab reaches its own site's registrable domain (any
  *   host of the same eTLD+1, never an IP address, localhost, a public suffix
  *   or PCP's own address) and the extra hosts the owner allowed for the
@@ -54,7 +58,7 @@ import { OwnerNeeded } from "./types"
  *   hold every new connection to another site until it is done, then
  *   refuse the ones it reached for (a WebSocket, which request interception
  *   does not see). What it starts that outlives it (a timer) goes on as the
- *   page's own would.
+ *   page's own would, for as long as the document does.
  * - Bounded in time (EVALUATE_TIMEOUT_MS: its own work, and any promise it
  *   returns), its result as JSON with what PCP typed as a secret shown as
  *   [secret: name], and a long one kept for the token as a result
@@ -169,6 +173,8 @@ async function keptAtSite<T>(
   const reaches = (host: string) =>
     scriptReaches(site, host, extras) &&
     !isPcpSite(new URL(`https://${host}`), publicUrl)
+  // The session it began with: a tab reopened meanwhile has another.
+  const { cdp } = tab
   let finish = () => {}
   const reached = new Set<string>()
   const script: ScriptRun = {
@@ -195,11 +201,11 @@ async function keptAtSite<T>(
     if (host) reached.add(host)
     void (
       host
-        ? tab.cdp.send("Fetch.failRequest", {
+        ? cdp.send("Fetch.failRequest", {
             requestId: event.requestId,
             errorReason: "BlockedByClient",
           })
-        : tab.cdp.send("Fetch.continueRequest", { requestId: event.requestId })
+        : cdp.send("Fetch.continueRequest", { requestId: event.requestId })
     ).catch(() => {})
   }
   const onSocket = ({ url }: { url: string }) => {
@@ -212,12 +218,12 @@ async function keptAtSite<T>(
   const popupsBefore = tab.popups.length
 
   tab.script = script
-  tab.cdp.on("Fetch.requestPaused", onPaused)
-  tab.cdp.on("Network.webSocketCreated", onSocket)
+  cdp.on("Fetch.requestPaused", onPaused)
+  cdp.on("Network.webSocketCreated", onSocket)
 
   try {
     await bounded(
-      tab.cdp.send("Fetch.enable", {
+      cdp.send("Fetch.enable", {
         patterns: [{ urlPattern: "*", requestStage: "Request" }],
       }),
       EVALUATE_TIMEOUT_MS,
@@ -225,14 +231,14 @@ async function keptAtSite<T>(
     )
     return { value: await work(), reached: [...reached] }
   } finally {
-    await tab.cdp.send("Fetch.disable").catch(() => {})
+    await cdp.send("Fetch.disable").catch(() => {})
     // A moment for what it opened elsewhere to close before the proxies
     // let held connections go.
     if (reached.size > 0) await new Promise((r) => setTimeout(r, 100))
-    tab.cdp.off("Fetch.requestPaused", onPaused)
-    tab.cdp.off("Network.webSocketCreated", onSocket)
+    cdp.off("Fetch.requestPaused", onPaused)
+    cdp.off("Network.webSocketCreated", onSocket)
     await closePopupsSince(vaultId, tab, popupsBefore)
-    tab.script = null
+    if (tab.script === script) tab.script = null
     finish()
   }
 }
@@ -293,6 +299,38 @@ function shown(
     : { text: masked, cut: false }
 }
 
+/** Why no script runs in the tab, for a secret PCP typed; null for none. */
+async function secretRefusal(
+  scope: EvaluateScope,
+  tab: Tab,
+): Promise<string | null> {
+  const held = await heldSecret(tab.page)
+
+  if (held) {
+    return `A field in tab ${tab.id} holds the secret "${held}", which PCP typed, so no script runs in this page. Go on to another page, or load this one anew (tabs action reset), first.`
+  }
+
+  const vault = runningBrowser(scope.vaultId)
+  const typed = await typedDocument(vault, tab)
+
+  if (typed) {
+    return `PCP typed the secret "${typed}" into the page tab ${tab.id} shows, or into a window that shares it, so no script runs there, also once the field is empty. Go on to another page, or load this one anew (tabs action reset), first.`
+  }
+
+  const pages = [...(vault?.tabs.values() ?? [])]
+    .filter((other) => other.tokenId === scope.tokenId)
+    .map((other) => other.page)
+  const shows = await typedShown(tab.page, pages)
+
+  if (shows === UNREAD) {
+    return `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so no script runs in it now. Try again in a moment; a page with more than ${MAX_MASKED_FRAMES} frames is never read in full, so go on to another page there.`
+  }
+
+  return shows
+    ? `Tab ${tab.id} shows the secret "${shows}", which PCP typed, in its page, so no script runs in it while the page shows it.`
+    : null
+}
+
 /** evaluate on the tab, in its turn (call.ts onTab). */
 export async function evaluateInTab(
   scope: EvaluateScope,
@@ -300,13 +338,8 @@ export async function evaluateInTab(
   script: string,
   reach: readonly string[] = [],
 ): Promise<CallToolResult> {
-  const held = await heldSecret(tab.page)
-
-  if (held) {
-    return refused(
-      `A field in tab ${tab.id} holds the secret "${held}", which PCP typed, so no script runs in the tab until the field changes or the page moves on.`,
-    )
-  }
+  const secret = await secretRefusal(scope, tab)
+  if (secret) return refused(secret)
 
   const address = tab.page.url()
   const site = scriptSiteOf(address)
@@ -363,6 +396,18 @@ export async function evaluateInTab(
   // What the owner agreed to for this run, beside what they kept.
   const extras = new Set([...kept, ...named])
 
+  // Noted before the script runs, and again after: the tab may have opened
+  // another document by the time it did. A secret typed meanwhile into a
+  // window that shares the page still keeps it from running.
+  await noteScript(tab)
+  const since = await typedDocument(runningBrowser(scope.vaultId), tab)
+
+  if (since) {
+    return refused(
+      `PCP typed the secret "${since}" into a window that shares tab ${tab.id}'s page, so the script was not run.`,
+    )
+  }
+
   let outcome: { value: Evaluated; reached: string[] }
   const started = Date.now()
 
@@ -370,8 +415,10 @@ export async function evaluateInTab(
     outcome = await keptAtSite(scope.vaultId, tab, site, extras, () =>
       bounded(run(tab, script), EVALUATE_TIMEOUT_MS + 1_000, "evaluate"),
     )
+    await noteScript(tab)
   } catch (error) {
     await tab.cdp.send("Runtime.terminateExecution").catch(() => {})
+    await noteScript(tab)
     await tab.cdp
       .send("Runtime.releaseObjectGroup", { objectGroup: GROUP })
       .catch(() => {})

@@ -407,7 +407,8 @@ other Read tools it could use and ask you for one, with its reason, on the
 request's page, where you tick what to give it and it reviews again. On a token's
 page, a tool can be set to **Agent** (Agent approves): a call of it runs
 once when your agent recommends approving, and asks you as **Ask** does
-otherwise. Proposals (a new server, levels, a memory to share) always wait
+otherwise, also when the call is too long for your agent to read whole.
+Proposals (a new server, levels, a memory to share) always wait
 for you. Give Agent approves to tools whose mistakes you can live with.
 
 The review comes first on the request's page, above the request's details,
@@ -416,8 +417,10 @@ approve it from now on**, beside a box with your instructions for that tool:
 what your agent should approve and what it should flag. When it recommends
 approving, it fills the box with instructions of its own for you to read and
 change; nothing is saved, and no level changes, until you press the button
-(or **Save instructions** alone), and the request is then reviewed again with
-them. Every review of that tool's calls follows your instructions, whichever
+(or **Save instructions** alone). The button takes the decision your agent
+already made: a call it recommended approving runs at once, and any other
+stays yours to decide. If you changed the instructions, or save only those,
+the request is reviewed again with them. Every review of that tool's calls follows your instructions, whichever
 token asks. You can also write them on a token's page, under a tool at Ask or
 Agent, and see them all on Settings → AI agent.
 
@@ -491,7 +494,8 @@ it calls `search` with no arguments, which returns the memories you chose to hav
 conversation and lists the rest, as `read_memory`'s `every` does.
 
 - `/memories/…` is the assistant's own: only the token that wrote a memory
-  reads it, and writing one needs no answer from you.
+  reads it, and writing one needs no answer from you. One holds up to 50,000
+  characters, as much as a skill's text.
 - `/memories/shared/…` is read by every assistant whose token keeps memories.
   An assistant that wants to share a memory, or change, rename or delete a
   shared one, has to ask, the same way a tool asks: you see the whole text (a
@@ -533,18 +537,22 @@ the assistant's page turns it on again, to have it look once more.
 **Skills** are procedures you approve: how you want a kind of task done,
 step by step, written as a `SKILL.md` the way Claude's Agent Skills are (a
 name, a line on when to use it, the `server/tool` names it uses, and
-Markdown steps, with a few reference files beside it; nothing in one is ever
-run). A memory is a note an assistant weighs; a skill is one it follows when
-the task matches. Write one under **Skills**, or paste a `SKILL.md` to import
-it, and every assistant sees its name and description in PCP's
-instructions, finds it with `search` and reads it whole with `search`'s ref,
-which also hands it the `call_handle` of each tool the skill names. On an
-assistant's page you choose whether it sees every skill or only some. An
-assistant that keeps memories can propose a new skill or a change through
-the `memory` tool, under `/skills/<name>/SKILL.md`; you see what changes line
-by line and the whole skill as it would be, and nothing is written until you
-agree, and then only if nobody changed the skill in the meantime. Each change
-is a new version.
+Markdown steps, with reference files beside it; nothing in one is ever run).
+A skill that follows the Agent Skills specification fits as it is: a
+description of up to 1,024 characters, steps of up to 50,000, and up to 30
+files of up to 50,000 each, 250,000 with the steps. In the list every
+conversation starts with, a description longer than 300 characters is cut
+short; `search` still finds the skill by all of it. A memory is a note an
+assistant weighs; a skill is one it follows when the task matches. Write one
+under **Skills**, or paste a `SKILL.md` to import it, and every assistant sees
+its name and description in PCP's instructions, finds it with `search` and
+reads it whole with `search`'s ref, which also hands it the `call_handle` of
+each tool the skill names. On an assistant's page you choose whether it sees
+every skill or only some. An assistant that keeps memories can propose a new
+skill or a change through the `memory` tool, under `/skills/<name>/SKILL.md`;
+you see what changes line by line and the whole skill as it would be, and
+nothing is written until you agree, and then only if nobody changed the skill
+in the meantime. Each change is a new version.
 
 A token made with **Let an assistant with this token fetch web pages** gets a
 `web_fetch` tool, like the web fetch Claude has: it takes an address and
@@ -574,6 +582,70 @@ on your network; an assistant cannot ask for it), and never PCP's own
 address. It sends none of your secrets or cookies; it never sends an
 Authorization or Cookie header at all. The sites a token reached are on its
 page, not in the request log.
+
+## Your phone (PCP Voice)
+
+PCP Voice is an app for the iPhone with which you talk to Claude through your
+PCP. In the app you type your PCP's address and sign in on PCP's own page,
+which says **This is your phone**. A phone gets a token of its own, listed
+under **Assistants** with the badge **Your phone**. It works only with the
+app: it cannot be used as an assistant's.
+
+**Share voice keys with this phone** is on that page. With it on, PCP hands
+the phone the key of your voice provider (Settings → Voice), so it can speak
+without sending the sound through PCP; nothing else of your secrets. For
+PCP's own app it is ticked when the page opens, and nothing is shared until
+you press **Allow** and confirm with your password. If the page says PCP does
+not know the app, tick it only if you installed that app yourself. You can
+change it later on the token's page: turning it on asks for your password,
+turning it off is at once. A phone may still hold a copy of a key it got: to
+end it for certain, replace the key at the provider.
+
+**Settings → Voice** is where you choose what the app speaks with. Add
+ElevenLabs, Orq, or any provider that answers OpenAI's `/audio/speech`, and
+pick the secret that holds its key: that pick is what lets your phones have
+it. If one of your API endpoints can speak, press **Use for voice** on it
+there. Or run a voice yourself: launch Kokoro from PCP's common items (it
+speaks no Dutch) and choose it with **As a service**. That one speaks through
+PCP and needs no key. The page also shows which phones share voice keys and
+when each last got a key. A key you type in the app is kept in PCP as a new
+secret, for voice only. Only you add or remove a provider, or change its
+address, its key and which phones get it; an assistant cannot even propose it.
+
+An assistant can try out voices for you: say "try Aoede" or "use another speech
+model". Once you have a voice provider, **PCP Voice** is among your
+**Servers**, with two tools: one lists your providers with the models and
+voices to choose from, the other sets the model or the voice of one. Both ask
+you first until you give them another level, as any tool does. A change counts
+from the next call, and a phone in a call is told at once. What you chose in
+the app itself may win over it.
+
+For Orq, once it is added or when it is one of your API endpoints, you choose
+the model from Orq's own list, with each model's provider and price. Those
+turned on in your Orq workspace come first. Orq may refuse the others until you
+turn them on in its Model Garden. A model that acts out tone tags, such as a
+sigh, says so. If Orq does not answer, the page offers the models PCP knows,
+and under **Other…** you can always type one.
+
+Your phone's own tools are a server under **Servers**, named after the phone:
+the time where you are, your location, your calendars and your reminders. The
+app asks you on the phone which of them it may use, and only those are there.
+They run on the phone and only while a call is on; at other times an
+assistant is told that your phone is not in a call. Each tool asks you first
+until you give it a level, as any tool does. Mind that all your claude.ai
+chats share one token: with the location on **Allowed**, any of them can read
+it while a call is on.
+
+What you say in a call is never an answer to a permission request. When
+something needs your permission, the app shows a button that opens PCP's page.
+
+PCP keeps no record of a call. Only words that go into something PCP has to
+ask you about, such as a message to a session you left at Ask, stay in that
+request, encrypted, as with any request.
+
+If you lose the phone, revoke its token. A call that is on ends, and the
+phone's tools go with it. If it had a voice key, replace that key at the
+provider too.
 
 ## Reporting a problem with PCP
 
@@ -795,7 +867,11 @@ where you signed in, but no tool hands back a cookie or local storage. The
 one way an assistant's JavaScript runs in a page is `evaluate`, and it asks you
 per site, showing the whole script: **Run it once**, or **Allow scripts at this
 site** for the token (the token's page lists those, and takes them back). It
-is refused while a field holds a secret PCP typed, and while it runs the tab
+is refused in a page PCP typed a secret into, also once the field is empty,
+and while the page shows one. What a script leaves in a page (a timer, a
+listener) goes on until the page is loaded anew, so PCP types no secret into a
+page a script ran in, nor into a window that shares it: the assistant resets
+the tab (or opens the page in a new one) and types it there. While it runs the tab
 reaches its own site's domain only (any host under the same registrable domain,
 like `api.example.com` from `www.example.com`, never an IP address or a host
 under a public suffix such as `github.io`) and the other hosts you allowed for

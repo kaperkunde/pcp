@@ -31,7 +31,12 @@ import {
 } from "../servers"
 import { deleteManagedSecret } from "../secrets"
 import { throttleOf, withThrottle } from "../throttle-signal"
-import { requireEncryptedOrPrivate, validateCalDavUrl } from "./addresses"
+import {
+  acceptedAddress,
+  objectAddress,
+  requireEncryptedOrPrivate,
+  validateCalDavUrl,
+} from "./addresses"
 import { DavClient, lastSegment } from "./client"
 import {
   changeEvent,
@@ -306,7 +311,12 @@ async function homeOf(
   client: DavClient,
   { fresh = false }: { fresh?: boolean } = {},
 ): Promise<string> {
-  if (server.davHomeUrl && !fresh) {
+  // A kept home is held to the same rule as one the server names now.
+  if (
+    server.davHomeUrl &&
+    !fresh &&
+    acceptedAddress(server.davHomeUrl, server.url, server.url)
+  ) {
     return server.davHomeUrl
   }
 
@@ -470,14 +480,19 @@ function objectRef(
     )
   }
 
-  const base = calendar.href.endsWith("/") ? calendar.href : `${calendar.href}/`
-
-  return { calendar, href: new URL(`./${object}`, base).toString(), object }
+  return { calendar, href: objectHref(calendar, object), object }
 }
 
 function objectHref(calendar: CalendarInfo, object: string): string {
-  const base = calendar.href.endsWith("/") ? calendar.href : `${calendar.href}/`
-  return new URL(`./${object}`, base).toString()
+  const href = objectAddress(calendar.href, object)
+
+  if (!href) {
+    throw new DavRequestError(
+      "An id names one event or reminder in its calendar: give it as list_events or list_reminders does.",
+    )
+  }
+
+  return href
 }
 
 // ---------------------------------------------------------------------------

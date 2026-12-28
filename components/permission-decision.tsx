@@ -54,10 +54,8 @@ import {
   limitsFromInputs,
   type LimitInputs,
 } from "@/components/limits-fields"
-import {
-  loginNameHints,
-  secretFieldHints,
-} from "@/components/secret-field-hints"
+import { loginNameHints } from "@/components/secret-field-hints"
+import { SecretInput } from "@/components/secret-input"
 
 /** The answers that carry out the request, rather than turn it down. */
 const AGREES: Decision[] = ["allow_once", "allow_for", "always", "always_value"]
@@ -102,9 +100,8 @@ const QUIET: Decision[] = ["block", "discard"]
  * are ticked (the requested ones, read-only, so a password manager's
  * autofill has nothing to write over) or added one a line before it is
  * saved. A text one also takes its login name (`username`, filled in from
- * the request) in a form marked up for password managers: the login name
- * as `username`, the value as `new-password`, so one they suggest is saved
- * with the right login. Generate (on when the assistant asked, `generate`)
+ * the request) in one form with the value, neither of them a sign-in to a
+ * password manager (`loginNameHints`, `SecretInput`). Generate (on when the assistant asked, `generate`)
  * has PCP make the password instead, from the recipe shown, on its own
  * machine: nothing typed here, and the assistant never gets it. A request
  * for a secret with no sites (PCP's own request_secret) shows no sites.
@@ -466,13 +463,9 @@ export function PermissionDecision({
                   : "The key or token itself. It is saved under Secrets, encrypted, and sent only to the address above; the assistant never sees it.")
       }
     >
-      <Input
+      <SecretInput
         id={`permission-${id}-secret`}
-        type="password"
-        // A third-party secret, never PCP's own login: a new password to
-        // the browser, ignored by password managers (#222).
         name="secret-value"
-        {...secretFieldHints}
         value={secretValue}
         onChange={(event) => setSecretValue(event.target.value)}
         disabled={pending}
@@ -908,7 +901,7 @@ export function PermissionDecision({
           primary ? (
             <Button
               // With a login name and password it submits their form, so
-              // Enter in a field and a password manager's save both mean Allow.
+              // Enter in the value's field means Allow too.
               id={allowButton}
               type={credential ? "submit" : "button"}
               form={credential ? credentialForm : undefined}

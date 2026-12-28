@@ -3,10 +3,11 @@ import os from "node:os"
 import path from "node:path"
 
 import type { CallToolResult } from "@modelcontextprotocol/server"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
+import { db } from "../db"
 import { getServer } from "../servers"
 import { closeAllSshConnections } from "../ssh/client"
 import { startFakeSsh, type FakeSsh } from "../ssh/fake-server"
@@ -20,13 +21,15 @@ import {
 } from "../tool-results"
 import {
   callServerTool,
+  deliverUploads,
   openStorageDownload,
   syncServerTools,
   withStorageFolder,
 } from "../upstream"
+import { createUploadLink, uploadToPage } from "../upload-links"
 import { setupVault } from "../vault"
 import { writeFolderLevel } from "./folder-levels"
-import { OBJECTS_FOLDER } from "./limits"
+import { OBJECTS_FOLDER, PART_FILE_AGE_MS } from "./limits"
 import { createStorageRoot, loadStorageRoot, updateStorageRoot } from "./roots"
 import { toolsWhere } from "../test-servers"
 
@@ -377,6 +380,76 @@ describe("saving files", () => {
     expect(fs.readdirSync(top)).toEqual(["notes.txt"])
   })
 
+  it("hides part files, and removes PCP's own once they are old", async () => {
+    const id = await addRoot()
+    fs.mkdirSync(path.join(top, "sub"))
+    const old = new Date(Date.now() - PART_FILE_AGE_MS - 60_000)
+    const write = (name: string, at?: Date) => {
+      fs.writeFileSync(path.join(top, name), "half")
+      if (at) fs.utimesSync(path.join(top, name), at, at)
+    }
+    write("a.txt", old)
+    write("stale.txt.0123abcd.pcp-part", old)
+    write("fresh.txt.0123abcd.pcp-part")
+    // Not a name PCP makes: another app's, left alone.
+    write("other.pcp-part", old)
+    write("sub/deep.txt.0123abcd.pcp-part", old)
+
+    const names = async () =>
+      (
+        data(await call(id, "list_folder", {})).entries as Array<{
+          name: string
+        }>
+      ).map((entry) => entry.name)
+    const settings = { name: "Scans", path: top, umask: "002" }
+
+    // Read-only: hidden, nothing removed.
+    await updateStorageRoot(ctx, id, { ...settings, readOnly: true })
+    expect(await names()).toEqual(["sub", "a.txt"])
+    data(await call(id, "find_files", { name: "*" }))
+    expect(fs.readdirSync(top)).toHaveLength(5)
+    expect(fs.readdirSync(path.join(top, "sub"))).toHaveLength(1)
+
+    await updateStorageRoot(ctx, id, { ...settings, readOnly: false })
+    expect(await names()).toEqual(["sub", "a.txt"])
+    expect(fs.readdirSync(top).sort()).toEqual([
+      "a.txt",
+      "fresh.txt.0123abcd.pcp-part",
+      "other.pcp-part",
+      "sub",
+    ])
+
+    // A find goes further down.
+    data(await call(id, "find_files", { name: "*" }))
+    expect(fs.readdirSync(path.join(top, "sub"))).toEqual([])
+    expect(fs.readdirSync(top)).toHaveLength(4)
+  })
+
+  it("keeps the old file when a replace fails half way", async () => {
+    const id = await addRoot()
+    data(await call(id, "save_file", { path: "notes.txt", text: "first" }))
+    // The part file cannot be renamed into place.
+    const rename = fs.renameSync
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(from).endsWith(".pcp-part")) throw new Error("no")
+      rename(from, to)
+    })
+
+    try {
+      await call(id, "save_file", {
+        path: "notes.txt",
+        text: "second",
+        overwrite: true,
+      }).catch(() => {})
+      expect(spy).toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(fs.readdirSync(top)).toEqual(["notes.txt"])
+    expect(fs.readFileSync(path.join(top, "notes.txt"), "utf8")).toBe("first")
+  })
+
   it("refuses a part name and a folder that is not there", async () => {
     const id = await addRoot()
     expect(
@@ -567,6 +640,54 @@ describe("levels per folder (#238)", () => {
     )
   })
 
+  it("saves an uploaded file through no link into a blocked or asking folder", async () => {
+    const id = await levelled("plain")
+    await db().apiToken.update({
+      where: { id: tokenId },
+      data: { shareFiles: true },
+    })
+    fs.mkdirSync(path.join(top, "Kevin", "ok"))
+    fs.symlinkSync(path.join(top, "Kevin", "ok"), path.join(top, "fine"))
+    fs.symlinkSync(path.join(top, "Kevin", "private"), path.join(top, "door"))
+    fs.symlinkSync(path.join(top, "Kevin", "ask"), path.join(top, "hatch"))
+    const before = filesUnder(path.join(top, "Kevin"))
+
+    for (const folder of ["door", "door/new", "hatch", "fine"]) {
+      const link = await createUploadLink(ctx, {
+        tokenId,
+        ...PUBLIC,
+        purpose: "scans",
+        destination: { storeId: id, storeName: "Scans", folder },
+      })
+      await uploadToPage(
+        link.url.split("/").pop()!,
+        (async function* () {
+          yield Buffer.from("new")
+        })(),
+        { contentType: null, contentLength: null, name: "new.txt" },
+      )
+      const [done] = await deliverUploads(ctx, {
+        ...PUBLIC,
+        uploadLinkId: link.id,
+      })
+
+      expect(done, folder).toMatchObject(
+        folder === "fine"
+          ? { path: "Kevin/ok/new.txt" }
+          : {
+              error: expect.stringMatching(
+                folder === "hatch" ? /asked about first/ : /does not open/,
+              ),
+            },
+      )
+    }
+
+    expect(filesUnder(path.join(top, "Kevin")).sort()).toEqual(
+      [...before, path.join(top, "Kevin", "ok", "new.txt")].sort(),
+    )
+    expect(fs.existsSync(path.join(top, "Kevin", "private", "new"))).toBe(false)
+  })
+
   it("refuses a move out of a blocked folder and a delete that holds one", async () => {
     const id = await levelled("plain")
 
@@ -584,6 +705,85 @@ describe("levels per folder (#238)", () => {
     expect(
       refusal(await call(id, "move", { from: "Kevin", to: "Moved" })),
     ).toMatch(/does not open/)
+    expect(fs.existsSync(path.join(top, "Kevin", "private", "sig.pdf"))).toBe(
+      true,
+    )
+  })
+
+  describe("on a server that ignores case", () => {
+    beforeEach(async () => {
+      await fake.close()
+      fake = await startFakeSsh({
+        authorizedKey: () => authorized,
+        run: () => ({}),
+        sftp: true,
+        sftpIgnoresCase: true,
+      })
+    })
+
+    it("holds a level under every spelling of the folder's name", async () => {
+      const id = await levelled("plain")
+
+      for (const [tool, args] of [
+        ["delete", { path: "Kevin/Private", recursive: true }],
+        ["delete", { path: "kevin", recursive: true }],
+        ["delete", { path: "KEVIN/PRIVATE/sig.pdf" }],
+        ["move", { from: "Kevin/PRIVATE", to: "mine" }],
+        ["move", { from: "kevin", to: "mine" }],
+        ["move", { from: "Kevin/notes.pdf", to: "kevin/Private/n.pdf" }],
+        ["list_folder", { path: "kevin/Private" }],
+        ["find_files", { path: "Kevin/Private", name: "*" }],
+        ["get_file", { path: "Kevin/Private/sig.pdf" }],
+        ["save_file", { path: "Kevin/Private/new.txt", text: "x" }],
+        ["make_folder", { path: "Kevin/Private/sub" }],
+      ] as const) {
+        expect(
+          refusal(await call(id, tool, args)),
+          `${tool} ${JSON.stringify(args)}`,
+        ).toMatch(/does not open/)
+      }
+
+      expect(
+        refusal(await call(id, "get_file", { path: "Kevin/Ask/stamp.pdf" })),
+      ).toMatch(/Kevin\/ask.* asked about first/)
+      expect(fs.readdirSync(path.join(top, "Kevin", "private"))).toEqual([
+        "sig.pdf",
+      ])
+
+      // What it holds is left out under another spelling of the folder too.
+      const listed = data(await call(id, "list_folder", { path: "kevin" }))
+      expect(
+        (listed.entries as Array<{ name: string }>).map((entry) => entry.name),
+      ).toEqual(["ask", "notes.pdf"])
+    })
+
+    it("leaves everything else reachable", async () => {
+      const id = await levelled("plain")
+
+      data(await call(id, "get_file", { path: "KEVIN/Notes.pdf" }))
+      data(await call(id, "save_file", { path: "kevin/new.txt", text: "x" }))
+      data(
+        await call(id, "move", {
+          from: "Kevin/new.txt",
+          to: "Kevin/Other.txt",
+        }),
+      )
+      data(await call(id, "delete", { path: "kevin/OTHER.txt" }))
+      expect(fs.readdirSync(path.join(top, "Kevin")).sort()).toEqual([
+        "ask",
+        "notes.pdf",
+        "private",
+      ])
+    })
+  })
+
+  it("keeps names that differ only in case apart where the server does", async () => {
+    const id = await levelled("plain")
+    fs.mkdirSync(path.join(top, "Kevin", "Private"))
+    fs.writeFileSync(path.join(top, "Kevin", "Private", "open.txt"), "open")
+
+    data(await call(id, "get_file", { path: "Kevin/Private/open.txt" }))
+    data(await call(id, "delete", { path: "Kevin/Private", recursive: true }))
     expect(fs.existsSync(path.join(top, "Kevin", "private", "sig.pdf"))).toBe(
       true,
     )

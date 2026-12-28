@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Box,
   Braces,
   CalendarDays,
@@ -7,6 +8,7 @@ import {
   Layers,
   Mail,
   Server,
+  Smartphone,
   SquareTerminal,
   type LucideIcon,
 } from "lucide-react"
@@ -67,6 +69,16 @@ const KINDS: Record<
     icon: Box,
     className: "bg-tile-ssh text-tile-ssh-foreground",
     label: "Service",
+  },
+  device: {
+    icon: Smartphone,
+    className: "bg-tile-calendar text-tile-calendar-foreground",
+    label: "Your phone",
+  },
+  voice: {
+    icon: AudioLines,
+    className: "bg-tile-calendar text-tile-calendar-foreground",
+    label: "PCP's own",
   },
 }
 

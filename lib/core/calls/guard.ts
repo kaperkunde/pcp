@@ -9,6 +9,7 @@ import { asBytes, decryptString, encryptString, keyedHash } from "../crypto"
 import { db } from "../db"
 import { isPcpError } from "../errors"
 import { newId } from "../ids"
+import { maskKeptText } from "../kept-masks"
 import { pacedRetryAfter } from "../pacing/pace"
 import { canonicalJson } from "../permission-rules"
 import type { CodeCallOutcome } from "../permissions"
@@ -44,7 +45,8 @@ import {
  * the vault key (callHash), so the table confirms no guess without it; a
  * short answer is kept encrypted on the row (`call_record:<id>:answer`),
  * never as a kept result, so remembering calls never pushes out the
- * token's own results.
+ * token's own results. A repeat reads it with the token's pass-only values
+ * masked (kept-masks.ts), whichever way it was made.
  */
 
 const CALL_HASH_LABEL = "pcp call record v1"
@@ -357,7 +359,11 @@ export async function guardCall(
   })
 
   if (duplicate !== null) {
-    return { duplicate }
+    // It quotes the first call's answer as the tool gave it: masked here as
+    // every answer to the token is, since a program reads it as it comes.
+    return {
+      duplicate: await maskKeptText(scope.ctx, scope.tokenId, duplicate),
+    }
   }
 
   const near = await db().callRecord.findFirst({

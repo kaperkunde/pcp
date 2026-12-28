@@ -16,7 +16,12 @@ import {
   saveItem,
   type RepoItemRow,
 } from "./store"
-import { applyMerged, pendingChange, type ChangeShown } from "./sync"
+import {
+  applyMerged,
+  pendingChange,
+  type ChangeShown,
+  type SyncOptions,
+} from "./sync"
 import { resolveItem } from "./apply"
 import type { AlsoAllow } from "../secret-scope-asks"
 import { localItem } from "./local"
@@ -509,7 +514,9 @@ async function propose(
         ? "Both your vault and the repository changed it; this is the assistant's merge"
         : "A change from the repository, with the assistant's review",
       ...(item.bidirectional && repo.access === "write"
-        ? ["With two-way sync on, the result is also pushed to the repository"]
+        ? [
+            "With two-way sync on, the result is also pushed to the repository, unless it needs your review of the push first",
+          ]
         : []),
     ],
     warning:
@@ -556,6 +563,7 @@ export async function applyRepoChange(
   ask: RepoChangeAsk,
   /** The "Also allow" the owner left ticked (repoChangeAlsoAllows). */
   alsoAllow?: string[],
+  { publicUrl }: SyncOptions = {},
 ): Promise<string> {
   let item: RepoItemRow
 
@@ -602,6 +610,7 @@ export async function applyRepoChange(
   const notes = await applyMerged(ctx, item, document, {
     remoteSha: ask.pendingSha,
     alsoAllow,
+    publicUrl,
     proposer: {
       by: "assistant",
       tokenName: token ? tokenName(ctx, token) : "an assistant",

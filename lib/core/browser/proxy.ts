@@ -3,6 +3,7 @@ import http from "node:http"
 import net, { isIP } from "node:net"
 import type { Duplex } from "node:stream"
 
+import { isPublicAddress } from "../openapi/address"
 import { PROXY_CONNECT_TIMEOUT_MS } from "./limits"
 
 /**
@@ -20,11 +21,15 @@ import { PROXY_CONNECT_TIMEOUT_MS } from "./limits"
  * hosts the browser reached stays out of PCP's logs, as web_fetch's sites
  * do.
  *
+ * A proxy cannot tell tabs apart, only contexts, so each context has its
+ * own, and what one lets through is what every tab in its context may reach
+ * (runtime.ts recomputePrivate). When that ends while private addresses are
+ * connected, `closePrivate` closes those connections.
+ *
  * A tab that goes through an exit (lib/core/exits/) has a context of its
  * own whose proxy is one of these with `connect`: there the exit looks the
  * name up and checks every address from its own side, and the connection
- * leaves from the exit. Each exit's context has its own proxy, since a
- * proxy cannot tell tabs apart.
+ * leaves from the exit.
  *
  * While a tab runs an assistant's script (evaluate.ts), `admit` holds a
  * new connection to any other site until the script is done, and then
@@ -44,6 +49,11 @@ export type BrowserProxy = {
     host: string,
     since?: number,
   ) => Exclude<AddressVerdict, "ok"> | null
+  /**
+   * Closes the open connections to addresses that are not public. Through
+   * an exit all of them: only the exit's side knows which are.
+   */
+  closePrivate: () => void
   close: () => Promise<void>
 }
 
@@ -169,6 +179,8 @@ export async function startBrowserProxy({
   admit?: ConnectionAdmit
 }): Promise<BrowserProxy> {
   const sockets = new Set<Duplex>()
+  /** What ends each open connection closePrivate is for. */
+  const privates = new Set<() => void>()
   const refusals = new Map<
     string,
     { verdict: Exclude<AddressVerdict, "ok">; at: number }
@@ -177,6 +189,16 @@ export async function startBrowserProxy({
   const track = (socket: Duplex) => {
     sockets.add(socket)
     socket.once("close", () => sockets.delete(socket))
+  }
+
+  /** Until `ended` closes, closePrivate ends it with `end`. */
+  const trackPrivate = (
+    ended: http.ServerResponse | Duplex,
+    end: () => void,
+  ) => {
+    if (ended.destroyed) return
+    privates.add(end)
+    ended.once("close", () => privates.delete(end))
   }
 
   const remember = (host: string, error: unknown) => {
@@ -271,6 +293,10 @@ export async function startBrowserProxy({
           return undefined
         },
       })
+      trackPrivate(res, () => {
+        upstream.destroy()
+        res.destroy()
+      })
 
       upstream.on("response", (answer) => {
         res.writeHead(answer.statusCode ?? 502, answer.rawHeaders)
@@ -301,6 +327,13 @@ export async function startBrowserProxy({
           agent: false,
           timeout: PROXY_CONNECT_TIMEOUT_MS,
         })
+
+        if (!isPublicAddress(address)) {
+          trackPrivate(res, () => {
+            upstream.destroy()
+            res.destroy()
+          })
+        }
 
         upstream.on("response", (answer) => {
           res.writeHead(answer.statusCode ?? 502, answer.rawHeaders)
@@ -364,6 +397,7 @@ export async function startBrowserProxy({
 
           settled = true
           track(upstream)
+          trackPrivate(client, () => client.destroy())
           upstream.on("error", () => client.destroy())
           client.on("close", () => upstream.destroy())
           client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -394,6 +428,11 @@ export async function startBrowserProxy({
       (address) => {
         const upstream = net.connect({ host: address, port: authority.port })
         track(upstream)
+
+        if (!isPublicAddress(address)) {
+          trackPrivate(client, () => client.destroy())
+        }
+
         upstream.setTimeout(PROXY_CONNECT_TIMEOUT_MS, () =>
           upstream.destroy(new Error("timeout")),
         )
@@ -448,6 +487,9 @@ export async function startBrowserProxy({
         Date.now() - entry.at <= REFUSALS_KEPT_MS
         ? entry.verdict
         : null
+    },
+    closePrivate: () => {
+      for (const end of [...privates]) end()
     },
     close: () =>
       new Promise<void>((resolve) => {

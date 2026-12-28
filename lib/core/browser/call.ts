@@ -1,3 +1,4 @@
+import { sliceText } from "@kaperkunde/mcp/web"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Locator, Page } from "patchright-core"
 
@@ -10,7 +11,6 @@ import { CHALLENGE_LINE } from "../fetch/challenge"
 import { recordSite, siteCooling } from "../gate"
 import { httpThrottle, plainHeaders, type Throttle } from "../throttle-signal"
 import { isPcpSite } from "../fetch/fetch"
-import { sliceText } from "../fetch/html"
 import { resolvePrivateAccess, siteKey } from "../fetch/rules"
 import { bareType, fileMediaType } from "../media-types"
 import { markdownLink } from "../owner-link"
@@ -97,6 +97,7 @@ import {
   MAX_UPLOAD_BYTES,
   MAX_FULL_PAGE_HEIGHT,
   MAX_HELD_DOCUMENT_BYTES,
+  MAX_MASKED_FRAMES,
   MAX_URL_LENGTH,
   WINDOW_SETTLE_MS,
   HELD_NOTE_MS,
@@ -121,6 +122,7 @@ import { ocrHint, ocrToolFor } from "./ocr"
 import { setTabPace, tabPace, tabPaceFor } from "./tab-pace"
 import { leftOutNote, readableMarkdown } from "./read-page"
 import { missingRefMessage, refsOf, resolveTabRef, tabSnapshot } from "./refs"
+import { scriptedDocument, shownDocument } from "./traces"
 import { noteTrail, trailLines } from "./trail"
 import {
   browserHeld,
@@ -130,8 +132,10 @@ import {
   mayOpen,
   notePersistentUse,
   openTab,
+  placementOf,
   placeTab,
   recomputePrivate,
+  refusalFor,
   renewExit,
   reopenTab,
   runningBrowser,
@@ -140,10 +144,10 @@ import {
   tabTitle,
   tabView,
   touch,
-  wantsPersistent,
   withVault,
   type PopupNote,
   type Reopened,
+  type Placement,
   type Tab,
   type VaultBrowser,
 } from "./runtime"
@@ -902,10 +906,14 @@ function navigationFailure(
     return `${host} answered with a file to download, not a page, so the tab stayed where it was. Call download with that address to keep the file; then convert_document reads a document, read_image a picture or scan.`
   }
 
-  const refusal = vault.proxy.refusal(url.hostname, since)
+  const refusal = refusalFor(vault, tab, url.hostname, since)
 
   if (refusal === "own") {
     return `${host} is, or resolves to, PCP's own address, which the browser never opens.`
+  }
+
+  if (refusal === "private" && tab.privateAllowed) {
+    return `${host} is, or resolves to, a private or local address. This token may reach those, but not from tab ${tab.id} now: a tab that may not is open in the same part of the browser. Try again once that tab has closed.`
   }
 
   if (refusal === "private") {
@@ -996,7 +1004,9 @@ async function newTab(
   vault: VaultBrowser,
   exit?: Awaited<ReturnType<BrowserExits["open"]>>,
   notes: string[] = [],
-  persistent = false,
+  reach: { privateAllowed: boolean } & Partial<Placement> = {
+    privateAllowed: false,
+  },
 ): Promise<Tab | CallToolResult> {
   if (vault.tabs.size >= MAX_TABS) {
     notes.push(
@@ -1024,9 +1034,8 @@ async function newTab(
       openedBy: await openerName(scope.ctx, scope.tokenId),
       tokenId: scope.tokenId,
       rules: null,
-      privateAllowed: false,
       run: callRun(scope.runId, scope.signal),
-      persistent,
+      ...reach,
     },
     exit,
   )
@@ -1142,7 +1151,8 @@ function busyResult(tab: Tab | null, busy: LaneBusy): CallToolResult {
  * A call that would wait longer than it means to is refused as busy; one
  * whose time runs out while it waits leaves the queue (LaneGaveUp, which
  * the call's timeout answers). The tab is the run's the call is made in
- * (sweep.ts), or nobody's run once a call outside any run uses it.
+ * (sweep.ts), or nobody's run once a call outside any run uses it. With
+ * `keepTurn`, a call whose caller gave up keeps the turn until it ends.
  */
 async function onLane(
   scope: BrowserScope,
@@ -1150,6 +1160,7 @@ async function onLane(
   tab: Tab,
   deadlineMs: number,
   work: () => Promise<CallToolResult>,
+  { keepTurn = false }: { keepTurn?: boolean } = {},
 ): Promise<CallToolResult> {
   const gone = () => vault.tabs.get(tab.id) !== tab
   const holder = { runId: scope.runId ?? null }
@@ -1176,6 +1187,7 @@ async function onLane(
       ...waitBounds(scope),
       deadlineMs,
       signal: scope.signal,
+      keepTurn,
       onDeadline: async () => {
         if (gone()) {
           return noTab(scope, tab.id)
@@ -1518,6 +1530,14 @@ export async function performNavigate(
       }
     }
 
+    const privateAllowed = resolvePrivateAccess(
+      await loadFetchRules(scope.ctx, scope.tokenId),
+    )
+    const reach = {
+      privateAllowed,
+      ...(exit ? {} : await placementOf(vault, url, privateAllowed)),
+    }
+
     atStep(scope.clock, "waiting to open a new tab")
     const swept: string[] = []
     let opened: Tab | CallToolResult
@@ -1525,14 +1545,7 @@ export async function performNavigate(
     try {
       opened = await withVault(
         vault,
-        () =>
-          newTab(
-            scope,
-            vault,
-            exit,
-            swept,
-            !exit && wantsPersistent(vault, url),
-          ),
+        () => newTab(scope, vault, exit, swept, reach),
         waitBounds(scope),
       )
     } catch (error) {
@@ -1619,7 +1632,7 @@ export async function performNavigate(
     }
 
     current.lastBlocked = null
-    // The address decides the tab's context (#205): a tab in the other one
+    // The address decides the tab's context (placementOf): a tab in the other one
     // moves first, its page blank in the right one.
     const moved = await placeTab(vault, current, url)
 
@@ -1627,7 +1640,9 @@ export async function performNavigate(
       first.push(
         moved === "persistent"
           ? `Tab ${current.id} moved into the browser's persistent profile, which the owner keeps for ${siteKey(url)}: its earlier page and history are gone.`
-          : `Tab ${current.id} moved out of the browser's persistent profile, which the owner keeps for other sites: its earlier page and history are gone.`,
+          : moved === "snapshot"
+            ? `Tab ${current.id} moved out of the browser's persistent profile, which the owner keeps for other sites: its earlier page and history are gone.`
+            : `Tab ${current.id} was opened again, since private addresses and public ones are kept in separate parts of the browser: its earlier page and history are gone.`,
       )
     }
 
@@ -2111,6 +2126,9 @@ async function onTab(
         turn.release()
       }
     },
+    // What a script may reach is the tab's while it runs (evaluate.ts), so
+    // nothing else runs in the tab until it has ended.
+    { keepTurn: spec.name === "evaluate" },
   )
 
   return withLead(answer, note)
@@ -2260,6 +2278,19 @@ async function typeSecret(
       )
     }
 
+    // A login name is no secret from the assistant; a password or a code
+    // goes only into a document no assistant's script ran in (traces.ts).
+    const isSecret = typer.part !== "username"
+    const afterScript = () =>
+      text(
+        `An assistant's script (evaluate) ran in the page tab ${tab.id} shows, or in a window that shares it, so the secret "${typer.name}" was not typed: PCP types one only into a page no script ran in. Load the page anew (tabs action reset, or open it in a new tab), take a snapshot and type it there, before any script.`,
+        true,
+      )
+
+    if (isSecret && scriptedDocument(tab, await shownDocument(tab))) {
+      return afterScript()
+    }
+
     // The owner may be asked, and answer on a page that has drawn itself
     // anew: the call is made again with this ref, found by what it is.
     if (args.ref) refsOf(tab).remember(args.ref as string)
@@ -2280,6 +2311,10 @@ async function typeSecret(
 
     await locator.fill("", { timeout: ACTION_TIMEOUT_MS })
     await locator.focus({ timeout: ACTION_TIMEOUT_MS })
+
+    // Read before the field is looked at again, which finds it only while
+    // the page still shows this document.
+    const shown = isSecret ? await shownDocument(tab) : null
 
     // Again at the last moment: the page and the field's frame are where
     // they were, and the field has the focus, in its frame and every frame
@@ -2320,6 +2355,13 @@ async function typeSecret(
       )
     }
 
+    // Checked and noted in one go, so a script in a window that shares the
+    // page finds either this note or none of the secret.
+    if (shown !== null) {
+      if (scriptedDocument(tab, shown)) return afterScript()
+      tab.traces.typed.set(shown, typer.name)
+    }
+
     await bounded(
       tab.cdp.send("Input.insertText", { text: value }),
       ACTION_TIMEOUT_MS,
@@ -2330,7 +2372,7 @@ async function typeSecret(
     // the assistant (the page's sign-in note names it): not held. A
     // password is held as the field has it (the page may have cut or
     // reformatted it), and as it was typed, which a later page may repeat.
-    if (typer.part !== "username") {
+    if (isSecret) {
       holdSecret(
         tab.page,
         typer.name,
@@ -2852,7 +2894,7 @@ async function capturesRefused(
 
   if (shown === UNREAD) {
     return text(
-      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment.`,
+      `Tab ${tab.id}'s page could not be read to check it shows no secret PCP typed, so it takes no ${what} now. Try again in a moment; a page with more than ${MAX_MASKED_FRAMES} frames is never read in full, so go on to another page there.`,
       true,
     )
   }

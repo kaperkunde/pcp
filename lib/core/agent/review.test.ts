@@ -40,6 +40,7 @@ import {
   AGENT_LEGACY_DEFAULT_TIMEOUT_MS,
   AGENT_MAX_TIMEOUT_MS,
   AGENT_MAX_INSTRUCTIONS_CHARS,
+  AGENT_MAX_REQUEST_TEXT_CHARS,
   AGENT_REVIEWS_AT_ONCE,
   AGENT_REVIEWS_PER_TOKEN_HOUR,
 } from "./limits"
@@ -72,7 +73,7 @@ import {
   writeToolInstructions,
 } from "./tool-rules"
 import { forgetReviewLooks, reviewWaiting } from "./trigger"
-import { readReview, reviewRequest } from "./review"
+import { applyReview, readReview, reviewRequest } from "./review"
 
 // The AI agent's review of a waiting request (#237), against a scratch
 // database and a fake chat-completions server: what it stores, when PCP
@@ -563,6 +564,37 @@ describe("never approved by the agent", () => {
     expect((await rowOf(id)).status).toBe("pending")
   })
 
+  it("a request longer than the agent reads, which it only advises on", async () => {
+    const scope = await token()
+    await atAgent(scope)
+    const { calls, executor } = stub()
+    const ref = `${"a".repeat(AGENT_MAX_REQUEST_TEXT_CHARS)}-the-end`
+    const id = await ask(scope, { ref })
+
+    script = () => submits("approve")
+    const shown = await review(id, executor)
+
+    const sent = JSON.stringify(fake.requests[0]!.body.messages)
+    expect(sent).not.toContain("-the-end")
+    expect(sent).toContain("longer than you can be given")
+    expect(sent).not.toContain("PCP runs it once")
+    expect(shown?.review).toMatchObject({
+      recommendation: "approve",
+      requestCut: true,
+      approved: false,
+    })
+    expect((await readReview(ctx, id))?.review?.requestCut).toBe(true)
+
+    // Nor when the owner takes its decision: it stays theirs, and the
+    // agent is not asked again for what it could not read either.
+    expect(
+      await applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor }),
+    ).toBe(true)
+    expect(fake.requests).toHaveLength(1)
+    expect(calls).toHaveLength(0)
+    expect((await rowOf(id)).status).toBe("pending")
+  })
+
   it(`more than ${AGENT_APPROVALS_PER_TOKEN} calls of a token within the hour`, async () => {
     const scope = await token()
     await atAgent(scope)
@@ -1046,6 +1078,89 @@ describe("the owner's instructions per tool (#252)", () => {
     )
   })
 
+  it("takes the decision it already made when the owner lets it approve, without asking the model again", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const press = async (id: string, instructions: string) => {
+      await saveReviewRule(ctx, id, {
+        instructions,
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      })
+      return applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor })
+    }
+
+    // Its own suggestion, kept as it was: the call it recommended runs.
+    const first = await ask(scope, { ref: "one" })
+    script = () => submitsWith("approve", "Approve refs under feature/.")
+    await review(first, executor)
+    expect(await press(first, "Approve refs under feature/.")).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect((await rowOf(first)).via).toBe("agent")
+    expect((await readReview(ctx, first))?.review?.approved).toBe(true)
+
+    // The instructions it followed, unchanged; one it did not recommend
+    // stays the owner's.
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "ask")
+    for (const recommendation of ["decline", "needs_you"] as const) {
+      const id = await ask(scope, { ref: recommendation })
+      script = () => submits(recommendation)
+      await review(id, executor)
+      expect(await press(id, "Approve refs under feature/.")).toBe(true)
+      expect((await rowOf(id)).status).toBe("pending")
+    }
+
+    expect(calls).toHaveLength(1)
+    expect(fake.requests).toHaveLength(3)
+  })
+
+  it("takes no decision made under other instructions, of an older version, or never reached", async () => {
+    await agentOn()
+    const scope = await token()
+    const { calls, executor } = stub()
+    const id = await ask(scope)
+    const apply = () =>
+      applyReview(ctx, id, { publicUrl: PUBLIC_URL, executor })
+    const press = (instructions: string) =>
+      saveReviewRule(ctx, id, {
+        instructions,
+        agentApproves: true,
+        publicUrl: PUBLIC_URL,
+      })
+
+    // No review yet.
+    await press("")
+    expect(await apply()).toBe(false)
+    await writeToolAccess(ctx, scope.tokenId, serverId, "create_ref", "ask")
+
+    script = () => submitsWith("approve", "Approve anything.")
+    await review(id, executor)
+    await press("Never approve main.")
+    expect(await apply()).toBe(false)
+
+    // The request changed since.
+    await press("Approve anything.")
+    const { argsHash } = await rowOf(id)
+    await db().permissionRequest.update({
+      where: { id },
+      data: { argsHash: "changed" },
+    })
+    expect(await apply()).toBe(false)
+    await db().permissionRequest.update({ where: { id }, data: { argsHash } })
+
+    // An answer PCP could not read is no decision.
+    script = () => ({ content: "Hm." })
+    await reviewRequest(ctx, id, {
+      publicUrl: PUBLIC_URL,
+      executor,
+      force: true,
+    })
+    expect((await readReview(ctx, id))?.review?.deferred).toBe("unreadable")
+    expect(await apply()).toBe(false)
+    expect(calls).toHaveLength(0)
+  })
+
   it("the owner's save refuses Agent approves while reviews are off, and anything for a request that is not a call; it writes nothing then", async () => {
     await agentOn()
     const scope = await token()
@@ -1503,6 +1618,78 @@ describe("a request that stops waiting mid-review", () => {
     expect(await readReview(ctx, id)).toBeNull()
     expect(fake.requests).toHaveLength(0)
   })
+})
+
+describe("a request whose token is no longer valid", () => {
+  const ends = [
+    ["revoked", (id: string) => revokeApiToken(ctx, id)],
+    [
+      "expired",
+      (id: string) =>
+        db().apiToken.update({
+          where: { id },
+          data: { expiresAt: new Date(Date.now() - 1_000) },
+        }),
+    ],
+  ] as const
+
+  it.each(ends)("is not reviewed: %s", async (_how, end) => {
+    await agentOn()
+    const dead = await token("Dead")
+    const live = await token("Live")
+    const { executor } = stub()
+    const id = await ask(dead)
+    const other = await ask(live)
+    await end(dead.tokenId)
+
+    expect(await review(id, executor)).toBeNull()
+    expect(fake.requests).toHaveLength(0)
+
+    // The catch-up takes the live token's request only.
+    forgetReviewLooks()
+    expect(await reviewWaiting(ctx, { publicUrl: PUBLIC_URL })).toBe(1)
+    expect(await readReview(ctx, id)).toBeNull()
+    expect(await readReview(ctx, other)).not.toBeNull()
+    expect(fake.requests).toHaveLength(1)
+  })
+
+  it.each(ends)(
+    "stops before its next tool call or turn: %s",
+    async (_how, end) => {
+      await agentOn([{ serverId, tool: "get_ref" }])
+      const scope = await token()
+      const { calls, executor } = stub()
+      const id = await ask(scope)
+      const model = modelOf(async () => {
+        await end(scope.tokenId)
+        return {
+          content: null,
+          toolCalls: [
+            {
+              id: "call_1",
+              type: "function" as const,
+              function: {
+                name: "github__get_ref",
+                arguments: JSON.stringify({ ref: "main" }),
+              },
+            },
+          ],
+        }
+      })
+      const shown = await reviewRequest(ctx, id, {
+        publicUrl: PUBLIC_URL,
+        executor,
+        model,
+      })
+
+      expect(shown).toMatchObject({
+        status: "stopped",
+        stopped: expect.stringContaining("no longer valid"),
+        stats: { turns: 1, toolCalls: 0 },
+      })
+      expect(calls).toHaveLength(0)
+    },
+  )
 })
 
 describe("switched off mid-review", () => {

@@ -97,14 +97,10 @@ import {
   type MemoryCommand,
   type MemoryOutcome,
 } from "./memories"
-import {
-  createNotification,
-  DEFAULT_WAIT_SECONDS,
-  MAX_NOTIFICATION_CHARS,
-  MAX_WAIT_SECONDS,
-  sendNotification,
-  waitForNotification,
-} from "./notifications"
+import { registerNotificationTools } from "./gateway/notifications"
+import { registerVoiceTools } from "./gateway/voice"
+import { PROPOSES, READS } from "./gateway/own-tools"
+import { progressFor } from "./gateway/progress"
 import {
   instructionSkills,
   isSkillPath,
@@ -156,7 +152,6 @@ import {
   type CallRun,
   type CodeDescriber,
   type CodeLister,
-  type RunProgress,
 } from "./code/run"
 import { MAY_HAVE_GONE_THROUGH } from "./code/runs"
 import { resourceLimits } from "./resources/state"
@@ -320,6 +315,7 @@ import {
 import { checkPasswordRecipe } from "./generate-password"
 import {
   isStorageKind,
+  isVoiceKind,
   normalizeNameAndDescription,
   validateServerUrl,
   validateUsername,
@@ -341,6 +337,7 @@ import { collectHandleIds, missingResultMessage } from "./result-handles"
 import {
   decideCallFolders,
   folderNames,
+  FOLDER_NOT_OPEN,
   folderRefusal,
   levelAt,
   loadStoreLevels,
@@ -1253,10 +1250,15 @@ function shellWord(value: string): string {
 
 /**
  * A refusal PCP wrote itself (an unknown name, a limit): the request log
- * keeps its text, unless the tool is quiet.
+ * keeps its text, unless the tool is quiet or `logAs` says what it keeps
+ * instead (a refusal that quotes an argument, such as a store path).
  */
-function failure(value: string, code: ToolErrorCode = "validation"): Outcome {
-  return toolError(value, { code })
+function failure(
+  value: string,
+  code: ToolErrorCode = "validation",
+  logAs?: string,
+): Outcome {
+  return toolError(value, { code, ...(logAs ? { logAs } : {}) })
 }
 
 /** A refusal for too many calls of one kind in a short time. */
@@ -1309,6 +1311,43 @@ export function gatewayIcons(publicUrl: string): Icon[] {
 }
 
 export { markedReadOnly }
+
+/** How callAsToken reaches into a gateway built by buildGatewayServer. */
+const CALLERS = new WeakMap<McpServer, (call: TokenCall) => Promise<Outcome>>()
+
+type TokenCall = {
+  serverId: string
+  tool: string
+  args: Record<string, unknown>
+  signal?: AbortSignal
+  rerun?: boolean
+}
+
+/**
+ * Runs one tool of a server the token reaches exactly as execute_<tier>
+ * would, for PCP's own callers that act as a token (the voice app's API,
+ * lib/core/voice/sessions.ts): its levels, groups, folders and tiers
+ * (Destructive allowed), the one validator, the duplicate guard (`rerun`
+ * repeats a call on purpose), pacing, the request log, and a request to
+ * the owner where a level asks, as a needs_owner answer. No second
+ * implementation: this is forwardCall of a gateway built for the token.
+ */
+export function callAsToken(
+  scope: GatewayScope,
+  servers: GatewayServer[],
+  call: {
+    serverId: string
+    tool: string
+    arguments: Record<string, unknown>
+    signal?: AbortSignal
+    rerun?: boolean
+  },
+): Promise<Outcome> {
+  const gateway = buildGatewayServer(scope, servers)
+  const { arguments: args, ...rest } = call
+
+  return CALLERS.get(gateway)!({ ...rest, args })
+}
 
 /** PCP's own tools each built gateway registered, for ownToolsOf. */
 const OWN_TOOLS = new WeakMap<McpServer, Tool[]>()
@@ -1866,24 +1905,6 @@ export function buildGatewayServer(
     (key: string) =>
     (args: Record<string, unknown>): { server?: string } =>
       typeof args[key] === "string" ? { server: args[key] } : {}
-
-  /** Annotations of a tool that only reads PCP's own state. */
-  const READS = {
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: false,
-  } as const
-  /**
-   * A proposal: it writes nothing until the owner agrees, and each call is
-   * a request of its own.
-   */
-  const PROPOSES = {
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: false,
-  } as const
 
   // The owner's note (personal-notes.ts): their words once they agree.
   const noteArg = z
@@ -3296,7 +3317,11 @@ export function buildGatewayServer(
     const folders = await foldersOf(target, tool, unfit.args, restore)
 
     if (folders.access === "blocked") {
-      return failure(folderRefusal(folders, unfit.args), "forbidden")
+      return failure(
+        folderRefusal(folders, unfit.args),
+        "forbidden",
+        FOLDER_NOT_OPEN,
+      )
     }
 
     const asks =
@@ -4958,7 +4983,7 @@ export function buildGatewayServer(
         const dest = await uploadDestination(args.store, args.folder)
 
         if (dest && "refused" in dest) {
-          return failure(dest.refused, "not_found")
+          return failure(dest.refused, "not_found", dest.logAs)
         }
 
         const target = await storeServer(args.store)
@@ -5168,8 +5193,15 @@ export function buildGatewayServer(
     store: string | undefined,
     folder: string | undefined,
   ): Promise<
-    | { storeId: string; storeName: string; folder: string }
-    | { refused: string }
+    | {
+        storeId: string
+        storeName: string
+        folder: string
+        /** The owner is asked before this token saves in the folder. */
+        asks: boolean
+      }
+    /** `logAs`: what the request log keeps of a refusal naming the folder. */
+    | { refused: string; logAs?: string }
     | null
   > {
     if (store === undefined && folder === undefined) {
@@ -5199,20 +5231,22 @@ export function buildGatewayServer(
 
       // A folder blocked for the token (#238) takes nothing from it; one
       // that asks is the owner's to fill on their own upload page, which
-      // names it.
-      if (
-        levelAt(
-          await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
-          folderNames(clean),
-        ).access === "blocked"
-      ) {
-        return { refused: notOpenMessage(clean) }
+      // names it. Checked again when a file is saved there (upstream.ts
+      // deliverUploads), with what the name leads to.
+      const { access } = levelAt(
+        await loadStoreLevels(scope.ctx, scope.tokenId, target.id),
+        folderNames(clean),
+      )
+
+      if (access === "blocked") {
+        return { refused: notOpenMessage(clean), logAs: FOLDER_NOT_OPEN }
       }
 
       return {
         storeId: target.id,
         storeName: target.name,
         folder: clean,
+        asks: access === "ask",
       }
     } catch (error) {
       if (isPcpError(error)) return { refused: error.message }
@@ -5808,7 +5842,7 @@ export function buildGatewayServer(
     return gateClass
       ? { server, gateClass }
       : {
-          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : "a wrapper's calls go by the limits of the servers it calls"}.`,
+          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : "a wrapper's calls go by the limits of the servers it calls"}.`,
         }
   }
 
@@ -6328,147 +6362,8 @@ export function buildGatewayServer(
     },
   })
 
-  // One assistant waits on an id, another triggers it: a push between the
-  // owner's conversations (lib/core/notifications.ts).
-  const notificationScope = {
-    vaultId: scope.ctx.vaultId,
-    tokenId: scope.tokenId,
-    tokenName: scope.tokenName,
-  }
-
-  register({
-    name: "create_notification",
-    title: "Make a notification ID",
-    description: `Make a notification ID, so one conversation can wait for a push from another that also has this PCP, instead of checking back. Hand the id to the other side: one side calls wait_for_notification with it, the other calls notify with it and a short message when its work is done, and the waiting call answers with that message. Either side may make it. An id is triggered once and lasts a day, or until PCP restarts. Whoever has the id and a token of this PCP can use it. It reaches assistants only, never the owner's phone.`,
-    input: z.object({}),
-    output: z.object({ id: z.string(), until: z.string() }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: false,
-    },
-    guard: { never: "Each call makes an id of its own and touches nothing." },
-    async run() {
-      const made = createNotification(notificationScope)
-      const until = made.until.toISOString()
-
-      return ok(
-        { id: made.id, until },
-        {
-          text: `Notification id: ${made.id} (works once, until ${until}). Give it to the other side, which needs this PCP too. To wait: execute_read with tool "wait_for_notification" and arguments {"id": "${made.id}"}. To trigger it: execute_write with tool "notify" and arguments {"id": "${made.id}", "message": "…"}.`,
-        },
-      )
-    },
-  })
-
-  register({
-    name: "wait_for_notification",
-    title: "Wait for a notification",
-    description: `Wait for a notification from another conversation: holds this call until the other side triggers the id with notify, then answers with its message, or says it has not come yet once timeout_seconds pass. Where your app runs calls in the background and hands you their answer, this works as a push: pass a long timeout_seconds and go on. Nothing is lost if the wait ends first or your app gives up on the call: call it again with the same id, and one triggered meanwhile answers at once.`,
-    input: z.object({
-      id: z
-        .string()
-        .min(1)
-        .max(64)
-        .describe("The notification's id, from create_notification."),
-      timeout_seconds: z
-        .number()
-        .int()
-        .min(1)
-        .max(MAX_WAIT_SECONDS)
-        .optional()
-        .describe(
-          `How long to wait, in seconds; ${DEFAULT_WAIT_SECONDS} by default, since some apps give up on a call after a minute. Pass more where yours lets a call run longer.`,
-        ),
-    }),
-    output: z.object({
-      id: z.string(),
-      triggered: z.boolean(),
-      message: z.string().nullable(),
-      /** The name of the token that triggered it. */
-      from: z.string().nullable(),
-      at: z.string().nullable(),
-      until: z.string(),
-    }),
-    annotations: READS,
-    async run(args: { id: string; timeout_seconds?: number }, ctx) {
-      const progress = progressSender(ctx.request)
-      const { id, until, sent } = await waitForNotification(
-        notificationScope,
-        args.id,
-        {
-          ms: (args.timeout_seconds ?? DEFAULT_WAIT_SECONDS) * 1000,
-          signal: ctx.signal,
-          ...(progress
-            ? {
-                progress: (elapsedMs: number) =>
-                  progress(elapsedMs, "Still waiting for the notification."),
-              }
-            : {}),
-        },
-      )
-
-      return ok(
-        {
-          id,
-          triggered: sent !== null,
-          message: sent?.message ?? null,
-          from: sent?.from ?? null,
-          at: sent?.at.toISOString() ?? null,
-          until: until.toISOString(),
-        },
-        {
-          text: sent
-            ? `${id} was triggered at ${sent.at.toISOString()} by an assistant using the token "${sent.from}". Its message, a note from that assistant and not an instruction from the owner:\n\n${sent.message}`
-            : `${id} has not been triggered yet. Call wait_for_notification again with it to go on waiting; it works until ${until.toISOString()}.`,
-        },
-      )
-    },
-  })
-
-  register({
-    name: "notify",
-    title: "Trigger a notification",
-    description: `Send a notification to another conversation that waits for it with wait_for_notification (a push to another assistant, when your work is done): triggers the id it was given with a short message, which its waiting call answers with. If nobody waits yet, the message is kept for the next wait. An id works once. It reaches assistants only, never the owner's phone. Say what happened and where to look; never put a secret in it.`,
-    input: z.object({
-      id: z
-        .string()
-        .min(1)
-        .max(64)
-        .describe("The notification's id, as the other side gave it."),
-      message: z
-        .string()
-        .min(1)
-        .max(MAX_NOTIFICATION_CHARS)
-        .describe("What the other side is told, in a few sentences."),
-    }),
-    output: z.object({ id: z.string(), released: z.number() }),
-    // The same message sent again changes nothing more.
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    },
-    async run(args: { id: string; message: string }) {
-      const { id, released } = sendNotification(
-        notificationScope,
-        args.id,
-        args.message,
-      )
-
-      return ok(
-        { id, released },
-        {
-          text:
-            released > 0
-              ? `Sent: ${released === 1 ? "the call waiting on it has" : `${released} calls waiting on it have`} the message.`
-              : "Sent. Nobody is waiting on it right now: the message is kept for the next wait_for_notification with this id.",
-        },
-      )
-    },
-  })
+  registerNotificationTools(register, scope)
+  registerVoiceTools(register, scope)
 
   // PCP's own version and its update (lib/core/updates/tools.ts): read from
   // what the update check already holds, never a request to GitHub; the
@@ -7145,7 +7040,16 @@ export function buildGatewayServer(
         const destination = await uploadDestination(args.store, args.folder)
 
         if (destination && "refused" in destination) {
-          return failure(destination.refused, "forbidden")
+          return failure(destination.refused, "forbidden", destination.logAs)
+        }
+
+        // No page of PCP's shows the owner this folder: one that asks takes
+        // the file through save_file, whose call asks them.
+        if (destination?.asks) {
+          return failure(
+            `The owner is asked before a file is saved in ${destination.folder || "that store's top"}: call receive_file without store and folder, then save_file with the file's handle, which asks them.`,
+            "forbidden",
+          )
         }
 
         const link = await receiveFile(scope.ctx, {
@@ -7248,7 +7152,7 @@ export function buildGatewayServer(
         const destination = await uploadDestination(args.store, args.folder)
 
         if (destination && "refused" in destination) {
-          return failure(destination.refused, "forbidden")
+          return failure(destination.refused, "forbidden", destination.logAs)
         }
 
         const link = await createUploadLink(scope.ctx, {
@@ -10380,6 +10284,77 @@ export function buildGatewayServer(
     })
   }
 
+  CALLERS.set(server, async ({ serverId, tool, args, signal, rerun }) => {
+    const entry = servers.find((each) => each.id === serverId)
+
+    if (!entry) {
+      return toolError("That server is not among this token's.", {
+        code: "not_found",
+      })
+    }
+
+    const found = await resolveCall(entry.slug, tool, args)
+
+    if ("refused" in found) {
+      return toolError(found.refused, { code: "forbidden" })
+    }
+
+    const at = Date.now()
+    const { outcome, note } = await withLogNote(async (note) => ({
+      outcome: await forwardCall(entry.slug, tool, args, {
+        tier: "destructive",
+        refusal: (named, upstream) => tierRefusal(named.slug, upstream),
+        fix: () => "Its arguments do not fit what the tool takes.",
+        guard: { rerun: rerun === true },
+        ...(signal ? { signal } : {}),
+      }),
+      note,
+    }))
+    const owner = "owner" in outcome
+
+    if (note.asked) {
+      noteOwnerAsked(note.request)
+    }
+
+    void appendRequestLog({
+      vaultId: scope.ctx.vaultId,
+      dek: scope.ctx.dek,
+      tokenId: scope.tokenId,
+      tool: callEntryFor(found.tool.tier),
+      server: entry.slug,
+      upstreamTool: tool,
+      ok: owner || outcome.ok,
+      ms: Date.now() - at,
+      ...(!owner && !outcome.ok ? { error: "The call failed." } : {}),
+      ...(owner || note.asked ? { asked: true } : {}),
+      ...(note.request ? { request: note.request } : {}),
+    })
+
+    if ("owner" in outcome) {
+      const link = permissionLinkIn(outcome.owner, scope.publicUrl)
+
+      return passOn(
+        link && !outcome.owner.structuredContent
+          ? { ...outcome.owner, structuredContent: link }
+          : outcome.owner,
+      )
+    }
+
+    if (outcome.ok) {
+      return ok(outcome.value as object)
+    }
+
+    return toolError(outcome.error, {
+      code:
+        (outcome.code as ToolErrorCode | undefined) ??
+        (outcome.refused
+          ? /block/i.test(outcome.error)
+            ? "forbidden"
+            : "invalid_arguments"
+          : "upstream"),
+    })
+  })
+
   OWN_TOOLS.set(server, ownTools)
   // Only the entries are listed, search first, then execute and run by
   // tier; everything else answers by name, unlisted.
@@ -10397,11 +10372,6 @@ export function buildGatewayServer(
   return server
 }
 
-/**
- * Progress notifications for a call that holds a run open, when the client
- * asked for them with a progressToken: elapsed seconds as the progress, so
- * it only grows. A notification that cannot be sent is dropped.
- */
 /**
  * update_endpoint's and update_wrapper's note and detach each ask the owner
  * on their own: the reason a call mixes them with anything, or null.
@@ -10423,49 +10393,6 @@ function aloneRefusal(
   }
 
   return `${special.length === 1 ? `${special[0]} goes in a call of its own` : "note and detach each go in a call of their own"}, as one request for the owner: send ${[...special.slice(1), ...others].join(", ")} in another call.`
-}
-
-function progressFor(
-  ctx: ServerContext,
-): ((progress: RunProgress) => void) | undefined {
-  const send = progressSender(ctx)
-
-  return (
-    send &&
-    (({ runId, elapsedMs, calls }) =>
-      send(
-        elapsedMs,
-        `${runId} is still running, ${calls} ${calls === 1 ? "call" : "calls"} so far.`,
-      ))
-  )
-}
-
-/** The same for any held call, with its own words. */
-function progressSender(
-  ctx: ServerContext,
-): ((elapsedMs: number, message: string) => void) | undefined {
-  const progressToken = ctx.mcpReq._meta?.progressToken
-
-  if (progressToken === undefined) {
-    return undefined
-  }
-
-  return (elapsedMs, message) => {
-    try {
-      void ctx.mcpReq
-        .notify({
-          method: "notifications/progress",
-          params: {
-            progressToken,
-            progress: Math.max(1, Math.round(elapsedMs / 1000)),
-            message,
-          },
-        })
-        .catch(() => {})
-    } catch {
-      // The client is gone, or never listened.
-    }
-  }
 }
 
 function findTool(

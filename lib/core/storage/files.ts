@@ -12,6 +12,7 @@ import {
 } from "./limits"
 import {
   isInside,
+  isLeftoverPart,
   isPartName,
   joinRelative,
   relativeTo,
@@ -24,6 +25,7 @@ import {
   SFTP_STATUS,
   sftpStatus,
   type EntryType,
+  type RemoteEntry,
   type RemoteFs,
   type RemoteStat,
 } from "./sftp"
@@ -38,12 +40,20 @@ import {
  * Deleting or moving a link acts on the link itself, never on what it
  * points to.
  *
+ * A token's folder levels are checked on names as the server lists them: a
+ * file system that ignores case opens a folder by another spelling, and
+ * REALPATH may answer that spelling back (OpenSSH's only follows links).
+ *
  * Writes are whole or nothing: a file is written under a part name
  * (`<name>.<random>.pcp-part`) with exclusive create, given its mode, and
  * renamed into place; SFTP's own rename fails when the name is taken, so a
  * file that appeared meanwhile is not replaced unless the call said
  * `overwrite`. New files and folders get their mode from the root's umask,
  * set by PCP after the server's own umask had its say.
+ *
+ * A write cut off (a lost connection, PCP stopped) leaves its part file:
+ * no listing shows one, and with `sweep` a listing or a find removes those
+ * it comes across once they are too old to be a write in progress.
  */
 
 export type Entry = {
@@ -194,6 +204,11 @@ function shown(path: string): string {
   return path === "" ? "the folder's top" : path
 }
 
+/** A name with its case put aside, to find how the server spells it. */
+function foldName(name: string): string {
+  return name.normalize("NFC").toUpperCase().toLowerCase()
+}
+
 /** What an SFTP failure means for a call, in PCP's words. */
 export function refusalFromSftp(error: unknown, what: string): never {
   if (error instanceof PcpError || error instanceof FileTooLargeError) {
@@ -226,8 +241,14 @@ export async function openFolder(
   {
     umask,
     guard = OPEN_GUARD,
+    sweep = false,
+    showParts = false,
   }: {
     umask: number
+    /** Remove part files left behind when listing: never a read-only folder. */
+    sweep?: boolean
+    /** List part files too, for the conversion, which names them. */
+    showParts?: boolean
     /**
      * The token's folder levels (#238, folder-levels.ts): checked on the
      * real path each name comes to, so a link is no way past one. None for
@@ -259,6 +280,76 @@ export async function openFolder(
   const fileMode = 0o666 & ~umask
   const folderMode = 0o777 & ~umask
 
+  /** Names already looked up in this call, by their path as given. */
+  const spelled = new Map<string, string>()
+
+  /**
+   * A real path's names (below the root) as the server lists them, looked
+   * up only where a folder level depends on it. A name that is not there
+   * yet stays as given.
+   */
+  async function storedNames(names: readonly string[]): Promise<string[]> {
+    const stored: string[] = []
+
+    for (const name of names) {
+      stored.push(
+        guard.spellingCounts([...stored, name])
+          ? await storedName(stored, name)
+          : name,
+      )
+    }
+
+    return stored
+  }
+
+  async function storedName(
+    parent: readonly string[],
+    name: string,
+  ): Promise<string> {
+    const label = joinRelative([...parent, name])
+    const known = spelled.get(label)
+    if (known !== undefined) return known
+
+    let listed: string[]
+
+    try {
+      if (!(await lstatOrNull(under(rootReal, [...parent, name])))) return name
+
+      // All of it: a listing cut short could miss the name.
+      const { entries } = await fs.readdir(
+        under(rootReal, parent),
+        Number.POSITIVE_INFINITY,
+      )
+      listed = entries.map((entry) => entry.name)
+    } catch (error) {
+      refusalFromSftp(error, label)
+    }
+
+    const exact = name.normalize("NFC")
+    let found = listed.some((entry) => entry.normalize("NFC") === exact)
+      ? name
+      : undefined
+
+    if (found === undefined) {
+      const folded = foldName(name)
+      const alike = listed.filter((entry) => foldName(entry) === folded)
+
+      // There, but under a name PCP cannot tell (a short name, say): which
+      // level it has is unknown, so it is not opened.
+      if (alike.length !== 1) {
+        throw new PcpError(
+          "forbidden",
+          `${label} is not a name the server lists: use the name as list_folder shows it.`,
+        )
+      }
+
+      found = alike[0]!
+    }
+
+    spelled.set(label, found)
+    return found
+  }
+
   /** The real path of a folder the call names, which must be inside. */
   async function folderAt(names: string[], label: string): Promise<string> {
     let real: string
@@ -276,7 +367,9 @@ export async function openFolder(
       )
     }
 
-    guard.reach(relativeTo(rootReal, real))
+    const stored = await storedNames(relativeTo(rootReal, real))
+    guard.reach(stored)
+    real = under(rootReal, stored)
 
     let stat: RemoteStat
 
@@ -295,22 +388,26 @@ export async function openFolder(
 
   /**
    * Where a name is: the real path of the folder it is in (checked), and
-   * the entry's own path there, not followed.
+   * the entry's own path there, not followed. `stored`: its names below
+   * the root as the server lists them, which levels are checked on.
    */
   async function place(raw: string) {
     const names = splitPath(raw)
 
     if (names.length === 0) {
-      return { names, parent: rootReal, own: rootReal, leaf: "" }
+      return { names, parent: rootReal, own: rootReal, leaf: "", stored: [] }
     }
 
     const parentNames = names.slice(0, -1)
     const parent = await folderAt(parentNames, joinRelative(parentNames))
     const leaf = names[names.length - 1]!
     // The name itself, as levels match it: a level may be set on it.
-    guard.reach([...relativeTo(rootReal, parent), leaf])
+    const given = [...relativeTo(rootReal, parent), leaf]
+    guard.reach(given)
+    const stored = await storedNames(given)
+    guard.reach(stored)
 
-    return { names, parent, own: under(parent, [leaf]), leaf }
+    return { names, parent, own: under(parent, [leaf]), leaf, stored }
   }
 
   /** The path relative to the root of something PCP placed. */
@@ -353,6 +450,20 @@ export async function openFolder(
     } catch (error) {
       refusalFromSftp(error, shown(relative(real)))
     }
+  }
+
+  /** Removes a part file a write left behind; true when it is gone. */
+  async function sweptPart(
+    real: string,
+    { name, stat }: RemoteEntry,
+  ): Promise<boolean> {
+    if (!sweep || !isLeftoverPart(name, stat)) return false
+
+    // Best effort: a listing does not fail for it.
+    return fs.unlink(under(real, [name])).then(
+      () => true,
+      () => false,
+    )
   }
 
   function entryOf(base: string, name: string, stat: RemoteStat): Entry {
@@ -432,7 +543,7 @@ export async function openFolder(
   async function fileAt(
     raw: string,
   ): Promise<{ real: string; name: string; size: number }> {
-    const { own, leaf, names } = await place(raw)
+    const { own, leaf, names, stored } = await place(raw)
 
     if (names.length === 0) {
       throw new PcpError("validation", "Name a file, not the folder itself.")
@@ -450,7 +561,7 @@ export async function openFolder(
       throw new PcpError("not_found", `${joinRelative(names)} is not there.`)
     }
 
-    let real = own
+    let real = under(rootReal, stored)
 
     if (stat.type === "link") {
       const link = await linkPoints(own)
@@ -462,9 +573,10 @@ export async function openFolder(
         )
       }
 
-      real = link.real
       // Where the link leads is what is read: its own level counts.
-      guard.reach(relativeTo(rootReal, real))
+      const target = await storedNames(relativeTo(rootReal, link.real))
+      guard.reach(target)
+      real = under(rootReal, target)
 
       try {
         stat = await fs.stat(real)
@@ -496,9 +608,12 @@ export async function openFolder(
       const out: Entry[] = []
       const here = relativeTo(rootReal, real)
 
-      for (const { name, stat } of entries) {
+      for (const listed of entries) {
+        const { name, stat } = listed
         // A blocked folder (or file) is not there for this token.
         if (!guard.shows([...here, name])) continue
+        if (await sweptPart(real, listed)) continue
+        if (isPartName(name) && !showParts) continue
 
         const entry = entryOf(base, name, stat)
 
@@ -548,9 +663,11 @@ export async function openFolder(
         const base = relative(next.real)
         const here = relativeTo(rootReal, next.real)
 
-        for (const { name, stat } of listed.entries) {
+        for (const entry of listed.entries) {
+          const { name, stat } = entry
           // Neither a blocked folder's name nor what is in it.
           if (!guard.shows([...here, name])) continue
+          if (await sweptPart(next.real, entry)) continue
 
           if (
             test(name) &&
@@ -762,8 +879,8 @@ export async function openFolder(
 
       // What moves goes whole, from one place to the other: every level at
       // or under either counts (#238).
-      guard.reachAll(relativeTo(rootReal, from.own))
-      guard.reachAll(relativeTo(rootReal, to.own))
+      guard.reachAll(from.stored)
+      guard.reachAll(to.stored)
 
       const source = await lstatOrNull(from.own).catch((error) =>
         refusalFromSftp(error, fromRaw),
@@ -825,7 +942,7 @@ export async function openFolder(
     },
 
     async remove(raw, { recursive }) {
-      const { names, own } = await place(raw)
+      const { names, own, stored } = await place(raw)
 
       if (names.length === 0) {
         throw new PcpError(
@@ -835,7 +952,7 @@ export async function openFolder(
       }
 
       // A folder goes with everything in it (#238).
-      guard.reachAll(relativeTo(rootReal, own))
+      guard.reachAll(stored)
 
       const stat = await lstatOrNull(own).catch((error) =>
         refusalFromSftp(error, raw),
