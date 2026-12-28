@@ -5494,6 +5494,12 @@ pruned, and the duplicate guard keeps a call's short answer, encrypted, and a
 keyed hash of its arguments for its window. The session's own transcript is
 Claude's.
 
+What an app can do with tags in the text of `speak` differs, so it says so as
+it starts a session: `expressive` for tone tags, and the optional `voice_tags`
+for the ones that switch voices partway (`[voice:ID]`). Only then does the
+session's first message explain them (`voice/session-task.ts`); the
+description of `speak`, which every client reads, says nothing of voice tags.
+
 A held `listen` or `ask` takes the owner's words only when it can answer with
 them: PCP looks at its token first, and a call whose token was revoked or
 whose client went away leaves them for the next one, so the phone is never

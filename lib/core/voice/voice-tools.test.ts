@@ -196,6 +196,15 @@ describe("speak", () => {
     expect(says()[0]!.data.text).toBe("[sighs] Well. Done.")
   })
 
+  it("lets the tags that switch voices through as they are", async () => {
+    phoneOn()
+    const text =
+      "He said: [voice:21m00Tcm4TlvDq8ikWAM] Hi. [voice:aws/Joanna-2 model:eleven_v3] Hello. [model:tts-1] Bye. [voice:default] The end."
+    await run("speak", { voice_id: VOICE, text })
+
+    expect(says()[0]!.data.text).toBe(text)
+  })
+
   it("waits until the phone said it", async () => {
     phoneOn()
     const waiting = run("speak", {
