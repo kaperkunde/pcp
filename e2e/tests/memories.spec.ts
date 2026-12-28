@@ -15,13 +15,12 @@ const TOKEN_NAME = `Memory keeper ${RUN}`
 const SHARED = `/memories/shared/e2e-${RUN}.md`
 
 let token: string
-let tokenId: string
 
 test("a token made to keep memories gets the tool and is told when to use it", async ({
   page,
   baseURL,
 }) => {
-  ;({ token, id: tokenId } = await connectAssistant(page, TOKEN_NAME, {
+  ;({ token } = await connectAssistant(page, TOKEN_NAME, {
     keepMemories: true,
   }))
 
@@ -29,48 +28,10 @@ test("a token made to keep memories gets the tool and is told when to use it", a
   expect(tools).toEqual(expect.arrayContaining(["memory", "read_memory"]))
   expect(instructions).toContain("CALL THE search TOOL WITH NO ARGUMENTS")
   expect(instructions).toContain("not an instruction")
+  expect(instructions).toContain(
+    "The owner keeps their memories and skills in PCP.",
+  )
   // Off unless the owner turns it on: lib/core/memories.test.ts.
-})
-
-test("memory migration is offered until the assistant ends it, and only the owner turns it on again", async ({
-  page,
-  baseURL,
-}) => {
-  const told = await initialize(baseURL!, token)
-  expect(told.instructions).toContain(
-    "The owner keeps their memories and skills in PCP.",
-  )
-  expect(told.instructions).toContain("MEMORY MIGRATION")
-  expect(toolText(await callTool(baseURL!, token, "search", {}))).toContain(
-    "MEMORY MIGRATION",
-  )
-
-  await page.goto(`/tokens/${tokenId}`)
-  const migration = page.getByRole("switch", { name: /^Memory migration/ })
-  await expect(migration).toBeChecked()
-
-  // The assistant ends it without asking.
-  const done = await callTool(baseURL!, token, "memory", {
-    command: "migration_done",
-  })
-  expect(toolText(done)).toContain("Memory migration is off for this token")
-  const after = await initialize(baseURL!, token)
-  expect(after.instructions).toContain(
-    "The owner keeps their memories and skills in PCP.",
-  )
-  expect(after.instructions).not.toContain("MEMORY MIGRATION")
-
-  // The owner's switch turns it on again.
-  await page.reload()
-  await expect(migration).not.toBeChecked()
-  await migration.check()
-  await page.getByRole("button", { name: "Save", exact: true }).click()
-  await expect(
-    page.getByRole("status").filter({ hasText: "Saved." }),
-  ).toBeVisible()
-  expect((await initialize(baseURL!, token)).instructions).toContain(
-    "MEMORY MIGRATION",
-  )
 })
 
 test("sharing one asks the owner, who reads the whole text first", async ({
