@@ -41,8 +41,16 @@ export type Reach = { all: boolean; ids: ReadonlySet<string> }
  * A member's own choice where it differs from its group's: `all` when it
  * chose every one or only some itself, and each server it has (true) or is
  * kept from (false) whatever the group says.
+ *
+ * `picked` goes with `all: false`: the ones left ticked while the group had
+ * every one. They are the group's, not the member's own, so they hold only
+ * while the group has every one: a group narrowed to fewer takes them away.
  */
-export type OwnReach = { all?: boolean; ids: Record<string, boolean> }
+export type OwnReach = {
+  all?: boolean
+  picked?: string[]
+  ids: Record<string, boolean>
+}
 
 export type GroupOwn = {
   switches: Partial<Record<GroupSwitch, boolean>>
@@ -51,7 +59,11 @@ export type GroupOwn = {
 }
 
 function readReach(value: unknown): OwnReach {
-  const reach = (value ?? {}) as { all?: unknown; ids?: unknown }
+  const reach = (value ?? {}) as {
+    all?: unknown
+    picked?: unknown
+    ids?: unknown
+  }
   const ids =
     typeof reach.ids === "object" && reach.ids !== null
       ? Object.entries(reach.ids).filter(
@@ -61,6 +73,13 @@ function readReach(value: unknown): OwnReach {
 
   return {
     ...(typeof reach.all === "boolean" ? { all: reach.all } : {}),
+    ...(Array.isArray(reach.picked)
+      ? {
+          picked: reach.picked.filter(
+            (id): id is string => typeof id === "string",
+          ),
+        }
+      : {}),
     ids: Object.fromEntries(ids),
   }
 }
@@ -103,7 +122,10 @@ export function effectiveReach(
 
   if (base.all) {
     if (own.all === false) {
-      return { all: false, ids: kept }
+      const picked = (own.picked ?? []).filter(
+        (id) => existing.has(id) && !without.has(id),
+      )
+      return { all: false, ids: new Set([...picked, ...kept]) }
     }
 
     if (without.size === 0) {
@@ -153,14 +175,29 @@ export function ownReach(
   if (base.all) {
     return {
       all: false,
+      picked: [...existing].filter((id) => wanted.ids.has(id)),
       ids: Object.fromEntries(
-        [...existing].map((id) => [id, wanted.ids.has(id)]),
+        [...existing].flatMap((id): Array<[string, boolean]> => {
+          if (!wanted.ids.has(id)) return [[id, false]]
+          // Its own from when the group lacked it stays its own.
+          return prior.ids[id] === true ? [[id, true]] : []
+        }),
       ),
     }
   }
 
   return {
-    ...(prior.all === false ? { all: false } : {}),
+    // What it had of a group with every one, with what changes now.
+    ...(prior.all === false
+      ? {
+          all: false,
+          picked: [...existing].filter((id) =>
+            wanted.ids.has(id) === now.ids.has(id)
+              ? (prior.picked ?? []).includes(id)
+              : wanted.ids.has(id),
+          ),
+        }
+      : {}),
     ids: Object.fromEntries(
       [...existing].flatMap((id): Array<[string, boolean]> => {
         const chosen = wanted.ids.has(id)

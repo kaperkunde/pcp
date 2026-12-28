@@ -391,6 +391,71 @@ describe("a group of tokens", () => {
     ])
   })
 
+  it("keeps a site blocked for all tokens blocked, whoever only met it before", async () => {
+    const claude = await token("Claude", { webFetch: true })
+    const chatgpt = await token("ChatGPT", { webFetch: true })
+    const other = await token("Other")
+    const site = async (id: string) =>
+      (await decideSite({ ctx, tokenId: id }, "example.com", "GET")).access
+
+    await setFetchMethod(ctx, claude.id, "GET", "allowed")
+    expect(await site(claude.id)).toBe("allowed")
+    await setFetchSite(ctx, other.id, "example.com", "blocked")
+    await setFetchRuleShared(ctx, other.id, "site", "example.com", true)
+    expect(await site(chatgpt.id)).toBe("blocked")
+    const before = await site(claude.id)
+
+    const { id: group } = await createTokenGroup(ctx, {
+      name: "Chats",
+      baseId: claude.id,
+    })
+    await joinTokenGroup(ctx, chatgpt.id, group)
+    expect(await site(chatgpt.id)).toBe("blocked")
+    expect(await site(group)).toBe("blocked")
+    // Nothing changes for the token it was made from.
+    expect(await site(claude.id)).toBe(before)
+
+    // One that met it too brings no line of its own along either.
+    const third = await token("Third", { webFetch: true })
+    await db().webFetchRule.deleteMany({ where: { scope: "all" } })
+    await site(third.id)
+    await setFetchSite(ctx, other.id, "example.com", "blocked")
+    await setFetchRuleShared(ctx, other.id, "site", "example.com", true)
+    await joinTokenGroup(ctx, third.id, group)
+    expect(await site(third.id)).toBe("blocked")
+  })
+
+  it("takes servers from a member kept from one, when the group is narrowed", async () => {
+    const mail = await server("Mail")
+    const files = await server("Files")
+    const home = await server("Home")
+    const { claude, chatgpt, group } = await pair()
+
+    await save(claude.id, { allowAllServers: false, serverIds: [mail, files] })
+    const asked = await server("Asked")
+    await addToReach(ctx, claude.id, { serverId: asked })
+    expect(await ownDifferences(ctx, claude.id, new Map())).toEqual([
+      {
+        part: "servers",
+        all: false,
+        with: ["Asked", "Files", "Mail"],
+        without: [],
+      },
+    ])
+
+    await save(group, { allowAllServers: false, serverIds: [mail, home] })
+    expect(await reaches(chatgpt.id)).toEqual(["Home", "Mail"])
+    // Not Files, which was the group's; the one it asked for is its own.
+    expect(await reaches(claude.id)).toEqual(["Asked", "Mail"])
+    expect(await ownDifferences(ctx, claude.id, new Map())).toEqual([
+      { part: "servers", all: null, with: ["Asked"], without: ["Home"] },
+    ])
+
+    // With every one again, its own choice among them stands.
+    await save(group, { allowAllServers: true })
+    expect(await reaches(claude.id)).toEqual(["Asked", "Files", "Mail"])
+  })
+
   it("changes nothing for a token that leaves, nor when it is removed", async () => {
     const store = await ensureOwnStore(ctx)
     const mail = await server("Mail", ["run", "send"])
@@ -480,6 +545,7 @@ describe("a member's reach", () => {
       none,
       { all: true, ids: {} },
       { all: false, ids: { a: true, b: false, c: false } },
+      { all: false, picked: ["a", "b"], ids: { c: false } },
       { ids: { a: false, c: true } },
     ]
     const wanted = [every, some(), some("b"), some("a", "b", "c")]

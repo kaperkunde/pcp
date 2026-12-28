@@ -7,6 +7,7 @@ import {
   chooseLevel,
   connectAssistant,
   expectLevel,
+  permissionFrom,
   showServerSettings,
   showTools,
   typeNewSecret,
@@ -176,4 +177,42 @@ test("deleting the group changes nothing for its assistants", async ({
   await openLevels(page, `/tokens/${second.id}`)
   await expectLevel(page, ADD, "blocked")
   await expect(page.getByText("from its group")).toHaveCount(0)
+})
+
+test("an assistant proposes a group; the owner sees what each gains and loses, and applies it", async ({
+  page,
+  baseURL,
+}) => {
+  const group = `Proposed ${RUN}`
+  await openLevels(page, `/tokens/${first.id}`)
+  await chooseLevel(page, ADD, "allowed")
+
+  const proposed = toolText(
+    await callTool(baseURL!, second.token, "propose_token_group", {
+      group,
+      create_from: FIRST,
+      add: [SECOND],
+      note: "Both answer the same mail.",
+    }),
+  )
+  expect(proposed).toContain("Not done yet")
+  expect(proposed).not.toContain("add_numbers")
+  expect(await outcome(baseURL!, second.token)).toBe("blocked")
+
+  await page.goto(permissionFrom(proposed).path)
+  await expect(
+    page.getByRole("heading", { name: `Make the group "${group}"?` }),
+  ).toBeVisible()
+  const joins = page.getByRole("region", { name: SECOND })
+  await expect(joins.getByRole("list", { name: "Gains" })).toContainText(
+    "Blocked → Allowed: add_numbers",
+  )
+  await page.getByRole("button", { name: "Apply to the group" }).click()
+  await expect(page.getByTestId("permission-outcome")).toContainText(
+    `the group "${group}" is made`,
+  )
+  expect(await outcome(baseURL!, second.token)).toBe("run")
+  expect(
+    toolText(await callTool(baseURL!, second.token, "list_token_groups", {})),
+  ).toContain(group)
 })

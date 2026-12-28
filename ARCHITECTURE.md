@@ -6719,12 +6719,25 @@ of them are the member's own, which a change to the group leaves alone. A
 member kept from a server stays kept from it when its group comes to reach
 every one. In a group an own `ask` is always stored, since the group's level
 can change under it, and a site the token only met (`access` null) does not
-hide its group's line. Joining replaces what the token had, blocks included,
+hide its group's line; nor does it go into a group made from that token, since
+it would hide a block for all tokens from every token that joins. What a
+member left ticked while its group had every server (`picked`) is the group's,
+not its own: a group narrowed to fewer takes it away, and the member keeps
+only what it was given by itself. Joining replaces what the token had, blocks included,
 and ends its "Allow for"s; leaving, or deleting the group, writes what the
 group gave into the token, so nothing changes for it. It is the shape shared
 memories have: what an assistant gets by asking is its own, and only the
 owner's hand changes what is shared, on the group's page or by sharing one of
 a token's own levels (`shareWithGroup`).
+
+An assistant may propose who is in a group (`propose_token_group`,
+`token-group-changes.ts`): a `token_group_change` request that makes a group
+from one token, adds tokens or takes them out, and never names a level. It
+always asks, and is no tool call, so the AI agent only advises. The request
+holds what each token would gain and lose, worked out from what applies to it
+and to the group; the owner's page shows it, the assistant is told none of it
+(`ownerOnly`), and the yes works it out again and changes nothing if it came
+out differently. `list_token_groups` answers names and who is in which group.
 
 An answer that leaves a standing rule ("Always allow", "Allow for", or the
 same for a site, an exit, scripts at a site or a secret at a site) also

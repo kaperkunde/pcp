@@ -1451,10 +1451,18 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   through `settleReach` and `addToReach` (`token-group-rows.ts`), never to the
   columns or links directly, or a change to the group would undo them. An
   answer to a request writes the asking token's own; the group changes only by
-  the owner's hand (its page, or `shareWithGroup`): no tool, request or linked
-  repository makes, changes or names one, and an assistant is never told it is
-  in one. The owner's phone is in none. Add a test for each new level or
-  switch (`token-groups.test.ts`).
+  the owner's hand (its page, or `shareWithGroup`), never by a linked
+  repository. An assistant reads tokens and groups by name only
+  (`list_token_groups`: never a value, an id or what a token may do) and
+  proposes who is in one (`propose_token_group`, `token-group-changes.ts`: a
+  new group from a token, tokens added or taken out, never a level): a
+  `token_group_change` request that always asks, shows the owner what each
+  token gains and loses (`ownerOnly`, kept from the assistant) and makes only
+  that, while it is still so. A site a token only met (`access` null) never
+  goes into a group, where it would hide a block for all tokens. The owner's
+  phone is in none. Add a test for each new level or
+  switch (`token-groups.test.ts`), and show it in the proposal's
+  `difference` (`token-group-changes.test.ts`).
 - The owner's AI agent (`lib/core/agent/`, #237, Settings → AI agent) is a
   model of the owner's through any OpenAI-compatible chat-completions API
   (presets in `agent/config.ts`; never a vendor's sign-in: Anthropic's takes

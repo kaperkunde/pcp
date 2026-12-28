@@ -474,6 +474,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Save the groups",
     decline: "Not now",
   },
+  // A group of tokens an assistant proposed to make or change who is in,
+  // made as shown: this one alone, never a standing yes.
+  token_group_change: {
+    allow_once: "Apply to the group",
+    decline: "Not now",
+  },
   // A newer PCP an assistant asked to install (update_pcp): this install
   // only, never a standing yes, whatever the levels.
   pcp_update: {

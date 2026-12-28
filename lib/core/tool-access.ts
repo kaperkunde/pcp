@@ -443,13 +443,16 @@ export async function setToolAccessShared(
  * Gives one token (or group of tokens) the levels another has and it lacks:
  * its tools', their groups' (#232), and its web fetch lines. What it has of
  * its own stays. A site it only met, following the methods, is no level: it
- * takes the other's.
+ * takes the other's. Without `metSites` the sites the source only met stay
+ * behind too: such a line hides the level for all tokens, so in a group it
+ * would undo a block of the owner's for every token there.
  */
 export async function addLevelsOf(
   ctx: VaultContext,
   tx: Prisma.TransactionClient,
   sourceId: string,
   targetId: string,
+  { metSites = true }: { metSites?: boolean } = {},
 ): Promise<void> {
   // A name is sealed to its token's row: sealed again for the copy.
   const toolRows = async (tokenId: string) =>
@@ -516,6 +519,10 @@ export async function addLevelsOf(
   )
 
   for (const rule of await fetchRules(sourceId)) {
+    if (!metSites && rule.access === null) {
+      continue
+    }
+
     const mine = has.get(`${rule.kind}\n${rule.opened}`)
 
     if (!mine) {

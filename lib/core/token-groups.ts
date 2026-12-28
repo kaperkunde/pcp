@@ -60,8 +60,8 @@ import {
  * what an assistant gets by asking is its own. The owner's answer to a
  * request writes the asking token's own level; the group changes only by the
  * owner's hand, on its page or by sharing one of a token's own levels with
- * it (shareWithGroup). No tool, request or linked repository makes, changes
- * or names a group, and an assistant is never told it is in one.
+ * it (shareWithGroup), or by their yes to a proposal of who is in it
+ * (token-group-changes.ts), which never names a level.
  *
  * A group is an `api_token` row marked `isGroup`: its permissions are in the
  * same columns and tables as a token's own, so everything that sets a
@@ -145,25 +145,115 @@ async function addEveryLevel(
   tx: Prisma.TransactionClient,
   sourceId: string,
   targetId: string,
+  options?: { metSites?: boolean },
 ): Promise<void> {
-  await addLevelsOf(ctx, tx, sourceId, targetId)
+  await addLevelsOf(ctx, tx, sourceId, targetId, options)
   await addFolderLevelsOf(ctx, tx, sourceId, targetId)
 }
 
-/** Puts a token in a group with nothing of its own. */
+/** Points a token at its group, with nothing of its own but its levels. */
 async function follow(
   ctx: VaultContext,
   tx: Prisma.TransactionClient,
   tokenId: string,
   groupId: string,
 ): Promise<void> {
-  await clearLevels(tx, tokenId)
   await tx.folderLevel.deleteMany({ where: { tokenId } })
   await tx.apiToken.update({
     where: { id: tokenId },
     data: { groupId, groupOwn: null },
   })
   await applyGroup(ctx, tx, groupId, tokenId)
+}
+
+/** A group's name as it is kept, or words on what is wrong with it. */
+export function checkGroupName(input: string): string {
+  const name = input.trim()
+
+  if (!name) {
+    throw invalid("Give the group a name.")
+  }
+
+  if (name.length > 80) {
+    throw invalid("Keep the group's name under 80 characters.")
+  }
+
+  return name
+}
+
+/** The group and its first member, made in the caller's transaction. */
+async function makeGroup(
+  ctx: VaultContext,
+  tx: Prisma.TransactionClient,
+  name: string,
+  baseId: string,
+): Promise<string> {
+  const id = newId()
+  const grantId = newId()
+  const base = await tx.apiToken.findUniqueOrThrow({
+    where: { id: baseId },
+    include: { servers: true, skills: true },
+  })
+
+  await tx.keyGrant.create({
+    data: {
+      id: grantId,
+      vaultId: ctx.vaultId,
+      kind: "api_token",
+      kdf: "hkdf",
+      kdfParams: JSON.stringify(newHkdfParams()),
+      ...blankGrant(),
+    },
+  })
+  await tx.apiToken.create({
+    data: {
+      id,
+      vaultId: ctx.vaultId,
+      grantId,
+      ...sealedTokenName(ctx, id, name),
+      prefix: "",
+      isGroup: true,
+    },
+  })
+  await settleReach(ctx, tx, id, {
+    servers: {
+      all: base.allowAllServers,
+      ids: new Set(base.servers.map((link) => link.serverId)),
+    },
+    skills: {
+      all: base.allSkills,
+      ids: new Set(base.skills.map((link) => link.skillId)),
+    },
+    switches: switchesOf(base),
+  })
+  // The sites it only met stay its own (below): in the group they would
+  // hide a block for all tokens from every token that joins.
+  await addEveryLevel(ctx, tx, base.id, id, { metSites: false })
+
+  if (base.groupId) {
+    await addEveryLevel(ctx, tx, base.groupId, id)
+  }
+
+  await tx.apiTokenToolAccess.deleteMany({ where: { tokenId: base.id } })
+  await tx.apiTokenToolGroupAccess.deleteMany({ where: { tokenId: base.id } })
+  await tx.webFetchRule.deleteMany({
+    where: { tokenId: base.id, access: { not: null } },
+  })
+  await follow(ctx, tx, base.id, id)
+
+  return id
+}
+
+/** Puts a token in a group in place of all it had, in the transaction. */
+async function join(
+  ctx: VaultContext,
+  tx: Prisma.TransactionClient,
+  tokenId: string,
+  groupId: string,
+): Promise<void> {
+  await clearAllowances(tx, tokenId)
+  await clearLevels(tx, tokenId)
+  await follow(ctx, tx, tokenId, groupId)
 }
 
 /**
@@ -174,67 +264,7 @@ export async function createTokenGroup(
   ctx: VaultContext,
   input: { name: string; baseId: string },
 ): Promise<{ id: string }> {
-  const name = input.name.trim()
-
-  if (!name) {
-    throw invalid("Give the group a name.")
-  }
-
-  if (name.length > 80) {
-    throw invalid("Keep the group's name under 80 characters.")
-  }
-
-  const base = await requireGroupable(ctx, input.baseId)
-  const id = newId()
-  const grantId = newId()
-
-  await db().$transaction(async (tx) => {
-    const reach = await tx.apiToken.findUniqueOrThrow({
-      where: { id: base.id },
-      include: { servers: true, skills: true },
-    })
-
-    await tx.keyGrant.create({
-      data: {
-        id: grantId,
-        vaultId: ctx.vaultId,
-        kind: "api_token",
-        kdf: "hkdf",
-        kdfParams: JSON.stringify(newHkdfParams()),
-        ...blankGrant(),
-      },
-    })
-    await tx.apiToken.create({
-      data: {
-        id,
-        vaultId: ctx.vaultId,
-        grantId,
-        ...sealedTokenName(ctx, id, name),
-        prefix: "",
-        isGroup: true,
-      },
-    })
-    await settleReach(ctx, tx, id, {
-      servers: {
-        all: reach.allowAllServers,
-        ids: new Set(reach.servers.map((link) => link.serverId)),
-      },
-      skills: {
-        all: reach.allSkills,
-        ids: new Set(reach.skills.map((link) => link.skillId)),
-      },
-      switches: switchesOf(reach),
-    })
-    await addEveryLevel(ctx, tx, base.id, id)
-
-    if (base.groupId) {
-      await addEveryLevel(ctx, tx, base.groupId, id)
-    }
-
-    await follow(ctx, tx, base.id, id)
-  }, LEVELS_TRANSACTION)
-
-  return { id }
+  return changeTokenGroup(ctx, { group: input, add: [], remove: [] })
 }
 
 /**
@@ -247,16 +277,62 @@ export async function joinTokenGroup(
   tokenId: string,
   groupId: string,
 ): Promise<void> {
-  const token = await requireGroupable(ctx, tokenId)
-  await requireGroup(ctx, groupId)
+  await changeTokenGroup(ctx, {
+    group: { id: groupId },
+    add: [tokenId],
+    remove: [],
+  })
+}
 
-  if (token.groupId === groupId) {
-    return
+/**
+ * Makes a group or takes one, puts tokens in and takes tokens out: all of
+ * it or nothing.
+ */
+export async function changeTokenGroup(
+  ctx: VaultContext,
+  change: {
+    group: { id: string } | { name: string; baseId: string }
+    add: string[]
+    remove: string[]
+  },
+): Promise<{ id: string }> {
+  const { group } = change
+  const made =
+    "id" in group
+      ? null
+      : {
+          name: checkGroupName(group.name),
+          baseId: (await requireGroupable(ctx, group.baseId)).id,
+        }
+
+  if ("id" in group) {
+    await requireGroup(ctx, group.id)
   }
 
-  await db().$transaction(async (tx) => {
-    await clearAllowances(tx, tokenId)
-    await follow(ctx, tx, tokenId, groupId)
+  const joining = await Promise.all(
+    change.add.map((id) => requireGroupable(ctx, id)),
+  )
+  const leaving = await Promise.all(
+    change.remove.map((id) => requireMember(ctx, id)),
+  )
+
+  return db().$transaction(async (tx) => {
+    const id =
+      "id" in group
+        ? group.id
+        : await makeGroup(ctx, tx, made!.name, made!.baseId)
+
+    for (const token of joining) {
+      if (token.groupId !== id) {
+        await join(ctx, tx, token.id, id)
+      }
+    }
+
+    for (const member of leaving) {
+      await standAlone(ctx, tx, member)
+    }
+
+    return { id }
   }, LEVELS_TRANSACTION)
 }
 
@@ -355,12 +431,21 @@ export async function ownDifferences(
   }
 
   const own = readGroupOwn(token.groupOwn)
+  const group = await db().apiToken.findUniqueOrThrow({
+    where: { id: token.groupId },
+    select: { allowAllServers: true, allSkills: true },
+  })
   const serverNames = new Map(
     (
       await db().mcpServer.findMany({
         where: {
           vaultId: ctx.vaultId,
-          id: { in: Object.keys(own.servers.ids) },
+          id: {
+            in: [
+              ...Object.keys(own.servers.ids),
+              ...(own.servers.picked ?? []),
+            ],
+          },
         },
         select: SERVER_META_SELECT,
       })
@@ -374,14 +459,21 @@ export async function ownDifferences(
       Object.entries(own[part].ids).flatMap(([id, mine]) =>
         mine === has && names.has(id) ? [names.get(id)!] : [],
       )
+    const everyInGroup =
+      part === "servers" ? group.allowAllServers : group.allSkills
+    // Only some of every one: outside that, the group's with its own over it.
+    const some = own[part].all === false && everyInGroup
+    const picked = (own[part].picked ?? []).flatMap((id) =>
+      own[part].ids[id] === undefined && names.has(id) ? [names.get(id)!] : [],
+    )
     const difference = {
       part,
-      all: own[part].all ?? null,
-      with: named(true),
-      without: named(false),
+      all: own[part].all === true ? true : some ? false : null,
+      with: some ? [...named(true), ...picked].sort() : named(true),
+      without: some ? [] : named(false),
     }
 
-    return difference.all === null &&
+    return own[part].all === undefined &&
       difference.with.length + difference.without.length === 0
       ? []
       : [difference]

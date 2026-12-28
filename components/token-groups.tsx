@@ -380,7 +380,13 @@ function differenceWords(difference: OwnDifference): {
     without.length > 0 ? `without ${without.join(", ")}` : null,
   ].filter((part) => part !== null)
 
-  return { title, detail: `The group's, ${parts.join(" and ")}` }
+  return {
+    title,
+    detail:
+      parts.length > 0
+        ? `The group's, ${parts.join(" and ")}`
+        : "The group's, but only those chosen while it has every one",
+  }
 }
 
 /**
