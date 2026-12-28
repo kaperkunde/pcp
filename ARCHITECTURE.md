@@ -4628,6 +4628,10 @@ Linux):
   cleanup after an upgrade rebuilds the file whatever is free, for pages an
   older PCP freed without zeroing, and notes that in the `db.scrubbed` host
   setting (a time, nothing of the vault).
+  All requests share one connection, and `lib/core/db.ts` gives everything
+  on it its turn: a statement on its own, a read too, waits until the open
+  transaction has ended, so it is never undone with another request's
+  transaction and never answers rows that are.
 - `logs/mcp-YYYY-MM-DD.jsonl` — one line per gateway call: which token,
   which tool, which upstream, how long, whether it worked, and whether it
   stopped to ask the owner (with the permission request's id). Never
