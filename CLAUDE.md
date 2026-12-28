@@ -1793,6 +1793,11 @@ check refuses to start). Read the SQL Prisma writes: its table rebuild
 foreign keys on, so the drop cascades to every row that points at it. Drop a
 column with `ALTER TABLE … DROP COLUMN` instead.
 
+Inside a `$transaction` callback everything goes through its `tx`, helpers
+included (pass it on): the process has one connection, and a `db()` call
+waits for the open transaction to end (`lib/core/db.ts takeTurns`), so one
+made inside it waits until it runs out of time.
+
 ## Tests
 
 - Unit tests sit next to the code (`*.test.ts`) and run with `pnpm test`.
