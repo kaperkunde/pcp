@@ -209,7 +209,11 @@ so in the summary; the bump itself waits for the request.
   `search` (a query; a `ref`, which is what `describe` was; neither, the
   owner's standing rules), `execute_read`, `execute_write`,
   `execute_destructive` and, for a token that runs code, `run_read`,
-  `run_write`, `run_destructive`. Every other tool of PCP's is not registered
+  `run_write`, `run_destructive`, and for a token with `shareFiles`
+  `import_file` (`client-files.ts`: ChatGPT fills in an attachment only in a
+  top-level argument of a listed tool, named in `_meta["openai/fileParams"]`;
+  downloaded from OpenAI's file host alone, its address never repeated or
+  logged). Every other tool of PCP's is not registered
   under its name, found by `search` (kind `pcp`) and run by name through the
   `execute_<tier>` of its own tier (`tool`, with only `arguments` beside
   it), served as its own call (its validator, its log line, the lead); an

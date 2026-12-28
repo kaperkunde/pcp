@@ -21,6 +21,7 @@ function textOf(result: unknown): string {
 /** The tools a client lists (#113); everything else of PCP's is behind them. */
 const ENTRIES = new Set([
   "search",
+  "import_file",
   ...["read", "write", "destructive"].flatMap((tier) => [
     `execute_${tier}`,
     `run_${tier}`,
