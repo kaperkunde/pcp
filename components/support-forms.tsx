@@ -89,8 +89,10 @@ export function ReportActions({
   outgoing,
   body,
   page,
-  direct,
+  sends,
+  email: mailedTo,
   carried,
+  again,
 }: {
   id: string
   basis: string
@@ -98,13 +100,18 @@ export function ReportActions({
   body: string
   /** The support page's address. */
   page: string
-  /** PCP can send it itself. */
-  direct: boolean
+  /** PCP can send it itself: with the owner's key, or to the page's app. */
+  sends: "key" | "page" | null
+  /** Where the link of an earlier send was mailed. */
+  email: string
   /** The owner took it to the support page before. */
   carried: boolean
+  /** Sent, but it arrives only with the link that was mailed. */
+  again: boolean
 }) {
   const [state, setState] = useState<SupportResult>(IDLE)
   const [copied, setCopied] = useState<boolean | null>(null)
+  const [email, setEmail] = useState(mailedTo)
   const [pending, startTransition] = useTransition()
   const run = (action: () => Promise<SupportResult>) =>
     startTransition(async () => setState(await action()))
@@ -117,7 +124,7 @@ export function ReportActions({
       target="_blank"
       rel="noreferrer"
       className={buttonVariants({
-        variant: direct ? "secondary" : "default",
+        variant: sends ? "secondary" : "default",
         size: "lg",
       })}
       onClick={() => {
@@ -140,19 +147,34 @@ export function ReportActions({
 
   return (
     <div className="flex flex-col gap-4">
+      {sends === "page" ? (
+        <Field
+          label={again ? "Your email address" : "Your email address (optional)"}
+          htmlFor="report-email"
+          hint="For answers. The support page may need one, and then mails you a link to confirm it. It goes with the report and nowhere else."
+        >
+          <Input
+            id="report-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </Field>
+      ) : null}
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-        {direct ? (
+        {sends ? (
           <Button
             type="button"
             size="lg"
             disabled={pending}
-            onClick={() => run(() => sendReportAction(id, basis))}
+            onClick={() => run(() => sendReportAction(id, basis, email))}
           >
-            {pending ? "Sending…" : "Send"}
+            {pending ? "Sending…" : again ? "Send again" : "Send"}
           </Button>
         ) : null}
-        {carry}
-        {carried ? null : (
+        {again ? null : carry}
+        {carried || again ? null : (
           <Button
             type="button"
             variant="plain"
@@ -174,7 +196,7 @@ export function ReportActions({
         />
       )}
       <Status state={state} />
-      {carried ? null : (
+      {carried || again ? null : (
         <EditReport
           key={basis}
           body={body}
@@ -262,7 +284,7 @@ export function SupportSettingsForm({
       <Field
         label="Support page"
         htmlFor="support-page"
-        hint={`Where you take a report. Empty, it is PCP's own: ${defaultPage}`}
+        hint={`The page of the app reports go to. Empty, it is PCP's own: ${defaultPage}`}
       >
         <Input
           id="support-page"
@@ -275,7 +297,7 @@ export function SupportSettingsForm({
       <Field
         label="Send from PCP: address (optional)"
         htmlFor="support-direct"
-        hint="A Kaido you have a key for, like https://support.example.com. PCP then sends a report itself once you agree."
+        hint="A Kaido you have a key for, like https://support.example.com. PCP then sends reports there with the key, not to the support page."
       >
         <Input
           id="support-direct"

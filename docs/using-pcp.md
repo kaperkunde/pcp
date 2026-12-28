@@ -652,15 +652,19 @@ an idea. PCP takes out what looks private (addresses, email addresses,
 secrets, your name) and shows you everything that is sent, to the letter,
 before anything leaves. You can still change the text, or discard it.
 
-PCP comes with no key for a support system, so you take a report there
-yourself: **Copy and open the support page** copies the text and opens the
-public page, where you paste it. That page says when it arrived. Under
-**Where reports go** you can:
+Press **Send**, and PCP hands the report to its public support page. Fill in
+your email address if you want answers. The support page may need one: it then
+mails you a link, and the report arrives only once you open it. If no mail
+comes, check the address on the report's page and send it again.
+
+You can also take it there yourself: **Copy and open the support page** copies
+the text and opens the page, where you paste it. Under **Where reports go**
+you can:
 
 - set another support page, for your own version of PCP;
 - fill in the address and key of a [Kaido](https://github.com/kaperkunde/kaido)
-  you have a key for. PCP then sends a report itself once you press **Send**,
-  and says that it arrived. Kaido refuses reports without an email address
+  you have a key for. **Send** then goes there with your key, and
+  PCP says that it arrived. Kaido refuses reports without an email address
   unless its app allows anonymous ones, and PCP sends none;
 - choose what happens with problems your AI agent runs into while it reviews
   requests: **Off**, **Ask me** (they wait here and in the bell), or **Send**.

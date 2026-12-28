@@ -6501,7 +6501,12 @@ export function buildGatewayServer(
       if (report.status !== "waiting") {
         return ok(
           { kind: "reported", status: report.status },
-          { text: REPORT_OUTCOMES[report.status] },
+          {
+            text:
+              report.status === "sent" && report.confirm?.for === "arrives"
+                ? "The owner sent this report. PCP's support gets it once they open the link that was mailed to them; PCP cannot see whether they did."
+                : REPORT_OUTCOMES[report.status],
+          },
         )
       }
 
