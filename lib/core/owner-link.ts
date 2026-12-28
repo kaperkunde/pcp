@@ -36,6 +36,19 @@ export function nextMessageCheck(
   return `On the owner's next message, whatever it says, call ${call} before you send the link again or assume ${open}.`
 }
 
+/**
+ * The other way to hear of the owner's answer: a check that keeps waiting
+ * while the conversation goes on, so nobody has to say "done". Only where
+ * the link was delivered apart from it, since a tool call after a link can
+ * hide the link (OWNER_LINK_RULE). Whether an app can do that differs per
+ * surface of one app (its chat, its voice) and nothing it sends says so, so
+ * this is the assistant's to judge, never a client profile's; in doubt it is
+ * nextMessageCheck. It always stands beside that one.
+ */
+export function backgroundCheck(call: string): string {
+  return `Do not wait for that message where your app lets you work on after the owner has the link (a background task, or a voice call with the link already sent to the chat as its own message): keep ${call} running there, called again each time it gives up, without sending the link again, until the request is answered or ends, then go on with the task. If you are not sure the link stays visible, wait for their message. Never say it is still waiting without a check made just then.`
+}
+
 /** nextMessageCheck for a permission request, in tool descriptions. */
 export const CHECK_PERMISSION_NEXT = nextMessageCheck(
   "check_permission with its id",

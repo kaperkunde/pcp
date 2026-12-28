@@ -13,6 +13,7 @@ import {
   MEMORY_REMINDER,
   MIRRORED_LEAD,
   ownToolsOf,
+  keyRules,
   STANDING_LEAD,
   TRY_PROGRAM_RULE,
   type GatewayScope,
@@ -394,6 +395,18 @@ describe("PCP's own tools", () => {
     }
   })
 
+  it("let a check be kept in the background once the link is delivered, wherever the rule is given", () => {
+    const rules = [
+      everyTool.find((tool) => tool.name === "check_permission")!.description!,
+      keyRules({ skills: false, memories: false }).join("\n"),
+    ]
+
+    for (const rule of rules) {
+      expect(rule).toMatch(/keep (it|that check) running there/)
+      expect(rule).toMatch(/If you are not sure the link stays visible/)
+    }
+  })
+
   it("lead register_server with running a container as a service, and web_fetch with fetching (#166, #168)", () => {
     const lead = (name: string) =>
       everyTool
@@ -563,10 +576,17 @@ describe("PCP's own tools", () => {
   })
 
   it("keep what every conversation carries of the seven entries small, each with its own rules", async () => {
-    const { tools } = await client.listTools()
+    const listed = (await client.listTools()).tools
+    // import_file is listed too, for ChatGPT alone: no tier and no guide, so
+    // it has a limit of its own.
+    const tools = listed.filter((tool) => tool.name !== "import_file")
+    const importFile = listed.filter((tool) => tool.name === "import_file")
 
+    expect(tools).toHaveLength(7)
     // 48,800 characters before the guides moved behind search's ref.
     expect(JSON.stringify(tools).length).toBeLessThan(26_000)
+    expect(importFile).toHaveLength(1)
+    expect(JSON.stringify(importFile).length).toBeLessThan(2_000)
 
     // import_file runs no tool: it has no guide, and never asks the owner.
     for (const tool of tools.filter(

@@ -6,6 +6,7 @@ import {
   markdownLink,
   MAX_LINK_LABEL,
   OWNER_LINK_RULE,
+  backgroundCheck,
 } from "./owner-link"
 
 describe("linkLabel", () => {
@@ -67,5 +68,18 @@ describe("linkLastText", () => {
     expect(OWNER_LINK_RULE).toMatch(/on a line of its own/)
     expect(OWNER_LINK_RULE).toMatch(/call no tool after them/)
     expect(OWNER_LINK_RULE).toMatch(/hide the text written before a tool call/)
+  })
+})
+
+describe("backgroundCheck", () => {
+  it("is only for a link already delivered, falls back to the next message, and never sends the link again", () => {
+    const said = backgroundCheck("that check")
+
+    expect(said).toContain("keep that check running")
+    expect(said).toMatch(/after the owner has the link/)
+    expect(said).toMatch(/without sending the link again/)
+    expect(said).toMatch(/until the request is answered or ends/)
+    expect(said).toMatch(/If you are not sure[^.]*wait for their message/)
+    expect(said).toMatch(/Never say it is still waiting without a check/)
   })
 })

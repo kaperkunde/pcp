@@ -148,7 +148,12 @@ import {
   type ConnectLinks,
   type ServerState,
 } from "./connect"
-import { OWNER_LINK_RULE, markdownLink, nextMessageCheck } from "./owner-link"
+import {
+  backgroundCheck,
+  OWNER_LINK_RULE,
+  markdownLink,
+  nextMessageCheck,
+} from "./owner-link"
 import { withPublicOnlyLink } from "./public-only"
 import {
   handoverTab,
@@ -409,7 +414,8 @@ import {
  *
  * The assistant ends its reply with the link and calls check_permission
  * on the owner's next message, whatever it says (their words rarely say
- * whether they answered); it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
+ * whether they answered), or keeps it waiting in the background where its
+ * app can; it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
  * apps fold the text written before a tool call into the tool's row and
  * show a summary of their own, so a link followed by check_permission in
  * the same reply was often never seen. Prompts in the client (elicitation)
@@ -3106,15 +3112,8 @@ function outcomeOf(view: PermissionView): CallToolResult {
       )
     case "declined":
       return text(view.outcome ?? "The owner said no, so nothing ran.")
-    case "running": {
-      const since = view.decidedAt
-        ? `, ${ageText(Date.now() - view.decidedAt.getTime()).replace(/ ago$/, "")} since it was allowed`
-        : ""
-
-      return text(
-        `The owner allowed it; it is still running${since}. This is not its answer yet: call check_permission with id "${view.id}" again right away, it waits for the run to finish.`,
-      )
-    }
+    case "running":
+      return text(stillRunningText(view))
     case "withdrawn":
       return text(
         "You withdrew this request, so the owner was not asked any more and nothing ran.",
@@ -3135,6 +3134,15 @@ function outcomeOf(view: PermissionView): CallToolResult {
   }
 }
 
+/** A request the owner allowed whose run has not finished. */
+function stillRunningText(view: PermissionView): string {
+  const since = view.decidedAt
+    ? `, ${ageText(Date.now() - view.decidedAt.getTime()).replace(/ ago$/, "")} since it was allowed`
+    : ""
+
+  return `The owner allowed it; it is still running${since}. This is not its answer yet: call check_permission with id "${view.id}" again right away, it waits for the run to finish.`
+}
+
 async function outcomeFromRow(
   ctx: VaultContext,
   id: string,
@@ -3149,7 +3157,7 @@ async function outcomeFromRow(
 
 function pendingText(view: PermissionView, detail?: string): string {
   if (view.kind === "access") {
-    return `Not done yet: the owner saves tool levels themselves.\n\n${summaryText(view)}${detail ? `\n\n${detail}` : ""}\n\nThe owner opens the link below signed in to PCP. Your levels are filled in there and each change is marked; they can adjust any of them, and nothing changes until they save. ${nextMessageCheck(`check_permission with id "${view.id}"`)} It says what they saved (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
+    return `Not done yet: the owner saves tool levels themselves.\n\n${summaryText(view)}${detail ? `\n\n${detail}` : ""}\n\nThe owner opens the link below signed in to PCP. Your levels are filled in there and each change is marked; they can adjust any of them, and nothing changes until they save. ${nextMessageCheck(`check_permission with id "${view.id}"`)} ${backgroundCheck("that check")} It says what they saved (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
   }
 
   const typed = view.valueFrom
@@ -3170,7 +3178,7 @@ function pendingText(view: PermissionView, detail?: string): string {
     ],
   }
 
-  return `Not done yet: this needs the owner's permission.\n\n${summaryText(told)}\n\nThe owner answers on the page at the link below, signed in to PCP.${typed} ${nextMessageCheck(`check_permission with id "${view.id}"`)} It gives the result (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
+  return `Not done yet: this needs the owner's permission.\n\n${summaryText(told)}\n\nThe owner answers on the page at the link below, signed in to PCP.${typed} ${nextMessageCheck(`check_permission with id "${view.id}"`)} ${backgroundCheck("that check")} It gives the result (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
 }
 
 /**
@@ -6352,7 +6360,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless this check runs in the background. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -6480,7 +6488,11 @@ export async function checkPermissions(
     } else if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
-        `Request ${id}: still waiting for the owner. ${assistantSummary(view)}`,
+        `Request ${id}: ${
+          view.status === "pending"
+            ? `still waiting for the owner. ${assistantSummary(view)}`
+            : stillRunningText(view)
+        }`,
       )
       if (view.status === "pending") {
         links.push(markdownLink(view.title, view.url))
@@ -6554,6 +6566,7 @@ export async function checkPermissions(
       nextMessageCheck(
         `check_permission with ids ${JSON.stringify(waiting.map((entry) => entry.id))} again`,
       ),
+      backgroundCheck("that check"),
     )
   }
 
