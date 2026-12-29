@@ -10,6 +10,7 @@ import { Badge } from "@kaperkunde/ui/badge"
 import { Button, ButtonLink } from "@kaperkunde/ui/button"
 import { Input } from "@kaperkunde/ui/input"
 import { List, ListSection } from "@kaperkunde/ui/list"
+import { useFeature } from "@/components/features-context"
 import {
   createExitAction,
   deleteExitAction,
@@ -34,6 +35,9 @@ export function ExitsCard({
   serverId: string
   exits: ExitView[]
 }) {
+  // A hosted PCP reaches no private address, through an exit either.
+  const privateAllowed = useFeature("privateAddresses")
+
   return (
     <ListSection
       title="Exits"
@@ -42,7 +46,10 @@ export function ExitsCard({
           An exit lets web fetch and the browser go out from this server instead
           of from PCP&apos;s own address: sites see this server&apos;s address.
           PCP opens a connection through SSH to each site it checked (never to
-          this server itself or, unless you allow private addresses for a token,
+          this server itself or
+          {privateAllowed
+            ? ", unless you allow private addresses for a token, "
+            : " "}
           its network) and looks names up over HTTPS from here. The server must
           allow TCP forwarding for the login (<code>AllowTcpForwarding</code>;
           PCP&apos;s key without <code>restrict</code> or{" "}
