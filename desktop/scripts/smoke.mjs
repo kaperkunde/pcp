@@ -5,7 +5,7 @@
 // Linux (ci.yml, "desktop app under Electron"); the packaged app is not
 // tried.
 //
-//   pnpm stage && xvfb-run -a pnpm smoke
+//   pnpm run stage && xvfb-run -a pnpm smoke
 //
 // Its data goes in a folder of its own, removed afterwards; the vault of an
 // app installed on this machine is not touched. That relies on
@@ -56,7 +56,7 @@ async function main() {
     throw new Error("This runs on Linux only (see the top of the file).")
   }
   if (!existsSync(path.join(desktopDir, "server", "server-entry.cjs"))) {
-    throw new Error("There is no staged server. Run `pnpm stage` first.")
+    throw new Error("There is no staged server. Run `pnpm run stage` first.")
   }
 
   const electron = createRequire(import.meta.url)("electron")

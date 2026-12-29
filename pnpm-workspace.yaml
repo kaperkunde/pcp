@@ -1,6 +1,16 @@
 packages:
   - .
 
+# An older Node than package.json's `engines` stops the install. pnpm reads
+# this here only, no longer from .npmrc.
+engineStrict: true
+
+# `pnpm build` and the like run a script and never install first. Left on, pnpm
+# would put its symlinked node_modules back over the hoisted one that the
+# desktop builds install (--config.node-linker=hoisted), which an installer
+# cannot carry.
+verifyDepsBeforeRun: false
+
 # Delay installs of packages published within the last 24 hours (supply-chain
 # guard: a hijacked release is usually pulled within a day).
 minimumReleaseAge: 1440
@@ -32,10 +42,18 @@ overrides:
 # read the installed Visual Studio (GitHub's Windows runner, the Windows app).
 # So it is not built; `pnpm rebuild better-sqlite3` compiles it on a platform
 # without one.
+#
+# An install fails on a build script this list does not name. ssh2 and its
+# cpu-features only compile optional native code: PCP uses ssh2 as pure
+# JavaScript. unrs-resolver (ESLint's import resolver) only checks that its
+# prebuilt binary is there.
 allowBuilds:
   "@prisma/engines": true
   better-sqlite3: false
+  cpu-features: false
   prisma: true
+  ssh2: false
+  unrs-resolver: false
 
 # sharp (run_code's pcp.image, lib/core/code/media.ts) runs as WebAssembly
 # (@img/sharp-wasm32) in every install: in the container, a checkout and the
