@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { requireLiveToken } from "./api-tokens"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -53,8 +55,11 @@ function asLevel(value: string | null | undefined): ScriptLevel | null {
 }
 
 /** The scopes a token's lines are read from: its own, its group's, all tokens'. */
-async function scopesOf(tokenId: string): Promise<string[]> {
-  const groupId = await groupIdOf(tokenId)
+async function scopesOf(
+  tokenId: string,
+  client: Prisma.TransactionClient = db(),
+): Promise<string[]> {
+  const groupId = await groupIdOf(tokenId, client)
   return groupId ? [tokenId, groupId, ALL] : [tokenId, ALL]
 }
 
@@ -132,13 +137,16 @@ export type ScriptSiteView = {
 export async function listScriptSites(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<ScriptSiteView[]> {
-  const scopes = (await scopesOf(tokenId)).filter((scope) => scope !== ALL)
-  const rows = await db().webFetchRule.findMany({
+  const scopes = (await scopesOf(tokenId, client)).filter(
+    (scope) => scope !== ALL,
+  )
+  const rows = await client.webFetchRule.findMany({
     where: { vaultId: ctx.vaultId, kind: KIND, scope: { in: scopes } },
   })
 
-  const reach = (await reachRows(ctx, tokenId)).filter(
+  const reach = (await reachRows(ctx, tokenId, client)).filter(
     (row) => row.scope !== ALL,
   )
   const own = new Set(
@@ -269,12 +277,16 @@ export function scriptReaches(
   )
 }
 
-async function reachRows(ctx: VaultContext, tokenId: string) {
-  return db().webFetchRule.findMany({
+async function reachRows(
+  ctx: VaultContext,
+  tokenId: string,
+  client: Prisma.TransactionClient = db(),
+) {
+  return client.webFetchRule.findMany({
     where: {
       vaultId: ctx.vaultId,
       kind: REACH_KIND,
-      scope: { in: await scopesOf(tokenId) },
+      scope: { in: await scopesOf(tokenId, client) },
     },
   })
 }

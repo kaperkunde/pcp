@@ -89,7 +89,9 @@ attached to the draft under stable names (`PCP-mac-arm64.dmg`,
 own updater reads beside them (`latest-<arch>[-mac].yml`, and on macOS the
 zip it installs from), and the release is published. An app build that
 fails does not hold the release back: the publish job warns, and re-running
-the failed job attaches the app.
+the failed job attaches the app. A Mac of the organization's own can stand in
+for GitHub's macOS runners when they are short
+([desktop/README.md](desktop/README.md#a-mac-of-our-own-as-backup)).
 
 The same run builds the container image from the tag, for amd64 and arm64,
 and pushes it to `ghcr.io/kaperkunde/pcp` as `<version>` and `latest`, which
@@ -340,6 +342,7 @@ helper, and change it there.
 | `lib/core/updates/`                  | The daily check for a newer release; what it found                     |
 | `lib/core/version.ts`                | `PCP_VERSION`, read from `package.json`                                |
 | `scripts/version.mjs`                | The next release's version; `pnpm version:bump`                        |
+| `scripts/mac-runner.mjs`             | Which Mac builds a release's app: GitHub's, or our own as backup       |
 | `scripts/changelog.mjs`              | CHANGELOG.md and the release notes, from merged pull requests          |
 | `lib/core/request-log.ts`            | The request log: writing, reading a page, pruning old days             |
 | `lib/core/activity.ts`               | The Log page's lines: token names, how a request was answered          |

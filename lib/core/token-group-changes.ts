@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import type { ToolLevel } from "./constants"
 import { FETCH_METHOD_LABELS, TOOL_LEVEL_LABELS } from "./constants"
 import type { VaultContext } from "./context"
@@ -80,8 +82,11 @@ export type TokenGroupShown = {
 type TokenListed = Named & { groupId: string | null }
 
 /** The live tokens of assistants, which a group can hold. */
-async function groupableTokens(ctx: VaultContext): Promise<TokenListed[]> {
-  const rows = await db().apiToken.findMany({
+async function groupableTokens(
+  ctx: VaultContext,
+  client: Prisma.TransactionClient = db(),
+): Promise<TokenListed[]> {
+  const rows = await client.apiToken.findMany({
     where: {
       vaultId: ctx.vaultId,
       isGroup: false,
@@ -165,15 +170,16 @@ async function permissionsOf(
   ctx: VaultContext,
   id: string,
   { asGroup = false } = {},
+  client: Prisma.TransactionClient = db(),
 ) {
-  const row = await db().apiToken.findFirstOrThrow({
+  const row = await client.apiToken.findFirstOrThrow({
     where: { id, vaultId: ctx.vaultId },
     include: { skills: { select: { skillId: true } } },
   })
-  const servers = await listTokenToolAccess(ctx, id)
-  const web = await listFetchRules(ctx, id)
-  const scripts = await listScriptSites(ctx, id)
-  const folders = await listFolderLevels(ctx)
+  const servers = await listTokenToolAccess(ctx, id, client)
+  const web = await listFetchRules(ctx, id, client)
+  const scripts = await listScriptSites(ctx, id, client)
+  const folders = await listFolderLevels(ctx, {}, client)
   // All tokens' first, then the group's, then its own, which wins.
   const folderLevels = new Map(
     [null, row.groupId, id].flatMap((scope, at) =>
@@ -418,12 +424,13 @@ function difference(
 async function effectsOf(
   ctx: VaultContext,
   ask: Pick<TokenGroupChangeAsk, "group" | "base" | "add" | "remove">,
+  client: Prisma.TransactionClient = db(),
 ): Promise<TokenEffect[]> {
   const groups = new Map(
-    (await listTokenGroups(ctx)).map((group) => [group.id, group.name]),
+    (await listTokenGroups(ctx, client)).map((group) => [group.id, group.name]),
   )
   const live = new Map(
-    (await groupableTokens(ctx)).map((token) => [token.id, token]),
+    (await groupableTokens(ctx, client)).map((token) => [token.id, token]),
   )
   const find = (token: Named) => {
     const found = live.get(token.id)
@@ -456,15 +463,23 @@ async function effectsOf(
   if (ask.add.length > 0) {
     const names = {
       skills: new Map(
-        (await listSharedSkills(ctx)).map((skill) => [skill.id, skill.name]),
+        (await listSharedSkills(ctx, client)).map((skill) => [
+          skill.id,
+          skill.name,
+        ]),
       ),
       stores: new Map(
-        (await listStores(ctx)).map((store) => [store.id, store.name]),
+        (await listStores(ctx, client)).map((store) => [store.id, store.name]),
       ),
     }
-    const after = await permissionsOf(ctx, ask.group.id ?? base!.id, {
-      asGroup: ask.group.id === null,
-    })
+    const after = await permissionsOf(
+      ctx,
+      ask.group.id ?? base!.id,
+      {
+        asGroup: ask.group.id === null,
+      },
+      client,
+    )
 
     for (const each of ask.add) {
       const token = find(each)
@@ -477,7 +492,11 @@ async function effectsOf(
         name: token.name,
         change: "joins",
         from: from(token),
-        ...difference(await permissionsOf(ctx, token.id), after, names),
+        ...difference(
+          await permissionsOf(ctx, token.id, {}, client),
+          after,
+          names,
+        ),
       })
     }
   }
@@ -626,17 +645,21 @@ const quoted = (tokens: Named[]) =>
 async function stillSo(
   ctx: VaultContext,
   ask: TokenGroupChangeAsk,
+  client: Prisma.TransactionClient = db(),
 ): Promise<boolean> {
   if (
     ask.group.id === null &&
-    (await listTokenGroups(ctx)).some((each) => each.name === ask.group.name)
+    (await listTokenGroups(ctx, client)).some(
+      (each) => each.name === ask.group.name,
+    )
   ) {
     return false
   }
 
   try {
     return (
-      JSON.stringify(await effectsOf(ctx, ask)) === JSON.stringify(ask.effects)
+      JSON.stringify(await effectsOf(ctx, ask, client)) ===
+      JSON.stringify(ask.effects)
     )
   } catch (error) {
     if (isPcpError(error)) return false
@@ -722,21 +745,26 @@ export async function applyTokenGroupChange(
   ctx: VaultContext,
   ask: TokenGroupChangeAsk,
 ): Promise<string> {
-  if (!(await stillSo(ctx, ask))) {
-    throw new PcpError(
-      "state",
-      "These tokens, the group or what they may do changed since this was asked, so nothing was changed. Read list_token_groups again and propose it anew if it is still wanted.",
-    )
-  }
-
-  await changeTokenGroup(ctx, {
-    group:
-      ask.group.id === null
-        ? { name: ask.group.name, baseId: ask.base!.id }
-        : { id: ask.group.id },
-    add: ask.add.map((token) => token.id),
-    remove: ask.remove.map((token) => token.id),
-  })
+  await changeTokenGroup(
+    ctx,
+    {
+      group:
+        ask.group.id === null
+          ? { name: ask.group.name, baseId: ask.base!.id }
+          : { id: ask.group.id },
+      add: ask.add.map((token) => token.id),
+      remove: ask.remove.map((token) => token.id),
+    },
+    // In its transaction, on the rows the change is made on.
+    async (tx) => {
+      if (!(await stillSo(ctx, ask, tx))) {
+        throw new PcpError(
+          "state",
+          "These tokens, the group or what they may do changed since this was asked, so nothing was changed. Read list_token_groups again and propose it anew if it is still wanted.",
+        )
+      }
+    },
+  )
 
   return [
     ask.base

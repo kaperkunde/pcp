@@ -510,6 +510,19 @@ describe("a reply the owner waits for", () => {
     expect((await listen()).structuredContent.reply_due).toBeNull()
   })
 
+  it("comes with the turn, without what does not apply to it", async () => {
+    phoneOn()
+    const body = turn({ heard: "And Friday?", local: [] })
+    postTurn(channel, body)
+    const heard = await listen()
+
+    expect(heard.structuredContent.turns).toEqual([
+      { n: body.n, at: body.at, lang: "en", heard: "And Friday?" },
+    ])
+    expect(heard.content[0]!.text).toContain("never an approval")
+    expect(heard.content[0]!.text).toContain(`\n[voice ${body.n}] And Friday?`)
+  })
+
   it("is due for what they said while it spoke", async () => {
     phoneOn()
     postTurn(channel, turn({ heard: "And Friday?" }))
@@ -598,7 +611,7 @@ describe("a line the phone said in its place", () => {
     )
     const later = await listen()
     expect(later.structuredContent.phone_said).toBeUndefined()
-    expect(later.structuredContent.turns[0]!.local).toEqual([])
+    expect(later.structuredContent.turns[0]!.local).toBeUndefined()
     expect(later.structuredContent.reply_due).not.toBeNull()
   })
 

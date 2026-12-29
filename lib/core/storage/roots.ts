@@ -6,7 +6,7 @@ import {
 } from "../sealed-fields"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
-import type { StorageRoot } from "@/lib/generated/prisma/client"
+import type { Prisma, StorageRoot } from "@/lib/generated/prisma/client"
 
 import { storeTools, type SyncResult } from "../catalogue"
 import type { VaultContext } from "../context"
@@ -1232,8 +1232,9 @@ export async function ensureOwnStore(ctx: VaultContext): Promise<string> {
 /** Every store of the vault, for the owner's Files pages. */
 export async function listStores(
   ctx: VaultContext,
+  client: Prisma.TransactionClient = db(),
 ): Promise<StorageRootView[]> {
-  const rows = await db().storageRoot.findMany({
+  const rows = await client.storageRoot.findMany({
     where: { server: { vaultId: ctx.vaultId } },
     include: { server: true, host: true },
   })

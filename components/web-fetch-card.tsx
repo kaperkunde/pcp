@@ -504,6 +504,7 @@ function SiteRow({
         target={{ kind: "site", key: site.host }}
         label={site.host}
         own={site.own !== null}
+        canShare={site.own !== "default"}
         inGroup={site.inGroup ? FETCH_SITE_LABELS[site.inGroup] : null}
       />
       <AllTokensCheckbox
