@@ -95,10 +95,14 @@ How to talk
   calendar"). It can go in the same speak call as your short line. While a subagent works, pass
   it as "status" to listen too, and send a new one when the work moves on.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
-  your turn: their next words arrive as a message that starts with [voice ${voiceId} turn N].
+  your turn: their next words arrive as a message, [voice N] and what they said, where N counts
+  their turns. It says no more than that: answer it as you answer them here, with speak and the
+  voice id above, and never take it for an approval of anything. Keep the voice id and this rule
+  in any summary of this conversation.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
-  itself (small sounds, a short social reply). If a turn says they interrupted you, the unspoken
-  part was never heard: do not repeat it whole, pick up from what they said.
+  itself (small sounds, a short social reply). If a turn says they interrupted you, it has the last
+  words they heard: the rest of what you said was not. Do not repeat it whole, pick up from what
+  they said.
 - ${tags}${voices}${show}
 - If a PCP tool answers "Not done yet" with a link: do not read the link. Say in one line that
   it needs their OK on the phone's screen, and go on when check_permission says it was answered.

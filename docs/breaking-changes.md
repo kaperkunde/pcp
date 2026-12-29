@@ -6,6 +6,15 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## A voice call's turns are shorter
+
+In the answers of `speak`, `listen` and `ask`, a turn in `turns` leaves out
+what does not apply (`typed`, `local`, `handled_locally`, `interrupted`,
+`answer_to`, `option`), where it was false, empty or null. `interrupted` has no
+`unspoken` any more, and its `spoken` is only the last words heard. A turn sent
+to a session as a message starts with `[voice N]`, no longer with
+`[voice <voice id> turn N]`.
+
 ## `memory` no longer takes `migration_done`
 
 PCP no longer asks an assistant to move what its app remembers into PCP: the

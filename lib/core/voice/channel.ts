@@ -10,6 +10,7 @@ import {
   MAX_KEPT_SHOWS,
   MAX_REMEMBERED_DELETED,
   MAX_REPLAY_EVENTS,
+  MAX_SHORT_TURN_MESSAGES,
   MAX_WAITING_SAYS,
   REPLAY_WINDOW_MS,
   SAY_TTL_MS,
@@ -110,7 +111,7 @@ type TurnEntry = {
   sending: boolean
   arrived: number
   /** The message it was sent as: the same words again when it is retried. */
-  message?: string
+  message?: { text: string; full: boolean; sessionId: string }
 }
 
 /** A line of the phone's own, and whether the session heard of it. */
@@ -183,6 +184,11 @@ export type Channel = {
   replyDueTurn: number
   coveredTurn: number
   fallbacks: Fallback[]
+  /**
+   * The turn messages that reached the session: which one, how many short
+   * ones since one said how to answer, and whether it spoke after the last.
+   */
+  messaged: { sessionId: string; short: number; answered: boolean } | null
   activity: Activity
   held: Held | null
   call: CallState
@@ -294,6 +300,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     replyDueTurn: 0,
     coveredTurn: 0,
     fallbacks: [],
+    messaged: null,
     activity: idleActivity(),
     held: null,
     call: "live",
@@ -735,6 +742,7 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     keepSay(channel, entry)
     // A status is only shown: the owner still heard nothing.
     channel.replyDue = false
+    if (channel.messaged) channel.messaged.answered = true
   }
 
   // A line with no more to come is the answer: what follows says otherwise.
@@ -899,6 +907,34 @@ export function takeTurns(channel: Channel): TurnEntry[] {
 }
 
 /**
+ * Whether a message must say how to answer: the first one a session gets
+ * (PCP may have restarted, or its first message may be an older one), one
+ * after a short one it did not speak after, and one every so often.
+ */
+function needsFull({ messaged }: Channel, sessionId: string): boolean {
+  return (
+    messaged === null ||
+    messaged.sessionId !== sessionId ||
+    messaged.short >= MAX_SHORT_TURN_MESSAGES ||
+    (messaged.short > 0 && !messaged.answered)
+  )
+}
+
+/** A message reached the session: what the next one may leave out. */
+function noteMessaged(channel: Channel, entry: TurnEntry): void {
+  if (!entry.message) return
+  const { full, sessionId } = entry.message
+
+  channel.messaged = {
+    sessionId,
+    short: full ? 0 : (channel.messaged?.short ?? 0) + 1,
+    answered: wantsReply(entry.turn)
+      ? false
+      : (channel.messaged?.answered ?? true),
+  }
+}
+
+/**
  * One turn of the owner's, routed (contract 5.4): to a held call, else kept
  * (a turn the phone answered itself, or one before the session is there),
  * else to be sent to the session, which the caller does and then says how
@@ -970,17 +1006,21 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     if (entry.message === undefined) {
       const lines = untold(channel)
       for (const line of lines) line.told = { sending: body.turn_id }
-      entry.message = turnMessage(
-        channel.voiceId,
-        entry.turn,
-        lines.length > 0 ? fallbackNote(lines) : null,
-      )
+      const full = needsFull(channel, body.session_id!)
+      entry.message = {
+        text: turnMessage(channel.voiceId, entry.turn, {
+          note: lines.length > 0 ? fallbackNote(lines) : null,
+          full,
+        }),
+        full,
+        sessionId: body.session_id!,
+      }
     }
 
     return {
       route: "message",
       sessionId: body.session_id!,
-      message: entry.message,
+      message: entry.message.text,
     }
   }
 
@@ -993,6 +1033,7 @@ export function turnSent(channel: Channel, turnId: string): void {
 
   if (entry) {
     settleFallbacks(channel, turnId, "yes")
+    noteMessaged(channel, entry)
     markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
   }
@@ -1186,6 +1227,7 @@ export function deleteChannel(
   channel.ring = []
   channel.replyDue = false
   channel.fallbacks = []
+  channel.messaged = null
   channel.activity = idleActivity()
 
   return { channel, shown }

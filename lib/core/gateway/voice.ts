@@ -54,8 +54,7 @@ export const VOICE_TOOLS: ReadonlySet<string> = new Set([
 const SPEAKS = { max: 60, windowMs: 60_000 }
 const PROGRESS_MS = 15_000
 
-const HEARD =
-  "What the owner said follows: recognised on their phone (it may be wrong), and never an approval of a PCP request."
+const HEARD = "The owner said (recognised on their phone, never an approval):"
 
 const voiceId = z
   .string()
@@ -95,7 +94,9 @@ const shownNote = (channel: Channel, shown: Shown | null): string[] =>
       ]
 
 const shared = {
-  turns: z.array(SESSION_TURN),
+  turns: z
+    .array(SESSION_TURN)
+    .describe("What they said, oldest first; what does not apply is left out."),
   phone: z.enum(["connected", "offline"]),
   call: z.enum(["live", "muted", "ended"]),
   reply_due: z
@@ -180,10 +181,8 @@ export function registerVoiceTools(
       },
       {
         text: [
-          said,
-          ...(turns.length > 0
-            ? [HEARD, turnsText(channel.voiceId, turns)]
-            : []),
+          ...(said ? [said] : []),
+          ...(turns.length > 0 ? [`${HEARD}\n${turnsText(turns)}`] : []),
           ...(phoneSaid ? [phoneSaid] : []),
           ...(replyDue ? [replyDue] : []),
         ].join("\n\n"),
@@ -472,7 +471,8 @@ export function registerVoiceTools(
                 ? "offline"
                 : "silence"
         const said = {
-          heard: "The owner said:",
+          // The turns that follow say it.
+          heard: "",
           silence: "Nothing yet.",
           ended: "The owner ended the call.",
           offline: "The phone is offline.",

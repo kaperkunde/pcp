@@ -18,6 +18,11 @@ export const VOICE_PROTOCOL_HEADER = "PCP-Voice-Protocol"
 /** How long `listen` and `ask` hold, and `speak` waiting to be spoken. */
 export const MAX_HOLD_SECONDS = 45
 export const DEFAULT_HOLD_SECONDS = 40
+/**
+ * Short turn messages in a row before one says again how to answer, for a
+ * session whose context was compacted since.
+ */
+export const MAX_SHORT_TURN_MESSAGES = 20
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
