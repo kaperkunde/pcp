@@ -297,6 +297,67 @@ from one endpoint could be built on it. What that would take:
 5. **None of it lives in this repository.** No admin API, no "create vault"
    endpoint, no tenant switch in the UI: PCP stays single-user.
 
+## Hosted edition
+
+pcp.gg can run a PCP for an owner. It is the same code and the same image as a
+self-hosted one, with a smaller set of features and caps on what it may use.
+This is the design; the parts of it land before it is sold.
+
+**Which edition** is read from the environment, which a hosted owner has no way
+to change, so it binds as a build flag would:
+
+- `PCP_EDITION`: `hosted`, or `self` (or unset). Any other value stops PCP at
+  boot, so a typo cannot switch the limits off.
+- `PCP_FEATURES` (hosted only): `name=on|off` pairs over the hosted table, so
+  pcp.gg can vary a plan.
+- `PCP_LIMITS` (hosted only): JSON, the operator's caps.
+- `PCP_SETUP_CLAIM_SHA256`: the hash of the claim without which `/setup` makes
+  no owner. pcp.gg shows the link to the buyer, and issues a new claim after a
+  vault is deleted.
+- `PCP_PCPGG_KEY` and `PCP_PUBLIC_URL`: the pcp.gg connection and the public
+  address, from the environment instead of Settings.
+
+A feature that is off is refused where it would run, not only hidden: a tool
+answers a tool error with code `not_in_edition`, a Server Action an error with
+the same words.
+
+**Off in the first round:** the browser and everything on it (flows, evaluate,
+typed secrets, sign-in import, the challenge solve), published pages, sharing
+files with others (`share_file` and store links), private addresses anywhere,
+updates from inside PCP, the network and cleanup settings, the sandbox
+container, and so also the desktop app and Touch ID. **On:** everything else,
+including SSH servers, storage folders, SSH exits, and services and VPN exits
+on the owner's own SSH server, which cost pcp.gg nothing but an outbound
+connection; all of them to public hosts only.
+
+**Four layers of limits**, none of which an owner can change:
+
+| Layer     | What                                                                                                                           | Enforced by                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| Container | memory, processor, processes, no published port, no added capability                                                           | the deployment                              |
+| Disk      | a quota on the data volume; PCP sizes itself from what it sees                                                                 | the host's filesystem                       |
+| Network   | no private, link-local, metadata or host addresses, no other tenant, no port 25                                                | the host's firewall, one network per tenant |
+| App       | caps on the Resources settings, web fetch's pace and daily budget, all kept results together, how long the request log is kept | PCP, from `PCP_LIMITS`                      |
+
+The firewall is the guarantee for addresses; PCP's own public-only checks are
+the second wall. Money is the fifth thing that stops a PCP, and pcp.gg's alone:
+unpaid or cancelled, it is stopped and later erased.
+
+**Reaching it.** TLS ends at PCP, as for any owner's PCP: it gets its own
+certificate, dials out to the relay ([Reaching PCP](#reaching-pcp-pcpgg-dynamic-dns-and-https))
+and publishes no port, and the relay passes bytes it cannot read. What differs
+is that the certificate's key is on the operator's machine
+([SECURITY.md](SECURITY.md#hosted-pcp)).
+
+**Backups.** pcp.gg's hosts take an encrypted backup of each hosted PCP's data
+every 6 hours, keep 7 daily and 4 weekly, and delete them within a day of the
+PCP being erased. The vault in them is as encrypted as on disk.
+
+**Moving.** An export of a self-hosted PCP restores into a hosted one and back.
+A restore into a hosted PCP never takes the file's host settings or pinned
+address, and keeps what belongs to features that are off, inert. An export
+carries no stored files; the owner downloads those from PCP.
+
 ## API endpoints
 
 An API with an OpenAPI schema is added like a server and reached the same way.
