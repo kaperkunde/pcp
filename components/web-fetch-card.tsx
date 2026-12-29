@@ -3,6 +3,7 @@
 import { useActionState, useOptimistic, useState, useTransition } from "react"
 
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
+import { useFeature } from "@/components/features-context"
 import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
@@ -34,6 +35,7 @@ import {
   FETCH_PRIVATE_LABELS,
   FETCH_SITE_LABELS,
   FETCH_SITE_LEVELS,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
   TOOL_ACCESS_LABELS,
   type FetchSiteLevel,
   type ToolAccess,
@@ -356,6 +358,8 @@ function PrivateRow({
   locked: boolean
 }) {
   const [pending, startTransition] = useTransition()
+  // A hosted PCP reaches no private address: the line shows off, locked.
+  const privateAllowed = useFeature("privateAddresses")
   const [shown, setShown] = useOptimistic({
     access: rule.access,
     shared: rule.own === null && rule.inGroup === null && rule.shared !== null,
@@ -391,9 +395,13 @@ function PrivateRow({
         id={`fetch-private-${tokenId}`}
         className="flex-wrap"
         label="Private addresses"
-        description="Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
-        checked={shown.access === "allowed"}
-        disabled={locked || pending}
+        description={
+          privateAllowed
+            ? "Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
+            : `Loopback, private and link-local addresses. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+        }
+        checked={privateAllowed && shown.access === "allowed"}
+        disabled={locked || pending || !privateAllowed}
         onChange={(event) => change(event.target.checked)}
         trailing={
           <>
@@ -406,7 +414,9 @@ function PrivateRow({
             />
             <AllTokensCheckbox
               checked={shown.shared}
-              disabled={locked || pending || rule.inGroup !== null}
+              disabled={
+                locked || pending || rule.inGroup !== null || !privateAllowed
+              }
               label="All tokens for private addresses"
               sharedLevel={
                 rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null

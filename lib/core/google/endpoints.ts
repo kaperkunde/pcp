@@ -1,5 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client"
 
+import { privateAddressesAllowed } from "../openapi/address"
 import { checkedFetch } from "../openapi/transport"
 import { googleProduct } from "./products"
 
@@ -49,7 +50,7 @@ export function setGoogleEndpointsForTest(
 
 /** The fetch every request to Google goes through. */
 export function googleFetch(): FetchLike {
-  return current.privateAddresses
+  return current.privateAddresses && privateAddressesAllowed()
     ? (input, init) => fetch(input, { ...init, redirect: "error" })
     : checkedFetch({ publicOnly: true })
 }

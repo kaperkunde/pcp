@@ -1,4 +1,5 @@
 import { PUBLIC_ONLY_ANCHOR } from "./constants"
+import { featureOn } from "./edition"
 import { PcpError } from "./errors"
 import { linkLastText } from "./owner-link"
 
@@ -24,14 +25,14 @@ export function publicOnlyUrl(publicUrl: string, serverId: string): string {
 /**
  * The refusal with the link to the switch, last, for the assistant to hand
  * the owner. Without PCP's address (a check made outside a request) it is
- * the refusal alone.
+ * the refusal alone, as on a hosted PCP, where the switch stays on.
  */
 export function withPublicOnlyLink(
   message: string,
   server: { id: string; name: string },
   publicUrl: string,
 ): string {
-  if (!publicUrl) {
+  if (!publicUrl || !featureOn("privateAddresses")) {
     return message
   }
 

@@ -3,7 +3,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client"
 import { openTool } from "./tool-rows"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { openServer } from "./server-meta"
 
@@ -532,6 +532,56 @@ describe("an MCP server limited to public addresses", () => {
     expect(server.publicOnly).toBe(false)
     expect((await syncServerTools(ctx, server, PUBLIC)).status).toBe("ok")
     expect(serverFetch(server)).toBeUndefined()
+  })
+
+  describe("on a hosted PCP", () => {
+    beforeEach(() => {
+      vi.stubEnv("PCP_EDITION", "hosted")
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it("is set on a server the owner adds, and refuses its private address", async () => {
+      const server = await localServer(false)
+
+      expect(server.publicOnly).toBe(true)
+      const result = await syncServerTools(ctx, server, PUBLIC)
+      expect(result.status).toBe("error")
+      expect(result.message).toContain(
+        "This PCP is hosted by pcp.gg, which does not offer private addresses yet.",
+      )
+      expect(mcp.requests).toHaveLength(0)
+    })
+
+    it("keeps a stored allowance inert, as a restore brings one", async () => {
+      vi.stubEnv("PCP_EDITION", "self")
+      const server = await localServer()
+      expect(server.publicOnly).toBe(false)
+      vi.stubEnv("PCP_EDITION", "hosted")
+
+      const result = await syncServerTools(ctx, server, PUBLIC)
+      expect(result.status).toBe("error")
+      expect(mcp.requests).toHaveLength(0)
+    })
+
+    it("refuses the owner's switch off, with not_in_edition", async () => {
+      const server = await localServer(true)
+
+      await expect(
+        setServerPublicOnly(ctx, server.id, false),
+      ).rejects.toMatchObject({ name: "NotInEditionError" })
+      expect((await getServer(ctx, server.id)).publicOnly).toBe(true)
+      await expect(
+        updateServer(ctx, server.id, {
+          name: "Local",
+          url: server.url,
+          authType: "none",
+          publicOnly: false,
+        }),
+      ).rejects.toMatchObject({ name: "NotInEditionError" })
+    })
   })
 
   it("speaks MCP through the checked fetch, following a redirect", async () => {

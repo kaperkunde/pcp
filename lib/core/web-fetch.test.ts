@@ -383,6 +383,35 @@ describe("levels for all tokens", () => {
 })
 
 describe("private addresses", () => {
+  it("have no effect on a hosted PCP, and cannot be allowed there", async () => {
+    const { ctx, scope, tokenId, other } = await setup()
+
+    // Allowed while self-hosted, as a restored export would bring it.
+    await setFetchPrivate(ctx, tokenId, "allowed")
+    expect(await privateAllowedFor(ctx, tokenId)).toBe(true)
+
+    vi.stubEnv("PCP_EDITION", "hosted")
+    expect(await privateAllowedFor(ctx, tokenId)).toBe(false)
+    expect(
+      (await decideFetch(scope, get("https://a.example/"))).privateAllowed,
+    ).toBe(false)
+    expect((await listFetchRules(ctx, tokenId)).privateAddresses).toMatchObject(
+      { access: "blocked", own: "allowed" },
+    )
+
+    await expect(
+      setFetchPrivate(ctx, other.tokenId, "allowed"),
+    ).rejects.toMatchObject({ name: "NotInEditionError" })
+    await expect(
+      setFetchRuleShared(ctx, tokenId, "private", "private", true),
+    ).rejects.toMatchObject({ name: "NotInEditionError" })
+    expect(await privateAllowedFor(ctx, other.tokenId)).toBe(false)
+
+    // Blocking is still the owner's to do.
+    await setFetchPrivate(ctx, tokenId, "blocked")
+    expect((await listFetchRules(ctx, tokenId)).privateAddresses.own).toBe(null)
+  })
+
   it("are blocked until the owner allows them for the token or for all tokens", async () => {
     const { ctx, scope, tokenId, other } = await setup()
     const view = async (id: string) =>

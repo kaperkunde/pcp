@@ -1,7 +1,7 @@
 import { isIP } from "node:net"
 import type { Duplex } from "node:stream"
 
-import { AddressBlockedError } from "../openapi/address"
+import { AddressBlockedError, privateAddressHint } from "../openapi/address"
 import { exitVerdict, type ExitVerdict } from "./check"
 import {
   DOH_RESOLVERS,
@@ -60,7 +60,7 @@ export class ExitAddressError extends AddressBlockedError {
         ? `${host} is, or resolves to, an address of the exit ${exit} itself (its loopback or its own address), which PCP never reaches through it.`
         : verdict === "local"
           ? `${host} is, or resolves to, a link-local or cloud metadata address on the exit ${exit}'s side, which PCP never reaches through an exit, for any token.`
-          : `${host} is, or resolves to, a private or local address on the exit ${exit}'s side, which the owner has not allowed for this token. They can allow private addresses on the token's page in PCP.`
+          : `${host} is, or resolves to, a private or local address on the exit ${exit}'s side, which the owner has not allowed for this token. ${privateAddressHint("They can allow private addresses on the token's page in PCP.")}`
   }
 }
 

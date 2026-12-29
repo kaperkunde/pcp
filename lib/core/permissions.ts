@@ -136,6 +136,7 @@ import {
 } from "./endpoint-admin"
 import { MAX_CALLS_PER_RUN } from "./code/limits"
 import type { CallRun } from "./code/run"
+import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { fetchWeb } from "./fetch/fetch"
 import type { FetchArgs } from "./fetch/request"
@@ -2442,7 +2443,7 @@ async function summarizeRow(
         input.mail
       const jmap = protocol === "jmap"
       const flagged = privateAddress
-        ? `${privateAddress} If you agree, PCP signs in there from your own network.`
+        ? `${privateAddress} ${onOwnNetwork("If you agree, PCP signs in there from your own network.")}`
         : null
 
       return {
@@ -2482,7 +2483,7 @@ async function summarizeRow(
     if (input.calendar) {
       const { readOnly, privateAddress } = input.calendar
       const flagged = privateAddress
-        ? `${privateAddress} If you agree, PCP signs in there from your own network.`
+        ? `${privateAddress} ${onOwnNetwork("If you agree, PCP signs in there from your own network.")}`
         : null
 
       return {
@@ -2519,7 +2520,9 @@ async function summarizeRow(
         title: `Add the API endpoint ${input.name}?`,
         lines: [
           `Address: ${input.url}`,
-          ...(preview.privateAddress ? [preview.privateAddress] : []),
+          ...(preview.privateAddress
+            ? [`${preview.privateAddress} ${onOwnNetwork()}`.trimEnd()]
+            : []),
           ...boundLines,
           bound
             ? "Schema: the one they share"
@@ -2551,7 +2554,7 @@ async function summarizeRow(
     }
 
     const flagged = input.privateAddress
-      ? `${input.privateAddress} A server an assistant proposes reaches public addresses only: allow private addresses below as you agree, or later on its page.`
+      ? `${input.privateAddress} ${onOwnNetwork("A server an assistant proposes reaches public addresses only: allow private addresses below as you agree, or later on its page.")}`
       : null
 
     return {
@@ -2981,8 +2984,10 @@ async function toView(
       status === "pending" && kind === "script_use"
         ? ((readArgs(ctx, row) as ScriptUseAsk).reach ?? [])
         : [],
+    // Never on a hosted PCP, which reaches public addresses only.
     offersPrivateAddresses:
       kind === "register" &&
+      featureOn("privateAddresses") &&
       registersPrivateAddress(readArgs(ctx, row) as RegisterArgs),
     proposedAccess:
       proposal && status === "pending"
@@ -3049,6 +3054,17 @@ function proposedLimitsOf(
   return asked.proposedLimits && gateClass
     ? { gateClass, limits: asked.proposedLimits }
     : null
+}
+
+/**
+ * What the owner's page adds to a proposal flagged as being at a private
+ * address: `self` on a self-hosted PCP; on a hosted one, that it is not
+ * offered, so its requests there are refused.
+ */
+function onOwnNetwork(self = ""): string {
+  return featureOn("privateAddresses")
+    ? self
+    : `${notInEditionMessage("privateAddresses")} PCP will refuse every request there.`
 }
 
 /**
@@ -4119,6 +4135,11 @@ export async function decidePermission(
   },
   executor: PermissionExecutor = defaultExecutor,
 ): Promise<CallToolResult> {
+  // The page never offers it on a hosted PCP; one sent anyway is refused.
+  if (allowPrivate === true) {
+    requireFeature("privateAddresses")
+  }
+
   const row = await loadRow(ctx, {
     id,
     vaultId: ctx.vaultId,
@@ -6098,7 +6119,7 @@ async function executeRegister(
   // Public addresses only, unless the owner ticked "Allow private addresses"
   // on a request flagged as private; whatever the stored arguments say.
   const flagged = registersPrivateAddress(asked)
-  const publicOnly = !(allowPrivate && flagged)
+  const publicOnly = !(allowPrivate && flagged && featureOn("privateAddresses"))
 
   // Another server of a definition shares what the owner was shown of it,
   // or nothing is made.
@@ -6249,11 +6270,15 @@ async function executeRegister(
   const done = `${added} with ${sync.toolCount} tool${sync.toolCount === 1 ? "" : "s"}.${created.sync && sync.message ? ` ${sync.message}` : ""} ${levels ? `${levels.replace(/\.$/, "")}; search finds them.` : "They ask the owner the first time they are used; search finds them."}${saved}`
 
   // An endpoint's tools come from its schema, so they are there; its calls
-  // are refused until the owner allows private addresses.
+  // are refused until the owner allows private addresses (never, hosted).
+  const refused = featureOn("privateAddresses")
+    ? "its calls are refused until the owner allows private addresses on its page."
+    : `its calls are refused. ${notInEditionMessage("privateAddresses")}`
+
   return text(
     leftPublic && asked.endpoint
       ? linked(
-          `${done} Its address is private and it reaches public addresses only, so its calls are refused until the owner allows private addresses on its page.`,
+          `${done} Its address is private and it reaches public addresses only, so ${refused}`,
         )
       : done,
   )

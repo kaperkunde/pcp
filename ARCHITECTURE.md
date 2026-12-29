@@ -340,8 +340,26 @@ connection; all of them to public hosts only.
 | App       | caps on the Resources settings, web fetch's pace and daily budget, all kept results together, how long the request log is kept | PCP, from `PCP_LIMITS`                      |
 
 The firewall is the guarantee for addresses; PCP's own public-only checks are
-the second wall. Money is the fifth thing that stops a PCP, and pcp.gg's alone:
-unpaid or cancelled, it is stopped and later erased.
+the second wall. That wall is `privateAddresses` off, read where an address is
+connected to and never stored, so an allowance written before or restored from
+a self-hosted export stays inert:
+
+- Every HTTP request from PCP's machine (`openapi/transport.ts send`, which
+  endpoints, OAuth, JMAP, CalDAV, embeddings, the AI agent, web search, voice,
+  support and signing all use) takes the checked path, and an address passes
+  only if it is public as well as passing the caller's own check; every MCP
+  server is public-only (`upstream.ts serverFetch`), redirects checked hop by
+  hop.
+- IMAP, SMTP and SSH resolve the name first and connect to the address they
+  checked, with the name kept for TLS (`openapi/address.ts connectTarget`), so
+  a name that changes its answer after the check gets nowhere.
+- http:// mail and calendars, a token's private line (also through an exit,
+  `exits/check.ts`), "Allow private addresses" on a request and the server
+  page's "Public addresses only" switch are refused (`not_in_edition`) or
+  shown locked.
+- A `dial` is left alone: an exit checks from its own side, and a service is
+  reached through the SSH connection, which was checked. Money is the fifth thing that stops a PCP, and pcp.gg's alone:
+  unpaid or cancelled, it is stopped and later erased.
 
 **Reaching it.** TLS ends at PCP, as for any owner's PCP: it gets its own
 certificate, dials out to the relay ([Reaching PCP](#reaching-pcp-pcpgg-dynamic-dns-and-https))

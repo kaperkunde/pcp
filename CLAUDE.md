@@ -1724,7 +1724,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `not_in_edition`; a Server Action calls `requireFeature` inside `guarded`
   (or answers `refuseNotInEdition`); pages read `useFeature` from the
   `features` context the dashboard layout hands down, never `NEXT_PUBLIC_`.
-  A feature's rows a restore brings stay inert, never deleted.
+  A feature's rows a restore brings stay inert, never deleted. With
+  `privateAddresses` off nothing reaches a non-public address: a new way out
+  of PCP goes through `openapi/transport.ts send` (HTTP) or
+  `openapi/address.ts connectTarget` (a raw socket), and reads
+  `privateAddressesAllowed()` where it connects, never a stored flag
+  (`openapi/hosted-wall.test.ts`, `hosted-network.test.ts`).
 - The single-user assumption lives in two places: `ownerVault()` and the
   setup page (its restore step included). Do not add a third.
 - An export (`lib/core/backup.ts`) is the vault's rows as they are, under the
