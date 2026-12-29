@@ -130,6 +130,30 @@ describe("the workflows", () => {
     expect(jobs.desktop["runs-on"]).toBe("${{ inputs.os }}")
   })
 
+  it("never take a runner's label from the caller but GitHub's", () => {
+    // Any workflow may call build-desktop.yml at main, which the own Mac's
+    // runner group accepts: a pull request's could name the Mac's label.
+    expect(jobs.desktop.if).toBe(
+      `contains(fromJSON('["macos-latest", "windows-latest"]'), inputs.os)`,
+    )
+    const matrix = (
+      parse(read("release.yml")) as {
+        jobs: {
+          desktop: { strategy: { matrix: { include: { os: string }[] } } }
+        }
+      }
+    ).jobs.desktop.strategy.matrix.include
+    for (const { os } of matrix) {
+      expect(["macos-latest", "windows-latest"]).toContain(os)
+    }
+    // No input is written into a script, where it could add a command.
+    for (const job of Object.values(jobs)) {
+      for (const step of job.steps ?? []) {
+        expect(step.run ?? "").not.toContain("${{ inputs.")
+      }
+    }
+  })
+
   it("build with the same steps on both, the own Mac after the handover", () => {
     const handover = jobs.own.steps.findIndex((step) =>
       step.run?.includes("mac-runner.mjs handover"),

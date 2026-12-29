@@ -169,6 +169,10 @@ runner's label. Before setting it:
    is the file that holds the job, not `release.yml` that calls it. This is
    what keeps a pull request's code off the Mac, since a pull request can
    write any label into a workflow of its own; nothing in this repository can.
+   A pull request's workflow can still call this file at main, so its jobs
+   take no runner from the caller: GitHub's job builds only on
+   `macos-latest` or `windows-latest`, and the Mac's job only for a push or
+   a start by hand on main, and no input is written into a script.
    GitHub documents workflow access for Enterprise Cloud only: where the
    group does not offer it, leave the variable unset.
 3. The label is one only that runner has, and says nothing private: it is not
