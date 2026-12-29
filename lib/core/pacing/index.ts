@@ -1,4 +1,5 @@
 import type { VaultContext } from "../context"
+import { hostedCaps } from "../edition"
 import { markedReadOnly } from "../read-only"
 import { readPacingConfig, resolveBrowserPolicy, resolvePolicy } from "./config"
 import {
@@ -9,6 +10,7 @@ import {
   type BrowserPacingClass,
   type PaceRange,
   type PacingClass,
+  type PacingPolicy,
 } from "./limits"
 import {
   pacingNow,
@@ -194,6 +196,20 @@ export async function paceBrowserTurn(
   })
 }
 
+/** A pace no faster than the operator's floor, when there is one. */
+function withFloor(
+  policy: PacingPolicy | null,
+  floorMs: number,
+): PacingPolicy | null {
+  if (floorMs <= 0) return policy
+
+  return {
+    jitterMs: policy?.jitterMs ?? 0,
+    burst: policy?.burst ?? null,
+    minIntervalMs: Math.max(policy?.minIntervalMs ?? 0, floorMs),
+  }
+}
+
 /** A web fetch request to a site. */
 export async function paceSite(
   ctx: VaultContext,
@@ -205,10 +221,15 @@ export async function paceSite(
     return null
   }
 
-  const policy = resolvePolicy(await readPacingConfig(ctx), pacingClass, {
-    site: host,
-    serverId,
-  })
+  const policy = withFloor(
+    resolvePolicy(await readPacingConfig(ctx), pacingClass, {
+      site: host,
+      serverId,
+    }),
+    // A hosted PCP's requests leave from pcp.gg's addresses: the owner may
+    // go slower at a site, never faster than this.
+    hostedCaps()?.webFetch.minIntervalMs ?? 0,
+  )
 
   if (!policy) {
     return null

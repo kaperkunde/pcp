@@ -39,6 +39,11 @@ import {
   type FetchAnswer,
   type FetchOptions,
 } from "./fetch/fetch"
+import {
+  fetchBudgetRefusal,
+  spendFetch,
+  spendFetchedBytes,
+} from "./fetch/budget"
 import type { ExitDialer } from "./exits/dial"
 import { listExitLevels, type ExitLevelView } from "./exits/exits"
 import { recordSite, siteCooling } from "./gate"
@@ -389,7 +394,8 @@ export async function writeSiteAccess(
  *
  * Every request waits for the site's turn (lib/core/pacing/): each one
  * fetch/fetch.ts sends, redirects on the site included, and the read
- * through the browser, each up to the one deadline.
+ * through the browser, each up to the one deadline. On a hosted PCP each
+ * one also counts against the day's budget (fetch/budget.ts).
  */
 export async function runFetch(
   ctx: VaultContext,
@@ -428,11 +434,15 @@ export async function runFetch(
 ): Promise<CallToolResult> {
   const host = fetchHostOf(args)
   const pace = async (site: string) => {
+    const broke = await fetchBudgetRefusal()
+    if (broke) return pacedResult(broke)
     // A site cooling down (lib/core/gate/) is not asked at all.
     const cooling = siteCooling(ctx, site)
     if (cooling) return pacedResult(cooling)
     const paced = await paceSite(ctx, site, "web_fetch", { deadline })
-    return paced ? pacedResult(paced) : null
+    if (paced) return pacedResult(paced)
+    const spent = await spendFetch()
+    return spent ? pacedResult(spent) : null
   }
   const options = {
     allowPrivate: await privateAllowedFor(ctx, tokenId),
@@ -474,6 +484,8 @@ export async function runFetch(
     })
     throw error
   }
+
+  await spendFetchedBytes(answer.bytes ?? 0)
 
   // Counted and read for throttling, unless the gate or pacing refused it.
   const cooled =

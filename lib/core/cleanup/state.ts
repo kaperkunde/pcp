@@ -1,5 +1,6 @@
 import { createTask, validateDetailed } from "node-cron"
 
+import { hostedCaps } from "../edition"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import {
@@ -138,14 +139,17 @@ export function checkCron(value: string, now = new Date()): string {
   return cron
 }
 
+/** The most days of log the owner may keep: a hosted PCP's operator's cap. */
+export function maxLogDays(): number {
+  return Math.min(MAX_LOG_DAYS, hostedCaps()?.logDays ?? MAX_LOG_DAYS)
+}
+
 export function checkLogDays(value: number): number {
-  if (
-    !Number.isInteger(value) ||
-    value < MIN_LOG_DAYS ||
-    value > MAX_LOG_DAYS
-  ) {
+  const most = maxLogDays()
+
+  if (!Number.isInteger(value) || value < MIN_LOG_DAYS || value > most) {
     throw invalid(
-      `Keep the log for ${MIN_LOG_DAYS} to ${MAX_LOG_DAYS.toLocaleString("en")} days.`,
+      `Keep the log for ${MIN_LOG_DAYS} to ${most.toLocaleString("en")} days.`,
     )
   }
 
@@ -170,12 +174,15 @@ export async function getCleanupConfig(): Promise<CleanupConfig> {
   }
 
   if (typeof stored?.logDays === "number") {
+    // One kept from before a lower cap is read as the cap.
     try {
-      logDays = checkLogDays(stored.logDays)
+      logDays = checkLogDays(Math.min(stored.logDays, maxLogDays()))
     } catch {
       // As above.
     }
   }
+
+  logDays = Math.min(logDays, maxLogDays())
 
   return { cron, logDays }
 }

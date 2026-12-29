@@ -16,7 +16,7 @@ import { pruneLocalStores } from "../storage/cleanup"
 import { pruneLinkCopies } from "../store-links"
 import { pruneSupportReports } from "../support/reports"
 import { pruneExpiredSessions } from "../sessions"
-import { pruneToolResults } from "../tool-results"
+import { pruneKeptTotal, pruneToolResults } from "../tool-results"
 import { pruneUploadLinks } from "../upload-links"
 import { reclaimSpace, storesSpace } from "./space"
 import {
@@ -80,6 +80,8 @@ const PARTS: Part[] = [
     run: async (_, now, freed) => {
       const rows =
         (await pruneToolResults(now)) +
+        // A hosted PCP's oldest past what all of them may hold together.
+        (await pruneKeptTotal(now)) +
         (await pruneFileLinks(now)) +
         (await pruneUploadLinks(now))
       // The copies share_file made, once no link names them.

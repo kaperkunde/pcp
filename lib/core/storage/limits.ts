@@ -11,6 +11,8 @@ export const MAX_PATH_CHARS = 4096
 export const MAX_NAME_BYTES = 255
 /** Entries list_folder answers with at once. */
 export const MAX_LIST_ENTRIES = 1000
+/** Files and folders one zip of a whole store takes (zip.ts). */
+export const MAX_ZIP_ENTRIES = 100_000
 /** Matches find_files answers with at most, and by default. */
 export const MAX_FIND_RESULTS = 500
 export const DEFAULT_FIND_RESULTS = 100

@@ -35,11 +35,11 @@ import {
 import {
   CLEANUP_SCHEDULES,
   MAX_CRON_CHARS,
-  MAX_LOG_DAYS,
   MIN_LOG_DAYS,
 } from "./cleanup/limits"
 import {
   checkCron,
+  maxLogDays,
   getCleanupConfig,
   saveCleanupConfig,
   type CleanupConfig,
@@ -518,7 +518,10 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     nullable: false,
     unit: "days",
     min: MIN_LOG_DAYS,
-    max: MAX_LOG_DAYS,
+    // A hosted PCP's operator may cap it.
+    get max() {
+      return maxLogDays()
+    },
     read: (state) => state.cleanup.logDays,
   },
   resources_program_memory_mb: resource(

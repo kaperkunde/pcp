@@ -127,6 +127,11 @@ function copyServer() {
     path.join(serverDir, "prisma", "migrations"),
   )
 
+  copy(
+    path.join(rootDir, "scripts", "snapshot.mjs"),
+    path.join(serverDir, "scripts", "snapshot.mjs"),
+  )
+
   // The Dockerfile's start.cjs stamps each request with the address that
   // connected; here the entry the app forks does, with the same helper.
   copy(

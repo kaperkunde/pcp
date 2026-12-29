@@ -9,6 +9,7 @@ import {
   encryptString,
 } from "./crypto"
 import { db } from "./db"
+import { hostedCaps } from "./edition"
 import { invalid, notFound, PassOnlyError, PcpError } from "./errors"
 import { newId } from "./ids"
 import { bareType, charsetOf, decodeText, isTextType } from "./media-types"
@@ -57,6 +58,8 @@ export const RESULT_PAGE_CHARS = 60_000
  * allows for an answer that makes a handle of each of many fields.
  */
 export const MAX_KEPT_RESULTS_PER_TOKEN = 300
+/** What the cleanup leaves of a hosted PCP's total (`pruneKeptTotal`). */
+const KEPT_TOTAL_LOW_SHARE = 0.8
 export const RESULT_TTL_MS = 24 * 60 * 60_000
 const MAX_NAME_CHARS = 255
 const MAX_MEDIA_TYPE_CHARS = 200
@@ -186,6 +189,87 @@ function safeCut(text: string, index: number): number {
   return before >= 0xd800 && before <= 0xdbff ? index - 1 : index
 }
 
+const MB = 1024 * 1024
+
+/**
+ * A hosted PCP's kept results, every token's together, may hold this much
+ * (`hostedCaps().keptTotalMb`): what would pass it is not kept, and the
+ * cleanup removes the oldest to make room (`pruneKeptTotal`).
+ */
+export class KeptFullError extends PcpError {
+  constructor(capMb: number) {
+    super(
+      "state",
+      `PCP's kept results are full (${NUMBER.format(capMb)} MB, every token's together), so this was not kept. Older results are removed within a day: ask again later, or for less at a time.`,
+    )
+    this.name = "KeptFullError"
+  }
+}
+
+/** Refuses what would take the vault's kept results past the total. */
+async function checkKeptTotal(
+  vaultId: string,
+  adding: number,
+  now: Date,
+): Promise<void> {
+  const capMb = hostedCaps()?.keptTotalMb
+
+  if (capMb === undefined) return
+
+  const held = await db().toolResult.aggregate({
+    where: { vaultId, expiresAt: { gt: now } },
+    _sum: { length: true },
+  })
+
+  if ((held._sum.length ?? 0) + adding > capMb * MB) {
+    throw new KeptFullError(capMb)
+  }
+}
+
+/**
+ * Past 80% of a hosted PCP's total, the oldest kept results are removed
+ * until there is room again; the cleanup runs it.
+ */
+export async function pruneKeptTotal(now = new Date()): Promise<number> {
+  const capMb = hostedCaps()?.keptTotalMb
+
+  if (capMb === undefined) return 0
+
+  const low = capMb * MB * KEPT_TOTAL_LOW_SHARE
+  const held = await db().toolResult.groupBy({
+    by: ["vaultId"],
+    where: { expiresAt: { gt: now } },
+    _sum: { length: true },
+  })
+  let removed = 0
+
+  for (const vault of held) {
+    let total = vault._sum.length ?? 0
+
+    if (total <= low) continue
+
+    const rows = await db().toolResult.findMany({
+      where: { vaultId: vault.vaultId },
+      select: { id: true, length: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    })
+    const gone: string[] = []
+
+    for (const row of rows) {
+      if (total <= low) break
+      gone.push(row.id)
+      total -= row.length
+    }
+
+    const { count } = await db().toolResult.deleteMany({
+      where: { id: { in: gone } },
+    })
+    removed += count
+  }
+
+  return removed
+}
+
 async function store(
   ctx: VaultContext,
   input: {
@@ -206,6 +290,8 @@ async function store(
 ): Promise<{ id: string; expiresAt: Date }> {
   const id = input.id ?? newId()
   const expiresAt = new Date(now.getTime() + RESULT_TTL_MS)
+
+  await checkKeptTotal(ctx.vaultId, input.length, now)
 
   await db().toolResult.create({
     data: {
@@ -480,6 +566,8 @@ async function claimUploads(
       Buffer.from(link.ciphertext),
       `file_link:${link.id}`,
     )
+    // Before the link is taken, so it waits for room.
+    await checkKeptTotal(ctx.vaultId, bytes.length, now)
     const claimed = await db().$transaction(async (tx) => {
       // One that goes to a store too stays until its day is up, saying
       // where it went (store-uploads.ts); its bytes go once it is there.
@@ -761,7 +849,10 @@ export async function describeResults(
       tokenId,
       ids.filter((id) => !found.has(id)),
       now,
-    )
+    ).catch((error: unknown) => {
+      // No room for it yet: it reads as not found until there is.
+      if (!(error instanceof KeptFullError)) throw error
+    })
     rows = await query()
   }
 
@@ -908,12 +999,17 @@ export function resultNotice(kept: KeptResult): string {
   return `… (PCP kept the whole answer: ${NUMBER.format(kept.length)} characters as result ${kept.id}, readable until ${kept.expiresAt.toISOString()}. What is above is shortened; call read_result with that id to read the whole of it, from any offset or from where a text appears.${dropped})`
 }
 
+/** The line that follows a shortened answer PCP had no room to keep. */
+export function notKeptNotice(error: KeptFullError): string {
+  return `… (PCP did not keep the whole answer. ${error.message} What is above is all there is of it.)`
+}
+
 /** The notices in a result's text, so a shortened copy can keep them. */
 export function resultNotices(texts: string[]): string[] {
   return texts.flatMap(
     (text) =>
       text.match(
-        /… \(PCP kept the whole answer: [^\n]*\)|PCP kept \d+ values? of this answer as results[^\n]*/g,
+        /… \(PCP kept the whole answer: [^\n]*\)|… \(PCP did not keep the whole answer\. [^\n]*\)|PCP kept \d+ values? of this answer as results[^\n]*/g,
       ) ?? [],
   )
 }
@@ -983,13 +1079,19 @@ export async function keepWholeAnswer(
     return shown
   }
 
-  const kept = await keep({ ...context, text, mediaType: mediaTypeOf(text) })
+  let notice: string
+
+  try {
+    notice = resultNotice(
+      await keep({ ...context, text, mediaType: mediaTypeOf(text) }),
+    )
+  } catch (error) {
+    if (!(error instanceof KeptFullError)) throw error
+    notice = notKeptNotice(error)
+  }
 
   return {
     ...shown,
-    content: [
-      ...(shown.content ?? []),
-      { type: "text", text: resultNotice(kept) },
-    ],
+    content: [...(shown.content ?? []), { type: "text", text: notice }],
   }
 }
