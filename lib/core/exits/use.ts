@@ -1,3 +1,4 @@
+import { featureOn, notInEditionMessage } from "../edition"
 import type { VaultContext } from "../context"
 import { PcpError } from "../errors"
 import type { OpenedExit } from "../upstream"
@@ -54,6 +55,11 @@ export async function checkExit(
   tokenId: string,
   name: string,
 ): Promise<ExitCheck> {
+  // Every exit goes out over an SSH server.
+  if (!featureOn("ssh")) {
+    return { kind: "refused", message: notInEditionMessage("ssh") }
+  }
+
   const exit = await findExitByName(ctx, name)
 
   if (!exit) {

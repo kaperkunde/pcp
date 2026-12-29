@@ -30,6 +30,7 @@ import { clientFor, getRepo } from "@/lib/core/repos/store"
 import { reviewAdd, type AddReview } from "@/lib/core/repos/sync"
 import { listSecrets } from "@/lib/core/secrets"
 import { sshServerView } from "@/lib/core/ssh/hosts"
+import { featureOn } from "@/lib/core/edition"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
 
@@ -152,8 +153,11 @@ export default async function ImportPage({
   if (fetched && added && !failure && fetched.document.kind === "service") {
     const service = fetched.document
     const { review, basis } = added
+    // No service launches where this PCP has no services or SSH servers.
     const hosts = (
-      await findServers(ctx, { vaultId: ctx.vaultId, kind: "ssh" })
+      featureOn("services") && featureOn("ssh")
+        ? await findServers(ctx, { vaultId: ctx.vaultId, kind: "ssh" })
+        : []
     )
       .sort(byServerName)
       // A service's commands go only to a server whose host key is pinned.

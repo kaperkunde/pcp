@@ -86,7 +86,7 @@ import {
   serverCreateData,
   writeServer,
 } from "../server-meta"
-import { featureOn } from "../edition"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * Stores: servers of kind "storage", each a place assistants read and write
@@ -230,6 +230,8 @@ export async function createStorageRoot(
   hostId: string,
   input: StorageRootInput,
 ): Promise<{ id: string }> {
+  requireFeature("ssh")
+
   const host = await sshHost(ctx, hostId)
   const data = normalize(input)
   const mode = newStoreMode(input.mode)
@@ -273,6 +275,8 @@ export async function updateStorageRoot(
   id: string,
   input: StorageRootInput,
 ): Promise<void> {
+  requireFeature("ssh")
+
   const loaded = await loadStorageRoot(ctx, id)
 
   if (isLocalStore(loaded.root)) {
@@ -1255,7 +1259,11 @@ export async function listStores(
   client: Prisma.TransactionClient = db(),
 ): Promise<StorageRootView[]> {
   const rows = await client.storageRoot.findMany({
-    where: { server: { vaultId: ctx.vaultId } },
+    // Folders on an SSH server are not stores where there is none.
+    where: {
+      server: { vaultId: ctx.vaultId },
+      ...(featureOn("ssh") ? {} : { backend: "local" }),
+    },
     include: { server: true, host: true },
   })
 

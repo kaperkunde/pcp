@@ -148,12 +148,20 @@ export function currentTemplate(): InstructionTemplate {
 
 /** A template without what this PCP does not offer (lib/core/edition.ts). */
 function offered(template: InstructionTemplate): InstructionTemplate {
-  return featureOn("browser")
-    ? template
-    : {
-        ...template,
-        text: template.text.replace("web_fetch or browser", "web_fetch"),
-      }
+  let { text } = template
+
+  if (!featureOn("browser")) {
+    text = text.replace("web_fetch or browser", "web_fetch")
+  }
+
+  if (!featureOn("services") || !featureOn("ssh")) {
+    text = text
+      .split("\n")
+      .filter((line) => !line.includes("propose it as a service"))
+      .join("\n")
+  }
+
+  return { ...template, text }
 }
 
 /** The text of one version, or null for a version PCP does not know. */

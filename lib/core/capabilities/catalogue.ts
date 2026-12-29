@@ -541,7 +541,7 @@ export function isCatalogueId(value: unknown): value is CatalogueId {
 /** What an entry needs of this PCP (lib/core/edition.ts). */
 function entryNeeds(entry: CatalogueEntry): Feature[] {
   if (entry.kind === "common_item") {
-    return ["services"]
+    return ["services", "ssh"]
   }
 
   switch (entry.id) {
