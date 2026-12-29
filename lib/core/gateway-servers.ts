@@ -29,6 +29,7 @@ import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { readWrapperOperation } from "./wrappers/definition"
 import { featureOn, type Feature } from "./edition"
 import { offServers } from "./off-servers"
+import { onlyProposes } from "./proposal-tools"
 import { storeToolFeature } from "./storage/tools"
 
 /**
@@ -114,7 +115,8 @@ const STRICTNESS: Record<ToolAccess, number> = {
 /**
  * The servers a token reaches, each tool with the level its calls get: its
  * levels, with "ask" lifted to "allowed" where the owner allowed the tool
- * for a while (lib/core/allowances.ts) and that time has not run out.
+ * for a while (lib/core/allowances.ts) and that time has not run out, or
+ * where the tool only proposes (proposal-tools.ts): its own request is the ask.
  *
  * A wrapper's tool by default never reaches further than the token does: its
  * level is the strictest of its own and of every tool it calls (one the token
@@ -188,7 +190,9 @@ export async function loadGatewayServers(
         tierOverride:
           tiers.get(accessKey(server.id, tool.name))?.override ?? null,
         access:
-          level === "ask" && allowanceHolds(until, now.getTime())
+          level === "ask" &&
+          (allowanceHolds(until, now.getTime()) ||
+            onlyProposes(server.kind, tool.name))
             ? "allowed"
             : level,
         ...(stated === "agent" ? { agent: true as const } : {}),

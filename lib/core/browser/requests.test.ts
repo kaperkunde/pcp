@@ -14,6 +14,7 @@ import {
   type PermissionExecutor,
 } from "../permissions"
 import { scratchDatabase } from "../test-db"
+import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
 import { resolveFetchAccess } from "../fetch/rules"
 import { listFetchRules, loadFetchRules } from "../web-fetch"
@@ -389,6 +390,29 @@ describe("a browser call the owner allowed", () => {
         where: { kind: "browser_handover" },
       }),
     ).toBe(1)
+  })
+})
+
+describe("a tool that only asks the owner", () => {
+  it("is not asked about first at Ask, where one that acts on the tab is", async () => {
+    const level = async () => {
+      const served = (
+        await loadGatewayServers({ ctx, tokenId, serverIds: null })
+      ).find((entry) => entry.id === server.id)!
+      return Object.fromEntries(
+        served.tools.map((tool) => [tool.name, tool.access]),
+      )
+    }
+
+    expect(await level()).toMatchObject({
+      request_secret: "allowed",
+      update_secret_sites: "allowed",
+      hand_over: "ask",
+      click: "ask",
+    })
+
+    await setToolAccess(ctx, tokenId, server.id, "request_secret", "blocked")
+    expect((await level()).request_secret).toBe("blocked")
   })
 })
 

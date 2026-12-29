@@ -1829,6 +1829,9 @@ request (`action: "update"`; the request's server is the service, its tool
 digest, the tag it came from, and the other instances that share the
 definition; "Update it" runs `updateServiceOn` with that image and the
 definition's hash as it was (`basis`): changed since, nothing is updated.
+That request is the only one: at Ask the call itself is not asked about
+first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only
+proposes; Blocked refuses it.
 It is the service's own tool rather than `register_server` because the
 digest is resolved on the service's SSH server, which the call to the
 service already reaches, and `register_server` is for something new. **Remove** (the owner's, on the service's page; `deleteServer`

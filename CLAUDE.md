@@ -1503,7 +1503,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   test in `oauth-server.test.ts`.
 - A tool with no level asks, but for `background_work` on the owner's phone,
   which starts at allowed (`constants.ts defaultToolAccess`); whatever writes
-  an "ask" stores it where the tool starts at another level.
+  an "ask" stores it where the tool starts at another level. A tool that does
+  nothing but make a request of its own for the owner (`proposal-tools.ts`: a
+  service's `update`) is not asked about first at "ask", so they answer once;
+  never one that changes anything before that answer.
 - A level can be a token's own or for all tokens (tools in
   `vault_tool_access`, web fetch in `web_fetch_rule` with scope `all`), and
   the token's own always wins. An owner's answer to a request writes the
