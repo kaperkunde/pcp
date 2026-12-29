@@ -58,6 +58,26 @@ export type ToolAccess = (typeof TOOL_ACCESS_LEVELS)[number]
 
 export const DEFAULT_TOOL_ACCESS: ToolAccess = "ask"
 
+/**
+ * The sessions service's tool that moves what a session waits on to the
+ * background (voice/background.ts).
+ */
+export const BACKGROUND_TOOL = "background_work"
+
+/**
+ * A tool's level where the owner set none. The owner's phone may move a
+ * session's running work to the background from the start: only PCP calls
+ * that tool, by rules of its own during a call, and it stops nothing.
+ */
+export function defaultToolAccess(
+  toolName: string,
+  voiceDevice: boolean,
+): ToolAccess {
+  return voiceDevice && toolName === BACKGROUND_TOOL
+    ? "allowed"
+    : DEFAULT_TOOL_ACCESS
+}
+
 export const TOOL_ACCESS_LABELS: Record<ToolAccess, string> = {
   allowed: "Allowed",
   ask: "Ask you first",

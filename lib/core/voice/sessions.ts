@@ -1,5 +1,6 @@
 import { checkRateLimit } from "@kaperkunde/security"
 
+import { BACKGROUND_TOOL } from "../constants"
 import { keyedHash, sha256Hex } from "../crypto"
 import { db } from "../db"
 import {
@@ -77,13 +78,6 @@ const ASKED_TOOLS = ["answer_permission"]
  * it works, and is asked about it at the first deletion.
  */
 export const REMOVAL_TOOLS = ["delete_session", "archive_session"]
-
-/**
- * Moves what a session waits on to the background, so that it reads the
- * owner's words sooner (background.ts). As REMOVAL_TOOLS: asked for with the
- * rest, and a phone without it works as before.
- */
-export const BACKGROUND_TOOL = "background_work"
 
 /** What a session may be started with, asked for with the rest as well. */
 const CHOICE_TOOLS = ["list_models", "list_environments"]
@@ -309,7 +303,11 @@ export async function sessionsAccessMark({
   return sha256Hex(JSON.stringify([servers, own, shared]))
 }
 
-/** A request for the access of 6.1, for the phone's own token. */
+/**
+ * A request for the access of 6.1, for the phone's own token. Moving work to
+ * the background starts at allowed on a phone; it is named here for one
+ * whose owner set another level.
+ */
 export async function requestAccess(
   scope: VoiceScope,
   provider: string | null = null,

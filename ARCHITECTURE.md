@@ -5932,7 +5932,9 @@ Not for words a held `listen` or `ask` took (the session has them already) or
 the phone answered itself; not once the session spoke or listens, or the call
 ended or went elsewhere. Newer words start the wait again. It runs after the
 phone has its answer, within that request, and keeps nothing. Nothing is ever
-interrupted for it. Without the tool, or where the phone's level for it is not
+interrupted for it. The tool is the one a phone's token has at Allowed where the
+owner set no level (`defaultToolAccess`); an Ask of theirs is stored then, so
+that it holds. Without the tool, or where the owner set another level than
 Allowed, or when it fails, the words wait for the session's next step as before,
 and the owner is never asked for it in a call. The level is part of what
 `POST /sessions/setup/access` asks for, but a phone without it is still ready.
@@ -6162,7 +6164,7 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   tools too, and each of PCP's own tools answers only through
   `execute_<tier>`, never by its own name.
 - `check_permission(id? | ids?, mode?)` (several ids wait together, `any` or `all`, `checkPermissions`), `withdraw_request(id)`, `check_server(server)`,
-  `register_server(...)` and `propose_tool_access(changes)` belong to the
+  `register_server(...)` and `propose_tool_access(changes, phone?)` belong to the
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
@@ -7327,6 +7329,15 @@ anything (`applyAccessRequest`, once). The kind's only decision is "Not
 now", and `decidePermission` refuses any other, so an assistant cannot raise
 its own access. `check_permission` waits for the save as for any answer and
 says what was saved, and how it differs from what was proposed.
+
+With `phone` the levels are for the owner's phone, by its token's name or `""`
+for the only one (`resolvePhoneProposal`). The request stays the assistant's
+and names the phone (`phone` in its input); the page, its checks and the save
+are about the phone's token, and nothing is saved once that is revoked or
+expired. The assistant may not reach what the phone does, so it names each tool
+exactly and learns only whether that would change: no pattern, no list of the
+phone's servers, and a blocked tool reads as not there. Levels only, since a
+tier and the AI agent's rules are every token's. No other token can be named.
 
 `register_server`, `create_wrapper` and `update_wrapper` take the same kind
 of proposal with what they propose (`tool_access`,

@@ -510,7 +510,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   one transaction (`writeSavedAccess`: every read and write in it takes
   its `tx`).
   No decision and nothing the assistant sends writes them, and blocked
-  tools stay out of what it can name. The same holds for `tool_access` on
+  tools stay out of what it can name. `phone` makes it the levels of the
+  owner's phone (`resolvePhoneProposal`, `phone-access.test.ts`), never of
+  another assistant's token: levels only, each tool by its exact name, and
+  no answer tells of a server or tool of the phone's it did not name.
+  The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`
   (`lib/core/proposed-access.ts`): stored on the request, shown filled in
   and editable beside the approval on the same page, and written only with
@@ -1486,6 +1490,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   its sign-ins through `endOAuthSignIns`, whose grants would otherwise
   outlive the token row. A new grant type, client kind or endpoint gets a
   test in `oauth-server.test.ts`.
+- A tool with no level asks, but for `background_work` on the owner's phone,
+  which starts at allowed (`constants.ts defaultToolAccess`); whatever writes
+  an "ask" stores it where the tool starts at another level.
 - A level can be a token's own or for all tokens (tools in
   `vault_tool_access`, web fetch in `web_fetch_rule` with scope `all`), and
   the token's own always wins. An owner's answer to a request writes the

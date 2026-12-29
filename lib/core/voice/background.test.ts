@@ -1,12 +1,20 @@
 import { resetRateLimits } from "@kaperkunde/security"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { writeAccessLevels } from "../access-requests"
 import { afterAnswerScope } from "../after-answer"
+import { createApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
-import { setToolAccess } from "../tool-access"
+import {
+  clearToolAccess,
+  listTokenToolAccess,
+  setServerToolAccess,
+  setToolAccess,
+  setToolAccessShared,
+} from "../tool-access"
 import { setupVault } from "../vault"
 import { BACKGROUND_WAITS, freeForWords } from "./background"
 import {
@@ -53,8 +61,8 @@ afterEach(async () => {
   await cleanup()
 })
 
-/** The sessions service, with the tool at this level or without it. */
-async function service(access: "allowed" | "ask" | null) {
+/** The sessions service, with the tool at this level or without the tool. */
+async function service(access: "allowed" | "ask" | "blocked" | "unset" | null) {
   fake.canBackground = access !== null
   ;({ id: serverId } = await createServer(ctx, {
     name: "Claude sessions",
@@ -63,7 +71,7 @@ async function service(access: "allowed" | "ask" | null) {
   }))
   // The first look reads the server's tools.
   await sessionsSetup(phone.scope)
-  if (access) {
+  if (access && access !== "unset") {
     await setToolAccess(ctx, phone.tokenId, serverId, "background_work", access)
   }
   channel = deviceChannel(ctx.vaultId, phone.tokenId, `vc_${"a".repeat(26)}`)
@@ -96,6 +104,13 @@ describe("a session that is busy as the owner speaks", () => {
       { session_id: SESSION },
     ])
     expect(channel.activity).toMatchObject({ working: true, background: true })
+  })
+
+  it("has it moved where the owner set no level: a phone's starts at allowed", async () => {
+    await service("unset")
+
+    expect(await db().apiTokenToolAccess.count()).toBe(0)
+    expect(await words()).toHaveLength(3)
   })
 
   it("is left alone once it speaks, listens, or the call ends", async () => {
@@ -144,6 +159,54 @@ describe("where it cannot be done", () => {
     await service("ask")
     expect(await words()).toEqual([])
     expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("keeps to a block, and to the owner's Ask in every way it is set", async () => {
+    await service("blocked")
+    expect(await words()).toEqual([])
+
+    await setServerToolAccess(ctx, phone.tokenId, serverId, "ask")
+    expect(await words()).toEqual([])
+
+    // Asking for all tokens, then no longer for all: still the phone's Ask.
+    await setToolAccessShared(
+      ctx,
+      phone.tokenId,
+      serverId,
+      "background_work",
+      true,
+    )
+    expect(await words()).toEqual([])
+    await setToolAccessShared(
+      ctx,
+      phone.tokenId,
+      serverId,
+      "background_work",
+      false,
+    )
+    expect(await words()).toEqual([])
+
+    await clearToolAccess(ctx, phone.tokenId, serverId, "background_work")
+    await writeAccessLevels(ctx, phone.tokenId, [
+      { serverId, tool: "background_work", access: "ask" },
+    ])
+    expect(await words()).toEqual([])
+  })
+
+  it("starts at allowed for the phone alone", async () => {
+    await service("unset")
+    const { id } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+    })
+    const levelFor = async (tokenId: string, tool: string) =>
+      (await listTokenToolAccess(ctx, tokenId))
+        .find((server) => server.id === serverId)
+        ?.tools.find((each) => each.name === tool)?.access
+
+    expect(await levelFor(phone.tokenId, "background_work")).toBe("allowed")
+    expect(await levelFor(phone.tokenId, "start_session")).toBe("ask")
+    expect(await levelFor(id, "background_work")).toBe("ask")
   })
 
   it("fails quietly", async () => {

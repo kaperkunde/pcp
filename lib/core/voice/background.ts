@@ -1,13 +1,9 @@
 import { afterAnswer } from "../after-answer"
+import { BACKGROUND_TOOL } from "../constants"
 import { type Channel, noteBackground } from "./channel"
 import type { VoiceScope } from "./device-token"
 import { BACKGROUND_AFTER_MS } from "./limits"
-import {
-  BACKGROUND_TOOL,
-  callOnce,
-  requireProvider,
-  runsFreely,
-} from "./sessions"
+import { callOnce, requireProvider, runsFreely } from "./sessions"
 
 /**
  * A session that waits on a long command cannot read what the owner says
@@ -26,8 +22,9 @@ import {
  * session spoke or listens, or once the call ended or moved on. Newer words
  * start the wait again.
  *
- * Nothing depends on it: where the service has no such tool, the phone's
- * level does not allow it outright, or it fails, the words wait for the
+ * The phone's level for the tool starts at allowed (defaultToolAccess).
+ * Nothing depends on it: where the service has no such tool, the owner set
+ * a level that does not allow it outright, or it fails, the words wait for the
  * session's next step, as they would without it.
  */
 
