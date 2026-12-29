@@ -62,7 +62,6 @@ import {
 } from "./secrets"
 import { readSupportConfig } from "./support/config"
 import { readVoiceProviders } from "./voice/config"
-import { featureOn } from "./edition"
 
 /**
  * The registry of servers a vault can reach, and how each one is

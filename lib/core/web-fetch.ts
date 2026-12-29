@@ -19,7 +19,7 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
-import { requireFeature, featureOn } from "./edition"
+import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, notFound } from "./errors"
 import {
   openRuleKey,
@@ -58,7 +58,6 @@ import {
   type FetchDecision,
   type FetchRuleSet,
 } from "./fetch/rules"
-import { featureOn, notInEditionMessage } from "./edition"
 
 /**
  * The levels web_fetch follows, as stored (web_fetch_rule), and what the
