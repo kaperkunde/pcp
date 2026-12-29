@@ -168,9 +168,11 @@ function ConnectSteps({
       // Two forms, so the one with the password holds the account and the
       // password and nothing else: next to a name field and a "Create"
       // button, Safari takes a password field for a sign-up and offers to
-      // generate one, whatever its autocomplete says. The first step's
-      // choices ride along as hidden fields.
-      <form action={action} className="flex flex-col gap-5">
+      // generate one, whatever its autocomplete says. The keys keep them two
+      // in the page as well: without them React puts these fields into the
+      // first step's form, which Safari has already taken for something
+      // else. The first step's choices ride along as hidden fields.
+      <form key="confirm" action={action} className="flex flex-col gap-5">
         <StepHeader
           step={2}
           icon={Lock}
@@ -191,7 +193,7 @@ function ConnectSteps({
           <Button type="button" variant="secondary" onClick={() => setStep(1)}>
             Back
           </Button>
-          <SubmitButton pendingText="Checking…">Create token</SubmitButton>
+          <SubmitButton pendingText="Checking…">Confirm</SubmitButton>
         </DialogFooter>
       </form>
     )
@@ -209,7 +211,7 @@ function ConnectSteps({
     Boolean(chosen("expiresIn"))
 
   return (
-    <form onSubmit={review} className="flex flex-col gap-6">
+    <form key="settings" onSubmit={review} className="flex flex-col gap-6">
       <StepHeader
         step={1}
         of={app === "claude-app" ? 2 : 3}

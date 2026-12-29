@@ -97,7 +97,8 @@ export async function createFetchingToken(
  * The form that asks holds the account and the password and nothing else a
  * password manager would fill: anything more and Safari takes it for a
  * sign-up and offers to generate a new password instead of filling the
- * saved one. It is sent with its own submit button, whatever its words.
+ * saved one. A button that says create or new does the same, so neither word
+ * is on the one that sends it.
  */
 export async function confirmWithPassword(page: Page, password: string) {
   const field = page.getByLabel("Your password")
@@ -114,12 +115,14 @@ export async function confirmWithPassword(page: Page, password: string) {
   expect(fillable).toEqual(["username", "current-password"])
   await expect(page.getByLabel("Account")).not.toHaveValue("")
 
-  await field.fill(password)
-  await page
+  const submit = page
     .locator("form")
     .filter({ has: field })
     .locator('button[type="submit"]')
-    .click()
+  await expect(submit).not.toHaveText(/\b(create|new|sign up)\b/i)
+
+  await field.fill(password)
+  await submit.click()
 }
 
 /** Opens a token's page from Assistants; returns the token's id. */
@@ -397,7 +400,12 @@ export async function startConnecting(
     }
   }
 
+  // The password step is a form of its own in the page too, not this one with
+  // other fields in it: a password manager remembers what it took a form for.
+  const settings = await sheet.locator("form").elementHandle()
   await sheet.getByRole("button", { name: "Continue" }).click()
+  await expect(sheet.getByLabel("Your password")).toBeVisible()
+  expect(await settings!.evaluate((form) => form.isConnected)).toBe(false)
 }
 
 /**
