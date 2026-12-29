@@ -27,7 +27,8 @@ import { loadToolTiers } from "./tool-tiers"
 import { withLevels, type GatewayGrouping } from "./tool-groups/decide"
 import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { readWrapperOperation } from "./wrappers/definition"
-import { featureOn } from "./edition"
+import { featureOn, type Feature } from "./edition"
+import { offServers } from "./off-servers"
 import { storeToolFeature } from "./storage/tools"
 
 /**
@@ -79,7 +80,7 @@ export type GatewayTool = Pick<
    * It needs a feature this PCP does not have (lib/core/edition.ts): left
    * out of search and list_tools, and refused when called.
    */
-  notOffered?: true
+  notOffered?: Feature
   /**
    * The tool's groups (#232, lib/core/tool-groups/) with this token's level
    * for each: a call's level comes of its argument, so `access` is only the
@@ -148,12 +149,13 @@ export async function loadGatewayServers(
     loadToolAllowances(scope.ctx, scope.tokenId, now),
   ])
 
+  const off = await offServers(scope.ctx, servers)
   const opened = servers
     .map((row) => ({
       ...openServer(scope.ctx, row),
       tools: openTools(scope.ctx, row.tools).sort(byToolName),
     }))
-    .filter((server) => featureOn("browser") || server.kind !== "browser")
+    .filter((server) => !off.has(server.id))
     .map((server) =>
       server.kind === "storage"
         ? { ...server, tools: server.tools.filter(offeredStoreTool) }
@@ -194,20 +196,7 @@ export async function loadGatewayServers(
     }),
   }))
 
-  // Where there is no browser, a browser flow is left out of search and
-  // refused when called (wrappers/run.ts).
-  const noBrowser = featureOn("browser")
-    ? new Set<string>()
-    : new Set(
-        servers.filter((row) => row.kind === "browser").map((row) => row.id),
-      )
-
-  return applyWrappers(
-    scope.ctx,
-    loaded,
-    () => ownToolSwitches(scope),
-    noBrowser,
-  )
+  return applyWrappers(scope.ctx, loaded, () => ownToolSwitches(scope), off)
 }
 
 /** The token's switches for PCP's own tools: the scope's, else its row's. */
@@ -234,7 +223,9 @@ async function applyWrappers(
   ctx: VaultContext,
   servers: GatewayServer[],
   switches: () => Promise<OwnToolSwitches>,
-  offBrowser: ReadonlySet<string>,
+  // A wrapper that calls a server this PCP does not offer (a browser flow,
+  // where there is no browser) is left out of search and refused when called.
+  off: ReadonlyMap<string, Feature>,
 ): Promise<GatewayServer[]> {
   const wrappers = servers.filter((server) => server.kind === "wrapper")
 
@@ -321,11 +312,13 @@ async function applyWrappers(
 
       const { agent, ...rest } = tool
 
+      const needs = op.calls
+        .map((call) => off.get(call.serverId))
+        .find((feature) => feature !== undefined)
+
       return {
         ...rest,
-        ...(op.calls.some((call) => offBrowser.has(call.serverId))
-          ? { notOffered: true as const }
-          : {}),
+        ...(needs ? { notOffered: needs } : {}),
         access,
         ...(agent && access === "ask" && !innerAsks ? { agent } : {}),
       }

@@ -5,7 +5,11 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import { storeTools, type SyncResult } from "../catalogue"
 import type { VaultContext } from "../context"
 import { db } from "../db"
-import { NotInEditionError, notInEditionMessage } from "../edition"
+import {
+  NotInEditionError,
+  notInEditionMessage,
+  requireFeature,
+} from "../edition"
 import { invalid, isPcpError, PcpError } from "../errors"
 import { newId } from "../ids"
 import { errorToolResult, jsonToolResult } from "../json-result"
@@ -218,6 +222,8 @@ export async function createSshServer(
   ctx: VaultContext,
   input: SshServerInput,
 ): Promise<{ id: string }> {
+  requireFeature("ssh")
+
   const data = normalize(input)
   await refusePrivateSshHost(data.url)
   const id = newId()
@@ -273,6 +279,8 @@ export async function updateSshServer(
   id: string,
   input: SshServerInput,
 ): Promise<{ reconnect: boolean }> {
+  requireFeature("ssh")
+
   const existing = await sshServer(ctx, id)
   const data = normalize(input)
   const moved = data.url !== existing.url
@@ -299,6 +307,8 @@ export async function forgetSshHostKey(
   ctx: VaultContext,
   id: string,
 ): Promise<void> {
+  requireFeature("ssh")
+
   await sshServer(ctx, id)
   await writeServer(ctx, id, {
     sshHostKey: null,
@@ -316,6 +326,8 @@ export async function replaceSshKey(
   ctx: VaultContext,
   id: string,
 ): Promise<void> {
+  requireFeature("ssh")
+
   const existing = await sshServer(ctx, id)
   const key = generateOwnKey(`pcp-${existing.slug}`)
   const secret = await writeManagedSecret(ctx, {

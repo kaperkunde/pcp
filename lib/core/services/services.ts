@@ -1,3 +1,4 @@
+import { featureOn, requireFeature } from "../edition"
 import type { Duplex } from "node:stream"
 
 import type { CallToolResult } from "@modelcontextprotocol/server"
@@ -464,6 +465,9 @@ export async function prepareLaunch(
   ctx: VaultContext,
   input: ServiceLaunchInput,
 ): Promise<PreparedLaunch> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const { name, description } = normalizeNameAndDescription(input)
   const note = checkPersonalNote(input.note)
   const host = await findServer(ctx, {
@@ -848,6 +852,9 @@ export async function launchServiceOn(
   access: ServiceAccess,
   existing?: LoadedService,
 ): Promise<LaunchResult> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const { host, env } = access
   const found = await engineCall(() => detectEngine(host))
   const id = existing?.server.id ?? newId()
@@ -1604,6 +1611,9 @@ export async function serviceStatusOn(
   loaded: LoadedService,
   access: ServiceAccess,
 ): Promise<ServiceStatus> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const state = await engineCall(() =>
     inspectContainer(
       access.host,
@@ -1741,6 +1751,9 @@ export async function serviceActionOn(
   action: ContainerAction,
   access: ServiceAccess,
 ): Promise<ServiceStatus> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   if (loaded.failure) {
     throw new PcpError("state", failedWords(loaded))
   }
@@ -1884,6 +1897,9 @@ export async function recreateServiceOn(
   access: ServiceAccess,
   published: ServicePublish = loaded.publish,
 ): Promise<ServiceStatus> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   if (loaded.failure) {
     throw new PcpError("state", failedWords(loaded))
   }
@@ -2104,6 +2120,9 @@ export async function updateServiceOn(
   access: ServiceAccess,
   choice: ServiceUpdateChoice = {},
 ): Promise<{ status: ServiceStatus; image: string; changed: boolean }> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   // Nothing of a service whose launch failed is changed before it runs.
   if (loaded.failure) {
     throw new PcpError("state", failedWords(loaded))
@@ -2300,6 +2319,9 @@ export async function saveServiceSettings(
     values?: ServicePlainValues
   },
 ): Promise<{ envChanged: boolean }> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const loaded = await loadService(ctx, id)
   const { name, description } = normalizeNameAndDescription(input)
   const values = input.values
@@ -2359,6 +2381,9 @@ export async function saveFailedService(
     values?: ServicePlainValues
   },
 ): Promise<LoadedService> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const loaded = await loadService(ctx, id)
 
   if (!loaded.failure) {
@@ -2417,6 +2442,9 @@ export async function relaunchFailedOn(
   loaded: LoadedService,
   access: ServiceAccess,
 ): Promise<LaunchResult> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   if (!loaded.failure) {
     throw new PcpError(
       "state",
@@ -2475,6 +2503,9 @@ export async function removeServiceOn(
     registered = true,
   }: { volumes?: boolean; registered?: boolean } = {},
 ): Promise<string> {
+  requireFeature("services")
+  requireFeature("ssh")
+
   const said: string[] = []
 
   if (access) {
@@ -3019,7 +3050,7 @@ async function wake(
 export type ReconcileRun = {
   /** The services it started. */
   started: string[]
-  skipped?: "busy" | "recent"
+  skipped?: "busy" | "recent" | "off"
 }
 
 const reconciling = new Set<string>()
@@ -3042,6 +3073,10 @@ export async function reconcileServicesWith(
     budgetMs = SERVICE_RECONCILE_BUDGET_MS,
   }: { now?: number; budgetMs?: number } = {},
 ): Promise<ReconcileRun> {
+  if (!featureOn("services") || !featureOn("ssh")) {
+    return { started: [], skipped: "off" }
+  }
+
   if (reconciling.has(ctx.vaultId)) {
     return { started: [], skipped: "busy" }
   }

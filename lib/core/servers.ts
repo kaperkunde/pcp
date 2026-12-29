@@ -15,6 +15,7 @@ import {
   shareDescription,
   shareToolDescription,
 } from "./definition-rows"
+import { offServers } from "./off-servers"
 import { featureOn, requireFeature } from "./edition"
 import { invalid, notFound, PcpError } from "./errors"
 import { newId } from "./ids"
@@ -1219,9 +1220,12 @@ export async function listServers(ctx: VaultContext): Promise<ServerSummary[]> {
     include: { _count: { select: { tools: true } } },
   })
 
-  // A restored vault's browser stays in it, unshown, where there is none.
+  // A restored vault's browser, SSH servers and services stay in it,
+  // unshown, where this PCP has none.
+  const off = await offServers(ctx, rows)
+
   return openServers(ctx, rows)
-    .filter((row) => featureOn("browser") || row.kind !== "browser")
+    .filter((row) => !off.has(row.id))
     .sort(byServerName)
     .map(summarize)
 }

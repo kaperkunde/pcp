@@ -1,3 +1,4 @@
+import { offKind } from "./off-servers"
 import {
   McpServer,
   ResourceNotFoundError,
@@ -1662,7 +1663,7 @@ export function buildGatewayServer(
     args: Record<string, unknown>,
   ): Promise<
     | { server: GatewayServer; tool: GatewayTool }
-    | { refused: string; notOffered?: true }
+    | { refused: string; notOffered?: Feature }
   > {
     const found = await lookup(slug, name, { includeBlocked: true })
 
@@ -1670,10 +1671,13 @@ export function buildGatewayServer(
       return { refused: found.error }
     }
 
-    // A browser flow where there is no browser is refused before anything
-    // asks the owner.
+    // A wrapper of what this PCP does not offer (a browser flow, where
+    // there is no browser) is refused before anything asks the owner.
     if (found.tool.notOffered) {
-      return { refused: notInEditionMessage("browser"), notOffered: true }
+      return {
+        refused: notInEditionMessage(found.tool.notOffered),
+        notOffered: found.tool.notOffered,
+      }
     }
 
     if (found.tool.access === "blocked") {
@@ -3757,7 +3761,7 @@ export function buildGatewayServer(
 
     if ("refused" in found) {
       return found.notOffered
-        ? notInEdition("browser")
+        ? notInEdition(found.notOffered)
         : failure(found.refused, "forbidden")
     }
 
@@ -8815,6 +8819,14 @@ export function buildGatewayServer(
             ])
           : null
       const kind = resolveKind(args, bound?.kind)
+      if (kind === "service") {
+        const off = offKind("service")
+
+        if (off) {
+          return notInEdition(off)
+        }
+      }
+
       const boundKind: Record<string, RegisterKind> = {
         openapi: "api",
         mcp: "mcp",

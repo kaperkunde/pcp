@@ -302,8 +302,9 @@ import {
   voiceTarget,
   type VoiceTarget,
 } from "./voice/target"
-import { featureOn, requireFeature } from "./edition"
+import { requireFeature } from "./edition"
 import { familyNotInEdition } from "./tools/family"
+import { offServers } from "./off-servers"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -3099,6 +3100,9 @@ async function sshIdentity(
   ctx: VaultContext,
   server: OpenServer,
 ): Promise<SshIdentity> {
+  // Everything that signs in over SSH asks for the key here.
+  requireFeature("ssh")
+
   if (!server.authSecretId) {
     throw new PcpError(
       "state",
@@ -3362,6 +3366,12 @@ export async function openExit(
     )
   }
 
+  requireFeature("ssh")
+
+  if (exit.kind === "service") {
+    requireFeature("services")
+  }
+
   // A VPN service's exit: its container, its proxy and its login, all read
   // here, before anything connects.
   const proxy = exit.kind === "service" ? await exitProxy(ctx, exit) : null
@@ -3541,6 +3551,8 @@ export async function removeExit(
   { service = false }: { service?: boolean },
   options: ServiceOptions,
 ): Promise<string> {
+  requireFeature("ssh")
+
   const exit = await getExit(ctx, exitId)
 
   if (exit.kind === "service" && exit.serviceId && service) {
@@ -3651,8 +3663,13 @@ async function readServerTools(
     })
   }
 
+  const off = (await offServers(ctx, [server])).get(server.id)
+
+  if (off) {
+    requireFeature(off)
+  }
+
   if (server.kind === "browser") {
-    requireFeature("browser")
     return syncBrowserTools(ctx, server)
   }
 
@@ -3952,12 +3969,15 @@ export async function callServerTool(
   args: Record<string, unknown>,
   options: CallOptions,
 ): Promise<CallToolResult> {
-  if (server.kind === "browser") {
-    // Every way a browser tool runs comes through here.
-    if (!featureOn("browser")) {
-      return familyNotInEdition("browser")
-    }
+  // Every way a tool of a server this PCP does not offer would run comes
+  // through here: the browser's, an SSH server's, a service's.
+  const off = (await offServers(ctx, [server])).get(server.id)
 
+  if (off) {
+    return familyNotInEdition(off)
+  }
+
+  if (server.kind === "browser") {
     return callBrowser(ctx, server, toolName, args, options)
   }
 
@@ -4933,6 +4953,8 @@ async function serviceConnection(
   loopback: NonNullable<ServiceAccess["loopback"]>
   forward: NonNullable<ServiceAccess["forward"]>
 }> {
+  requireFeature("services")
+
   if (!isSshKind(host.kind)) {
     throw invalid("A service runs on one of your SSH servers.")
   }

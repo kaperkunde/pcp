@@ -84,6 +84,14 @@ const CHOICES: Array<{
  */
 export function ServerAddMenu({ hasBrowser }: { hasBrowser: boolean }) {
   const browser = useFeature("browser")
+  const ssh = useFeature("ssh")
+  // A service runs on an SSH server.
+  const services = useFeature("services") && ssh
+  const off: Partial<Record<(typeof CHOICES)[number]["kind"], boolean>> = {
+    browser: hasBrowser || !browser,
+    ssh: !ssh,
+    service: !services,
+  }
 
   return (
     <Menu>
@@ -92,9 +100,7 @@ export function ServerAddMenu({ hasBrowser }: { hasBrowser: boolean }) {
         Add
       </MenuTrigger>
       <MenuContent>
-        {CHOICES.filter(
-          (choice) => !((hasBrowser || !browser) && choice.kind === "browser"),
-        ).map((choice) => (
+        {CHOICES.filter((choice) => !off[choice.kind]).map((choice) => (
           <MenuLinkItem key={choice.href} href={choice.href}>
             <IconTile kind={choice.kind} />
             <span className="flex min-w-0 flex-col gap-0.5">

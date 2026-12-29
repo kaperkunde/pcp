@@ -1,3 +1,4 @@
+import { offServers } from "@/lib/core/off-servers"
 import type { Metadata } from "next"
 import { loadResourceLimits } from "@/lib/core/resources/state"
 import Link from "next/link"
@@ -66,7 +67,6 @@ import { readDevice } from "@/lib/core/voice/device/server"
 import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
-import { featureOn } from "@/lib/core/edition"
 
 export const metadata: Metadata = { title: "Server" }
 
@@ -138,8 +138,9 @@ export default async function ServerPage({
   const mail = isMailKind(kind)
   const browser = kind === "browser"
 
-  // A restored vault's browser stays in it where there is none.
-  if (browser && !featureOn("browser")) {
+  // A restored vault's browser, SSH servers and services stay in it, with no
+  // page, where this PCP has none.
+  if ((await offServers(ctx, [server])).size > 0) {
     notFound()
   }
   const ssh = kind === "ssh" ? sshServerView(server) : null
