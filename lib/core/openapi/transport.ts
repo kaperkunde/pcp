@@ -6,7 +6,13 @@ import tls from "node:tls"
 
 import { NotPublicError, publicLookup } from "@kaperkunde/security/net"
 
-import { AddressBlockedError, bareHostname, isPublicAddress } from "./address"
+import {
+  AddressBlockedError,
+  bareHostname,
+  isPublicAddress,
+  privateAddressesAllowed,
+  withEditionWall,
+} from "./address"
 
 /**
  * How a request leaves PCP. Normally that is fetch. For an endpoint that
@@ -16,6 +22,14 @@ import { AddressBlockedError, bareHostname, isPublicAddress } from "./address"
  * check and a private one to the connection (DNS rebinding) cannot get
  * through. An IP literal never goes through a lookup, so it is checked up
  * front.
+ *
+ * On a hosted PCP (lib/core/edition.ts, no private addresses) every request
+ * takes the checked path, whatever its options say, and an address passes
+ * only if it is public as well as passing the caller's own check: a
+ * caller's `addressCheck` can narrow that, never widen it. A `dial` is
+ * left as it is: it never connects from PCP's machine (an exit checks from
+ * its own side, exits/check.ts; a service is reached through the SSH
+ * connection, whose own connection was checked, ssh/client.ts).
  *
  * Neither path follows redirects: both hand the 3xx back to the caller.
  * checkedFetch can follow them, for an MCP server, by sending each hop again
@@ -62,7 +76,10 @@ export async function send(
   init: SendInit,
   options: SendOptions = {},
 ): Promise<Response> {
-  if (!options.publicOnly && !options.dial) {
+  // The hosted wall: from PCP's own machine, public addresses only.
+  const wall = !options.dial && !privateAddressesAllowed()
+
+  if (!options.publicOnly && !options.dial && !wall) {
     return fetch(rawUrl, {
       method: init.method,
       headers: init.headers,
@@ -73,10 +90,12 @@ export async function send(
     })
   }
 
+  const check = options.addressCheck ?? isPublicAddress
+
   return sendPinned(
     new URL(rawUrl),
     init,
-    options.addressCheck ?? isPublicAddress,
+    wall ? withEditionWall(check) : check,
     options.dial,
   )
 }

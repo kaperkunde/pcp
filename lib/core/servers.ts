@@ -15,6 +15,7 @@ import {
   shareDescription,
   shareToolDescription,
 } from "./definition-rows"
+import { featureOn, requireFeature } from "./edition"
 import { invalid, notFound, PcpError } from "./errors"
 import { newId } from "./ids"
 import { dropMailSession } from "./mail/imap-pool"
@@ -1061,7 +1062,8 @@ async function normalizeInput(
     oauthClientSecretId: null as string | null,
     oauthScope: null as string | null,
     oauthAuthorizeParams: null as string | null,
-    publicOnly: input.publicOnly === true,
+    // A hosted PCP reaches public addresses only (lib/core/edition.ts).
+    publicOnly: input.publicOnly === true || !featureOn("privateAddresses"),
   }
   let authExtraHeaders: ExtraAuthHeader[] = []
   let newSecret: NewSecret | null = null
@@ -1313,6 +1315,10 @@ export async function updateServer(
   )
   const extrasBefore = await extraAuthHeaders(ctx, id)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
+  if (input.publicOnly === false) {
+    requireFeature("privateAddresses")
+  }
+
   data.publicOnly = input.publicOnly ?? existing.publicOnly
 
   // Switching away from OAuth, or to a different client, drops the tokens
@@ -1581,6 +1587,11 @@ export async function setServerPublicOnly(
       "state",
       `This is ${kindNoun(existing.kind)}, which has no public addresses switch.`,
     )
+  }
+
+  // A hosted PCP reaches public addresses only: the switch stays on.
+  if (!publicOnly) {
+    requireFeature("privateAddresses")
   }
 
   return updateServerRow(ctx, id, { publicOnly })

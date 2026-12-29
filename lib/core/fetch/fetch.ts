@@ -14,6 +14,7 @@ import {
   AddressBlockedError,
   isOwnAddress,
   isPublicAddress,
+  privateAddressHint,
 } from "../openapi/address"
 import {
   decodeUtf8,
@@ -237,7 +238,7 @@ export async function fetchWeb(
           "forbidden",
           allowPrivate
             ? `${error.host} is, or resolves to, PCP's own address, which web_fetch never reaches.`
-            : `${error.host} is, or resolves to, a private or local address, which the owner has not allowed for this token. They can allow private addresses on the token's page in PCP.`,
+            : `${error.host} is, or resolves to, a private or local address, which the owner has not allowed for this token. ${privateAddressHint("They can allow private addresses on the token's page in PCP.")}`,
         )
       }
 

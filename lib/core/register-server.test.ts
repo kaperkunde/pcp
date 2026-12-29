@@ -700,6 +700,29 @@ describe("an address on the owner's own network", () => {
       expect(allowed.text).not.toContain("#public-only")
     })
 
+    it("on a hosted PCP never offers or takes the tick, and links no switch", async () => {
+      vi.stubEnv("PCP_EDITION", "hosted")
+
+      try {
+        await register({ name: "Home", url: "http://192.168.1.30:8080/mcp" })
+        const view = await shown()
+        expect(view.offersPrivateAddresses).toBe(false)
+        expect(view.lines.join("\n")).toContain(
+          "192.168.1.30 is, or resolves to, a private or local address. This PCP is hosted by pcp.gg, which does not offer private addresses yet. PCP will refuse every request there.",
+        )
+
+        await expect(approve(true)).rejects.toMatchObject({
+          name: "NotInEditionError",
+        })
+
+        const left = await approve()
+        expect(left.server.publicOnly).toBe(true)
+        expect(left.text).not.toContain("#public-only")
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
     it("ignores the tick on a request that was not flagged private", async () => {
       await register({ name: "Linear", url: "https://mcp.linear.example/mcp" })
       const { server, text } = await approve(true)
