@@ -1729,7 +1729,17 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   of PCP goes through `openapi/transport.ts send` (HTTP) or
   `openapi/address.ts connectTarget` (a raw socket), and reads
   `privateAddressesAllowed()` where it connects, never a stored flag
-  (`openapi/hosted-wall.test.ts`, `hosted-network.test.ts`).
+  (`openapi/hosted-wall.test.ts`, `hosted-network.test.ts`). With
+  `hostSettings` off (`hostSettingsManaged()`), the machine's settings are
+  pcp.gg's: the connector's key is `PCP_PCPGG_KEY` and the public address
+  `PCP_PUBLIC_URL` (`hostedEnv()`, never a setting), dynamic DNS and an
+  owner's own HTTPS read as off, the edge listens on 127.0.0.1 only, their
+  actions refuse, a restore never brings host settings or a pinned address
+  in, and the resource settings are held to `hostedCaps()`
+  (`resources/state.ts resourceBounds`: the owner may only lower them). A
+  hosted PCP is set up (or restored at setup) only with pcp.gg's claim
+  (`lib/core/setup-claim.ts`, `PCP_SETUP_CLAIM_SHA256`): one vault per
+  claim, its hash kept once used, so Delete vault needs a new link.
 - The single-user assumption lives in two places: `ownerVault()` and the
   setup page (its restore step included). Do not add a third.
 - An export (`lib/core/backup.ts`) is the vault's rows as they are, under the

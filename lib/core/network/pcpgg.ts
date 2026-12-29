@@ -2,6 +2,7 @@ import { isIP } from "node:net"
 
 import { DEFAULT_RELAY_URL } from "@kaperkunde/pcpgg-protocol"
 
+import { hostedEnv, hostSettingsManaged } from "../edition"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import { normalizeHostname } from "./ddns"
@@ -146,7 +147,24 @@ export function parsePcpggInput(
   return { key, agreedAt: now.toISOString() }
 }
 
+/**
+ * When a hosted PCP's key was taken as agreed: pcp.gg's terms carry Let's
+ * Encrypt's agreement for the names it hosts. The process's start, so it
+ * stays the same while PCP runs.
+ */
+const MANAGED_AGREED_AT = new Date().toISOString()
+
+/**
+ * The connection to pcp.gg as set: the owner's, or where pcp.gg keeps the
+ * machine's settings (lib/core/edition.ts), the key pcp.gg handed the PCP
+ * (`PCP_PCPGG_KEY`) and nothing a setting says.
+ */
 export async function getPcpggConfig(): Promise<PcpggConfig | null> {
+  if (hostSettingsManaged()) {
+    const key = hostedEnv()?.pcpggKey
+    return key ? { key, agreedAt: MANAGED_AGREED_AT } : null
+  }
+
   return getHostJson<PcpggConfig>(PCPGG_CONFIG_KEY)
 }
 

@@ -8,6 +8,7 @@ import type { ExportPreview } from "@/lib/core/backup-format"
 import { MAX_EXPORT_FILE_BYTES } from "@/lib/core/constants"
 import { invalid, PcpError } from "@/lib/core/errors"
 import { reconcileNetwork } from "@/lib/core/network/runtime"
+import { requireSetupClaim, spendSetupClaim } from "@/lib/core/setup-claim"
 import { reconcileUpdates } from "@/lib/core/updates/runtime"
 import { isSetUp, unlockOwnerVault } from "@/lib/core/vault"
 import {
@@ -27,6 +28,7 @@ import {
   requireSession,
   signIn,
 } from "@/lib/server/session"
+import { claimCookie, clearClaimCookie } from "@/lib/server/setup-claim"
 
 /**
  * Restoring an export (lib/core/backup.ts), in two steps through one
@@ -149,6 +151,10 @@ export async function restoreAtSetupAction(
   let restored = false
 
   const result = await guarded(async () => {
+    // As setup itself: a hosted PCP takes a vault only from whoever holds
+    // pcp.gg's setup link (lib/core/setup-claim.ts).
+    await requireSetupClaim(await claimCookie())
+
     const { payload, preview } = await readExport(
       await uploadFrom(formData),
       field(formData, "exportPassword"),
@@ -161,6 +167,7 @@ export async function restoreAtSetupAction(
     }
 
     await restoreExport(payload, { into: "fresh" }, { restoreHostSettings })
+    await spendSetupClaim()
     restored = true
 
     return { preview }
@@ -170,6 +177,7 @@ export async function restoreAtSetupAction(
     return result
   }
 
+  await clearClaimCookie()
   await afterRestore(restoreHostSettings)
   redirect("/login?restored=1")
 }
