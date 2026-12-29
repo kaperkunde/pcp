@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process"
+import { createHash } from "node:crypto"
 import { rmSync } from "node:fs"
 import path from "node:path"
 
@@ -17,6 +18,8 @@ import { createToken } from "../lib/ui"
 const ROOT = path.join(__dirname, "..", "..")
 const DATA_DIR = path.join(ROOT, "e2e", ".state", "hosted")
 const URL = `http://localhost:${E2E_HOSTED_PORT}`
+// What pcp.gg puts on the setup link it shows the buyer.
+const CLAIM = "e2e-setup-claim"
 
 test.describe.configure({ mode: "serial" })
 test.use({ baseURL: URL })
@@ -33,6 +36,7 @@ test.beforeAll(async () => {
       PORT: String(E2E_HOSTED_PORT),
       PCP_DATA_DIR: DATA_DIR,
       PCP_EDITION: "hosted",
+      PCP_SETUP_CLAIM_SHA256: createHash("sha256").update(CLAIM).digest("hex"),
       PCP_PACING: "off",
     },
     stdio: "inherit",
@@ -54,13 +58,13 @@ test.afterAll(() => {
 })
 
 test("offers none of what hosted PCP does not have", async ({ page }) => {
-  await page.goto("/")
+  await page.goto(`/setup?claim=${CLAIM}`)
+  await page.getByRole("button", { name: "Continue" }).click()
   await page.getByLabel("Your name").fill(OWNER_NAME)
   await page.getByLabel("Password", { exact: true }).fill(OWNER_PASSWORD)
   await page.getByLabel("Repeat password").fill(OWNER_PASSWORD)
   await page.getByRole("button", { name: "Create my PCP" }).click()
   await page.getByRole("link", { name: "I have saved it — continue" }).click()
-  await page.getByRole("link", { name: "Skip for now — open PCP" }).click()
 
   const nav = page.getByRole("navigation", { name: "Main" })
   await expect(nav.getByRole("link", { name: "Servers" })).toBeVisible()
