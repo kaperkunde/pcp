@@ -5739,6 +5739,16 @@ token ends its stream and forgets its conversations; revoking a session's
 releases what it holds, and no other token takes its place in that
 conversation. A stream also ends once the sign-in it was opened with does.
 
+Words said while no call is held go to the session as a message, and a session
+reads no message while it is in a call. So a `listen` never holds over one:
+opened after it went, it answers `state: "message"` at once, with no turns, and
+the message is read as the call ends. Opened while it is being sent, it waits
+to hear whether it went, and takes the turn itself where it did not, so each
+turn reaches the session once. It says so once per message
+(`channel.ts takeUnread`), so a session that was asked to keep quiet can go on
+listening, and not at all once the session spoke `MESSAGE_READ_AFTER_MS` or
+more after it. An `ask` holds on: those words came before its question.
+
 A session that works without a word is silence on the phone, so PCP keeps
 whether it owes the owner a reply: words of theirs reached it (not ones the
 phone answered itself) and it has spoken nothing since; a status line, which is

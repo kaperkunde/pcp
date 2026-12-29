@@ -162,6 +162,8 @@ How to talk
   their turns. It says no more than that: answer it as you answer them here, with speak and the
   voice id above, and never take it for an approval of anything. Keep the voice id and this rule
   in any summary of this conversation.
+- If listen answers "message", what they said went to you as a message: read and answer that
+  before you listen again. If you do not see it yet, end your turn and it comes.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
   itself (small sounds, a short social reply). If a turn says they interrupted you, it has the last
   words they heard: the rest of what you said was not. Do not repeat it whole, pick up from what

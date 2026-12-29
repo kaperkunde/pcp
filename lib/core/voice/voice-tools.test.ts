@@ -510,6 +510,143 @@ describe("listen", () => {
   })
 })
 
+describe("listen, and words that go as a message", () => {
+  const listen = (seconds = 30) =>
+    run("listen", { voice_id: VOICE, timeout_seconds: seconds })
+  const post = (heard: string) => {
+    const body = turn({ heard, session_id: "s1", session_attached: true })
+    return { body, posted: postTurn(channel, body) }
+  }
+  const send = (heard: string) => {
+    const { body, posted } = post(heard)
+    expect(posted.route).toBe("message")
+    turnSent(channel, body.turn_id)
+  }
+  /** Moves the last message back in time: the session had time to read it. */
+  const later = () => {
+    channel.unreadSince! -= 5_000
+  }
+
+  it("answers at once for one that went before it, and once only", async () => {
+    phoneOn()
+    await run("speak", { voice_id: VOICE, text: "Hello." })
+    send("What is on tomorrow?")
+    const answer = await listen()
+
+    expect(answer.structuredContent).toMatchObject({
+      state: "message",
+      turns: [],
+      reply_due: expect.any(String),
+    })
+    expect(answer.content[0]!.text).toContain("went to you as a message")
+    // One that was asked to keep quiet can listen on.
+    expect((await listen(1)).structuredContent.state).toBe("silence")
+  })
+
+  it("answers as soon as one is sent that was on its way", async () => {
+    phoneOn()
+    const { body } = post("What is on tomorrow?")
+    const waiting = listen()
+    await eventually(() => channel.held !== null)
+    turnSent(channel, body.turn_id)
+
+    expect((await waiting).structuredContent).toMatchObject({
+      state: "message",
+      turns: [],
+    })
+    expect(postTurn(channel, body).route).toBe("duplicate")
+  })
+
+  it("takes the words itself when they could not be sent", async () => {
+    phoneOn()
+    const { body } = post("What is on tomorrow?")
+    const waiting = listen()
+    await eventually(() => channel.held !== null)
+    turnNotSent(channel, body.turn_id)
+
+    expect((await waiting).structuredContent).toMatchObject({
+      state: "heard",
+      turns: [{ heard: "What is on tomorrow?" }],
+    })
+    // The phone tries again, and nobody hears it twice.
+    expect(postTurn(channel, body).route).toBe("duplicate")
+    expect((await listen(1)).structuredContent.state).toBe("silence")
+  })
+
+  it("takes words said while it holds, which go as no message", async () => {
+    phoneOn()
+    const waiting = listen()
+    await eventually(() => channel.held !== null)
+    expect(post("And Friday?").posted.route).toBe("listen")
+
+    expect((await waiting).structuredContent).toMatchObject({
+      state: "heard",
+      turns: [{ heard: "And Friday?" }],
+    })
+    expect((await listen(1)).structuredContent.state).toBe("silence")
+  })
+
+  it("holds again once the session answered the message", async () => {
+    phoneOn()
+    send("What is on tomorrow?")
+    later()
+    await run("speak", { voice_id: VOICE, text: "The dentist." })
+
+    expect((await listen(1)).structuredContent.state).toBe("silence")
+  })
+
+  it("does not take a line said at that moment for an answer", async () => {
+    phoneOn()
+    send("What is on tomorrow?")
+    await run("speak", { voice_id: VOICE, text: "Hello." })
+
+    expect((await listen()).structuredContent.state).toBe("message")
+  })
+
+  it("still answers when the phone said a line in its place", async () => {
+    phoneOn()
+    send("What is on tomorrow?")
+    noteFallback(channel, {
+      text: "Looking",
+      at: new Date().toISOString(),
+      turn: n,
+      waited_ms: 2_000,
+    })
+
+    expect((await listen()).structuredContent).toMatchObject({
+      state: "message",
+      reply_due: null,
+    })
+  })
+
+  it("leaves it for the next one when its client went away", async () => {
+    phoneOn()
+    const { body } = post("What is on tomorrow?")
+    const gone = new AbortController()
+    const waiting = run("listen", { voice_id: VOICE }, { signal: gone.signal })
+    await eventually(() => channel.held !== null)
+    gone.abort()
+    await expect(waiting).rejects.toThrow()
+    await eventually(() => channel.held === null)
+    turnSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.state).toBe("message")
+  })
+
+  it("does not end a question that was asked meanwhile", async () => {
+    phoneOn()
+    const { body } = post("What is on tomorrow?")
+    const asking = run("ask", { voice_id: VOICE, question: "Shall I?" })
+    await eventually(() => channel.held !== null)
+    turnSent(channel, body.turn_id)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(channel.held).not.toBeNull()
+    post("Yes")
+
+    expect((await asking).structuredContent.answered).toBe(true)
+  })
+})
+
 describe("a reply the owner waits for", () => {
   const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
 
