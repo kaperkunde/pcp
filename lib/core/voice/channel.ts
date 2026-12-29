@@ -14,6 +14,7 @@ import {
   MAX_REPLAY_EVENTS,
   MAX_SHORT_TURN_MESSAGES,
   MAX_WAITING_SAYS,
+  MESSAGE_READ_AFTER_MS,
   REPLAY_WINDOW_MS,
   SAY_TTL_MS,
 } from "./limits"
@@ -236,6 +237,12 @@ export type Channel = {
   lines: number
   /** The last words sent to it as a message (background.ts). */
   unheard: object | null
+  /**
+   * When a turn last went to the session as a message that it may not have
+   * read: it reads none while a call of its own is held. Null once it spoke
+   * after it, or a listen said so.
+   */
+  unreadSince: number | null
   /** The session has words of the owner's and has said nothing since. */
   replyDue: boolean
   /** The last turn that asked for a reply, and the last the phone covered. */
@@ -382,6 +389,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     deliveredThrough: 0,
     lines: 0,
     unheard: null,
+    unreadSince: null,
     replyDue: false,
     replyDueTurn: 0,
     coveredTurn: 0,
@@ -552,6 +560,7 @@ export function moveCall(channel: Channel, leg: Leg): void {
     channel.attached = leg.guest
     channel.sessionId = null
     channel.messaged = null
+    channel.unreadSince = null
     channel.replyDue = false
     channel.statusReadAt = 0
     channel.statusCheck = null
@@ -993,6 +1002,12 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     // A status is only shown: the owner still heard nothing.
     channel.replyDue = false
     if (channel.messaged) channel.messaged.answered = true
+    if (
+      channel.unreadSince !== null &&
+      Date.now() - channel.unreadSince >= MESSAGE_READ_AFTER_MS
+    ) {
+      channel.unreadSince = null
+    }
   }
 
   // A line with no more to come is the answer: what follows says otherwise.
@@ -1308,7 +1323,10 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   return known ? { route: "duplicate" } : { route: "inbox" }
 }
 
-/** The message with the turn went to the session. */
+/**
+ * The message with the turn went to the session, which reads it once it is
+ * in no call: a listen that opened meanwhile answers now.
+ */
 export function turnSent(channel: Channel, turnId: string): void {
   const entry = channel.inbox.get(turnId)
 
@@ -1316,10 +1334,30 @@ export function turnSent(channel: Channel, turnId: string): void {
     settleFallbacks(channel, turnId, "yes")
     settleRules(channel, turnId, "yes")
     noteMessaged(channel, entry)
-    if (entry.message?.sessionId === channel.sessionId) channel.joined = true
+    const here = entry.message?.sessionId === channel.sessionId
+    if (here) channel.joined = true
     markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
+
+    if (here) {
+      channel.unreadSince = Date.now()
+      if (channel.held?.kind === "listen") channel.held.release("turn")
+    }
   }
+}
+
+/**
+ * Whether words of the owner's wait for the session as a message, for a
+ * listen that answers with it. Said once: a session that read them and keeps
+ * quiet, as it may be asked to, can listen again.
+ */
+export function takeUnread(channel: Channel): boolean {
+  if (channel.unreadSince === null) return false
+
+  channel.unreadSince = null
+  // It is not listening after all: it has something to answer.
+  if (channel.replyDue) noteWorking(channel, true)
+  return true
 }
 
 /** It did not: the turn waits again. */
@@ -1344,7 +1382,9 @@ export type Waited = {
  * Holds the session's call until a turn arrives, the call ends, a newer one
  * takes over, `ms` pass or the client goes away. A newer call releases this
  * one with no turns, and a client that went away takes none: they wait for
- * the next call.
+ * the next call. A listen also answers, with no turns, for words that went as
+ * a message (takeUnread); while one is being sent it waits to hear whether it
+ * went, and takes the turn if it did not.
  *
  * `live` says whether the session's token still works, asked before any
  * turn is taken: turns handed to a call that may not answer them would be
@@ -1416,11 +1456,13 @@ export function hold(
     signal?.addEventListener("abort", onAbort, { once: true })
     emit(channel, "listen_state", { held: true })
 
-    // Turns the call this one took over from had not taken yet. An ask
-    // holds on: they came before its question.
+    // Turns the call this one took over from had not taken yet, or a message
+    // this one keeps the session from reading. An ask holds on: they came
+    // before its question.
     if (
       kind === "listen" &&
-      [...channel.inbox.values()].some((entry) => !entry.sending)
+      (channel.unreadSince !== null ||
+        [...channel.inbox.values()].some((entry) => !entry.sending))
     ) {
       held.release("turn")
     }
