@@ -261,8 +261,8 @@ function ConnectSteps({
           ticked={ticked}
           moreChosen={moreChosen}
           searchChosen={searchChosen}
-          serverIds={(draft ?? [])
-            .filter(([name]) => name === "serverIds")
+          serverIds={draft
+            ?.filter(([name]) => name === "serverIds")
             .map(([, value]) => value)}
         />
       )}
@@ -289,7 +289,7 @@ function TokenFields({
 }: {
   app: App
   servers: Props["servers"]
-  serverIds: string[]
+  serverIds: string[] | undefined
   chosen: (key: string) => string | null
   ticked: (key: string) => boolean
   moreChosen: boolean

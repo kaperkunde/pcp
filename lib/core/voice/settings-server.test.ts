@@ -84,6 +84,9 @@ describe("change_voice", () => {
       after: { model: "eleven_flash_v2", voice: "v1" },
       in_use: { model: "eleven_flash_v2", voice: "v1" },
     })
+    expect(text(voice)).toContain(
+      "A phone in a call uses it from the next thing said",
+    )
     expect(text(voice)).toContain("in the app itself")
     expect(changed).toHaveBeenCalledWith(ctx.vaultId)
     stop()

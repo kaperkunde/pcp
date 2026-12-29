@@ -912,6 +912,7 @@ model McpServer {
   /// the fixed "pcp:device": its tools run on the phone, over its stream.
   /// voice: the fixed "pcp:voice": its tools change the voice setting.
   /// support: the fixed "pcp:support": its tools handle support_report rows.
+  /// log: the fixed "pcp:log": its tools read the request log.
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 
@@ -984,7 +985,7 @@ model McpServer {
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
   /// mcp | openapi | jmap | imap | ssh | caldav | browser | wrapper |
-  /// service | storage | device | voice | support. An openapi
+  /// service | storage | device | voice | support | log. An openapi
   /// server is an HTTP API described by an OpenAPI schema; its tools are the
   /// schema's operations and PCP calls them directly (lib/core/endpoints.ts).
   /// jmap and imap are mail accounts with a fixed set of mail tools
