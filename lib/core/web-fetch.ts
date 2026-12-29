@@ -19,6 +19,7 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
+import { requireFeature, featureOn } from "./edition"
 import { invalid, notFound } from "./errors"
 import {
   openRuleKey,
@@ -736,7 +737,10 @@ function viewRules(
     methods,
     sites,
     privateAddresses: {
-      access: ownPrivate ?? groupPrivate ?? sharedPrivate ?? "blocked",
+      // A hosted PCP reaches no private address, whatever a line says.
+      access: featureOn("privateAddresses")
+        ? (ownPrivate ?? groupPrivate ?? sharedPrivate ?? "blocked")
+        : "blocked",
       own: ownPrivate,
       inGroup: groupPrivate,
       shared: sharedPrivate,
@@ -883,6 +887,7 @@ export async function setFetchMethod(
 /**
  * Whether this token may reach private addresses: the owner's alone to set.
  * Blocked needs a line only to override all tokens' "allowed", or in a group.
+ * A hosted PCP allows none: Allowed is refused there (`not_in_edition`).
  */
 export async function setFetchPrivate(
   ctx: VaultContext,
@@ -891,6 +896,10 @@ export async function setFetchPrivate(
 ): Promise<void> {
   const { groupId } = await requireLiveToken(ctx, tokenId)
   const level = parsePrivateLevel(access)
+
+  if (level === "allowed") {
+    requireFeature("privateAddresses")
+  }
   const shared = await findRule(ctx, ALL_TOKENS, "private", PRIVATE_KEY)
 
   if (
@@ -1015,6 +1024,12 @@ export async function setFetchRuleShared(
       : kind === "private"
         ? (asAccess(governing?.access ?? null) ?? "blocked")
         : asAccess(governing!.access)
+
+  // Sharing an Allowed private line would hand it to every token: a hosted
+  // PCP allows none.
+  if (kind === "private" && access === "allowed") {
+    requireFeature("privateAddresses")
+  }
   const vaultId = ctx.vaultId
   const keys = { in: ruleKeys(ctx, kind, key) }
   const own = { vaultId, scope: tokenId, kind, key: keys }

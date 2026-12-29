@@ -1725,6 +1725,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   (or answers `refuseNotInEdition`); pages read `useFeature` from the
   `features` context the dashboard layout hands down, never `NEXT_PUBLIC_`.
   A feature's rows a restore brings stay inert, never deleted. With
+  `privateAddresses` off nothing reaches a non-public address: a new way out
+  of PCP goes through `openapi/transport.ts send` (HTTP) or
+  `openapi/address.ts connectTarget` (a raw socket), and reads
+  `privateAddressesAllowed()` where it connects, never a stored flag
+  (`openapi/hosted-wall.test.ts`, `hosted-network.test.ts`). With
   `hostSettings` off (`hostSettingsManaged()`), the machine's settings are
   pcp.gg's: the connector's key is `PCP_PCPGG_KEY` and the public address
   `PCP_PUBLIC_URL` (`hostedEnv()`, never a setting), dynamic DNS and an
