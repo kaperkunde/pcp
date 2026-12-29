@@ -1920,6 +1920,33 @@ server it registered (kept on the owner's choice) or another service
 still sends. Saving the service, or the server it registered, with it
 unchanged keeps it (`normalizeHeaderAuth`'s `kept`).
 
+**A service's own access to PCP** (`pcp` on two variables, format 9,
+`services/pcp-access.ts`): for a service that runs an agent, whose sessions
+are to use PCP. One variable takes PCP's MCP address, one a token. Naming
+them gives nothing: without access both stay unset. Giving it
+(`makePcpAccess`) makes an ordinary API token for that service alone, with
+the options and servers the owner chose, `allowed` as its own level for the
+Read tools it reaches at that moment (never over a level for all tokens,
+nor for PCP's own log, reports, voice or phone servers) and ask for the
+rest; `speak`, `ask` and `listen` are PCP's own and work for every token.
+The token's value becomes a managed `generated` secret bound to the
+variable, so it reaches the container as every secret does and nobody sees
+it. What the service keeps (`access`: the token's id, the secret's and the
+address) is sealed with its own values. It is an API token, so every way in
+confirms the owner first (`confirmOwner`): the launch form and the import
+page (`ServiceLaunchInput.pcpAccess`), the service's page
+(`upstream.ts giveServiceAccess`, also a new token in place of the old one,
+which ends once the new one runs) and a request's page
+(`decidePermission`'s `pcpAccess`). An assistant proposes the variables
+(`register_server`) or the access (`change_service` with `pcp_access`
+alone, a `service_change` request), never what the token reaches, and a yes
+without the owner's choice is refused. A launch that keeps nothing drops the
+token; a change that does not come up puts back what was there and drops the
+new one. Taking it away (`takeServiceAccess`) revokes the token before the
+container is touched, and removing the service revokes it. While it has
+access its two variables cannot be proposed away, and no secret can be bound
+to them (`checkPcpBindings`).
+
 **Connecting an account** (`signin`, format 6, `services/signin.ts`): a
 service that works under an account of the owner's (an app signed in as
 them) names the three tools of the server it registers that sign it in:
@@ -5886,15 +5913,15 @@ tool or an argument that is there is what the service can do. All of it runs as
 the phone's token at the owner's levels for each server. The app's side, all
 under `/api/voice/v1`:
 
-| Request                                  | What it does                                                                                                                                                                                                                                                                                                                         |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /sessions/providers`                | `{providers: [{id, name, default, state, server, steps, offers}]}`. `state` and `steps` are as in `/sessions/setup`; `offers` is `{models, environments, connectors}`, `connectors` false where a session there does not get the owner's, PCP among them, by itself                                                                  |
-| `GET /sessions/providers/<id>/options`   | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                               |
-| `GET /sessions?provider=&limit=`         | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`) |
-| `POST /sessions`                         | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                  |
-| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                  |
-| `POST /conversations/<voice_id>/turns`   | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                   |
-| `POST /conversations/delete`             | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                          |
+| Request                                  | What it does                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /sessions/providers`                | `{providers: [{id, name, default, state, server, steps, offers, pcp}]}`. `state` and `steps` are as in `/sessions/setup`; `offers` is `{models, environments, connectors}`, `connectors` false where a session there does not get the owner's, PCP among them, by itself; `pcp` is `{state, url}`: `ready`, `needs_access` (a start or join there is refused) or `unknown`, and where the owner gives it |
+| `GET /sessions/providers/<id>/options`   | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                                                                                                   |
+| `GET /sessions?provider=&limit=`         | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
+| `POST /sessions`                         | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                                                                      |
+| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
+| `POST /conversations/<voice_id>/turns`   | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                                                                                       |
+| `POST /conversations/delete`             | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
 
 `?provider=` also goes on `/sessions/setup`, `/sessions/setup/access`,
 `/sessions/repos`, `/sessions/lookup` and `/sessions/<id>` with its `answer` and
@@ -5904,6 +5931,13 @@ never make a request to the owner: a service whose level asks is in `left` as
 `setup_required`, and `/sessions/setup/access` asks for what it needs.
 `start_session` gets only the arguments its schema has (`sessions.ts
 startTakes`); a model or environment where there is no choice is refused.
+
+A session that cannot use PCP cannot hear or speak (`voice/pcp-reach.ts`). Where
+a service gives its sessions no connectors and PCP runs it, PCP knows: one whose
+definition names the two `pcp` variables but has no token that works is refused
+before anything starts or is joined, as `needs_owner` of kind `setup` with the
+link to its page. One whose definition says nothing may have been set up by hand,
+so it starts, and the answer's `note` says where to give it access.
 
 _Joining_ (`voice/session-join.ts`) sends the session one message, never an
 interruption: it is on a call, its voice id and how to speak and listen, and its

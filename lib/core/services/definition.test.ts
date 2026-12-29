@@ -5,6 +5,7 @@ import {
   checkPlainValues,
   parsePublish,
   parseServiceDefinition,
+  pcpEnv,
   reachUrl,
   serviceOrigin,
   trimPath,
@@ -777,6 +778,50 @@ describe("a service that signs in to an account (format 6)", () => {
         }),
       ),
     ).toThrowError(/finish is a tool of its own/)
+  })
+})
+
+describe("the variables that take PCP's address and token (pcp, format 9)", () => {
+  const KEY = { name: "DOCLING_API_KEY", required: true }
+  const ADDRESS = { name: "PCP_URL", pcp: "address" }
+  const TOKEN = { name: "PCP_TOKEN", pcp: "token" }
+  const read = (env: unknown[]) => parseServiceDefinition(withChange({ env }))
+
+  it("are one of each, and need nothing chosen", () => {
+    const definition = read([KEY, ADDRESS, TOKEN])
+
+    expect(pcpEnv(definition)).toEqual({
+      address: "PCP_URL",
+      token: "PCP_TOKEN",
+    })
+    expect(checkEnvBindings({ DOCLING_API_KEY: "s1" }, definition)).toEqual({
+      DOCLING_API_KEY: "s1",
+    })
+    expect(pcpEnv(parseServiceDefinition(BASE))).toBeNull()
+    expect(parseServiceDefinition(BASE).env[0]).not.toHaveProperty("pcp")
+
+    for (const env of [
+      [KEY, ADDRESS],
+      [KEY, TOKEN],
+      [KEY, ADDRESS, TOKEN, { name: "SECOND", pcp: "token" }],
+      [KEY, ADDRESS, { ...TOKEN, pcp: "secret" }],
+    ]) {
+      expect(() => read(env)).toThrow()
+    }
+  })
+
+  it("have nothing else, and are never the header of what it registers", () => {
+    for (const extra of [
+      { plain: true },
+      { value: "x" },
+      { required: true },
+      { generated: true },
+    ]) {
+      expect(() => read([KEY, ADDRESS, { ...TOKEN, ...extra }])).toThrow()
+    }
+    expect(() =>
+      read([{ name: "DOCLING_API_KEY", pcp: "token" }, ADDRESS]),
+    ).toThrow()
   })
 })
 

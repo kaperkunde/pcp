@@ -33,6 +33,7 @@ import { sshServerView } from "@/lib/core/ssh/hosts"
 import { featureOn } from "@/lib/core/edition"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 
 export const metadata: Metadata = { title: "Add from a repository" }
 
@@ -190,6 +191,7 @@ export default async function ImportPage({
 
         {hosts.length > 0 ? (
           <ServiceLaunchForm
+            pcpAccess={await pcpAccessSetup(ctx)}
             hosts={hosts}
             secrets={secrets}
             fixed={{

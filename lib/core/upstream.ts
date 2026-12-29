@@ -93,6 +93,7 @@ import { browserExits } from "./exits/use"
 import { callSshTool, sshTarget, syncSshTools } from "./ssh/hosts"
 import {
   EXIT_PUBLISH_ADDRESS,
+  pcpEnv,
   serviceOrigin,
   type ServiceDefinition,
 } from "./services/definition"
@@ -139,7 +140,9 @@ import { settleLaunch } from "./services/proposals"
 import { newerImageOn, type NewerImage } from "./services/updates"
 import {
   requireBasis,
+  requireChangeable,
   restoreService,
+  writePcpAccess,
   writeServiceChange,
   type ServiceChange,
 } from "./services/changes"
@@ -151,6 +154,17 @@ import {
   makeGeneratedSecrets,
   type MadeSecret,
 } from "./services/generated"
+import {
+  checkPcpAccess,
+  definitionWithPcp,
+  dropPcpAccess,
+  followPcpVariable,
+  makePcpAccess,
+  revokePcpAccess,
+  serviceShortName,
+  type PcpAccess,
+  type PcpVariables,
+} from "./services/pcp-access"
 import { SIGNIN_CALL_TIMEOUT_MS } from "./services/limits"
 import {
   checkSigninCode,
@@ -5042,10 +5056,13 @@ async function serviceEnv(
   bindings: Record<string, string>,
   {
     typed = {},
+    pcpUrl,
     proxyAuth,
   }: {
     /** What the owner typed for the plain variables. */
     typed?: Record<string, string>
+    /** PCP's MCP address, for a service with a token of its own. */
+    pcpUrl?: string
     /** An exit's proxy login, made by PCP, into registers.auth's variables. */
     proxyAuth?: ProxyAuth
   } = {},
@@ -5060,6 +5077,10 @@ async function serviceEnv(
 
     if (entry.plain && typed[entry.name]) {
       values[entry.name] = typed[entry.name]!
+    }
+
+    if (entry.pcp === "address" && pcpUrl) {
+      values[entry.name] = pcpUrl
     }
   }
 
@@ -5095,6 +5116,10 @@ async function serviceAccess(
   // value before the container is made again with its variables.
   const loaded = bindGenerated ? await bindGeneratedEnv(ctx, given) : given
 
+  if (bindGenerated) {
+    await followPcpVariable(loaded)
+  }
+
   const registers = loaded.definition.registers
 
   const connection = await serviceConnection(ctx, given.host, { publicUrl })
@@ -5108,6 +5133,7 @@ async function serviceAccess(
     forward: connection.forward,
     env: await serviceEnv(ctx, loaded.definition, loaded.env, {
       typed: loaded.values,
+      pcpUrl: loaded.access?.url,
       proxyAuth,
     }),
     ...(loaded.definition.registers.kind === "exit"
@@ -5273,6 +5299,7 @@ export async function launchService(
   // The values made for its generated variables: taken back, every one
   // this launch made so far, when anything after fails.
   const made: MadeSecret[] = []
+  let pcp: PcpAccess | null = null
 
   try {
     // The variables PCP makes a value for (generated): a secret each,
@@ -5293,11 +5320,30 @@ export async function launchService(
         ...new Set([...asked.generatedEnv, ...generated.generated]),
       ],
     }
+
+    // A token of its own, which the owner confirmed: made now, bound the
+    // same way, and taken back with the rest.
+    if (asked.pcpAccess) {
+      const { token } = pcpEnv(asked.definition)!
+      pcp = await makePcpAccess(ctx, {
+        service: asked.name,
+        variable: token,
+        choice: asked.pcpAccess,
+      })
+      prepared = {
+        ...prepared,
+        access: pcp,
+        env: { ...prepared.env, [token]: pcp.secretId },
+        generatedEnv: [...prepared.generatedEnv, token],
+      }
+    }
+
     const access: ServiceAccess = {
       host: connection.host,
       forward: connection.forward,
       env: await serviceEnv(ctx, prepared.definition, prepared.env, {
         typed: prepared.values,
+        pcpUrl: pcp?.url,
         proxyAuth,
       }),
       ...(registers.kind === "exit"
@@ -5321,6 +5367,7 @@ export async function launchService(
     }
 
     await dropGeneratedSecrets(ctx, made)
+    await dropPcpAccess(ctx, pcp)
     throw error
   }
 
@@ -5329,6 +5376,10 @@ export async function launchService(
 
   if (result.exitId && prepared.exit) {
     message += ` Its exit ${prepared.exit.name} is ready: allow it for a token on the token's page.`
+  }
+
+  if (pcp) {
+    message += ` ${PCP_ACCESS_WORDS}`
   }
 
   if (result.registeredId && result.registeredKind === "mcp") {
@@ -5624,9 +5675,6 @@ export async function updateService(
 /**
  * A change the owner agreed to (services/changes.ts), written and the
  * container made again with it, while the service is as they were shown it.
- * When it does not come up, what the service had is written back and its
- * container made again from that (and left stopped if it was): the error
- * says what went wrong and whether the service runs as before.
  */
 export async function changeService(
   ctx: VaultContext,
@@ -5636,6 +5684,143 @@ export async function changeService(
 ): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
   const before = await loadService(ctx, id)
   requireBasis(before, basis)
+
+  return changeAndRemake(
+    ctx,
+    before,
+    () => writeServiceChange(before, change),
+    options,
+  )
+}
+
+/** Said once a service has a token of its own. */
+const PCP_ACCESS_WORDS =
+  "What runs in it can use PCP, as an assistant of its own: its levels are on its page under Assistants."
+
+/**
+ * Gives a service there is access to PCP (services/pcp-access.ts), or a new
+ * token in place of the one it has: the token made, its variables written
+ * and the container made again with them. When that does not come up, what
+ * it had is put back and the new token is gone; the old one ends only once
+ * the new one runs. It makes an API token: whoever calls this confirmed the
+ * owner first.
+ */
+export async function giveServiceAccess(
+  ctx: VaultContext,
+  id: string,
+  {
+    choice: given,
+    variables,
+    basis,
+  }: {
+    choice: unknown
+    /** Left out: the ones its definition names. */
+    variables?: PcpVariables
+    /** The service as the owner was shown it, for a request's answer. */
+    basis?: string
+  },
+  options: ServiceOptions,
+): Promise<{ status: ServiceStatus; message: string }> {
+  const choice = checkPcpAccess(given)
+  const before = await loadService(ctx, id)
+  requireChangeable(before)
+
+  if (basis !== undefined) {
+    requireBasis(before, basis)
+  }
+
+  const named = variables ?? pcpEnv(before.definition)
+
+  if (!named) {
+    throw invalid(
+      `${before.server.name} does not say which variables take PCP's address and token: name them.`,
+    )
+  }
+
+  const definition = await definitionWithPcp(before, named)
+  const made = await makePcpAccess(ctx, {
+    service: serviceShortName(before),
+    variable: named.token,
+    choice,
+  })
+
+  try {
+    const { status } = await changeAndRemake(
+      ctx,
+      before,
+      () => writePcpAccess(before, definition, made),
+      options,
+    )
+
+    await revokePcpAccess(ctx, before.access)
+    return {
+      status,
+      message:
+        `${before.server.name} was made again with it. ${PCP_ACCESS_WORDS} ${status.note ?? ""}`.trim(),
+    }
+  } catch (error) {
+    await dropPcpAccess(ctx, made)
+    throw error
+  }
+}
+
+/**
+ * Takes a service's access to PCP away: its token ends at once, whatever
+ * becomes of the container, which is then made again without the variables
+ * while it runs. A stopped one keeps values that open nothing.
+ */
+export async function takeServiceAccess(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions & { basis?: string },
+): Promise<string> {
+  const before = await loadService(ctx, id)
+
+  if (options.basis !== undefined) {
+    requireBasis(before, options.basis)
+  }
+
+  if (!before.access) {
+    throw new PcpError(
+      "state",
+      `${before.server.name} has no access to PCP to take away.`,
+    )
+  }
+
+  const held = await generatedSecretsOf(ctx, before.env)
+  await revokePcpAccess(ctx, before.access)
+  await writePcpAccess(before, before.definition, null)
+  await dropUnusedGeneratedSecrets(ctx, held).catch(() => {})
+  const done = `${before.server.name} no longer has access to PCP: its token is revoked.`
+
+  if (before.failure || before.intent === "stopped" || !before.host) {
+    return done
+  }
+
+  try {
+    const status = await recreateService(ctx, id, options)
+    return `${done} Its container was made again without it. ${status.note ?? ""}`.trim()
+  } catch (error) {
+    throw new PcpError(
+      isPcpError(error) ? error.code : "upstream",
+      `${done} Its container still has the old address and token, which open nothing: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+/**
+ * Writes a change of a service and makes its container again with it. When
+ * it does not come up, what the service had is written back and its
+ * container made again from that (and left stopped if it was): the error
+ * says what went wrong and whether the service runs as before.
+ */
+async function changeAndRemake(
+  ctx: VaultContext,
+  before: LoadedService,
+  write: () => Promise<void>,
+  options: ServiceOptions,
+): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
+  const { id } = before.server
 
   // What can fail before the running container is touched does so here.
   await haveImage(before, await requireAccess(ctx, before, options))
@@ -5653,7 +5838,7 @@ export async function changeService(
   let made: LoadedService | null = null
 
   try {
-    await writeServiceChange(before, change)
+    await write()
     made = await loadService(ctx, id)
     const status = await remake(made, before.publish)
 
@@ -5725,6 +5910,11 @@ export async function removeService(
   // The secrets it made for its generated variables, unless the server it
   // registered (kept) still sends one.
   await dropUnusedGeneratedSecrets(ctx, made)
+
+  if (loaded.access) {
+    await revokePcpAccess(ctx, loaded.access)
+    return `${said} Revoked the token what ran in it used PCP with.`
+  }
 
   return said
 }

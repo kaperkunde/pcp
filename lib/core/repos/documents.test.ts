@@ -865,7 +865,7 @@ describe("format 3: services", () => {
     const text = files["services/docling-service.yaml"]!
     expect(text).toContain(`pcp_format: ${FORMAT_OF_KIND.service}\n`)
     expect(FORMAT_OF_KIND.service).toBe(3)
-    expect(PCP_FORMAT).toBe(8)
+    expect(PCP_FORMAT).toBe(9)
     expect(text).toContain(`image: ${DOCLING.image}`)
     // Nothing of the instance: not its SSH server, address, container,
     // secrets or what it registered.
@@ -939,6 +939,38 @@ describe("format 3: services", () => {
     expect(older.problems[0]?.message).toMatch(
       /format 3, whose MCP server sends no secret header: write it as format 4/,
     )
+  })
+
+  it("writes a service whose variables take PCP's address and token in format 9, never its token, and refuses it in an older one", async () => {
+    const ctx = await freshVault()
+    const env = [
+      { name: "DOCLING_SERVE_API_KEY", required: true },
+      { name: "PCP_URL", pcp: "address" as const },
+      { name: "PCP_TOKEN", pcp: "token" as const },
+    ]
+    const { id } = await addService(ctx, { ...DOCLING, env })
+    const document = (await localItem(ctx, "service", id))
+      .document as ServiceDocument
+    const files = serializeItem(document)
+    const text = files["services/docling-service.yaml"]!
+
+    expect(text).toContain("pcp_format: 9\n")
+    expect(text).toContain("pcp: token")
+    const read = await readRepo(files)
+    expect(read.problems).toEqual([])
+    expect(serializeItem(read.items[0]!)).toEqual(files)
+
+    const older = await readRepo({
+      "services/docling.yaml": yamlText({
+        pcp_format: 8,
+        version: 1,
+        name: "Docling",
+        ...DOCLING,
+        env,
+      }),
+    })
+    expect(older.items).toEqual([])
+    expect(older.problems[0]?.message).toMatch(/write it as format 9/)
   })
 
   it("writes a service with a sign-in or a variable PCP makes in format 6, and only that one", async () => {

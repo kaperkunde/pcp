@@ -399,7 +399,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   secrets); only an endpoint document that signs is written as format 7
   (`endpointFormat`), an older-format one naming it is refused, and a
   change to it is shown whole on the review. Format 8 adds its `jwt`
-  scheme, never whose key it is; only a document with it is written so. PCP's common items,
+  scheme, never whose key it is; only a document with it is written so. Format
+  9 adds `pcp` on a service's variables (never that it has access, nor its
+  token), written and refused the same way (`serviceFormat`). PCP's common items,
   `kaperkunde/pcp-gg-common` (`repos/common.ts`), are offered in one click,
   linked read-only and untrusted (pinned imports), read without a sign-in.
   A push is one commit per item, fast-forward only, and
@@ -912,6 +914,15 @@ storageConnect`), never in the background, and SFTP for nothing else;
   launch that fails before it, taken back with `takeBackGenerated`), removed with its service unless something
   still sends it, and kept as it is when the owner saves the service or
   the server it registered.
+  Two variables marked `pcp` (`address`, `token`; `services/pcp-access.ts`)
+  are for what runs in it to use PCP: an API token of the service's own,
+  its value a managed `generated` secret nobody sees. It is a new token, so
+  every way in runs `confirmOwner` before core gets a `pcpAccess` or
+  `giveServiceAccess` is called; an assistant proposes the access
+  (`change_service`'s `pcp_access`), never what the token reaches. Taking it
+  away or removing the service revokes it, before the container is touched
+  when taken away. A call at a service that lacks it says so
+  (`voice/pcp-reach.ts`) instead of staying silent.
   A definition's `signin` (`services/signin.ts`) is PCP's own sign-in step:
   PCP calls its status tool by itself only while that tool's tier is Read;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the

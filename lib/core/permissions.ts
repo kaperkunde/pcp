@@ -368,6 +368,8 @@ import {
   callServerTool,
   restartServicesUsingSecret,
   changeService,
+  giveServiceAccess,
+  takeServiceAccess,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -385,9 +387,18 @@ import {
   isServiceUpdate,
   type ServiceUpdateAsk,
 } from "./services/updates"
+import { pcpEnv } from "./services/definition"
+import {
+  checkPcpAccess,
+  pcpTokenName,
+  type PcpAccessChoice,
+  type PcpAccessOffer,
+} from "./services/pcp-access"
 import {
   applyServiceSettings,
+  isServiceAccess,
   isServiceSettings,
+  type ServiceAccessAsk,
   type ServiceSettingsAsk,
 } from "./services/changes"
 import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
@@ -656,7 +667,11 @@ export type PermissionAsk =
   | { kind: "repo_link"; input: RepoLinkAsk }
   | {
       kind: "service_change"
-      input: ServiceChangeAsk | ServiceUpdateAsk | ServiceSettingsAsk
+      input:
+        | ServiceChangeAsk
+        | ServiceUpdateAsk
+        | ServiceSettingsAsk
+        | ServiceAccessAsk
     }
   | MemoryAsk
   | SkillAsk
@@ -695,8 +710,10 @@ function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
 /** A service_change of a service there is, rather than one to launch. */
 function changesService(
   input: unknown,
-): input is ServiceUpdateAsk | ServiceSettingsAsk {
-  return isServiceUpdate(input) || isServiceSettings(input)
+): input is ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk {
+  return (
+    isServiceUpdate(input) || isServiceSettings(input) || isServiceAccess(input)
+  )
 }
 
 /** The yes button of a proposal whose kind covers several; null: the kind's. */
@@ -712,7 +729,11 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
       ? "Update it"
       : isServiceSettings(args)
         ? "Change it"
-        : null
+        : isServiceAccess(args)
+          ? args.give
+            ? "Give it access"
+            : "Take it away"
+          : null
   }
 
   return null
@@ -721,10 +742,29 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
 /** An image update or a change of settings the owner agreed to, made. */
 async function applyToService(
   ctx: VaultContext,
-  ask: ServiceUpdateAsk | ServiceSettingsAsk,
+  ask: ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk,
   executor: PermissionExecutor,
   publicUrl: string,
+  pcpAccess: PcpAccessChoice | null,
 ): Promise<string> {
+  if (isServiceAccess(ask)) {
+    const { serviceId, basis, variables } = ask
+
+    return ask.give
+      ? (
+          await (executor.giveServiceAccess ?? giveServiceAccess)(
+            ctx,
+            serviceId,
+            { choice: pcpAccess, variables, basis },
+            { publicUrl },
+          )
+        ).message
+      : (executor.takeServiceAccess ?? takeServiceAccess)(ctx, serviceId, {
+          publicUrl,
+          basis,
+        })
+  }
+
   return isServiceSettings(ask)
     ? applyServiceSettings(ctx, ask, {
         change: (changeCtx, id, change) =>
@@ -759,6 +799,9 @@ export type PermissionExecutor = {
   updateService?: typeof updateService
   /** A change of a service's settings the owner agreed to; the real one when left out. */
   changeService?: typeof changeService
+  /** A service given access to PCP, and it taken away; the real ones when left out. */
+  giveServiceAccess?: typeof giveServiceAccess
+  takeServiceAccess?: typeof takeServiceAccess
   /**
    * The services a secret's new value goes to, made again with it
    * (rotate_secret); the real ones when left out.
@@ -956,6 +999,12 @@ export type PermissionView = {
    * answered.
    */
   settingsChange: SettingsChangeShown | null
+  /**
+   * The access to PCP the owner may give a service beside their yes
+   * (services/pcp-access.ts), or that is all the request asks; null for
+   * other requests and once answered.
+   */
+  pcpAccess: PcpAccessOffer | null
 }
 
 type Row = PermissionRequest & {
@@ -1476,7 +1525,9 @@ function describeAsk(ask: PermissionAsk): {
           ? `service_update:${ask.input.serviceId}\n${ask.input.to}`
           : isServiceSettings(ask.input)
             ? `service_settings:${ask.input.serviceId}`
-            : `service:${ask.input.host.id}\n${ask.input.name}`,
+            : isServiceAccess(ask.input)
+              ? `service_access:${ask.input.serviceId}`
+              : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -1606,7 +1657,7 @@ function toolNameOf(ask: PermissionAsk): string {
       // An image update is asked by the service's own tool.
       return isServiceUpdate(ask.input)
         ? "update"
-        : isServiceSettings(ask.input)
+        : isServiceSettings(ask.input) || isServiceAccess(ask.input)
           ? "change_service"
           : "register_server"
     case "repo_link":
@@ -2201,7 +2252,7 @@ async function summarizeRow(
   if (row.kind === "service_change") {
     const asked = isServiceUpdate(args)
       ? describeServiceUpdate(args)
-      : isServiceSettings(args)
+      : isServiceSettings(args) || isServiceAccess(args)
         ? args.shown
         : describeServiceAsk(args as ServiceChangeAsk)
 
@@ -3063,6 +3114,7 @@ async function toView(
             readArgs(ctx, row) as SettingsChangeAsk,
           )
         : null,
+    pcpAccess: status === "pending" ? pcpAccessOfferOf(ctx, row) : null,
   }
 }
 
@@ -3080,6 +3132,32 @@ async function rereadOnceOn(
   const sync = await executor.syncTools(ctx, server, { publicUrl })
 
   return sync.status === "ok" ? "Its tools were read again." : sync.message
+}
+
+/** The access to PCP a service's request lets the owner give, or null. */
+function pcpAccessOfferOf(ctx: VaultContext, row: Row): PcpAccessOffer | null {
+  if (row.kind !== "service_change") {
+    return null
+  }
+
+  const args = readArgs(ctx, row) as unknown
+
+  if (isServiceAccess(args)) {
+    return args.give
+      ? {
+          tokenName: pcpTokenName(args.name.replace(/ service$/, "")),
+          variables: args.variables,
+          required: true,
+        }
+      : null
+  }
+
+  const asked = args as ServiceChangeAsk
+  const variables = changesService(args) ? null : pcpEnv(asked.definition)
+
+  return variables
+    ? { tokenName: pcpTokenName(asked.name), variables, required: false }
+    : null
 }
 
 /**
@@ -4126,6 +4204,7 @@ export async function decidePermission(
     access,
     limits,
     settings,
+    pcpAccess,
     settled,
   }: {
     publicUrl: string
@@ -4185,6 +4264,13 @@ export async function decidePermission(
      * written.
      */
     settings?: unknown
+    /**
+     * A service's access to PCP, as the owner chose it on the page
+     * (`pcpAccess` on the view). It makes an API token, so the caller
+     * confirmed the owner (their password or Touch ID) first; nothing an
+     * assistant sends sets it.
+     */
+    pcpAccess?: unknown
     /**
      * Filled in with the other waiting requests this answer settled, when
      * it leaves a standing rule that covers them (#211), for the owner's
@@ -4640,6 +4726,29 @@ export async function decidePermission(
     }
   }
 
+  // The access to PCP the owner gives a service, checked the same way.
+  const pcpOffer = pcpAccessOfferOf(ctx, row)
+  let chosenPcpAccess: PcpAccessChoice | null = null
+
+  if (pcpOffer && pcpAccess !== undefined) {
+    try {
+      chosenPcpAccess = checkPcpAccess(pcpAccess)
+    } catch (error) {
+      if (isPcpError(error)) {
+        return text(error.message, true)
+      }
+
+      throw error
+    }
+  }
+
+  if (pcpOffer?.required && !chosenPcpAccess) {
+    return text(
+      "Choose what the service's token reaches and confirm it with your password on the request's page.",
+      true,
+    )
+  }
+
   // A secret's answer is about the secret, never the browser tool's level;
   // an exit's was written above.
   if (isSecretKind(kind) || kind === "exit_use" || kind === "script_use") {
@@ -4748,9 +4857,12 @@ export async function decidePermission(
                           await applyToService(
                             ctx,
                             readArgs(ctx, row) as
-                              ServiceUpdateAsk | ServiceSettingsAsk,
+                              | ServiceUpdateAsk
+                              | ServiceSettingsAsk
+                              | ServiceAccessAsk,
                             executor,
                             publicUrl,
+                            chosenPcpAccess,
                           ),
                         )
                       : kind === "service_change"
@@ -4764,6 +4876,9 @@ export async function decidePermission(
                                   ? { secretValue: typedValue }
                                   : {}),
                                 access: chosenAccess,
+                                ...(chosenPcpAccess
+                                  ? { pcpAccess: chosenPcpAccess }
+                                  : {}),
                                 made,
                                 launch: (launchCtx, input) =>
                                   (executor.launchService ?? launchService)(

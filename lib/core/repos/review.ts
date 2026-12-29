@@ -369,7 +369,7 @@ function serviceFlags(
     flag(
       "service",
       after.env.length > 0
-        ? `Its variables: ${listed(after.env.map((entry) => (entry.value !== undefined ? `${entry.name}=${entry.value}` : entry.generated !== undefined ? `${entry.name} (a random value PCP makes at launch)` : `${entry.name}${entry.required ? " (needed)" : ""}`)))}.`
+        ? `Its variables: ${listed(after.env.map((entry) => (entry.pcp !== undefined ? `${entry.name} (${entry.pcp === "address" ? "PCP's address" : "a token PCP makes for it"}, only once you give it access to PCP)` : entry.value !== undefined ? `${entry.name}=${entry.value}` : entry.generated !== undefined ? `${entry.name} (a random value PCP makes at launch)` : `${entry.name}${entry.required ? " (needed)" : ""}`)))}.`
         : "It takes no variables.",
     )
   }

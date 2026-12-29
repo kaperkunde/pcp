@@ -524,6 +524,7 @@ import {
   type LinkRepositoryArgs,
 } from "./repos/assist-link"
 import {
+  prepareServiceAccess,
   prepareServiceSettings,
   serviceForAssistant,
   type ServiceSettingsArgs,
@@ -7028,7 +7029,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, and its volumes. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, and whether what runs in it can use PCP. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()
@@ -7053,7 +7054,7 @@ export function buildGatewayServer(
   register({
     name: "change_service",
     title: "Propose a change to a running service",
-    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, and whether what runs in it (an agent's sessions) can use PCP. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7156,6 +7157,12 @@ export function buildGatewayServer(
               ])
               .optional()
               .describe("PCP makes a random secret value for it and keeps it."),
+            pcp: z
+              .enum(["address", "token"])
+              .optional()
+              .describe(
+                "What runs in it uses PCP: this one takes PCP's address, or the token PCP makes for it (one of each), once the owner gives it access.",
+              ),
           }),
         )
         .max(MAX_SERVICE_ENV)
@@ -7177,6 +7184,12 @@ export function buildGatewayServer(
         .optional()
         .describe(
           "Every volume it has, replacing the list. PCP deletes no data: a volume taken out stays on the SSH server. For every service that shares its definition.",
+        ),
+      pcp_access: z
+        .boolean()
+        .optional()
+        .describe(
+          "Alone, with nothing but reason: true proposes that what runs in the service (an agent's sessions) can use PCP, with a token PCP makes for it; the owner chooses what that token reaches, and you never see it. false proposes taking it away.",
         ),
       reason: z
         .string()
@@ -7208,7 +7221,11 @@ export function buildGatewayServer(
         return noService(args.server)
       }
 
-      const ask = await prepareServiceSettings(scope.ctx, server.id, args)
+      const ask = await (
+        args.pcp_access === undefined
+          ? prepareServiceSettings
+          : prepareServiceAccess
+      )(scope.ctx, server.id, args)
 
       return ask
         ? asked({ kind: "service_change", input: ask })
@@ -8691,7 +8708,7 @@ export function buildGatewayServer(
         .record(z.string(), z.unknown())
         .optional()
         .describe(
-          'For kind service: its definition, as PCP\'s own launch takes it: {"image": "ghcr.io/org/app@sha256:<64 hex>", "source": "ghcr.io/org/app:latest", "ports": [{"container": 5001}], "env": [{"name": "API_KEY", "required": true, "description": "…"}, {"name": "LOG_LEVEL", "value": "info"}], "volumes": [{"name": "data", "path": "/data"}], "args": [], "health": {"kind": "http", "port": 5001, "path": "/health"}, "registers": {"kind": "openapi", "port": 5001, "specPath": "/openapi.json", "auth": {"env": "API_KEY", "header": "X-Api-Key", "template": "{{secret}}"}}}. registers is {"kind": "mcp", "port", "path"} for an MCP server (with the same "auth" when it asks for a secret header), or {"kind": "none"}. files, {"volume": "data", "path": "/data"}, names a folder in one of its volumes for a service whose own tools take file paths there: its put_file and get_file then copy files in and out. A fixed value is no secret; a secret goes to a variable through env_secrets. To move a service already running to a newer image, call that service\'s own update tool instead.',
+          'For kind service: its definition, as PCP\'s own launch takes it: {"image": "ghcr.io/org/app@sha256:<64 hex>", "source": "ghcr.io/org/app:latest", "ports": [{"container": 5001}], "env": [{"name": "API_KEY", "required": true, "description": "…"}, {"name": "LOG_LEVEL", "value": "info"}], "volumes": [{"name": "data", "path": "/data"}], "args": [], "health": {"kind": "http", "port": 5001, "path": "/health"}, "registers": {"kind": "openapi", "port": 5001, "specPath": "/openapi.json", "auth": {"env": "API_KEY", "header": "X-Api-Key", "template": "{{secret}}"}}}. registers is {"kind": "mcp", "port", "path"} for an MCP server (with the same "auth" when it asks for a secret header), or {"kind": "none"}. files, {"volume": "data", "path": "/data"}, names a folder in one of its volumes for a service whose own tools take file paths there: its put_file and get_file then copy files in and out. A fixed value is no secret; a secret goes to a variable through env_secrets. For a service that runs an agent, two variables with "pcp": "address" and "pcp": "token" (nothing else on them) let its sessions use PCP: the owner gives it a token of its own as they approve. To move a service already running to a newer image, call that service\'s own update tool instead.',
         ),
       ssh_server: z
         .string()

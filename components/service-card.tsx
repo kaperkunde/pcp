@@ -88,6 +88,11 @@ export function ServiceCard({ view }: { view: ServiceView }) {
       .filter((entry) => entry.generated !== undefined)
       .map((entry) => entry.name),
   )
+  const ofPcp = new Map(
+    view.definition.env.flatMap((entry) =>
+      entry.pcp ? [[entry.name, entry.pcp] as const] : [],
+    ),
+  )
   const publish = view.publish.ports
     .map(
       (port) =>
@@ -266,7 +271,7 @@ export function ServiceCard({ view }: { view: ServiceView }) {
             description={view.env
               .map(
                 (entry) =>
-                  `${entry.name}: ${generated.has(entry.name) && entry.secretName ? "made by PCP" : (entry.secretName ?? entry.value ?? "its fixed value or none")}`,
+                  `${entry.name}: ${ofPcp.has(entry.name) ? (view.pcp.token ? `PCP's ${ofPcp.get(entry.name) === "address" ? "address" : "token for it"}` : "not set, without access to PCP") : generated.has(entry.name) && entry.secretName ? "made by PCP" : (entry.secretName ?? entry.value ?? "its fixed value or none")}`,
               )
               .join(" · ")}
           />

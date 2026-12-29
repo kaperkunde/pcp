@@ -49,8 +49,13 @@ import {
 } from "@/lib/server/action-state"
 import { instanceInputFrom } from "@/lib/server/instance-input"
 import { publicUrlFor } from "@/lib/server/public-url"
-import { serviceInputFrom, withNewSecrets } from "@/lib/server/service-input"
-import { requireContext } from "@/lib/server/session"
+import { confirmOwner } from "@/lib/server/password-attempts"
+import {
+  pcpAccessFrom,
+  serviceInputFrom,
+  withNewSecrets,
+} from "@/lib/server/service-input"
+import { requireContext, requireSession } from "@/lib/server/session"
 
 const ITEM_KINDS = Object.keys(ITEM_DIRS)
 
@@ -531,10 +536,18 @@ export async function importServiceAction(
   _previous: RepoActionResult,
   formData: FormData,
 ): Promise<RepoActionResult> {
-  const ctx = await requireContext()
+  const session = await requireSession()
+  const { ctx } = session
   const publicUrl = await publicUrlFor(ctx)
   const result = await guarded(async () => {
     const input = serviceInputFrom(formData)
+    const pcpAccess = pcpAccessFrom(formData)
+
+    if (pcpAccess) {
+      // It gets an API token: the session alone is not enough to make one.
+      await confirmOwner(session, formData)
+    }
+
     // A launch that fails keeps the secrets typed in for it, and says so.
     const added = await withNewSecrets(
       ctx,
@@ -549,7 +562,11 @@ export async function importServiceAction(
               hash: String(choice.hash),
               basis: String(choice.basis),
               service: {
-                input: { ...input, env },
+                input: {
+                  ...input,
+                  env,
+                  ...(pcpAccess ? { pcpAccess } : {}),
+                },
                 launch: (launchCtx, launchInput) =>
                   launchService(launchCtx, launchInput, { publicUrl }),
               },

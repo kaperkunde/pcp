@@ -14,6 +14,7 @@ import {
   isLoopback,
   parsePublish,
   parseServiceDefinition,
+  pcpEnv,
   registerAuth,
   volumeOnHost,
   type ServiceDefinition,
@@ -24,6 +25,15 @@ import {
   type ServicePublishAsk,
 } from "./definition"
 import { sealedServiceOwn } from "./own-values"
+import {
+  checkPcpBindings,
+  DEFAULT_PCP_ENV,
+  definitionWithPcp,
+  pcpAccessState,
+  sealedPcpAccess,
+  type PcpAccess,
+  type PcpVariables,
+} from "./pcp-access"
 import {
   checkServiceSecrets,
   failedWords,
@@ -99,6 +109,32 @@ export function isServiceSettings(input: unknown): input is ServiceSettingsAsk {
   )
 }
 
+/**
+ * A service's own access to PCP, given or taken away (pcp-access.ts): asked
+ * on its own, beside no other change. What the token reaches is not here:
+ * the owner chooses it on the page, and confirms it with their password.
+ */
+export type ServiceAccessAsk = {
+  action: "access"
+  serviceId: string
+  name: string
+  slug: string
+  give: boolean
+  /** The variables that take PCP's address and the token. */
+  variables: PcpVariables
+  /** serviceBasis when the owner was asked. */
+  basis: string
+  shown: ServiceSettingsAsk["shown"]
+}
+
+export function isServiceAccess(input: unknown): input is ServiceAccessAsk {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    (input as { action?: unknown }).action === "access"
+  )
+}
+
 /** change_service's arguments. */
 export type ServiceSettingsArgs = {
   server: string
@@ -108,6 +144,7 @@ export type ServiceSettingsArgs = {
   container_ports?: number[]
   variables?: ServiceDefinitionInput["env"]
   volumes?: ServiceDefinitionInput["volumes"]
+  pcp_access?: boolean
   reason: string
 }
 
@@ -126,7 +163,7 @@ export function serviceBasis(loaded: LoadedService): string {
 }
 
 /** Refuses a service an assistant changes nothing of. */
-function requireChangeable(loaded: LoadedService): void {
+export function requireChangeable(loaded: LoadedService): void {
   if (loaded.failure) {
     throw new PcpError("state", failedWords(loaded))
   }
@@ -222,13 +259,15 @@ function portsWords(publish: ServicePublishAsk): string {
 /** What a definition says of a variable, in words. */
 function declaredWords(entry: ServiceDefinition["env"][number]): string {
   return [
-    entry.generated !== undefined
-      ? "a random value PCP makes and keeps itself"
-      : entry.value !== undefined
-        ? `the fixed value ${entry.value}`
-        : entry.plain
-          ? "a value typed for it, no secret"
-          : "a secret of yours",
+    entry.pcp !== undefined
+      ? `PCP's own ${entry.pcp === "address" ? "address" : "token for it"}, set once you give it access to PCP`
+      : entry.generated !== undefined
+        ? "a random value PCP makes and keeps itself"
+        : entry.value !== undefined
+          ? `the fixed value ${entry.value}`
+          : entry.plain
+            ? "a value typed for it, no secret"
+            : "a secret of yours",
     entry.required ? "required" : "not required",
     ...(entry.description ? [`"${entry.description}"`] : []),
   ].join(", ")
@@ -278,6 +317,14 @@ export async function prepareServiceSettings(
     ...(args.variables ? { env: args.variables } : {}),
     ...(args.volumes ? { volumes: args.volumes } : {}),
   })
+
+  // The token it uses PCP with stays where it is.
+  if (loaded.access && !same(pcpEnv(before), pcpEnv(definition))) {
+    throw invalid(
+      `${name} uses PCP through ${Object.values(pcpEnv(before) ?? {}).join(" and ")}: keep both in variables as they are, or propose taking its access away first (pcp_access false).`,
+    )
+  }
+
   const siblings = (await siblingInstances(ctx, serviceId)).filter(
     (sibling) => sibling.kind === "service",
   )
@@ -313,7 +360,12 @@ export async function prepareServiceSettings(
   const declared = new Map(definition.env.map((entry) => [entry.name, entry]))
   // What a variable that is gone, or typed no more, had goes with it.
   const env: ServiceEnvBindings = Object.fromEntries(
-    Object.entries(loaded.env).filter(([variable]) => declared.has(variable)),
+    Object.entries(loaded.env).filter(
+      ([variable, secretId]) =>
+        declared.has(variable) &&
+        (declared.get(variable)!.pcp === undefined ||
+          secretId === loaded.access?.secretId),
+    ),
   )
   const values: ServicePlainValues = Object.fromEntries(
     Object.entries(loaded.values).filter(
@@ -340,6 +392,12 @@ export async function prepareServiceSettings(
     if (declared.get(entry.name)!.generated !== undefined) {
       throw invalid(
         `${entry.name} takes a value PCP makes itself (generated): leave it out of env_secrets.`,
+      )
+    }
+
+    if (declared.get(entry.name)!.pcp !== undefined) {
+      throw invalid(
+        `${entry.name} is how the service reaches PCP, which PCP fills in itself: leave it out of env_secrets, and propose the access with pcp_access.`,
       )
     }
 
@@ -376,6 +434,7 @@ export async function prepareServiceSettings(
 
   const checkedValues = checkPlainValues(values, definition)
   const checkedEnv = checkEnvBindings(env, definition, checkedValues)
+  checkPcpBindings(definition, checkedEnv, env)
   await checkServiceSecrets(ctx, checkedEnv, loaded.env)
 
   const auth = registerAuth(definition.registers)
@@ -444,6 +503,92 @@ export async function prepareServiceSettings(
       secretNames,
       reason,
     }),
+  }
+}
+
+/**
+ * The request to give a service access to PCP, or to take it away; null
+ * when it is that way already.
+ */
+export async function prepareServiceAccess(
+  ctx: VaultContext,
+  serviceId: string,
+  { pcp_access: give, reason: said, server: _, ...rest }: ServiceSettingsArgs,
+): Promise<ServiceAccessAsk | null> {
+  if (Object.values(rest).some((value) => value !== undefined)) {
+    throw invalid(
+      "pcp_access is asked on its own: propose the other changes in a call of their own.",
+    )
+  }
+
+  const reason = checkReason(said)
+  const loaded = await loadService(ctx, serviceId)
+  requireChangeable(loaded)
+  const { name, slug } = loaded.server
+  const { token } = await pcpAccessState(loaded)
+
+  if (give ? token?.live : !token) {
+    return null
+  }
+
+  const variables = pcpEnv(loaded.definition) ?? { ...DEFAULT_PCP_ENV }
+  const host = loaded.host!.name
+  const lines = give
+    ? [
+        `Runs on your SSH server ${host}`,
+        `What runs in it can use PCP as an assistant of its own, with an API token PCP makes for it alone: you choose below what it reaches, and see and revoke it under Assistants`,
+        `${variables.address} takes PCP's address and ${variables.token} the token, which PCP keeps as a secret and shows to nobody`,
+      ]
+    : [
+        `Runs on your SSH server ${host}`,
+        `Its token is revoked, so what runs in it can use PCP no more; ${variables.address} and ${variables.token} are left unset`,
+      ]
+
+  if (give) {
+    // Refused here, not on the owner's page.
+    const after = await definitionWithPcp(loaded, variables)
+    const taken = [variables.address, variables.token].filter(
+      (variable) => loaded.env[variable] || loaded.values[variable],
+    )
+
+    if (!same(after, loaded.definition) && taken.length > 0) {
+      lines.push(
+        `What ${taken.join(" and ")} take${taken.length === 1 ? "s" : ""} now is replaced`,
+      )
+    }
+  }
+
+  if (loaded.intent === "running" || give) {
+    lines.push(
+      `Its container is made again, so it is away for a moment${give ? ". If it does not come up healthy, PCP puts back what it had" : ""}`,
+    )
+  }
+
+  if (give && loaded.intent === "stopped") {
+    lines.push("You stopped it: this starts it again")
+  }
+
+  lines.push(`The assistant says: ${reason}`)
+
+  return {
+    action: "access",
+    serviceId,
+    name,
+    slug,
+    give: give === true,
+    variables,
+    basis: serviceBasis(loaded),
+    shown: {
+      title: give
+        ? `Give ${name} access to PCP?`
+        : `Take ${name}'s access to PCP away?`,
+      lines,
+      ownerOnly: [],
+      warning: give
+        ? `Whatever runs in ${name} can use PCP with the levels you set. Only agree if you trust what it runs.`
+        : `PCP will revoke ${name}'s token.`,
+      full: null,
+    },
   }
 }
 
@@ -651,6 +796,56 @@ export async function writeServiceChange(
   })
 }
 
+/**
+ * Writes what a service has of its access to PCP (pcp-access.ts): the
+ * definition that names the variables, and the token, or none of either.
+ */
+export async function writePcpAccess(
+  loaded: LoadedService,
+  definition: ServiceDefinition,
+  access: PcpAccess | null,
+): Promise<void> {
+  const { ctx } = loaded
+  const id = loaded.server.id
+  const token = pcpEnv(definition)?.token
+  // Never the token from before, nor what was bound to them by hand.
+  const env = Object.fromEntries(
+    Object.entries(loaded.env).filter(
+      ([variable, secretId]) =>
+        secretId !== loaded.access?.secretId &&
+        definition.env.find((entry) => entry.name === variable)?.pcp ===
+          undefined,
+    ),
+  )
+  const values = Object.fromEntries(
+    Object.entries(loaded.values).filter(
+      ([variable]) =>
+        definition.env.find((entry) => entry.name === variable)?.plain,
+    ),
+  )
+
+  if (!same(definition, loaded.definition)) {
+    await writeServiceDefinition(ctx, id, definition)
+  }
+
+  await db().serviceSpec.update({
+    where: { serverId: id },
+    data: {
+      env: JSON.stringify(
+        access && token ? { ...env, [token]: access.secretId } : env,
+      ),
+      ...sealedServiceOwn(
+        ctx,
+        id,
+        ownPart(loaded, {
+          values: JSON.stringify(values),
+          access: sealedPcpAccess(access),
+        }),
+      ),
+    },
+  })
+}
+
 /** Puts a service's rows back as they were loaded before a change. */
 export async function restoreService(before: LoadedService): Promise<void> {
   await writeServiceDefinition(before.ctx, before.server.id, before.definition)
@@ -729,15 +924,19 @@ export async function serviceForAssistant(
     container_ports: definition.ports.map((port) => port.container),
     variables: definition.env,
     volumes: definition.volumes,
+    // Whether what runs in it can use PCP; never its token.
+    pcp_access: (await pcpAccessState(loaded)).token?.live === true,
     bound: definition.env.map((entry) => ({
       name: entry.name,
       takes: loaded.env[entry.name]
         ? ("secret" as const)
-        : loaded.values[entry.name]
-          ? ("typed_value" as const)
-          : entry.value !== undefined
-            ? ("fixed_value" as const)
-            : ("nothing" as const),
+        : entry.pcp === "address" && loaded.access
+          ? ("pcp_address" as const)
+          : loaded.values[entry.name]
+            ? ("typed_value" as const)
+            : entry.value !== undefined
+              ? ("fixed_value" as const)
+              : ("nothing" as const),
       ...(names.has(loaded.env[entry.name] ?? "")
         ? { secret: names.get(loaded.env[entry.name]!)! }
         : {}),

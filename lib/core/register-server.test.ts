@@ -1459,6 +1459,76 @@ describe("proposing a service", () => {
     launched = []
   })
 
+  it("offers the owner to give one that wants it access to PCP, which the assistant never sets", async () => {
+    const host = await sshServer()
+    await connectSeeing()
+    const ask = (more: Record<string, unknown> = {}) =>
+      register({
+        name: "Agent",
+        kind: "service",
+        description: "Runs an agent.",
+        service: {
+          ...DEFINITION,
+          env: [
+            ...DEFINITION.env,
+            { name: "PCP_MCP_URL", pcp: "address" },
+            { name: "PCP_MCP_TOKEN", pcp: "token" },
+          ],
+        },
+        ssh_server: host.slug,
+        env_secrets: [{ name: "DOCLING_SERVE_API_KEY", secret: "Docling key" }],
+        ...more,
+      })
+
+    const refused = await ask({
+      env_secrets: [
+        { name: "DOCLING_SERVE_API_KEY", secret: "Docling key" },
+        { name: "PCP_MCP_TOKEN", secret: "Docling key" },
+      ],
+    })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toMatch(/Leave it out of env_secrets/)
+
+    await ask()
+    const view = await shown()
+    expect(view.pcpAccess).toEqual({
+      tokenName: "Agent sessions",
+      variables: { address: "PCP_MCP_URL", token: "PCP_MCP_TOKEN" },
+      required: false,
+    })
+    expect(view.lines.join("\n")).toMatch(
+      /Variable PCP_MCP_TOKEN: an API token of its own/,
+    )
+
+    const choice = {
+      url: "https://pcp.example.com/mcp",
+      allowAllServers: true,
+      readAllowed: true,
+    }
+    const { isError } = await decidePermission(
+      ctx,
+      view.id,
+      "allow_once",
+      {
+        publicUrl: PUBLIC_URL,
+        secretValue: "typed-by-the-owner",
+        pcpAccess: choice,
+      },
+      executor,
+    )
+    expect(isError).not.toBe(true)
+    expect(launched.at(-1)?.pcpAccess).toMatchObject(choice)
+
+    // A yes without it launches the service with none.
+    await ask({
+      name: "Second",
+      env_secrets: [{ name: "DOCLING_SERVE_API_KEY", secret: "Second key" }],
+    })
+    await approve("typed-by-the-owner")
+    expect(launched.at(-1)).toMatchObject({ name: "Second" })
+    expect(launched.at(-1)).not.toHaveProperty("pcpAccess")
+  })
+
   it("asks to launch one, showing everything it runs, and launches nothing yet", async () => {
     const host = await sshServer()
     await connectSeeing()

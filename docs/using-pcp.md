@@ -209,6 +209,16 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    shows the provider's address, you sign in there and paste the code it
    shows you, and PCP hands the code to the service and keeps it nowhere.
    Running is not signed in: `connect_account` says which.
+   A service that runs an agent can use PCP itself, so that its sessions
+   have your tools and can speak and listen in a voice call. Where its
+   definition names the two variables for it, the launch form (or the page of
+   an assistant's proposal) offers it: PCP makes an API token for that
+   service alone, you choose what it reaches, and your password confirms it.
+   To start with its reading tools are allowed and the rest asks you first.
+   You never see or copy the token. For a service that already runs, use
+   **Access to PCP** on its page; it can be taken away there too. Its levels
+   are on its own page under **Assistants**, and removing the service revokes
+   the token.
    **Storage folders** are on them too: **Add a folder** on the SSH server's
    page takes the folder's path (a Samba share, a scans folder), whose files
    it should be, a umask (002 by default, so a group share sees ordinary
@@ -318,8 +328,8 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `rotate_secret`           | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                                                                                                                                                                              |
 | `change_secret_scope`     | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `change_sign_in`          | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                                                                                                                                                                                 |
-| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value) and volumes.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy.                                                                                                                                                                                                                                                                                                                |
+| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, and whether what runs in it can use PCP.                                                                                                                                                                                                                                                                                                                                                             |
+| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password.                                                                                                                                                                               |
 | `list_repositories`       | Lists the GitHub repositories you linked, with what PCP may do in each and how many items are linked. Only for a token that may read and change API endpoints, as the next three.                                                                                                                                                                                                                                                                                                                                                                     |
 | `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -692,6 +702,11 @@ too. You can go to another session during a call. The one you leave keeps
 running, and what it asks you still shows on your phone. The new one learns
 what was said before only if the app is told to pass on the last few lines.
 Each service has its own levels for your phone, like any server.
+
+A session can hear and speak only if it can use PCP. When you start or join a
+call at a service PCP runs whose sessions have no access yet, the app says so
+and links to the page where you give it, rather than leaving you with a silent
+call.
 
 When you say something while the session is in the middle of a long command, PCP
 moves that command to the background, so that you get an answer sooner. The

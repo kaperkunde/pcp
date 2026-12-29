@@ -7,6 +7,7 @@ import {
   MAX_LISTED_SESSIONS,
   MAX_SESSION_CHOICES,
 } from "./limits"
+import { type PcpReach, pcpReach } from "./pcp-reach"
 import {
   defaultProvider,
   type ListedSession,
@@ -43,6 +44,8 @@ export type SessionProvider = Awaited<ReturnType<typeof setupFor>> & {
      */
     connectors: boolean
   }
+  /** Whether a session there can hear and speak in a call. */
+  pcp: PcpReach
 }
 
 export async function sessionProviders(
@@ -69,6 +72,7 @@ export async function sessionProviders(
             environments: takes.environment && has(server, "list_environments"),
             connectors: takes.connectors,
           },
+          pcp: await pcpReach(scope, server, takes.connectors),
         }
       }),
     ),

@@ -44,6 +44,7 @@ import {
   MAX_APPROVAL_LABEL_CHARS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
+import { pcpReach, pcpReachNote, requirePcpReach } from "./pcp-reach"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
 import type { TurnBody } from "./turns"
@@ -282,7 +283,7 @@ export async function sessionsAccessMark({
   tokenId,
 }: Pick<VoiceScope, "vaultId" | "tokenId">): Promise<string> {
   const level = { serverId: true, toolName: true, access: true } as const
-  const [servers, own, shared] = await Promise.all([
+  const [servers, own, shared, services] = await Promise.all([
     db().mcpServer.findMany({
       where: { vaultId, kind: { not: "device" } },
       select: { id: true, enabled: true, _count: { select: { tools: true } } },
@@ -298,9 +299,15 @@ export async function sessionsAccessMark({
       select: level,
       orderBy: [{ serverId: "asc" }, { toolName: "asc" }],
     }),
+    // A service given access to PCP, or it taken away (pcp-reach.ts).
+    db().serviceSpec.findMany({
+      where: { server: { vaultId } },
+      select: { serverId: true, env: true },
+      orderBy: { serverId: "asc" },
+    }),
   ])
 
-  return sha256Hex(JSON.stringify([servers, own, shared]))
+  return sha256Hex(JSON.stringify([servers, own, shared, services]))
 }
 
 /**
@@ -784,6 +791,10 @@ export async function startSession(
 
   const pending = (async () => {
     const { server } = await requireProvider(scope, input.provider)
+    const { connectors } = await startTakes(scope, server)
+    const reach = await pcpReach(scope, server, connectors)
+    // One the owner already allowed may have started: it is looked at first.
+    if (!before || !("asked" in before)) requirePcpReach(server.name, reach)
     const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
     const leg = await legFor(
       scope,
@@ -819,7 +830,20 @@ export async function startSession(
     return goTo(
       channel,
       leg,
-      () => doStart(scope, { ...input, ...leg.task }, server, before),
+      async () => {
+        const done = await doStart(
+          scope,
+          { ...input, ...leg.task },
+          server,
+          before,
+        )
+        const note =
+          done.provider === server.id ? pcpReachNote(server.name, reach) : null
+
+        return note
+          ? { ...done, note: [done.note, note].filter(Boolean).join(" ") }
+          : done
+      },
       (done) => {
         leg.provider = done.provider
         return done.session_id
