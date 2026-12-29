@@ -179,6 +179,8 @@ export type Activity = {
   status: { text: string; at: string } | null
   /** `server` null: one of PCP's own tools. */
   tools: Array<{ server: string | null; tool: string; at: string }>
+  /** What it was waiting on goes on in the background, while it works. */
+  background: boolean
   at: string
 }
 
@@ -230,6 +232,10 @@ export type Channel = {
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
   deliveredThrough: number
+  /** How many lines the session has said (speak, ask). */
+  lines: number
+  /** The last words sent to it as a message (background.ts). */
+  unheard: object | null
   /** The session has words of the owner's and has said nothing since. */
   replyDue: boolean
   /** The last turn that asked for a reply, and the last the phone covered. */
@@ -336,6 +342,7 @@ const idleActivity = (): Activity => ({
   working: false,
   status: null,
   tools: [],
+  background: false,
   at: new Date().toISOString(),
 })
 
@@ -373,6 +380,8 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     inbox: new Map(),
     delivered: new Map(),
     deliveredThrough: 0,
+    lines: 0,
+    unheard: null,
     replyDue: false,
     replyDueTurn: 0,
     coveredTurn: 0,
@@ -726,14 +735,16 @@ function noteActivity(
   if (
     change.status === undefined &&
     change.tools === undefined &&
+    change.background === undefined &&
     change.working === channel.activity.working
   ) {
     return
   }
 
+  const next = { ...channel.activity, ...change }
   channel.activity = {
-    ...channel.activity,
-    ...change,
+    ...next,
+    background: next.background && next.working,
     at: new Date().toISOString(),
   }
   channel.stream?.send("activity", channel.activity)
@@ -742,6 +753,10 @@ function noteActivity(
 /** It waits for the owner now, or goes on with something as it listens. */
 export const noteWorking = (channel: Channel, working: boolean): void =>
   noteActivity(channel, { working })
+
+/** What it waited on was moved to the background, where it goes on. */
+export const noteBackground = (channel: Channel): void =>
+  noteActivity(channel, { working: true, background: true })
 
 /**
  * A tool call of a session's starts (gateway.ts), by name only: for the
@@ -974,6 +989,7 @@ export function speak(channel: Channel, input: SayInput): Spoken {
     }
     keepSay(channel, entry)
     noteSaid(channel, "session", say.text)
+    channel.lines++
     // A status is only shown: the owner still heard nothing.
     channel.replyDue = false
     if (channel.messaged) channel.messaged.answered = true

@@ -5803,11 +5803,12 @@ out there. If the turn had not reached the session yet, the note says that
 instead.
 
 What the phone can make such a line from, PCP sends as `activity {working,
-status: {text, at}, tools: [{server, tool, at}], at}`: whether the session is at
+status: {text, at}, tools: [{server, tool, at}], background, at}`: whether the session is at
 work (from the owner's words, a status, a `working` line or a tool call, until
 it answers or listens with no status), its last status and when it gave it, and
 the last few tools it called through PCP, newest first, by name only (`server`
-null for PCP's own). It is the state of the moment: `hello` has it too, it is
+null for PCP's own). `background` is true once what it was waiting on was moved to
+the background, for as long as it is at work. It is the state of the moment: `hello` has it too, it is
 not replayed and has no event id. A status also comes as a `say` with an empty
 `text`, as before. PCP sees no end of a session's turn and none of its other
 tools; `GET /api/voice/v1/sessions/<id>` has those. The calls are the pinned
@@ -5900,6 +5901,31 @@ message has the last `MAX_HANDOVER_LINES` things said, by either, cut to
 `MAX_HANDOVER_CHARS` each, marked as a record that asks for nothing. They are
 kept in memory with the channel. PCP writes no summary; a session can be asked
 for one before the switch.
+
+**A session that is busy as the owner speaks.** Words go to a session that is not
+listening as a message, which it reads at its next step: not before a long
+command ends. Where its sessions service has `background_work` (the Agent
+Sessions protocol's `background` capability), PCP has the running work moved to
+the background, as Ctrl+B does in a terminal: it goes on there, and the session
+reads the words. Any client of that service may use the tool as it likes; on a
+call it is PCP that decides, by fixed rules in code (`voice/background.ts`),
+never the session or a model:
+
+- The owner's words went to the session as a message, and it has said nothing
+  for 1.5 seconds: before the phone says a line of its own.
+- It is still silent at 6 and at 15 seconds: it was in a call that cannot be
+  moved (one to an MCP server), or read the words and began another long one.
+- The call joined a session that is at work: the message that tells it so counts
+  as the owner's words.
+
+Not for words a held `listen` or `ask` took (the session has them already) or
+the phone answered itself; not once the session spoke or listens, or the call
+ended or went elsewhere. Newer words start the wait again. It runs after the
+phone has its answer, within that request, and keeps nothing. Nothing is ever
+interrupted for it. Without the tool, or where the phone's level for it is not
+Allowed, or when it fails, the words wait for the session's next step as before,
+and the owner is never asked for it in a call. The level is part of what
+`POST /sessions/setup/access` asks for, but a phone without it is still ready.
 
 A restart forgets which voice id a session was given. Its next turn's message
 says how to answer, with the phone's own id.

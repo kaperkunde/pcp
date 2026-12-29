@@ -1,4 +1,5 @@
 import { watchApprovals } from "@/lib/core/voice/approvals"
+import { freeForWords } from "@/lib/core/voice/background"
 import {
   deviceChannel,
   postTurn,
@@ -38,6 +39,7 @@ export const POST = voiceRoute(
       }
 
       turnSent(channel, body.turn_id)
+      freeForWords(scope, channel, posted.sessionId)
     }
 
     return { turn_id: body.turn_id, n: body.n, route: posted.route }

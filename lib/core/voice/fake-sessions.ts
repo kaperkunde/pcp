@@ -30,6 +30,10 @@ export type FakeSessions = {
   sendDelayMs: number
   /** send_message fails after the message arrived. */
   failSend: boolean
+  /** background_work: whether it has it, fails, and what it answers. */
+  canBackground: boolean
+  failBackground: boolean
+  moved: boolean | null
   close(): Promise<void>
 }
 
@@ -61,6 +65,9 @@ export async function startFakeSessions({
     listDelayMs: 0,
     sendDelayMs: 0,
     failSend: false,
+    canBackground: false,
+    failBackground: false,
+    moved: true,
     close: async () => {},
   }
   let started = 0
@@ -160,6 +167,12 @@ export async function startFakeSessions({
       if (fake.failArchive) throw new Error("Claude did not answer.")
       return { archived: true, already: false }
     })
+    if (fake.canBackground) {
+      tool("background_work", false, () => {
+        if (fake.failBackground) throw new Error("Claude did not answer.")
+        return { sent: true, acknowledged: true, moved: fake.moved }
+      })
+    }
     if (fake.canDelete) {
       tool("delete_session", false, () => ({ deleted: true }))
     }

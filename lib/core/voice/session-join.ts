@@ -1,4 +1,5 @@
 import { afterAnswer } from "../after-answer"
+import { freeForWords } from "./background"
 import { readCallSkills } from "./call-skills"
 import {
   type Channel,
@@ -138,6 +139,7 @@ export async function joinSession(
     if (!wasOver && !channel.deleted && channel.call === "ended") {
       setCallState(channel, "ended")
     }
+    freeForWords(scope, channel, sessionId)
   } finally {
     // It may have spoken, and so taken the call, before this failed.
     await tellGuests(scope, channel)

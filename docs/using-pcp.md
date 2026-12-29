@@ -693,6 +693,13 @@ running, and what it asks you still shows on your phone. The new one learns
 what was said before only if the app is told to pass on the last few lines.
 Each service has its own levels for your phone, like any server.
 
+When you say something while the session is in the middle of a long command, PCP
+moves that command to the background, so that you get an answer sooner. The
+command keeps running, and nothing is stopped for it. Your sessions service has
+to support it, and your phone needs `background_work` of that server set to
+Allowed (on your phone's page, under its tools). Without it, the session answers
+once the command is done.
+
 **Skills for voice calls** on the same page are the skills an assistant is
 told to load as a call starts, up to five of yours. A long call can fill up a
 session's memory, which Claude then sums up, and rules get lost in that. PCP
