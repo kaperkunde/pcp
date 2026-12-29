@@ -141,6 +141,40 @@ and beside them the files the app's updater reads (below):
 `PCP-mac-arm64.zip`, `PCP-mac-x64.zip`, `latest-arm64-mac.yml`,
 `latest-x64-mac.yml` and `latest-x64.yml`.
 
+### A Mac of our own as backup
+
+GitHub's macOS runners build the Mac apps. When they are short, a job waits,
+and GitHub gives up on it after a quarter of an hour. A runner on a Mac of
+the organization's own can step in, for these two builds only
+(`build-desktop.yml`, `scripts/mac-runner.mjs`): when GitHub's runner has not
+started within 5 minutes, or GitHub dropped the job, the same steps are
+queued on that Mac too. The first to start builds, and the other job is
+cancelled before it builds. If the Mac does not start within half an hour, it
+is left out and the build stays with GitHub's. Each build's log and the run's
+summary say which kind of runner made it. A run in which one job was dropped
+is shown as cancelled, though the release is complete; run again, a failed
+job goes to GitHub's runner.
+
+It is off until the repository variable `RELEASE_MAC_RUNNER` holds the
+runner's label. Before setting it:
+
+1. The Mac gives each job a fresh macOS virtual machine and throws it away
+   afterwards: the job is handed the signing secrets below. The machine needs
+   what GitHub's image has: Xcode's command line tools, Python, `git` and
+   `gh`.
+2. The runner is in a runner group of the organization that this repository
+   may use, with **Allow public repositories** on and **Workflow access** set
+   to **Selected workflows**, with this one only:
+   `kaperkunde/pcp/.github/workflows/build-desktop.yml@refs/heads/main`. It
+   is the file that holds the job, not `release.yml` that calls it. This is
+   what keeps a pull request's code off the Mac, since a pull request can
+   write any label into a workflow of its own; nothing in this repository can.
+   GitHub documents workflow access for Enterprise Cloud only: where the
+   group does not offer it, leave the variable unset.
+3. The label is one only that runner has, and says nothing private: it is not
+   in the repository, but GitHub shows a job's label and the runner's name on
+   the run's public page.
+
 ## Updating
 
 PCP checks once a day whether a newer release is out (the app's server does
