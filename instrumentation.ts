@@ -1,5 +1,15 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Which PCP this is (lib/core/edition.ts): a PCP_EDITION, PCP_FEATURES
+    // or PCP_LIMITS it cannot use stops it here, before it serves anything
+    // with the hosted limits off.
+    const { checkEditionConfig } = await import("@/lib/core/edition")
+    const which = checkEditionConfig()
+
+    if (which === "hosted") {
+      console.log("[edition] hosted by pcp.gg")
+    }
+
     // The schema is brought up to date before the first request: a single
     // container with a SQLite file has nowhere else to do it. See
     // lib/core/migrate.ts for why this is not `prisma migrate deploy`.
