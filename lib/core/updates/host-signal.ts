@@ -4,6 +4,7 @@ import path from "node:path"
 
 import { dataDir } from "../data-dir"
 import type { UpdateChannel } from "./limits"
+import { requireFeature } from "../edition"
 
 /**
  * The owner's "Install and restart" for a PCP the Linux installer runs: a
@@ -23,6 +24,8 @@ export async function writeInstallSignal(
   request: { id: string; at: string },
   channel?: UpdateChannel,
 ): Promise<void> {
+  requireFeature("updates")
+
   const file = installSignalFile()
   const seconds = Math.floor(Date.parse(request.at) / 1000)
   // Written whole and renamed, so the watcher never reads half a line.

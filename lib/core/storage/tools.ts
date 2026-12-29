@@ -16,6 +16,7 @@ import {
   MAX_PATH_CHARS,
   MAX_SAVE_TEXT_CHARS,
 } from "./limits"
+import { featureOn, type Feature } from "../edition"
 
 /**
  * The tools a storage root offers: list, find, read, save, make a folder,
@@ -320,6 +321,15 @@ const TOOLS: Record<StorageToolName, InnerTool> = {
   delete: remove,
 }
 
+/** The feature a store's tool is part of, for the two that make links. */
+export function storeToolFeature(name: string): Feature | null {
+  return name === "share_file"
+    ? "fileSharing"
+    : name === "publish_page"
+      ? "publishedPages"
+      : null
+}
+
 /** A storage root's tool by name; undefined for any other name. */
 export function storageTool(name: string): InnerTool | undefined {
   return Object.hasOwn(TOOLS, name) ? TOOLS[name as StorageToolName] : undefined
@@ -358,6 +368,10 @@ export function storageTools({
 
   return (Object.keys(TOOLS) as StorageToolName[])
     .filter((name) => !readOnly || !isStorageWrite(name))
+    .filter((name) => {
+      const feature = storeToolFeature(name)
+      return !feature || featureOn(feature)
+    })
     .map((name) => TOOLS[name].listed(words[name]))
 }
 

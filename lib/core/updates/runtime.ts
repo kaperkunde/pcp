@@ -17,6 +17,7 @@ import {
   saveUpdateStatus,
   type UpdateStatus,
 } from "./state"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * The background side of the update check: one timer per process, on while
@@ -111,6 +112,10 @@ async function round(force: boolean): Promise<UpdateStatus> {
 /** A timer's turn: only for a PCP that is set up, with the check on (exported for tests). */
 export function updateTick(): Promise<void> {
   return chain(async () => {
+    if (!featureOn("updates")) {
+      return
+    }
+
     if (!(await isSetUp()) || !(await getUpdateConfig()).check) {
       return
     }
@@ -128,6 +133,12 @@ export async function startUpdates(): Promise<void> {
   }
 
   state.started = true
+
+  // pcp.gg updates a hosted PCP: no timer, no request, nothing to finish.
+  if (!featureOn("updates")) {
+    return
+  }
+
   await clearFinishedInstall().catch((error) =>
     console.error("[updates] could not read the update status", error),
   )
@@ -140,7 +151,7 @@ export async function startUpdates(): Promise<void> {
 export function reconcileUpdates(): Promise<void> {
   return chain(async () => {
     const state = runtime()
-    const { check } = await getUpdateConfig()
+    const check = featureOn("updates") && (await getUpdateConfig()).check
 
     if (check) {
       state.interval ??= setInterval(
@@ -171,6 +182,8 @@ export function reconcileUpdates(): Promise<void> {
  * An install the owner already asked for stays, and the last one's record.
  */
 export function setUpdateChannel(channel: UpdateChannel): Promise<void> {
+  requireFeature("updates")
+
   return chain(async () => {
     if ((await getUpdateConfig()).channel === channel) {
       return
@@ -204,6 +217,8 @@ export async function followChannel(
 
 /** The owner's "Check now": asks at once, whether or not the timer is on. */
 export function checkNow(): Promise<UpdateStatus> {
+  requireFeature("updates")
+
   return chain(() => round(true))
 }
 

@@ -31,6 +31,7 @@ import {
   type VaultBrowser,
 } from "./runtime"
 import { findBrowserServer } from "./server"
+import { featureOn } from "../edition"
 
 /**
  * web_fetch's way past a site's check of its visitors (fetch/challenge.ts):
@@ -69,6 +70,10 @@ export const SOURCE_PLAIN = "read through PCP's browser"
  * machine. Neither starts it.
  */
 export async function solverAvailable(ctx: VaultContext): Promise<boolean> {
+  if (!featureOn("browser")) {
+    return false
+  }
+
   const server = await findBrowserServer(ctx)
 
   if (!server?.enabled) {

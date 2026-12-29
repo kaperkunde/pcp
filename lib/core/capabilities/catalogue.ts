@@ -7,6 +7,7 @@ import {
   type CapabilityId,
   type CommonItem,
 } from "./list"
+import { featureOn, type Feature } from "../edition"
 
 /**
  * The catalogue: what PCP can set up for the owner when they ask for it in
@@ -537,6 +538,29 @@ export function isCatalogueId(value: unknown): value is CatalogueId {
   return (CATALOGUE_IDS as readonly unknown[]).includes(value)
 }
 
+/** What an entry needs of this PCP (lib/core/edition.ts). */
+function entryNeeds(entry: CatalogueEntry): Feature[] {
+  if (entry.kind === "common_item") {
+    return ["services"]
+  }
+
+  switch (entry.id) {
+    case "browser":
+      return ["browser"]
+    case "dynamic_dns":
+      return ["hostSettings"]
+    case "ssh":
+      return ["ssh"]
+    default:
+      return []
+  }
+}
+
+/** Whether this PCP offers what an entry sets up. */
+export function catalogueOffered(entry: CatalogueEntry): boolean {
+  return entryNeeds(entry).every(featureOn)
+}
+
 export function catalogueEntry(id: CatalogueId): CatalogueEntry {
   return CATALOGUE.find((entry) => entry.id === id)!
 }
@@ -549,7 +573,7 @@ function stems(text: string): string[] {
 export function catalogueNamed(query: string): CatalogueEntry[] {
   const words = new Set(stems(query))
 
-  return CATALOGUE.filter((entry) =>
+  return CATALOGUE.filter(catalogueOffered).filter((entry) =>
     entry.queryWords.some((phrase) =>
       stems(phrase).every((word) => words.has(word)),
     ),
@@ -559,7 +583,7 @@ export function catalogueNamed(query: string): CatalogueEntry[] {
 /** The entries whose page is /plugins/<id>: a common item's own page. */
 export function pluginEntry(id: string): CatalogueEntry | null {
   return (
-    CATALOGUE.find(
+    CATALOGUE.filter(catalogueOffered).find(
       (entry) =>
         entry.kind === "common_item" && entry.page === `/plugins/${id}`,
     ) ?? null

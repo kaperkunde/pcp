@@ -299,8 +299,10 @@ from one endpoint could be built on it. What that would take:
 
 ## Hosted edition
 
-pcp.gg can run a PCP for an owner. It is the same code and the same image as a
-self-hosted one, with a smaller set of features and caps on what it may use.
+pcp.gg can run a PCP for an owner. It is the same code as a self-hosted one,
+with a smaller set of features and caps on what it may use. Its image is the
+Dockerfile's `runner-hosted` target, published as `<version>-hosted`: the same
+app with no Chromium, Xvfb or Mesa, since there is no browser.
 This is the design; the parts of it land before it is sold.
 
 **Which edition** is read from the environment, which a hosted owner has no way

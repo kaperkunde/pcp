@@ -11,6 +11,7 @@ import { getSetting, SETTING_PUBLIC_URL } from "@/lib/core/settings"
 import { getUpdateConfig } from "@/lib/core/updates/state"
 import { getVault } from "@/lib/core/vault"
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const metadata: Metadata = { title: "Reach PCP from anywhere" }
 export const dynamic = "force-dynamic"
@@ -66,7 +67,7 @@ export default async function SetupNetworkPage() {
         username={vault.name}
         pcpggName={network.pcpgg ? network.pcpgg.name : undefined}
       />
-      <UpdateCheckCard check={updates.check} />
+      {featureOn("updates") ? <UpdateCheckCard check={updates.check} /> : null}
       <ButtonLink href="/home" size="lg">
         Done — open PCP
       </ButtonLink>

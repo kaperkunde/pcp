@@ -304,6 +304,8 @@ import {
   voiceTarget,
   type VoiceTarget,
 } from "./voice/target"
+import { featureOn, requireFeature } from "./edition"
+import { familyNotInEdition } from "./tools/family"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -3688,6 +3690,7 @@ async function readServerTools(
   }
 
   if (server.kind === "browser") {
+    requireFeature("browser")
     return syncBrowserTools(ctx, server)
   }
 
@@ -3988,6 +3991,11 @@ export async function callServerTool(
   options: CallOptions,
 ): Promise<CallToolResult> {
   if (server.kind === "browser") {
+    // Every way a browser tool runs comes through here.
+    if (!featureOn("browser")) {
+      return familyNotInEdition("browser")
+    }
+
     return callBrowser(ctx, server, toolName, args, options)
   }
 

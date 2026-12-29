@@ -12,6 +12,7 @@ import {
 } from "./limits"
 import type { Release } from "./release"
 import { isDevBuild, isNewer } from "./semver"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * What PCP remembers about updates, as host settings: they belong to the
@@ -154,6 +155,10 @@ function freshRequest(
 export async function pendingInstallRequest(
   now = new Date(),
 ): Promise<InstallRequest | null> {
+  if (!featureOn("updates")) {
+    return null
+  }
+
   return freshRequest((await getUpdateStatus()).installRequest, now)
 }
 
@@ -180,6 +185,8 @@ export async function requestInstall(
     version?: string
   } = {},
 ): Promise<InstallRequest> {
+  requireFeature("updates")
+
   const status = await getUpdateStatus()
   const release = newerRelease(status)
 
@@ -302,6 +309,10 @@ export async function availableUpdate(): Promise<{
   version: string
   url: string
 } | null> {
+  if (!featureOn("updates")) {
+    return null
+  }
+
   const release = newerRelease(await getUpdateStatus())
 
   return release

@@ -389,6 +389,13 @@ export default defineConfig(
         use: { ...devices["Desktop Chrome"] },
       },
       {
+        // A hosted PCP (PCP_EDITION=hosted), served by the spec itself with a
+        // database of its own: no browser, updates or public sharing offered.
+        name: "hosted",
+        testMatch: /hosted\.spec\.ts/,
+        use: { ...devices["Desktop Chrome"] },
+      },
+      {
         // Signs every browser out, so it comes last and signs in on its own.
         name: "recovery",
         testMatch: /recovery\.spec\.ts/,

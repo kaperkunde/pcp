@@ -9,6 +9,8 @@
  * base is that version's text. Add a version, never change one.
  */
 
+import { featureOn } from "./edition"
+
 export type InstructionTemplate = { version: number; text: string }
 
 export const INSTRUCTION_TEMPLATES: readonly InstructionTemplate[] = [
@@ -141,13 +143,24 @@ export const INSTRUCTION_TEMPLATES: readonly InstructionTemplate[] = [
 
 /** The suggested instructions new tokens get now. */
 export function currentTemplate(): InstructionTemplate {
-  return INSTRUCTION_TEMPLATES[INSTRUCTION_TEMPLATES.length - 1]!
+  return offered(INSTRUCTION_TEMPLATES[INSTRUCTION_TEMPLATES.length - 1]!)
+}
+
+/** A template without what this PCP does not offer (lib/core/edition.ts). */
+function offered(template: InstructionTemplate): InstructionTemplate {
+  return featureOn("browser")
+    ? template
+    : {
+        ...template,
+        text: template.text.replace("web_fetch or browser", "web_fetch"),
+      }
 }
 
 /** The text of one version, or null for a version PCP does not know. */
 export function templateText(version: number): string | null {
-  return (
-    INSTRUCTION_TEMPLATES.find((template) => template.version === version)
-      ?.text ?? null
+  const found = INSTRUCTION_TEMPLATES.find(
+    (template) => template.version === version,
   )
+
+  return found ? offered(found).text : null
 }

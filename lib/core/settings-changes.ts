@@ -93,6 +93,12 @@ import {
   type WebSearchConfig,
 } from "./websearch/config"
 import { PROVIDER_INFO, type WebSearchProvider } from "./websearch/providers"
+import {
+  featureOn,
+  notInEditionMessage,
+  requireFeature,
+  type Feature,
+} from "./edition"
 
 /**
  * An assistant's proposal of the owner's settings (#264): a
@@ -238,6 +244,8 @@ type State = {
 type Choice = { value: string; label: string }
 
 type FieldDef = {
+  /** The feature it is a setting of, when a PCP may not have it. */
+  feature?: Feature
   area: AreaId
   label: string
   /** What it changes, in a line the owner reads. */
@@ -461,6 +469,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   browser_time_zone: {
     area: "browser",
+    feature: "browser",
     label: "Time zone",
     affects:
       "The time zone pages in PCP's browser see. Saving it closes the browser, with its sign-ins saved.",
@@ -472,6 +481,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   browser_language: {
     area: "browser",
+    feature: "browser",
     label: "Language",
     affects:
       "The language and region pages in PCP's browser see, like nl-NL. Saving it closes the browser, with its sign-ins saved.",
@@ -568,6 +578,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   ),
   update_check: {
     area: "updates",
+    feature: "updates",
     label: "Daily check",
     affects: "Whether PCP looks for a newer version by itself, once a day.",
     type: "boolean",
@@ -576,6 +587,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   update_channel: {
     area: "updates",
+    feature: "updates",
     label: "Channel",
     affects:
       "Which versions PCP tells you of and installs when you say so. Where the daily check is on, saving another channel checks it at once.",
@@ -1330,6 +1342,11 @@ export async function proposeSettingsChange(
     }
 
     const def = FIELDS[key]
+    // A setting of something this PCP does not have (lib/core/edition.ts).
+    if (def.feature) {
+      requireFeature(def.feature)
+    }
+
     const before = def.read(state)
 
     if (before === undefined) {
@@ -1760,12 +1777,15 @@ export async function readSettingsForAssistant(
 
   return SETTINGS_CHANGE_KEYS.map((key) => {
     const def = FIELDS[key]
-    const read = def.read(state)
+    const off = def.feature && !featureOn(def.feature)
+    const read = off ? undefined : def.read(state)
     const hidden = def.type === "secret" && !secretNames && read !== null
     const value = hidden ? "set" : (read ?? null)
     const whyNot =
       read === undefined
-        ? def.unavailable
+        ? off
+          ? notInEditionMessage(def.feature!)
+          : def.unavailable
         : def.type === "secret" && !secretNames
           ? "Only a token that may manage API endpoints names the owner's secrets."
           : undefined

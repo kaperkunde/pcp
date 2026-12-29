@@ -19,7 +19,7 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
-import { requireFeature, featureOn } from "./edition"
+import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, notFound } from "./errors"
 import {
   openRuleKey,
@@ -548,6 +548,10 @@ async function withHardPageHint(
  * them what would let PCP pass such checks.
  */
 async function checkHint(ctx: VaultContext, tokenId: string): Promise<string> {
+  if (!featureOn("browser")) {
+    return `The check could not be passed. ${notInEditionMessage("browser")}`
+  }
+
   const reached = await tokenReachesBrowser(ctx, tokenId)
 
   if (reached) {
@@ -572,8 +576,13 @@ export async function refusedHint(
   tokenId: string,
   exit?: string,
 ): Promise<string> {
-  const reached = await tokenReachesBrowser(ctx, tokenId)
   const lead = "The site refuses automated readers."
+
+  if (!featureOn("browser")) {
+    return `${lead} A web-reading server of the owner's may read it.`
+  }
+
+  const reached = await tokenReachesBrowser(ctx, tokenId)
 
   if (reached) {
     return `${lead} Do not give up: open the page in PCP's browser with ${reached.slug}/tabs (action open${exit ? `, exit "${exit}": tabs open takes exit too` : ""}) and read it with ${reached.slug}/read_page; the owner's own rules for the site apply there.`

@@ -138,7 +138,8 @@ describe("the develop tag", () => {
     const tags = images.jobs
       .image!.steps!.map((s) => s.with?.tags)
       .filter(Boolean)
-    expect(tags).toHaveLength(2)
+    // PCP, the sandbox and the hosted variant.
+    expect(tags).toHaveLength(3)
     for (const list of tags) {
       expect(list).toContain(":${{ inputs.channel-tag }}")
       expect(list).toMatch(/inputs\.develop-tag && .*:develop/)
