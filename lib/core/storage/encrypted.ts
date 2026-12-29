@@ -671,11 +671,11 @@ export async function openEncryptedFolder(
   const folder: StorageFolder = {
     rootReal: store.rootReal,
 
-    async list(raw, limit = MAX_LIST_ENTRIES) {
+    async list(raw, limit = MAX_LIST_ENTRIES, cap = MAX_LIST_ENTRIES) {
       const names = splitPath(raw)
       const id = await folderAt(names)
       const base = joinRelative(names)
-      const max = Math.min(limit, MAX_LIST_ENTRIES)
+      const max = Math.min(limit, cap)
       const rows = await children(id)
       // A blocked folder (or file) is not there for this token (#238).
       const entries = rows

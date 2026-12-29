@@ -840,7 +840,14 @@ export async function callStorageTool(
   }
 
   if (upload) {
-    const room = await storeRoom(loaded)
+    let room: number | null
+
+    try {
+      room = await storeRoom(loaded)
+    } catch (error) {
+      if (!isPcpError(error)) throw error
+      return familyError(error.message, "state", { notes })
+    }
 
     if (room !== null && upload.length > room) {
       return familyError(

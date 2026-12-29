@@ -1,4 +1,5 @@
 import { authOf, searxngSearchUrl } from "@kaperkunde/mcp/web"
+import type { Readable } from "node:stream"
 import { randomBytes } from "node:crypto"
 import { isIP } from "node:net"
 
@@ -57,6 +58,7 @@ import {
 import { convertStoreStep, type ConversionStep } from "./storage/convert"
 import { deliverStoreUploads, type Delivery } from "./store-uploads"
 import { type OpenedFile, type StorageFolder } from "./storage/files"
+import { zipStore } from "./storage/zip"
 import {
   callStorageTool,
   isLocalStore,
@@ -3289,6 +3291,42 @@ export async function openStorageDownload(
   } catch (error) {
     close()
     throw error
+  }
+}
+
+/**
+ * PCP's own store as one zip, for the owner's Files page (storage/zip.ts).
+ * Only PCP's own disk: a storage folder is on the owner's server already.
+ */
+export async function openStorageZip(
+  ctx: VaultContext,
+  serverId: string,
+  { publicUrl }: { publicUrl: string },
+): Promise<{ name: string; stream: Readable }> {
+  const loaded = await loadStorageRoot(ctx, serverId)
+
+  if (!isLocalStore(loaded.root)) {
+    throw new PcpError(
+      "forbidden",
+      "Only PCP's own files download as one zip: a storage folder's files are on your server already.",
+    )
+  }
+
+  const unreachable = unreachableReason(loaded, publicUrl)
+
+  if (unreachable) {
+    throw new PcpError("state", unreachable.split("\n")[0]!)
+  }
+
+  const { folder, end } = await openStoreFolder(
+    ctx,
+    loaded,
+    storageConnect(ctx, loaded),
+  )
+
+  return {
+    name: `${loaded.server.name}.zip`,
+    stream: await zipStore(folder, loaded.server.name, end),
   }
 }
 
