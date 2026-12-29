@@ -43,7 +43,11 @@ import {
   setSignInParamsAction,
   type ServerActionResult,
 } from "@/lib/actions/servers"
-import { PUBLIC_ONLY_ANCHOR } from "@/lib/core/constants"
+import { useFeature } from "@/components/features-context"
+import {
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
+  PUBLIC_ONLY_ANCHOR,
+} from "@/lib/core/constants"
 import type { ItemAbout } from "@/lib/core/item-about"
 import type { AuthType, ServerKind, ServerStatus } from "@/lib/core/servers"
 import type { OAuthConnection } from "@/lib/core/upstream"
@@ -135,6 +139,8 @@ export function ServerDetail({
   // An MCP server's and an endpoint's address rule: on the page, where a
   // refusal's link (#public-only) leads.
   const addressRule = server.kind === "mcp" || endpoint
+  // A hosted PCP reaches public addresses only: the switch shows on, locked.
+  const privateAllowed = useFeature("privateAddresses")
   // Kept here rather than in the form: saving moves the server on from
   // "needs a client", which removes the form, and the note should stay.
   const [clientState, saveClient] = useActionState<
@@ -391,12 +397,14 @@ export function ServerDetail({
               id={PUBLIC_ONLY_ANCHOR}
               label="Public addresses only"
               description={
-                endpoint
-                  ? "Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
-                  : "Refuse private, local and link-local addresses, and PCP's own, for every request to the server and its sign-in, redirects included. On for servers an assistant proposes; turn it off only for a server on your own network that you trust, or when this machine can only reach the internet through a proxy."
+                !privateAllowed
+                  ? `Refuse private, local and link-local addresses, and PCP's own, for every request. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+                  : endpoint
+                    ? "Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
+                    : "Refuse private, local and link-local addresses, and PCP's own, for every request to the server and its sign-in, redirects included. On for servers an assistant proposes; turn it off only for a server on your own network that you trust, or when this machine can only reach the internet through a proxy."
               }
-              checked={publicOnly}
-              disabled={pending}
+              checked={publicOnly || !privateAllowed}
+              disabled={pending || !privateAllowed}
               className="scroll-mt-24"
               onChange={(event) => {
                 const next = event.target.checked

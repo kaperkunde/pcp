@@ -10,6 +10,7 @@ import {
 } from "@/components/header-auth-fields"
 import { OAuthClientFields } from "@/components/oauth-client-fields"
 import { useSharedChangeGuard } from "@/components/shared-definition"
+import { useFeature } from "@/components/features-context"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Card } from "@kaperkunde/ui/card"
 import { Disclosure } from "@kaperkunde/ui/disclosure"
@@ -24,6 +25,7 @@ import type { AuthType } from "@/lib/core/servers"
 import {
   DEFAULT_HEADER_NAME,
   DEFAULT_VALUE_TEMPLATE,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
 } from "@/lib/core/constants"
 
 export type { SecretOption }
@@ -81,6 +83,7 @@ export function ServerForm({
   redirectUrl: string
 }) {
   const editing = Boolean(initial.id)
+  const privateAllowed = useFeature("privateAddresses")
   const [state, action] = useActionState<ServerActionResult, FormData>(
     editing ? updateServerAction : createServerAction,
     { status: "idle" },
@@ -183,14 +186,16 @@ export function ServerForm({
         />
       </Field>
 
-      {/* Editing, it is the page's own switch, in About. */}
+      {/* Editing, it is the page's own switch, in About. A hosted PCP keeps
+          it on (the action stores it on either way). */}
       {editing ? null : (
         <div className="flex flex-col gap-1.5">
           <Label className="font-normal" htmlFor={`${prefix}-public-only`}>
             <Checkbox
               id={`${prefix}-public-only`}
               name="publicOnly"
-              defaultChecked={initial.publicOnly}
+              defaultChecked={initial.publicOnly || !privateAllowed}
+              disabled={!privateAllowed}
             />
             Public addresses only
           </Label>
@@ -200,6 +205,7 @@ export function ServerForm({
             On for servers an assistant proposes; turn it off only for a server
             on your own network that you trust, or when this machine can only
             reach the internet through a proxy.
+            {privateAllowed ? null : ` ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`}
           </p>
         </div>
       )}

@@ -19,6 +19,7 @@ import {
   shareDescription,
   siblingInstances,
 } from "./definition-rows"
+import { featureOn, requireFeature } from "./edition"
 import { invalid, isPcpError, PcpError } from "./errors"
 import { newId } from "./ids"
 import { executeCall, type FileKeeper } from "./openapi/call"
@@ -297,7 +298,8 @@ async function normalizeEndpoint(
     specSource,
     specUrl: specSource === "url" ? validateSpecUrl(input.specUrl ?? "") : null,
     readOnly: input.readOnly,
-    publicOnly: input.publicOnly === true,
+    // A hosted PCP reaches public addresses only (lib/core/edition.ts).
+    publicOnly: input.publicOnly === true || !featureOn("privateAddresses"),
     ownerBaseUrl: input.baseUrl?.trim() || null,
     newSecret,
   } as const
@@ -1242,6 +1244,10 @@ export async function updateEndpoint(
 
   const data = await normalizeEndpoint(ctx, input, existing.authSecretId)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
+  if (input.publicOnly === false) {
+    requireFeature("privateAddresses")
+  }
+
   const publicOnly = input.publicOnly ?? existing.publicOnly
   const stored = await storedSpec(ctx, id)
 
