@@ -109,7 +109,7 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
       name: CHANGE_VOICE,
       title: "Change the voice or speech model",
       description:
-        "Changes the voice or speech model PCP Voice speaks with on the owner's phone: the model, the voice or both of a voice provider that is set up already (list_voices has their ids). What you leave out stays, except that a voice of one maker is not kept with another maker's model. Answers with the values before and after; pass the ones before to take it back. Adding or removing a provider, its address, its key and which phones get it are the owner's alone, on Settings → Voice.",
+        "Changes the voice or speech model PCP Voice speaks with on the owner's phone: the model, the voice or both of a voice provider that is set up already (list_voices has their ids). What you leave out stays, except that a voice of one maker is not kept with another maker's model. Answers with the values before and after; pass the ones before to take it back. A phone in a call uses the change from the next thing said, unless the owner chose otherwise in the app itself. Adding or removing a provider, its address, its key and which phones get it are the owner's alone, on Settings → Voice.",
       input: z.object({
         provider: provider.describe(
           "The voice provider's name, which the owner reads when they are asked, or its id, from list_voices.",

@@ -670,9 +670,9 @@ An assistant can try out voices for you: say "try Aoede" or "use another speech
 model". Once you have a voice provider, **PCP Voice** is among your
 **Servers**, with two tools: one lists your providers with the models and
 voices to choose from, the other sets the model or the voice of one. Both ask
-you first until you give them another level, as any tool does. A change counts
-from the next call, and a phone in a call is told at once. What you chose in
-the app itself may win over it.
+you first until you give them another level, as any tool does. If you
+are in a call, you hear a change from the next thing said; you need not hang
+up. What you chose in the app itself wins over it.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those

@@ -5636,8 +5636,9 @@ and take any level the owner sets, with a line in the request log for each
 call. `change_voice` takes a provider that is there, a model and a voice, and
 nothing else, through `config.ts chooseVoice` and the page's own checks. As on
 the page, a voice is not kept with another maker's model at Orq's. A change
-reaches a phone in a call as `config_changed`; what was chosen in the app is
-not known to PCP, and the answer says so. The duplicate guard leaves these
+reaches a phone in a call as `config_changed`, and the app uses it from the
+next thing said; what was chosen in the app wins over it and is not known to
+PCP, and the answer says so. The duplicate guard leaves these
 tools alone: going back to a voice tried before is no repeat.
 
 **The phone's own tools.** After signing in, the app says what it is and
