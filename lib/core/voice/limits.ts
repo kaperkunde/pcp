@@ -23,6 +23,11 @@ export const DEFAULT_HOLD_SECONDS = 40
  * session whose context was compacted since.
  */
 export const MAX_SHORT_TURN_MESSAGES = 20
+/**
+ * A line spoken sooner than this after a turn went as a message was on its
+ * way already: no sign that the session read the turn.
+ */
+export const MESSAGE_READ_AFTER_MS = SECOND
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND

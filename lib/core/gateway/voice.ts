@@ -17,6 +17,7 @@ import {
   takeFallbackNote,
   takeRules,
   takeTurns,
+  takeUnread,
   waitSpoken,
   type Channel,
   type SayOption,
@@ -411,7 +412,7 @@ export function registerVoiceTools(
   register({
     name: "listen",
     title: "Listen for the owner's voice",
-    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
+    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). State "message": their words went to you as a message, which you read once this call has ended; answer it before you listen again. The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
     input: z.object({
       voice_id: voiceId,
       timeout_seconds: holdSeconds,
@@ -423,7 +424,7 @@ export function registerVoiceTools(
         .describe("A line shown on the phone while you wait."),
     }),
     output: z.object({
-      state: z.enum(["heard", "silence", "ended", "offline"]),
+      state: z.enum(["heard", "message", "silence", "ended", "offline"]),
       ...shared,
     }),
     // It takes the turns it answers with, so a repeat is not the same.
@@ -477,29 +478,29 @@ export function registerVoiceTools(
           }
         }
 
+        const read = !superseded && !aborted
+        const unread = read && takeUnread(channel)
         const state =
           turns.length > 0
             ? "heard"
             : channel.call === "ended"
               ? "ended"
-              : !superseded && phoneState(channel) === "offline"
-                ? "offline"
-                : "silence"
+              : unread
+                ? "message"
+                : !superseded && phoneState(channel) === "offline"
+                  ? "offline"
+                  : "silence"
         const said = {
           // The turns that follow say it.
           heard: "",
+          message:
+            "What they said went to you as a message, which you read now that this call has ended. If you do not see it yet, end your turn and it comes. If you read it before, go on, and listen again when you are ready.",
           silence: "Nothing yet.",
           ended: "The owner ended the call.",
           offline: "The phone is offline.",
         }[state]
 
-        return answerWith(
-          channel,
-          { state },
-          turns,
-          said,
-          !superseded && !aborted,
-        )
+        return answerWith(channel, { state }, turns, said, read)
       } catch (error) {
         return refused(error)
       }
