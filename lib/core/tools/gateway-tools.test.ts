@@ -71,6 +71,7 @@ const OWN_TOOLS = [
   "sync_repository",
   "change_server",
   "remove_server",
+  "clear_sites",
   "get_settings",
   "propose_settings_change",
   "create_notification",
@@ -92,6 +93,8 @@ const OWN_TOOLS = [
   "propose_tool_groups",
   "list_token_groups",
   "propose_token_group",
+  "rename_token",
+  "revoke_token",
   "update_endpoint",
   "get_endpoint",
   "list_secrets",
@@ -153,13 +156,15 @@ function described(tool: Tool): Described {
 
 /**
  * Proposals: nothing happens until the owner agrees, and each is new.
- * delete_secret's and remove_server's are Destructive all the same.
+ * delete_secret's, remove_server's and revoke_token's are Destructive all the same.
  */
 const PROPOSALS = [
   "register_server",
   "propose_tool_access",
   "propose_tool_groups",
   "propose_token_group",
+  "rename_token",
+  "revoke_token",
   "propose_server_limits",
   "change_sign_in",
   "change_service",
@@ -168,6 +173,7 @@ const PROPOSALS = [
   "sync_repository",
   "change_server",
   "remove_server",
+  "clear_sites",
   "propose_settings_change",
   "request_secret",
   "edit_secret",
@@ -293,9 +299,14 @@ describe("PCP's own tools", () => {
 
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: false,
-        // Deleting a secret or a server is Destructive, so it runs only
-        // through execute_destructive, though it asks the owner first (#162).
-        destructiveHint: ["delete_secret", "remove_server"].includes(name),
+        // Deleting a secret or a server and revoking a token are Destructive,
+        // so they run only through execute_destructive, though they ask the
+        // owner first (#162).
+        destructiveHint: [
+          "delete_secret",
+          "remove_server",
+          "revoke_token",
+        ].includes(name),
         idempotentHint: false,
       })
     }
@@ -351,10 +362,13 @@ describe("PCP's own tools", () => {
         "sync_repository",
         "change_server",
         "remove_server",
+        "clear_sites",
         "propose_tool_access",
         "propose_tool_groups",
         "list_token_groups",
         "propose_token_group",
+        "rename_token",
+        "revoke_token",
         "read_image",
         "receive_file",
         "register_server",
@@ -401,6 +415,8 @@ describe("PCP's own tools", () => {
       "propose_tool_access",
       "propose_tool_groups",
       "propose_token_group",
+      "rename_token",
+      "revoke_token",
       "propose_server_limits",
       "propose_settings_change",
       "change_sign_in",
@@ -410,6 +426,7 @@ describe("PCP's own tools", () => {
       "sync_repository",
       "change_server",
       "remove_server",
+      "clear_sites",
       "request_secret",
       "edit_secret",
       "rotate_secret",
@@ -489,7 +506,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|Remove|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask|Link|Unlink|Sync) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|Remove|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask|Link|Unlink|Sync|Rename|Revoke) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -509,6 +526,7 @@ describe("PCP's own tools", () => {
       check_permission: /permission/,
       withdraw_request: /request/,
       check_server: /server/,
+      clear_sites: /^Remove web sites/,
       connect_account: /^Connect an account/,
       get_server_limits: /^Get a server's limits/,
       propose_server_limits: /^Propose server limits/,
@@ -556,6 +574,8 @@ describe("PCP's own tools", () => {
       propose_tool_groups: /groups/,
       list_token_groups: /^List token groups/,
       propose_token_group: /^Propose a token group/,
+      rename_token: /^Rename an access token/,
+      revoke_token: /^Revoke an access token/,
       list_tools: /tool/,
       web_fetch: /web/,
       web_search: /^Search the web for pa/,

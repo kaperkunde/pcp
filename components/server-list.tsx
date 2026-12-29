@@ -41,6 +41,7 @@ type Filter =
   | "device"
   | "voice"
   | "support"
+  | "log"
 
 const FILTERS: Array<{
   value: Exclude<Filter, "all">
@@ -59,6 +60,7 @@ const FILTERS: Array<{
   { value: "device", label: "Phones", kinds: ["device"] },
   { value: "voice", label: "Voice", kinds: ["voice"] },
   { value: "support", label: "Support", kinds: ["support"] },
+  { value: "log", label: "Log", kinds: ["log"] },
 ]
 
 /**

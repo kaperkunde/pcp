@@ -319,15 +319,8 @@ export const EXPIRED_TOKEN_NEEDS_OWNER =
   "This token has expired. Confirm it is you to give it a new expiry."
 
 /** Checks a token's name, servers and expiry; returns them cleaned up. */
-async function validateTokenInput(
-  ctx: VaultContext,
-  input: TokenInput,
-): Promise<{
-  name: string
-  serverIds: string[]
-  builtinTools: string[] | undefined
-}> {
-  const name = input.name.trim()
+function checkedTokenName(input: string): string {
+  const name = input.trim()
 
   if (!name) {
     throw invalid("Give the token a name so you can tell it apart later.")
@@ -337,6 +330,18 @@ async function validateTokenInput(
     throw invalid("Keep the token name under 80 characters.")
   }
 
+  return name
+}
+
+async function validateTokenInput(
+  ctx: VaultContext,
+  input: TokenInput,
+): Promise<{
+  name: string
+  serverIds: string[]
+  builtinTools: string[] | undefined
+}> {
+  const name = checkedTokenName(input.name)
   const serverIds = input.allowAllServers ? [] : [...new Set(input.serverIds)]
 
   if (!input.allowAllServers) {
@@ -539,6 +544,19 @@ export async function updateApiToken(
           : {}),
       },
     })
+  })
+}
+
+/** Changes a live token's name and nothing else (token-changes.ts). */
+export async function renameApiToken(
+  ctx: VaultContext,
+  id: string,
+  name: string,
+): Promise<void> {
+  await requireLiveToken(ctx, id)
+  await db().apiToken.update({
+    where: { id },
+    data: sealedTokenName(ctx, id, checkedTokenName(name)),
   })
 }
 

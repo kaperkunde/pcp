@@ -365,7 +365,7 @@ async function change(
         ? []
         : ["No voice is set for this provider: name one the model has."]),
       ...(target.problem ? [`It cannot speak yet: ${target.problem}`] : []),
-      "It counts from the next call; a phone in a call is told now. The owner can also choose a provider, model and voice in the app itself, which PCP does not see and which may win over this: do not say that they hear the change until they do.",
+      "A phone in a call uses it from the next thing said, with no need to hang up; otherwise it counts from the next call. A provider, model or voice the owner chose in the app itself wins over this, and PCP does not see that choice: do not say that they hear the change until they do.",
     ].join("\n"),
   )
 }

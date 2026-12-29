@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto"
+
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { createApiToken, resolveApiToken } from "./api-tokens"
+import { createCalendarAccount } from "./caldav/accounts"
 import { storeTools } from "./catalogue"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -16,7 +19,12 @@ import {
 } from "./permissions"
 import { setPersonalNote } from "./personal-notes"
 import { createSecret } from "./secrets"
-import { createServer, getServer, updateServer } from "./servers"
+import {
+  createServer,
+  getServer,
+  setServerStatus,
+  updateServer,
+} from "./servers"
 import { ensureOwnStore } from "./storage/roots"
 import { scratchDatabase } from "./test-db"
 import { entryCall } from "./test-handles"
@@ -275,6 +283,150 @@ describe("change_server", () => {
       enabled: true,
     })
     expect(same.text).toContain("Nothing to propose")
+    expect(await requests()).toBe(0)
+  })
+
+  it("turns read-only on and off for an account, and reads its tools again", async () => {
+    const { id: secretId } = await createSecret(ctx, {
+      name: "Calendar password",
+      value: "app-password",
+    })
+    const { id } = await createCalendarAccount(ctx, {
+      name: "Calendar",
+      url: "https://dav.example/",
+      readOnly: false,
+      authType: "basic",
+      authUsername: "ada",
+      authSecretId: secretId,
+    })
+    await connect()
+
+    for (const on of [true, false]) {
+      synced = []
+      await connect()
+      await call("change_server", { server: "calendar", read_only: on })
+      const { row, view } = await newest()
+      expect(view.lines.join("\n")).toContain(
+        on ? "Read-only: off → on" : "Read-only: on → off",
+      )
+      expect((await getServer(ctx, id)).readOnly).toBe(!on)
+      await allow(row.id)
+      expect((await getServer(ctx, id)).readOnly).toBe(on)
+      expect(synced).toEqual([id])
+    }
+
+    await connect()
+    expect(
+      (
+        await call("change_server", {
+          server: "calendar",
+          read_only: false,
+          enabled: true,
+        })
+      ).text,
+    ).toContain("Nothing to propose")
+  })
+
+  it("disconnects an OAuth sign-in, and only the one it showed", async () => {
+    const { id } = await createServer(ctx, {
+      name: "Cloud",
+      url: "https://cloud.example/mcp",
+      authType: "oauth",
+    })
+    const signIn = async () => {
+      const tokens = await db().secret.create({
+        data: {
+          id: randomUUID(),
+          vaultId: ctx.vaultId,
+          plainName: `oauth/${id}/${randomUUID()}`,
+          kind: "oauth",
+          ciphertext: Buffer.from("x"),
+        },
+      })
+      await db().mcpServer.update({
+        where: { id },
+        data: { oauthTokensId: tokens.id, oauthConnectedAt: new Date() },
+      })
+      // The gateway reads its servers anew for each request.
+      await connect()
+      return tokens.id
+    }
+    await connect()
+    expect(
+      (await call("change_server", { server: "cloud", disconnect: true })).text,
+    ).toContain("Nothing to propose")
+
+    await signIn()
+    await call("change_server", { server: "cloud", disconnect: true })
+    const stale = await newest()
+    const tokensId = await signIn()
+    expect((await allow(stale.row.id)).isError).toBe(true)
+    expect((await getServer(ctx, id)).oauthTokensId).toBe(tokensId)
+
+    await call("change_server", { server: "cloud", disconnect: true })
+    const { row, view } = await newest()
+    expect(view.warning).toContain("until you connect it again")
+    expect((await allow(row.id)).isError).not.toBe(true)
+    expect(await getServer(ctx, id)).toMatchObject({
+      oauthTokensId: null,
+      oauthConnectedAt: null,
+    })
+    expect(await db().secret.count({ where: { id: tokensId } })).toBe(0)
+  })
+
+  it("clears the alert it showed, not a newer one or one that needs a sign-in", async () => {
+    const server = await postcards()
+    await connect()
+    expect(
+      (await call("change_server", { server: "postcards", clear_alert: true }))
+        .text,
+    ).toContain("Nothing to propose")
+
+    await setServerStatus(ctx, server.id, "error", "It is down.")
+    await connect()
+    await call("change_server", { server: "postcards", clear_alert: true })
+    const stale = await newest()
+    expect(stale.view.lines.join("\n")).toContain("It is down.")
+    await setServerStatus(ctx, server.id, "error", "It is worse.")
+    await connect()
+    expect((await allow(stale.row.id)).isError).toBe(true)
+
+    await call("change_server", { server: "postcards", clear_alert: true })
+    await allow((await newest()).row.id)
+    expect(await getServer(ctx, server.id)).toMatchObject({
+      status: "ok",
+      statusMessage: "",
+    })
+
+    await db().mcpServer.update({
+      where: { id: server.id },
+      data: { authType: "oauth" },
+    })
+    await setServerStatus(ctx, server.id, "auth_required", "Connect it.")
+    await connect()
+    const refused = await call("change_server", {
+      server: "postcards",
+      clear_alert: true,
+    })
+    expect(refused.isError).toBe(true)
+  })
+
+  it("refuses read-only and disconnecting where a server has neither", async () => {
+    await postcards()
+    const storeId = await ensureOwnStore(ctx)
+    await connect()
+    const store = (await getServer(ctx, storeId)).slug
+
+    for (const [args, says] of [
+      [{ server: "postcards", read_only: true }, "no read-only setting"],
+      [{ server: store, read_only: true }, "PCP's own store"],
+      [{ server: "postcards", disconnect: true }, "nothing to disconnect"],
+    ] as const) {
+      const refused = await call("change_server", args)
+      expect(refused.isError, says).toBe(true)
+      expect(refused.text).toContain(says)
+    }
+
     expect(await requests()).toBe(0)
   })
 
