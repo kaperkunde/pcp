@@ -341,6 +341,15 @@ connection; all of them to public hosts only.
 | Network   | no private, link-local, metadata or host addresses, no other tenant, no port 25                                                | the host's firewall, one network per tenant |
 | App       | caps on the Resources settings, web fetch's pace and daily budget, all kept results together, how long the request log is kept | PCP, from `PCP_LIMITS`                      |
 
+Of the app's layer: web fetch waits at least `webFetch.minIntervalMs` between
+two requests to one site (the owner may set a slower pace, never a faster one)
+and stops for the day at `requestsPerDay` or `mbPerDay`, answering `paced`
+with `retryAfterMs` until the next UTC day (`fetch/budget.ts`; the counter is
+one host setting, so a restart keeps it). Kept results stay under `keptTotalMb`
+across every token: what would pass it is not kept (a long answer says so),
+and the cleanup removes the oldest down to 80%. The log's days are clamped to
+`logDays`.
+
 The firewall is the guarantee for addresses; PCP's own public-only checks are
 the second wall. That wall is `privateAddresses` off, read where an address is
 connected to and never stored, so an allowance written before or restored from
@@ -371,12 +380,20 @@ is that the certificate's key is on the operator's machine
 
 **Backups.** pcp.gg's hosts take an encrypted backup of each hosted PCP's data
 every 6 hours, keep 7 daily and 4 weekly, and delete them within a day of the
-PCP being erased. The vault in them is as encrypted as on disk.
+PCP being erased. The database is copied first with
+`node /app/scripts/snapshot.mjs <out>` (SQLite's `VACUUM INTO`), which is in
+every image. The vault in them is as encrypted as on disk.
 
 **Moving.** An export of a self-hosted PCP restores into a hosted one and back.
 A restore into a hosted PCP never takes the file's host settings or pinned
 address, and keeps what belongs to features that are off, inert. An export
-carries no stored files; the owner downloads those from PCP.
+carries no stored files; the owner downloads those from PCP: all of PCP's own
+store as one zip from its page under Files, decrypted as it is read, in every
+edition.
+
+**The disk**, in every edition: at 80% of the data folder's disk the owner's
+bell says so, and at 95% PCP's own store takes no new file
+(`storage/disk.ts`).
 
 ## API endpoints
 
@@ -2705,7 +2722,15 @@ its own and all tokens' in both.
 A site the token has no line for, its own or all tokens', gets one of its
 own the first time an assistant reaches for it, at the method settings and
 marked as the assistant's: that is how every site an assistant tried shows
-on the token's page. Ask goes through `permission_request` like a tool call
+on the token's page. Such a line decides nothing, so it never stands in the
+way of a new site (`met-sites.ts`): PCP keeps the last 5,000 of them per
+vault, and past that the ones used longest ago go, a revoked token's first.
+Never one with a level, one the owner added, a group's, or one at a site all
+tokens have a line for (the token's own is what overrides it there); those
+have no limit. The owner clears met sites on a token's Advanced page, for it
+or for every token, and an assistant proposes that with `clear_sites` (a
+`met_sites_clear` request, always asked, which clears only what was there
+when it was made). Ask goes through `permission_request` like a tool call
 (kind `fetch`, the checked request as its encrypted arguments). The owner's
 **Always allow this site** and **Block this site** write the token's own
 line for the site, as a tool's answer writes the token's own level, and
@@ -2794,8 +2819,8 @@ container image and the desktop app run it as they run any page, with no
 second container.
 
 **Bounded** (`fetch/limits.ts`). Thirty seconds per request with its
-redirects, 2 MB of an answer read, a thousand method and site lines per
-vault, and 120 requests per token per ten minutes, asked about or not. The
+redirects, 2 MB of an answer read, and 120 requests per token per ten
+minutes, asked about or not. The
 second read of a page behind a check has limits of its own (see Browser).
 
 The sites a token reached are on its page and in `web_fetch_rule`, in the
@@ -4374,7 +4399,11 @@ with `remove_server` (Destructive), for a server its token reaches, one that is
 off included. Both are a `server_change` request that always asks and shows each
 value now and after, the servers that share a description, and for a removal
 what goes with it and what still uses it (wrappers, search's embeddings, PCP
-Voice). `basis` (`serverBasis`: its words, address, sign-in, switches and every
+Voice). `change_server` also proposes read-only for a mail or calendar account
+or a storage folder (never PCP's own store), disconnecting an OAuth sign-in
+(never Google's, which is the account's) and clearing an alert that clearing
+helps (`alertClearable`); the last two put the sign-in or the alert they showed
+into the `basis`. `basis` (`serverBasis`: its words, address, sign-in, switches and every
 tool's schema and descriptions) is in its target, and the yes
 (`applyServerChange`) refuses once it differs; otherwise it goes through the
 functions the owner's page uses (`renameServerSlug`, `shareDescription`,
@@ -5329,6 +5358,16 @@ context (`noteOwnerAsked`, from `withPermission` and `connectResult`), so the
 line is right however the result is rewritten on its way out. A write that
 fails pauses the log for five minutes rather than failing the call.
 
+Assistants read it through **PCP Log** (`lib/core/log-server/`), a server of
+PCP's own (kind `log`) as PCP Support is, made with the first `/mcp` request or
+visit to the Servers page; the tokens and groups that had only some servers get
+it then. `read_own_log` gives a token its own calls and is made allowed for all
+tokens; `read_other_logs` gives other assistants' calls, revoked tokens
+included, and has no level to start, so it asks. The owner changes either as
+for any server. Another assistant's line leaves out the error, the secret and
+its site, the exit and the request, and the text filter does not look at them.
+The AI agent's lines, a phone's and a deleted token's are in neither.
+
 A line's names (the tool, the server and its tool, the error, a typed
 secret's name and site, the exit) are sealed under the vault's key (#96):
 `sealed` is their JSON, AES-256-GCM with
@@ -5630,8 +5669,9 @@ and take any level the owner sets, with a line in the request log for each
 call. `change_voice` takes a provider that is there, a model and a voice, and
 nothing else, through `config.ts chooseVoice` and the page's own checks. As on
 the page, a voice is not kept with another maker's model at Orq's. A change
-reaches a phone in a call as `config_changed`; what was chosen in the app is
-not known to PCP, and the answer says so. The duplicate guard leaves these
+reaches a phone in a call as `config_changed`, and the app uses it from the
+next thing said; what was chosen in the app wins over it and is not known to
+PCP, and the answer says so. The duplicate guard leaves these
 tools alone: going back to a voice tried before is no repeat.
 
 **The phone's own tools.** After signing in, the app says what it is and
@@ -6993,6 +7033,11 @@ holds what each token would gain and lose, worked out from what applies to it
 and to the group; the owner's page shows it, the assistant is told none of it
 (`ownerOnly`), and the yes works it out again and changes nothing if it came
 out differently. `list_token_groups` answers names and who is in which group.
+
+It may also propose a token's name and its end (`rename_token`, `revoke_token`,
+`token-changes.ts`): a `token_change` request that always asks and changes
+nothing if the token was renamed, revoked or expired since. A token may be the
+one that asks, which the page says. The owner's phone is not among them.
 
 An answer that leaves a standing rule ("Always allow", "Allow for", or the
 same for a site, an exit, scripts at a site or a secret at a site) also

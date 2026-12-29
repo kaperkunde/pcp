@@ -98,6 +98,9 @@ COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/prisma/migrations ./prisma/migrations
 COPY docker/start.cjs ./start.cjs
 COPY docker/peer-stamp.cjs ./peer-stamp.cjs
+# A consistent copy of the database while PCP runs, for a host's backups
+# (`docker exec <container> node /app/scripts/snapshot.mjs <out>`).
+COPY --chmod=0644 scripts/snapshot.mjs ./scripts/snapshot.mjs
 # The Linux installer (install.sh), for the installer on the host: when it
 # updates PCP, it reads this file out of the image it has just pulled, in a
 # container of its own with no network, and runs it in place of the copy it

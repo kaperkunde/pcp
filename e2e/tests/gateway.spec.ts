@@ -144,6 +144,9 @@ test("issues an API token and describes the servers behind it", async ({
       // Groups of tokens, by name, and proposed.
       "list_token_groups",
       "propose_token_group",
+      // A token's name, and ending it, proposed.
+      "rename_token",
+      "revoke_token",
       // A server's limits, read and proposed (#143).
       "get_server_limits",
       "propose_server_limits",
@@ -155,6 +158,7 @@ test("issues an API token and describes the servers behind it", async ({
       // A server's name, words and On switch, and taking it out, proposed.
       "change_server",
       "remove_server",
+      "clear_sites",
       // The owner's settings, read and proposed (#264).
       "get_settings",
       "propose_settings_change",

@@ -20,7 +20,9 @@ import { MAX_HANDLE_DEPTH, missingResultMessage } from "../result-handles"
 import {
   handleOf,
   keepBytes,
+  KeptFullError,
   keepResult,
+  notKeptNotice,
   openResult,
   resultNotice,
 } from "../tool-results"
@@ -1250,16 +1252,21 @@ export async function runProgram(
       return refuse(`A run keeps at most ${MAX_KEEPS_PER_RUN} values.`)
     }
 
-    const kept = await keepResult(scope.ctx, {
-      tokenId,
-      serverId: null,
-      toolName: label,
-      text: payload.value,
-      mediaType: type,
-      name,
-    })
+    try {
+      const kept = await keepResult(scope.ctx, {
+        tokenId,
+        serverId: null,
+        toolName: label,
+        text: payload.value,
+        mediaType: type,
+        name,
+      })
 
-    return { ok: true, value: handleOf(kept) }
+      return { ok: true, value: handleOf(kept) }
+    } catch (error) {
+      if (!(error instanceof KeptFullError)) throw error
+      return refuse(error.message)
+    }
   }
 
   /** Bytes sent as base64, kept as a file of the token's. */
@@ -1775,15 +1782,24 @@ async function shownOutput(
     return output.trimEnd() + lost
   }
 
-  const kept = await keepResult(scope.ctx, {
-    tokenId: scope.tokenId,
-    serverId: null,
-    toolName: "run_code",
-    text: output,
-    mediaType: "text/plain",
-  })
+  let notice: string
 
-  return `${output.slice(0, SHOWN_OUTPUT_CHARS)}\n${resultNotice(kept)}${lost}`
+  try {
+    notice = resultNotice(
+      await keepResult(scope.ctx, {
+        tokenId: scope.tokenId,
+        serverId: null,
+        toolName: "run_code",
+        text: output,
+        mediaType: "text/plain",
+      }),
+    )
+  } catch (error) {
+    if (!(error instanceof KeptFullError)) throw error
+    notice = notKeptNotice(error)
+  }
+
+  return `${output.slice(0, SHOWN_OUTPUT_CHARS)}\n${notice}${lost}`
 }
 
 /**
@@ -1803,13 +1819,20 @@ async function shownReturn(
     return `(${returned.length.toLocaleString("en")} characters of JSON, more than a run passes on: ${limits.textChars.toLocaleString("en")}. Return less, or keep it with pcp.keep and return the handle.)`
   }
 
-  const kept = await keepResult(scope.ctx, {
-    tokenId: scope.tokenId,
-    serverId: null,
-    toolName: "run_code",
-    text: returned,
-    mediaType: "application/json",
-  })
+  let kept: Awaited<ReturnType<typeof keepResult>>
+
+  try {
+    kept = await keepResult(scope.ctx, {
+      tokenId: scope.tokenId,
+      serverId: null,
+      toolName: "run_code",
+      text: returned,
+      mediaType: "application/json",
+    })
+  } catch (error) {
+    if (!(error instanceof KeptFullError)) throw error
+    return `${returned.slice(0, SHOWN_RETURN_CHARS)}\n${notKeptNotice(error)}`
+  }
 
   return `${JSON.stringify(handleOf(kept, returned.slice(0, 200)))}\n(PCP kept the value as result ${kept.id}, ${returned.length.toLocaleString("en")} characters of JSON: read it with read_result, or pass {"$result": "${kept.id}"} to a tool.)`
 }

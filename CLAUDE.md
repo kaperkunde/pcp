@@ -566,11 +566,27 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   `server_change` request that always asks, shows each value now and after,
   and is made through the owner's own functions only while its `basis`
   holds. That is all an assistant may propose of a mail or calendar account,
-  an SSH server or a storage folder beside its limits and levels: never an
-  address, a credential, public-only or read-only. It never removes a
+  an SSH server or a storage folder beside its limits and levels, with
+  read-only for a mail or calendar account or a storage folder (never PCP's
+  own store), `disconnect` for an OAuth sign-in (never Google's) and
+  `clear_alert` (only what `alertClearable` says clearing helps): never an
+  address, a credential or public-only. It never removes a
   service, an SSH server, a store, a Google server, one a service registered
   or PCP's own (a wrapper is `delete_wrapper`'s). Add a test for each new
   field or kind (`server-changes.test.ts`).
+- A token's name and its end (`lib/core/token-changes.ts`, `rename_token`,
+  `revoke_token`): a `token_change` request that always asks, by the token's
+  name, and changes nothing once the token was renamed, revoked or expired.
+  The phone's token is never named. Making one, its options and its reach stay
+  the owner's.
+- PCP Log (`lib/core/log-server/`, kind `log`, an ordinary server's tools at
+  the owner's levels, one per vault, always there): `read_own_log`, allowed for
+  all tokens when it is made, and `read_other_logs`, ask to start. Which lines
+  a token gets is decided by its own id, never by an argument. Another
+  assistant's line is its name, the tool, time, outcome and duration: never the
+  error, secret, site, exit or request, nor a filter that would tell of one.
+  The AI agent's lines (`ai_agent`), a phone's and a deleted token's are in
+  neither. A new field gets a test (`log-server/server.test.ts`).
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
   for a support system. On the owner's press a report goes without one to the
   app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts
@@ -1117,6 +1133,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   or one that carries a credential, and never follows a redirect to another
   site: that site gets its own decision. A site the token has no line for
   gets one of its own on first sight, so the owner sees every site it tried.
+  Those lines (`met-sites.ts`) make room by themselves, the longest unused
+  first, and are cleared by the owner or a `met_sites_clear` request
+  (`clear_sites`); a line that decides anything never is, and no count of
+  lines ever refuses a site.
   Its limits go in `fetch/limits.ts`. Sites stay out of the request log.
   A site that answers `cf-mitigated: challenge` is read again through the
   vault's browser (`browser/solve.ts`): GET only, in a context of its own that

@@ -83,7 +83,11 @@ export type Found = {
 
 export type StorageFolder = {
   rootReal: string
-  list(path: string, limit?: number): Promise<Listing>
+  /**
+   * A folder's entries, MAX_LIST_ENTRIES at most; `cap` raises that for
+   * what has to see them all (zip.ts).
+   */
+  list(path: string, limit?: number, cap?: number): Promise<Listing>
   find(
     path: string,
     test: (name: string) => boolean,
@@ -598,12 +602,9 @@ export async function openFolder(
   const folder: StorageFolder = {
     rootReal,
 
-    async list(raw, limit = MAX_LIST_ENTRIES) {
+    async list(raw, limit = MAX_LIST_ENTRIES, cap = MAX_LIST_ENTRIES) {
       const { real } = await folderToRead(raw)
-      const { entries, more } = await entriesOf(
-        real,
-        Math.min(limit, MAX_LIST_ENTRIES),
-      )
+      const { entries, more } = await entriesOf(real, Math.min(limit, cap))
       const base = relative(real)
       const out: Entry[] = []
       const here = relativeTo(rootReal, real)

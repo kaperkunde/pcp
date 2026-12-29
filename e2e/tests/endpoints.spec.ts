@@ -279,6 +279,9 @@ const GATEWAY_TOOLS = [
   // Groups of tokens, by name, and proposed.
   "list_token_groups",
   "propose_token_group",
+  // A token's name, and ending it, proposed.
+  "rename_token",
+  "revoke_token",
   // A server's limits, read and proposed (#143).
   "get_server_limits",
   "propose_server_limits",
@@ -293,6 +296,7 @@ const GATEWAY_TOOLS = [
   // A server's name, words and On switch, and taking it out, proposed.
   "change_server",
   "remove_server",
+  "clear_sites",
   // PCP's version and update, the owner's secrets, a service's sign-in.
   "change_secret_scope",
   "connect_account",

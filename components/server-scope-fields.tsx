@@ -19,12 +19,15 @@ type ScopeServer = { id: string; name: string; kind?: ServerKind }
  *
  * `choices` (the default) is two cards side by side with the servers under
  * them, for a form of its own (connecting an assistant, an app signing in);
+ * Without `selected` (a token being made) PCP Log is ticked: an assistant
+ * reads its own log unless the owner says otherwise.
+ *
  * `rows` sits inside a List on the assistant's page.
  */
 export function ServerScopeFields({
   servers,
   allowAll = true,
-  selected = [],
+  selected = servers.flatMap(({ id, kind }) => (kind === "log" ? [id] : [])),
   variant = "choices",
   disabled = false,
 }: {

@@ -31,6 +31,7 @@ import {
 import { hardPageHint, noteSiteFetch } from "./fetch/hard-page"
 import { groupDecides, groupIdOf } from "./token-group-rows"
 import { newId } from "./ids"
+import { makeRoomForSite } from "./met-sites"
 import { visible, type ShownText } from "./permission-rules"
 import {
   fetchWeb,
@@ -38,7 +39,11 @@ import {
   type FetchAnswer,
   type FetchOptions,
 } from "./fetch/fetch"
-import { MAX_FETCH_RULES } from "./fetch/limits"
+import {
+  fetchBudgetRefusal,
+  spendFetch,
+  spendFetchedBytes,
+} from "./fetch/budget"
 import type { ExitDialer } from "./exits/dial"
 import { listExitLevels, type ExitLevelView } from "./exits/exits"
 import { recordSite, siteCooling } from "./gate"
@@ -67,7 +72,8 @@ import {
  *
  * A site an assistant reaches for the first time gets a line of its own on
  * the token's page, following the method levels, so the owner sees every
- * site it tried and can decide each one. A line can be the token's own or
+ * site it tried and can decide each one; those without a level make room for
+ * newer ones by themselves (met-sites.ts). A line can be the token's own or
  * for all tokens; the token's own wins. Private addresses are one more
  * line ("private"), which only the owner sets: blocked without one.
  */
@@ -210,16 +216,6 @@ export function fetchHostOf(args: Pick<FetchArgs, "url">): string {
   return siteKey(new URL(args.url))
 }
 
-async function roomForOneMore(vaultId: string): Promise<void> {
-  const count = await db().webFetchRule.count({ where: { vaultId } })
-
-  if (count >= MAX_FETCH_RULES) {
-    throw invalid(
-      `PCP keeps at most ${MAX_FETCH_RULES.toLocaleString("en")} web fetch sites and method settings. Remove some on a token's page first.`,
-    )
-  }
-}
-
 function isUniqueViolation(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -262,7 +258,7 @@ export async function decideSite(
   const rules = await loadFetchRules(scope.ctx, scope.tokenId)
 
   if (!knowsSite(rules, host)) {
-    await roomForOneMore(scope.ctx.vaultId)
+    await makeRoomForSite(scope.ctx)
     const id = newId()
 
     try {
@@ -398,7 +394,8 @@ export async function writeSiteAccess(
  *
  * Every request waits for the site's turn (lib/core/pacing/): each one
  * fetch/fetch.ts sends, redirects on the site included, and the read
- * through the browser, each up to the one deadline.
+ * through the browser, each up to the one deadline. On a hosted PCP each
+ * one also counts against the day's budget (fetch/budget.ts).
  */
 export async function runFetch(
   ctx: VaultContext,
@@ -437,11 +434,15 @@ export async function runFetch(
 ): Promise<CallToolResult> {
   const host = fetchHostOf(args)
   const pace = async (site: string) => {
+    const broke = await fetchBudgetRefusal()
+    if (broke) return pacedResult(broke)
     // A site cooling down (lib/core/gate/) is not asked at all.
     const cooling = siteCooling(ctx, site)
     if (cooling) return pacedResult(cooling)
     const paced = await paceSite(ctx, site, "web_fetch", { deadline })
-    return paced ? pacedResult(paced) : null
+    if (paced) return pacedResult(paced)
+    const spent = await spendFetch()
+    return spent ? pacedResult(spent) : null
   }
   const options = {
     allowPrivate: await privateAllowedFor(ctx, tokenId),
@@ -483,6 +484,8 @@ export async function runFetch(
     })
     throw error
   }
+
+  await spendFetchedBytes(answer.bytes ?? 0)
 
   // Counted and read for throttling, unless the gate or pacing refused it.
   const cooled =
@@ -871,12 +874,6 @@ export async function setFetchMethod(
     return
   }
 
-  const existing = await findRule(ctx, tokenId, "method", key)
-
-  if (!existing) {
-    await roomForOneMore(ctx.vaultId)
-  }
-
   await db().webFetchRule.upsert({
     where: where(ctx, tokenId, "method", key),
     create: {
@@ -927,12 +924,6 @@ export async function setFetchPrivate(
     return
   }
 
-  const existing = await findRule(ctx, tokenId, "private", PRIVATE_KEY)
-
-  if (!existing) {
-    await roomForOneMore(ctx.vaultId)
-  }
-
   await db().webFetchRule.upsert({
     where: where(ctx, tokenId, "private", PRIVATE_KEY),
     create: {
@@ -961,10 +952,6 @@ export async function setFetchSite(
   const access = fromSiteLevel(parseSiteLevel(level))
   const existing = await findRule(ctx, tokenId, "site", key)
   const shared = existing ? null : await findRule(ctx, ALL_TOKENS, "site", key)
-
-  if (!existing && !shared) {
-    await roomForOneMore(ctx.vaultId)
-  }
 
   const id = newId()
   await sealRuleRows(ctx, "site", key)
@@ -1103,14 +1090,7 @@ export async function addFetchSite(
   const key = normalizeSite(input.site)
   const access = fromSiteLevel(parseSiteLevel(input.level))
   const vaultId = ctx.vaultId
-  const mine = await findRule(ctx, tokenId, "site", key)
-  const all = await findRule(ctx, ALL_TOKENS, "site", key)
   const scope = input.shared ? ALL_TOKENS : tokenId
-
-  if (input.shared ? !all && !mine : !mine) {
-    await roomForOneMore(vaultId)
-  }
-
   const id = newId()
   await sealRuleRows(ctx, "site", key)
   await db().$transaction([
