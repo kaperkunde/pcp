@@ -5,10 +5,16 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import { storeTools, type SyncResult } from "../catalogue"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { NotInEditionError, notInEditionMessage } from "../edition"
 import { invalid, isPcpError, PcpError } from "../errors"
 import { newId } from "../ids"
 import { errorToolResult, jsonToolResult } from "../json-result"
 import { argumentsResult, familyError, withNotes } from "../tools/family"
+import {
+  AddressBlockedError,
+  connectTarget,
+  type HostLookup,
+} from "../openapi/address"
 import { makeRedactor } from "../openapi/redact"
 import { markdownLink } from "../owner-link"
 import {
@@ -170,6 +176,30 @@ function normalize(input: SshServerInput) {
   }
 }
 
+/**
+ * On a hosted PCP (no private addresses), refuses a host that is, or
+ * resolves to, a private or local address as the owner adds or changes the
+ * server, in the edition's words (`not_in_edition`). A name that does not
+ * resolve now is let through: every connection checks again
+ * (ssh/client.ts, connectTarget). Self-hosted, nothing is looked up.
+ */
+export async function refusePrivateSshHost(
+  url: string,
+  lookup?: HostLookup,
+): Promise<void> {
+  const { host } = parseSshAddress(url)
+
+  try {
+    await connectTarget(host, lookup ? { lookup } : {})
+  } catch (error) {
+    if (error instanceof AddressBlockedError) {
+      const refused = new NotInEditionError("privateAddresses")
+      refused.message = `${host} is, or resolves to, a private or local address. ${notInEditionMessage("privateAddresses")}`
+      throw refused
+    }
+  }
+}
+
 /** The managed secret holding a server's key: named after it, like OAuth's. */
 export function sshKeySecretName(serverId: string): string {
   return `ssh/${serverId}`
@@ -189,6 +219,7 @@ export async function createSshServer(
   input: SshServerInput,
 ): Promise<{ id: string }> {
   const data = normalize(input)
+  await refusePrivateSshHost(data.url)
   const id = newId()
   const slug = await uniqueSlug(ctx, slugify(data.name))
   const key = generateOwnKey(`pcp-${slug}`)
@@ -245,6 +276,10 @@ export async function updateSshServer(
   const existing = await sshServer(ctx, id)
   const data = normalize(input)
   const moved = data.url !== existing.url
+
+  if (moved) {
+    await refusePrivateSshHost(data.url)
+  }
 
   await writeServer(ctx, id, {
     ...data,

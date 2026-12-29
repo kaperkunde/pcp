@@ -2,6 +2,7 @@ import { statfsSync } from "node:fs"
 import os from "node:os"
 
 import { dataDir } from "../data-dir"
+import { hostedCaps } from "../edition"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import {
@@ -126,6 +127,35 @@ function clamp(value: number, { min, max }: Bound): number {
   return Math.min(max, Math.max(min, value))
 }
 
+/** The operator's caps on a hosted PCP (lib/core/edition.ts), per setting. */
+export type ResourceCaps = Record<ResourceField, number>
+
+function currentCaps(): ResourceCaps | null {
+  return hostedCaps()?.resources ?? null
+}
+
+/**
+ * The bounds each setting is held to: RESOURCE_BOUNDS, and on a PCP
+ * pcp.gg hosts, at most the operator's cap. The owner may choose less,
+ * never more; PCP's own pick and a value saved before are held to it too.
+ */
+export function resourceBounds(
+  caps: ResourceCaps | null = currentCaps(),
+): Record<ResourceField, Bound> {
+  if (!caps) {
+    return RESOURCE_BOUNDS
+  }
+
+  return Object.fromEntries(
+    FIELDS.map((field) => {
+      const { min, max } = RESOURCE_BOUNDS[field]
+      const capped = Math.max(min, Math.min(max, caps[field]))
+
+      return [field, { min, max: capped }]
+    }),
+  ) as Record<ResourceField, Bound>
+}
+
 /** What the machine has, read now. */
 export function readMachine(): Machine {
   const total = os.totalmem()
@@ -159,55 +189,77 @@ export function readMachine(): Machine {
 export function chooseResources(
   config: ResourceConfig,
   machine: Machine,
+  caps: ResourceCaps | null = currentCaps(),
 ): ResourceChoice {
   const memoryMb = machine.memoryBytes / MB
-  const programMemoryMb =
+  // Each value at most the operator's cap, as it is worked out, so what
+  // follows from it (programs at once from a program's memory) follows the
+  // capped value.
+  const cap = (field: ResourceField, value: number) =>
+    caps ? Math.min(value, caps[field]) : value
+  const programMemoryMb = cap(
+    "programMemoryMb",
     config.programMemoryMb ??
-    clamp(
-      Math.floor((memoryMb * AUTO_PROGRAM_MEMORY_SHARE) / 64) * 64,
-      AUTO_PROGRAM_MEMORY_MB,
-    )
-  const programsAtOnce =
-    config.programsAtOnce ??
-    clamp(
-      Math.min(
-        machine.processors,
-        Math.floor((memoryMb * AUTO_PROGRAMS_MEMORY_SHARE) / programMemoryMb),
+      clamp(
+        Math.floor((memoryMb * AUTO_PROGRAM_MEMORY_SHARE) / 64) * 64,
+        AUTO_PROGRAM_MEMORY_MB,
       ),
-      AUTO_PROGRAMS_AT_ONCE,
-    )
-  const fileMb =
+  )
+  const programsAtOnce = cap(
+    "programsAtOnce",
+    config.programsAtOnce ??
+      clamp(
+        Math.min(
+          machine.processors,
+          Math.floor((memoryMb * AUTO_PROGRAMS_MEMORY_SHARE) / programMemoryMb),
+        ),
+        AUTO_PROGRAMS_AT_ONCE,
+      ),
+  )
+  const fileMb = cap(
+    "fileMb",
     config.fileMb ??
-    clamp(Math.floor(programMemoryMb * AUTO_FILE_SHARE), AUTO_FILE_MB)
-  const keptMb =
+      clamp(Math.floor(programMemoryMb * AUTO_FILE_SHARE), AUTO_FILE_MB),
+  )
+  const keptMb = cap(
+    "keptMb",
     config.keptMb ??
-    Math.max(
-      fileMb,
-      machine.disk
-        ? clamp(
-            Math.floor((machine.disk.freeBytes / MB) * AUTO_KEPT_DISK_SHARE),
-            AUTO_KEPT_MB,
-          )
-        : FALLBACK_KEPT_MB,
-    )
+      Math.max(
+        fileMb,
+        machine.disk
+          ? clamp(
+              Math.floor((machine.disk.freeBytes / MB) * AUTO_KEPT_DISK_SHARE),
+              AUTO_KEPT_MB,
+            )
+          : FALLBACK_KEPT_MB,
+      ),
+  )
 
-  const browserIdleMinutes =
-    config.browserIdleMinutes ?? AUTO_BROWSER_IDLE_MINUTES
-  const storeMb =
+  const browserIdleMinutes = cap(
+    "browserIdleMinutes",
+    config.browserIdleMinutes ?? AUTO_BROWSER_IDLE_MINUTES,
+  )
+  const storeMb = cap(
+    "storeMb",
     config.storeMb ??
-    Math.max(
-      fileMb,
-      machine.disk
-        ? clamp(
-            Math.floor((machine.disk.totalBytes / MB) * AUTO_STORE_DISK_SHARE),
-            AUTO_STORE_MB,
-          )
-        : FALLBACK_STORE_MB,
-    )
+      Math.max(
+        fileMb,
+        machine.disk
+          ? clamp(
+              Math.floor(
+                (machine.disk.totalBytes / MB) * AUTO_STORE_DISK_SHARE,
+              ),
+              AUTO_STORE_MB,
+            )
+          : FALLBACK_STORE_MB,
+      ),
+  )
 
-  const specMb =
+  const specMb = cap(
+    "specMb",
     config.specMb ??
-    clamp(Math.floor(memoryMb * AUTO_SPEC_MEMORY_SHARE), AUTO_SPEC_MB)
+      clamp(Math.floor(memoryMb * AUTO_SPEC_MEMORY_SHARE), AUTO_SPEC_MB),
+  )
 
   return {
     programMemoryMb,
@@ -287,6 +339,7 @@ export function checkResourceConfig(
   machine: Machine,
 ): ResourceConfig {
   const checked = { ...EMPTY_CONFIG }
+  const bounds = resourceBounds()
 
   for (const field of FIELDS) {
     const value = config[field]
@@ -295,11 +348,15 @@ export function checkResourceConfig(
       continue
     }
 
-    const { min, max } = RESOURCE_BOUNDS[field]
+    const { min, max } = bounds[field]
 
     if (!Number.isInteger(value) || value < min || value > max) {
       throw invalid(
-        `${LABELS[field]} is a whole number from ${min.toLocaleString("en")} to ${max.toLocaleString("en")}.`,
+        `${LABELS[field]} is a whole number from ${min.toLocaleString("en")} to ${max.toLocaleString("en")}${
+          max < RESOURCE_BOUNDS[field].max
+            ? " on this PCP, as pcp.gg hosts it"
+            : ""
+        }.`,
       )
     }
 
@@ -365,10 +422,13 @@ export async function getResourceConfig(): Promise<ResourceConfig> {
       RESOURCES_CONFIG_KEY,
     )
   const config = { ...EMPTY_CONFIG }
+  // A value saved above what a hosted PCP's caps allow (before a restore,
+  // or before pcp.gg lowered a cap) is PCP's pick again, within the cap.
+  const bounds = resourceBounds()
 
   for (const field of FIELDS) {
     const value = stored?.[field]
-    const { min, max } = RESOURCE_BOUNDS[field]
+    const { min, max } = bounds[field]
 
     if (
       typeof value === "number" &&
@@ -463,8 +523,10 @@ export type ResourcesOverview = {
   automatic: ResourceChoice
   machine: Machine
   limits: ResourceLimits
-  bounds: typeof RESOURCE_BOUNDS
+  bounds: Record<ResourceField, Bound>
   maxProgramsMemoryMb: number
+  /** pcp.gg caps the settings (a hosted PCP): the owner may only lower them. */
+  capped: boolean
 }
 
 export async function resourcesOverview(): Promise<ResourcesOverview> {
@@ -477,9 +539,10 @@ export async function resourcesOverview(): Promise<ResourcesOverview> {
     automatic: automaticResources(config, machine),
     machine,
     limits,
-    bounds: RESOURCE_BOUNDS,
+    bounds: resourceBounds(),
     maxProgramsMemoryMb: Math.floor(
       (machine.memoryBytes / MB) * MAX_PROGRAMS_MEMORY_SHARE,
     ),
+    capped: currentCaps() !== null,
   }
 }

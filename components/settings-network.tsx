@@ -33,6 +33,7 @@ export function NetworkSection({
   desktop,
   notice,
   username,
+  managed = false,
 }: {
   network: NetworkOverview
   /** The address assistants are told, from the public address or the request. */
@@ -48,6 +49,12 @@ export function NetworkSection({
   notice: boolean
   /** The vault's name, for confirming a change of the public address. */
   username: string
+  /**
+   * pcp.gg keeps the address and the connection (a hosted PCP,
+   * lib/core/edition.ts): the pcp.gg row alone, read only, and nothing
+   * that sets the address, dynamic DNS or HTTPS.
+   */
+  managed?: boolean
 }) {
   return (
     <ListSection title="Network">
@@ -55,7 +62,11 @@ export function NetworkSection({
         <Disclosure
           inList
           title={`Reachable at ${new URL(publicUrl).host}`}
-          description={`${howReached(network, outside)}. Open to change how PCP is reached.`}
+          description={
+            managed
+              ? "Managed by pcp.gg: this PCP's name, its connection and HTTPS."
+              : `${howReached(network, outside)}. Open to change how PCP is reached.`
+          }
           icon={
             <IconTile
               icon={Globe}
@@ -65,34 +76,46 @@ export function NetworkSection({
           }
           defaultOpen={notice}
         >
-          {outside ? (
+          {outside && !managed ? (
             <OutsideAccessCard address={publicUrl} desktop={desktop} />
           ) : null}
-          <List className="border border-separator bg-transparent">
-            <PublicUrlForm
-              pinned={pinned ?? ""}
-              detected={detected}
-              username={username}
-            />
-            <PcpggCard
-              variant="row"
-              pcpgg={network.pcpgg}
-              ports={network.ports}
-              pinnedPublicUrl={pinned}
-              username={username}
-            />
-            <DdnsCard variant="row" ddns={network.ddns} />
-            <HttpsCard
-              variant="row"
-              https={network.https}
-              turnedOff={network.httpsTurnedOff}
-              ddnsName={network.ddnsName}
-              ports={network.ports}
-              pinnedPublicUrl={pinned}
-              username={username}
-              pcpggName={network.pcpgg ? network.pcpgg.name : undefined}
-            />
-          </List>
+          {managed ? (
+            <List className="border border-separator bg-transparent">
+              <PcpggCard
+                variant="row"
+                pcpgg={network.pcpgg}
+                ports={network.ports}
+                pinnedPublicUrl={publicUrl}
+                username={username}
+              />
+            </List>
+          ) : (
+            <List className="border border-separator bg-transparent">
+              <PublicUrlForm
+                pinned={pinned ?? ""}
+                detected={detected}
+                username={username}
+              />
+              <PcpggCard
+                variant="row"
+                pcpgg={network.pcpgg}
+                ports={network.ports}
+                pinnedPublicUrl={pinned}
+                username={username}
+              />
+              <DdnsCard variant="row" ddns={network.ddns} />
+              <HttpsCard
+                variant="row"
+                https={network.https}
+                turnedOff={network.httpsTurnedOff}
+                ddnsName={network.ddnsName}
+                ports={network.ports}
+                pinnedPublicUrl={pinned}
+                username={username}
+                pcpggName={network.pcpgg ? network.pcpgg.name : undefined}
+              />
+            </List>
+          )}
         </Disclosure>
       </List>
     </ListSection>

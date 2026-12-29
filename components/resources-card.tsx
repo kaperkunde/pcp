@@ -107,6 +107,9 @@ export function ResourcesCard({ overview }: { overview: ResourcesOverview }) {
             ? `, and ${size(machine.disk.freeBytes)} free where it keeps its data`
             : ""}
           .
+          {overview.capped
+            ? " pcp.gg hosts this PCP and sets the most each may be: you can choose less, not more."
+            : null}
         </>
       }
     >

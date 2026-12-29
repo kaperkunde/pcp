@@ -16,6 +16,7 @@ import {
   runDdnsRound,
   saveDdnsStatus,
 } from "./ddns"
+import { hostSettingsManaged } from "../edition"
 import { PCP_VERSION } from "../version"
 import { appTarget, Edge, type EdgeStatus, httpPort, httpsPort } from "./edge"
 import {
@@ -213,7 +214,12 @@ export function reconcileNetwork(
     // loopback, at ports the system picks. Ports 80 and 443 there would gain
     // nothing, and a Mac refuses them to an app on 127.0.0.1 (it allows them
     // only on every interface), as it does in the desktop app.
-    const viaPcpgg = tls?.via === "pcpgg"
+    //
+    // Where pcp.gg keeps the machine's settings (lib/core/edition.ts),
+    // nothing but the connector ever reaches them, whatever the setting:
+    // a hosted PCP publishes no port, and pcp.gg passes on what it cannot
+    // read.
+    const viaPcpgg = tls?.via === "pcpgg" || hostSettingsManaged()
     const host = viaPcpgg ? "127.0.0.1" : undefined
 
     if (state.edge && state.edge.host !== host) {

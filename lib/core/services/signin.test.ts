@@ -35,7 +35,14 @@ import {
 import { setupVault } from "../vault"
 import type { ServiceDefinitionInput } from "./definition"
 import { startFakeDocker, type FakeDocker } from "./fake-docker"
-import { checkSigninUrl, readExpiry, signinCheck, signinResult } from "./signin"
+import {
+  checkSigninUrl,
+  readExpiry,
+  signinCheck,
+  signinResult,
+  startSignin,
+  type SigninTarget,
+} from "./signin"
 
 const signedIn = vi.hoisted(() => ({ ctx: null as unknown }))
 
@@ -482,6 +489,32 @@ describe("the owner's sign-in page", { timeout: 30_000 }, () => {
         await (db()[table] as { count: () => Promise<number> }).count(),
         table,
       ).toBe(0)
+    }
+  })
+
+  it("shows the start tool's own instructions, bounded and with nothing hidden", async () => {
+    const start = async (next: unknown) =>
+      startSignin(
+        {
+          server: { name: "Sessions" },
+          signin: { start: { tool: "login_start", url: "url" } },
+        } as unknown as SigninTarget,
+        async () => ({
+          content: [],
+          structuredContent: { url: PROVIDER, next },
+        }),
+      )
+
+    expect(
+      (await start("Copy the page's\n whole\u202e address\u200b.\u{e0041}"))
+        .instructions,
+    ).toBe("Copy the page's whole address.")
+    expect((await start("a".repeat(2000))).instructions).toBe(
+      `${"a".repeat(500)}…`,
+    )
+
+    for (const next of [undefined, null, 7, "", " \u200b "]) {
+      expect((await start(next)).instructions).toBeNull()
     }
   })
 
