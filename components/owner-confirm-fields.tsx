@@ -25,9 +25,11 @@ import { TOUCH_ID_REJECTED } from "@/lib/core/constants"
  * place of the password.
  *
  * The fields a password manager sees stay the account and the password (see
- * UsernameField); the key travels in a hidden field that is emptied again as
- * soon as the form has read it, so a password typed after a refused key is
- * the one sent.
+ * UsernameField). The button that sends them says neither "create" nor "new",
+ * and a step before this one is another form element, not this one reused
+ * (give each a key): Safari takes either for a sign-up. The key travels in a
+ * hidden field that is emptied again as soon as the form has read it, so a
+ * password typed after a refused key is the one sent.
  */
 export function OwnerConfirmFields({
   idPrefix,
