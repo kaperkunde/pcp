@@ -141,6 +141,11 @@ import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { fetchWeb } from "./fetch/fetch"
 import type { FetchArgs } from "./fetch/request"
 import { newId } from "./ids"
+import {
+  applyMetSitesClear,
+  describeMetSitesAsk,
+  type MetSitesAsk,
+} from "./met-sites"
 import { callDeadline } from "./pacing"
 import { createCalendarAccount } from "./caldav/accounts"
 import { createMailAccount } from "./mail/accounts"
@@ -665,6 +670,7 @@ export type PermissionAsk =
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
   | { kind: "token_group_change"; input: TokenGroupChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
+  | { kind: "met_sites_clear"; input: MetSitesAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
    * names calls that would ask: the owner answers once for all of them,
@@ -1551,6 +1557,11 @@ function describeAsk(ask: PermissionAsk): {
         target: `pcp_update:${ask.input.to}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "met_sites_clear":
+      return {
+        target: `met_sites_clear:${ask.input.tokens}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "run":
       // The whole run is its identity: the program, its language and entry,
       // the declaration and what of it asks.
@@ -1629,6 +1640,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "propose_token_group"
     case "pcp_update":
       return "update_pcp"
+    case "met_sites_clear":
+      return "clear_sites"
     case "run":
       return ask.input.entry
     // A skill is changed through the memory tool, as a memory is.
@@ -2265,6 +2278,12 @@ async function summarizeRow(
       warning: null,
       toolGroups: shown,
     }
+  }
+
+  if (row.kind === "met_sites_clear") {
+    const asked = await describeMetSitesAsk(ctx, args as MetSitesAsk, row)
+
+    return { ...asked, lines: [...asked.lines, asker] }
   }
 
   if (row.kind === "pcp_update") {
@@ -4910,17 +4929,29 @@ export async function decidePermission(
                                                                 ) as PcpUpdateAsk,
                                                               ),
                                                             )
-                                                          : await executeRegister(
-                                                              ctx,
-                                                              row,
-                                                              publicUrl,
-                                                              executor,
-                                                              typedValue,
-                                                              allowPrivate ===
-                                                                true,
-                                                              chosenAccess,
-                                                              chosenLimits,
-                                                            )
+                                                          : kind ===
+                                                              "met_sites_clear"
+                                                            ? text(
+                                                                await applyMetSitesClear(
+                                                                  ctx,
+                                                                  readArgs(
+                                                                    ctx,
+                                                                    row,
+                                                                  ) as MetSitesAsk,
+                                                                  row,
+                                                                ),
+                                                              )
+                                                            : await executeRegister(
+                                                                ctx,
+                                                                row,
+                                                                publicUrl,
+                                                                executor,
+                                                                typedValue,
+                                                                allowPrivate ===
+                                                                  true,
+                                                                chosenAccess,
+                                                                chosenLimits,
+                                                              )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {

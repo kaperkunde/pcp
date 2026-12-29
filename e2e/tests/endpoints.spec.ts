@@ -293,6 +293,7 @@ const GATEWAY_TOOLS = [
   // A server's name, words and On switch, and taking it out, proposed.
   "change_server",
   "remove_server",
+  "clear_sites",
   // PCP's version and update, the owner's secrets, a service's sign-in.
   "change_secret_scope",
   "connect_account",

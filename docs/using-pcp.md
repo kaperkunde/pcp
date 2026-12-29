@@ -326,6 +326,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `sync_repository`         | Proposes syncing one now; you see which items it pushes, and the assistant hears only how many went which way.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `change_server`           | Proposes a change to a server: its name, short name, description or tools' descriptions, or turning it on or off. You see each value now and after; its address, sign-in, levels and your note stay as they are. An API endpoint's or a wrapper's own words go through `update_endpoint` and `update_wrapper`.                                                                                                                                                                                                                                        |
 | `remove_server`           | Proposes taking an MCP server, API endpoint, mail or calendar account out of PCP (a Destructive tool); you see what goes with it and what still uses it. Your secrets stay. A service, SSH server, store or the browser only you remove, on its page.                                                                                                                                                                                                                                                                                                 |
+| `clear_sites`             | Proposes clearing the sites assistants reached for and you gave no level, its own token's or every token's; no level changes, and nothing goes until you agree.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `delete_secret`           | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The settings an assistant may read and propose are the AI agent's model, steps
@@ -617,7 +618,11 @@ requests too. What it may do is on the token's page:
   the first time it tries, set to **Use the method settings**, and asks you
   then unless that method is allowed. Give a site a level of its own and it
   decides every request there, whatever the method. You can add a site before
-  any assistant asks for it, and remove one.
+  any assistant asks for it, and remove one. **Clear sites without a level**
+  takes out all those an assistant only tried, for this token or for every
+  one; no level changes. PCP keeps the last 5,000 of them and makes room by
+  itself, so a full list never stops an assistant; sites you gave a level or
+  added stay, however many.
 
 A request that asks you offers **Allow once**, **Allow this site for** a
 while, **Always allow this site**, **Block this site** and **Not now**. A site is its host: `example.com` and

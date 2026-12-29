@@ -83,6 +83,33 @@ test("the first request to a site asks the owner and lists the site", async ({
   expect(upstream.pageHits).toEqual([])
 })
 
+test("sites without a level are cleared at once, one with a level stays", async ({
+  page,
+  baseURL,
+}) => {
+  // Refused as private or asked about, it is listed either way.
+  await callTool(baseURL!, token, "web_fetch", {
+    url: "https://met.example/",
+  })
+  await openTokenAdvanced(page, tokenId)
+  await chooseLevel(page, `Web fetch ${site}`, "ask")
+  await expect(
+    page.getByRole("listitem", { name: "met.example", exact: true }),
+  ).toBeVisible()
+
+  page.once("dialog", (dialog) => dialog.accept())
+  await page
+    .getByRole("button", { name: /^Clear sites without a level/ })
+    .click()
+  await expect(page.getByText("Cleared 1 site.")).toBeVisible()
+  await expect(
+    page.getByRole("listitem", { name: "met.example", exact: true }),
+  ).toHaveCount(0)
+  await expect(
+    page.getByRole("listitem", { name: site, exact: true }),
+  ).toBeVisible()
+})
+
 test("allowing private addresses reaches the fake upstream's page, never PCP's own", async ({
   page,
   baseURL,
