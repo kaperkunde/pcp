@@ -1116,6 +1116,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   or one that carries a credential, and never follows a redirect to another
   site: that site gets its own decision. A site the token has no line for
   gets one of its own on first sight, so the owner sees every site it tried.
+  Those lines (`met-sites.ts`) make room by themselves, the longest unused
+  first, and are cleared by the owner or a `met_sites_clear` request
+  (`clear_sites`); a line that decides anything never is, and no count of
+  lines ever refuses a site.
   Its limits go in `fetch/limits.ts`. Sites stay out of the request log.
   A site that answers `cf-mitigated: challenge` is read again through the
   vault's browser (`browser/solve.ts`): GET only, in a context of its own that

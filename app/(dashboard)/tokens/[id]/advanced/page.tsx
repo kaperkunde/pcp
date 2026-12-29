@@ -25,6 +25,7 @@ import { listTokenGroups } from "@/lib/core/token-groups"
 import { listTokenToolAccess } from "@/lib/core/tool-access"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { getVault } from "@/lib/core/vault"
+import { metSitesUse } from "@/lib/core/met-sites"
 import { listFetchRules } from "@/lib/core/web-fetch"
 import { requireContext } from "@/lib/server/session"
 
@@ -53,6 +54,7 @@ export default async function TokenAdvancedPage({
     access,
     tokens,
     fetchRules,
+    metSites,
     vault,
     instructions,
     preview,
@@ -62,6 +64,7 @@ export default async function TokenAdvancedPage({
     listTokenToolAccess(ctx, id),
     listApiTokens(ctx),
     token.webFetch || browser ? listFetchRules(ctx, id) : null,
+    token.webFetch || browser ? metSitesUse(ctx, id) : null,
     getVault(ctx.vaultId),
     getTokenInstructions(ctx, id),
     instructionsPreview(ctx, id),
@@ -273,6 +276,7 @@ export default async function TokenAdvancedPage({
           <WebFetchCard
             tokenId={id}
             rules={fetchRules}
+            metSites={metSites ?? undefined}
             locked={locked}
             webFetch={token.webFetch}
             browser={browser}

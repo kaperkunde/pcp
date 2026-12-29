@@ -798,6 +798,14 @@ function PendingNote({ view }: { view: PermissionView }) {
           .
         </p>
       )
+    case "met_sites_clear":
+      return (
+        <p className={note}>
+          You can see and clear these sites yourself on an assistant&apos;s
+          Advanced page, under Web pages; one you want to decide for good gets a
+          level there. A site met after the assistant asked stays.
+        </p>
+      )
     case "token_group_change":
       return (
         <p className={note}>

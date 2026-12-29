@@ -230,6 +230,8 @@ async function factsOf(
         action: ask.input.base ? "create" : "change",
         items: ask.input.effects.length,
       }
+    case "met_sites_clear":
+      return { action: "delete" }
     case "repo_change":
     case "pcp_update":
       return {}

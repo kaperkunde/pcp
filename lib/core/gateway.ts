@@ -102,6 +102,7 @@ import {
   type MemoryCommand,
   type MemoryOutcome,
 } from "./memories"
+import { prepareMetSitesClear } from "./met-sites"
 import { registerNotificationTools } from "./gateway/notifications"
 import { registerVoiceTools, VOICE_TOOLS } from "./gateway/voice"
 import { PROPOSES, READS } from "./gateway/own-tools"
@@ -7294,6 +7295,46 @@ export function buildGatewayServer(
       return proposeForServer(args.server, (id) =>
         prepareServerRemoval(scope.ctx, id, args),
       )
+    },
+  })
+
+  register({
+    name: "clear_sites",
+    title: "Propose clearing sites",
+    description: `Remove web sites PCP lists because an assistant reached for them (web_fetch or the browser) and the owner gave no level: clear or purge the list on a token's page. PCP makes room for new sites by itself, so this is for tidying, when the owner asks. No level changes and nothing they set or added goes. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing goes until they agree. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      tokens: z
+        .enum(["own", "all"])
+        .optional()
+        .describe(
+          "own (the default): the sites this token reached for. all: every token's, revoked ones too.",
+        ),
+      reason: serverReasonArg,
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // Nothing to clear, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    async run(args: { tokens?: "own" | "all"; reason: string }) {
+      if (
+        !checkRateLimit(`sites-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+          .allowed
+      ) {
+        return tooManyCalls(
+          "That is a lot of proposals in a short time. Wait a few minutes.",
+        )
+      }
+
+      const ask = await prepareMetSitesClear(scope.ctx, scope.tokenId, args)
+
+      return ask
+        ? asked({ kind: "met_sites_clear", input: ask })
+        : ok(
+            { kind: "unchanged" },
+            { text: "Nothing to propose: there is no site without a level." },
+          )
     },
   })
 
