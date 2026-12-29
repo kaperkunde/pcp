@@ -18,6 +18,7 @@ import type {
 import {
   loadRulesNow,
   resolveAccessProposal,
+  resolvePhoneProposal,
   type AccessChange,
 } from "./access-requests"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "./agent/limits"
@@ -9458,73 +9459,107 @@ export function buildGatewayServer(
   register({
     name: "propose_tool_access",
     title: "Propose tool access",
-    description: `Propose tool levels and tiers in bulk, for the owner to save: which tools this token may run ("allowed" runs without asking, "ask" asks the owner first, "blocked" hides it from you), and how much each can do (tier "read", "write", "destructive", or "default" for its own, which decides the execute_* entry that runs it). Many at once and across servers. This changes nothing by itself: PCP fills them in on a page, marks what would change, and the owner reviews them, adjusts them if they like, and saves. Each change names a server, the tools (exact names, or patterns with * such as "list_*" or "*_invoice"; leave tools out for every tool on the server) and an access level, a tier, or both. A tier is every token's, and every server of the same definition's; PCP's own tools take a tier on the server "pcp". A change may also propose whether the owner's AI agent reviews the tools' calls (auto_review) and instructions for those reviews: what is fine to approve and what to flag, written from what each tool does; these too are every token's, and the owner reads and edits them before saving. Later changes override earlier ones, so set a whole server first and the exceptions after. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")} It says what they saved.`,
-    input: z.object({
-      changes: z
-        .array(
-          z
-            .object({
-              server: z
-                .string()
-                .describe("The server's short name, as in server/tool."),
-              tools: z
-                .array(z.string().min(1).max(200))
-                .max(500)
-                .optional()
-                .describe(
-                  'Tool names or patterns with * ("list_*"). Leave out for every tool on the server.',
-                ),
-              access: z
-                .enum(TOOL_ACCESS_LEVELS)
-                .optional()
-                .describe(
-                  '"allowed" (runs without asking), "ask" (asks the owner first) or "blocked" (hidden from you). Leave out to change the tier only.',
-                ),
-              tier: z
-                .enum([...TOOL_TIERS, "default"])
-                .optional()
-                .describe(
-                  '"read" (only reads), "write" (changes things, deletes nothing for good), "destructive" (can change or delete for good), or "default" for what the tool says of itself. Leave out to change the level only.',
-                ),
-              auto_review: z
-                .boolean()
-                .optional()
-                .describe(
-                  "Whether the owner's AI agent reviews these tools' calls when they ask the owner: true where its review helps the owner decide, false where it adds little. For every token. Not for the server pcp.",
-                ),
-              instructions: z
-                .string()
-                .max(AGENT_MAX_INSTRUCTIONS_CHARS)
-                .optional()
-                .describe(
-                  `Instructions for the owner's AI agent when it reviews these tools' calls: a few short sentences, specific to the tools, on what is fine to approve and what to flag. "" clears them. For every token; the owner reads and edits them first. At most ${AGENT_MAX_INSTRUCTIONS_CHARS} characters. Not for the server pcp.`,
-                ),
-            })
-            // A change sets at least one of them.
-            .meta({
-              allOf: [
-                {
-                  anyOf: [
-                    { required: ["access"] },
-                    { required: ["tier"] },
-                    { required: ["auto_review"] },
-                    { required: ["instructions"] },
-                  ],
+    description: `Propose tool levels and tiers in bulk, for the owner to save: which tools this token may run ("allowed" runs without asking, "ask" asks the owner first, "blocked" hides it from you), and how much each can do (tier "read", "write", "destructive", or "default" for its own, which decides the execute_* entry that runs it). Many at once and across servers. This changes nothing by itself: PCP fills them in on a page, marks what would change, and the owner reviews them, adjusts them if they like, and saves. Each change names a server, the tools (exact names, or patterns with * such as "list_*" or "*_invoice"; leave tools out for every tool on the server) and an access level, a tier, or both. A tier is every token's, and every server of the same definition's; PCP's own tools take a tier on the server "pcp". A change may also propose whether the owner's AI agent reviews the tools' calls (auto_review) and instructions for those reviews: what is fine to approve and what to flag, written from what each tool does; these too are every token's, and the owner reads and edits them before saving. With phone, the levels are for the owner's phone (the voice app) in place of yours: levels only, each tool by its exact name. Later changes override earlier ones, so set a whole server first and the exceptions after. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")} It says what they saved.`,
+    input: z
+      .object({
+        changes: z
+          .array(
+            z
+              .object({
+                server: z
+                  .string()
+                  .describe("The server's short name, as in server/tool."),
+                tools: z
+                  .array(z.string().min(1).max(200))
+                  .max(500)
+                  .optional()
+                  .describe(
+                    'Tool names or patterns with * ("list_*"). Leave out for every tool on the server.',
+                  ),
+                access: z
+                  .enum(TOOL_ACCESS_LEVELS)
+                  .optional()
+                  .describe(
+                    '"allowed" (runs without asking), "ask" (asks the owner first) or "blocked" (hidden from you). Leave out to change the tier only.',
+                  ),
+                tier: z
+                  .enum([...TOOL_TIERS, "default"])
+                  .optional()
+                  .describe(
+                    '"read" (only reads), "write" (changes things, deletes nothing for good), "destructive" (can change or delete for good), or "default" for what the tool says of itself. Leave out to change the level only.',
+                  ),
+                auto_review: z
+                  .boolean()
+                  .optional()
+                  .describe(
+                    "Whether the owner's AI agent reviews these tools' calls when they ask the owner: true where its review helps the owner decide, false where it adds little. For every token. Not for the server pcp.",
+                  ),
+                instructions: z
+                  .string()
+                  .max(AGENT_MAX_INSTRUCTIONS_CHARS)
+                  .optional()
+                  .describe(
+                    `Instructions for the owner's AI agent when it reviews these tools' calls: a few short sentences, specific to the tools, on what is fine to approve and what to flag. "" clears them. For every token; the owner reads and edits them first. At most ${AGENT_MAX_INSTRUCTIONS_CHARS} characters. Not for the server pcp.`,
+                  ),
+              })
+              // A change sets at least one of them.
+              .meta({
+                allOf: [
+                  {
+                    anyOf: [
+                      { required: ["access"] },
+                      { required: ["tier"] },
+                      { required: ["auto_review"] },
+                      { required: ["instructions"] },
+                    ],
+                  },
+                ],
+              }),
+          )
+          .min(1)
+          .max(100)
+          .describe(
+            "Applied in order; a later change wins over an earlier one.",
+          ),
+        phone: z
+          .string()
+          .max(80)
+          .optional()
+          .describe(
+            'Propose levels for the owner\'s phone instead of this token: its name in PCP, or "" when they have one. Each change then gives access and exact tool names, nothing else. Leave out for your own levels.',
+          ),
+      })
+      // A tier and the AI agent's rules are every token's, not the phone's.
+      .meta({
+        allOf: [
+          {
+            if: { required: ["phone"] },
+            then: {
+              properties: {
+                changes: {
+                  items: {
+                    required: ["access", "tools"],
+                    not: {
+                      anyOf: [
+                        { required: ["tier"] },
+                        { required: ["auto_review"] },
+                        { required: ["instructions"] },
+                      ],
+                    },
+                  },
                 },
-              ],
-            }),
-        )
-        .min(1)
-        .max(100)
-        .describe("Applied in order; a later change wins over an earlier one."),
-    }),
+              },
+            },
+          },
+        ],
+      }),
     output: z.discriminatedUnion("kind", [
       NEEDS_OWNER,
       // Nothing would change, so nothing was asked.
       z.object({ kind: z.literal("unchanged") }),
     ]),
     annotations: PROPOSES,
-    async run(args: { changes: AccessChange[] }) {
+    async run(args: { changes: AccessChange[]; phone?: string }) {
       if (
         !checkRateLimit(`access-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
           .allowed
@@ -9532,6 +9567,23 @@ export function buildGatewayServer(
         return tooManyCalls(
           "That is a lot of proposals in a short time. Wait a few minutes.",
         )
+      }
+
+      if (args.phone !== undefined) {
+        const { levels, phone } = await resolvePhoneProposal(
+          scope.ctx,
+          args.phone,
+          args.changes,
+        )
+
+        return levels.length === 0
+          ? ok(
+              { kind: "unchanged" },
+              {
+                text: "Nothing to propose: those tools already have those levels on the owner's phone.",
+              },
+            )
+          : asked({ kind: "access", input: { levels, phone } })
       }
 
       const { levels, tiers, rules } = resolveAccessProposal(

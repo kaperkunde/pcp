@@ -11,6 +11,8 @@ import {
   TOOL_ACCESS_LABELS,
   TOOL_ACCESS_LEVELS,
   TOOL_TIER_LABELS,
+  accessOf,
+  defaultToolAccess,
   type ToolAccess,
   type ToolTier,
 } from "./constants"
@@ -27,16 +29,18 @@ import {
   setToolTier,
   type TierInfo,
 } from "./tool-tiers"
+import { tokenIsLive } from "./permission-rules"
 import {
   accessKey,
   listTokenToolAccess,
   parseToolAccess,
   type TokenServerAccess,
 } from "./tool-access"
+import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 
 /**
- * An assistant's proposal for its own token's tool levels
- * (propose_tool_access). It can name many tools at once, by name or by
+ * An assistant's proposal for its own token's tool levels, or for those of
+ * the owner's phone (`phone`), (propose_tool_access). It can name many tools at once, by name or by
  * pattern, across servers, which is what makes a large catalogue manageable;
  * but it only ever proposes. The proposal is a permission request of kind
  * "access" (lib/core/permissions.ts) whose page fills the levels in, marks
@@ -118,8 +122,23 @@ export type AccessLevel = {
 export type AccessAsk = {
   kind: "access"
   /** tiers, rules: absent from a proposal made before them. */
-  input: { levels: AccessLevel[]; tiers?: AccessTier[]; rules?: AccessRule[] }
+  input: {
+    levels: AccessLevel[]
+    tiers?: AccessTier[]
+    rules?: AccessRule[]
+    /** The owner's phone the levels are for; else the asking token's own. */
+    phone?: AccessPhone
+  }
 }
+
+/** The owner's phone a proposal is about, with its name when proposed. */
+export type AccessPhone = { tokenId: string; name: string }
+
+/** The token whose levels a proposal is about. */
+export const accessTokenOf = (
+  input: AccessAsk["input"],
+  askingId: string,
+): string => input.phone?.tokenId ?? askingId
 
 /** What the resolver reads of a server: the gateway's view of it. */
 export type AccessServer = {
@@ -447,6 +466,98 @@ export function resolveAccessProposal(
   return { levels, tiers, rules }
 }
 
+/** The owner's phones that are signed in. */
+async function livePhones(ctx: VaultContext): Promise<AccessPhone[]> {
+  const rows = await db().apiToken.findMany({
+    where: { vaultId: ctx.vaultId, voiceDevice: true, revokedAt: null },
+    select: { ...TOKEN_NAME_SELECT, revokedAt: true, expiresAt: true },
+    orderBy: { createdAt: "asc" },
+  })
+
+  return rows
+    .filter((row) => tokenIsLive(row))
+    .map((row) => ({ tokenId: row.id, name: tokenName(ctx, row) }))
+}
+
+/** Whether the phone of a proposal is still signed in. */
+export async function phoneIsLive(
+  ctx: VaultContext,
+  phone: AccessPhone,
+): Promise<boolean> {
+  return (await livePhones(ctx)).some((each) => each.tokenId === phone.tokenId)
+}
+
+/**
+ * The same proposal for the owner's phone, by its name ("" for the only
+ * one). An assistant may not reach what the phone does, and is told nothing
+ * more of it: it names each tool exactly, never by a pattern, and hears only
+ * whether that would change. Levels only, since a tier and the AI agent's
+ * rules are every token's. A tool blocked on the phone reads as not there,
+ * as one of its own would.
+ */
+export async function resolvePhoneProposal(
+  ctx: VaultContext,
+  name: string,
+  changes: AccessChange[],
+): Promise<{ levels: AccessLevel[]; phone: AccessPhone }> {
+  const phones = await livePhones(ctx)
+  const wanted = name.trim()
+  const named = wanted
+    ? phones.filter((phone) => phone.name === wanted)
+    : phones
+
+  if (named.length !== 1) {
+    throw invalid(
+      phones.length === 0
+        ? "The owner has no phone signed in to PCP."
+        : named.length > 1 && wanted
+          ? `More than one of the owner's phones is called "${wanted}", so its name does not say which. The owner can rename one on PCP's Assistants page.`
+          : `Name one of the owner's phones: ${phones.map((phone) => `"${phone.name}"`).join(", ")}.`,
+    )
+  }
+
+  for (const change of changes) {
+    if (
+      change.tier !== undefined ||
+      change.auto_review !== undefined ||
+      change.instructions !== undefined
+    ) {
+      throw invalid(
+        "For the owner's phone, propose levels only (access): a tier, auto_review and instructions are every token's, so propose them without phone.",
+      )
+    }
+
+    if (!change.tools?.length || change.tools.some((t) => t.includes("*"))) {
+      throw invalid(
+        "For the owner's phone, name each tool exactly in tools, with no pattern.",
+      )
+    }
+  }
+
+  const phone = named[0]!
+  const servers = (await listTokenToolAccess(ctx, phone.tokenId))
+    .filter((server) => server.enabled)
+    .map((server) => ({
+      id: server.id,
+      slug: server.slug,
+      tools: server.tools.map((tool) => ({
+        name: tool.name,
+        access: accessOf(tool.access),
+      })),
+    }))
+  const slugs = new Set(servers.map((server) => server.slug))
+  const missing = changes.find((change) => !slugs.has(change.server))
+
+  if (missing) {
+    // The phone's servers are not listed: this token may not reach them.
+    throw invalid(
+      `The phone reaches no server with the short name ${missing.server}. Ask the owner for it: it is on the server's page in PCP.`,
+    )
+  }
+
+  return { levels: resolveAccessProposal(servers, changes).levels, phone }
+}
+
 /** "2 off, 1 on, 3 with new instructions". */
 export function countRules(rules: AccessRule[]): string {
   const off = rules.filter((rule) => rule.review === false).length
@@ -609,6 +720,7 @@ export function describeAccessAsk(
   servers: Array<{ id: string; name: string; slug: string }>,
   tiers: AccessTier[] = [],
   rules: AccessRule[] = [],
+  phone: { name: string; live: boolean } | null = null,
 ): { title: string; lines: string[]; warning: string | null } {
   const byId = new Map(servers.map((server) => [server.id, server]))
   const perServer = new Map<string, AccessLevel[]>()
@@ -630,13 +742,19 @@ export function describeAccessAsk(
   const allowed = levels.filter((level) => level.access === "allowed").length
 
   return {
-    title:
-      levels.length > 0
+    title: phone
+      ? "Change which tools your phone may run?"
+      : levels.length > 0
         ? "Change which tools an assistant may run?"
         : tiers.length > 0
           ? "Change what tools are said to do?"
           : "Change how your AI agent reviews tools?",
     lines: [
+      ...(phone
+        ? [
+            `For your phone "${phone.name}", not for the assistant that asks this`,
+          ]
+        : []),
       ...(levels.length > 0
         ? [`${tools(levels.length)} would change: ${countByLevel(levels)}`]
         : []),
@@ -657,9 +775,11 @@ export function describeAccessAsk(
       "Nothing changes until you review the levels in PCP and save them.",
     ],
     warning:
-      allowed > 0
-        ? `Allowed tools run without asking you. This would allow ${tools(allowed)}; check them before you save.`
-        : null,
+      phone && !phone.live
+        ? "That phone is no longer signed in, so this would change nothing: answer Not now."
+        : allowed > 0
+          ? `Allowed tools run without asking you. This would allow ${tools(allowed)}; check them before you save.`
+          : null,
   }
 }
 
@@ -996,7 +1116,7 @@ export async function writeAccessLevels(
   levels: AccessLevel[],
   tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  const { groupId } = await requireLiveToken(ctx, tokenId, tx)
+  const { groupId, voiceDevice } = await requireLiveToken(ctx, tokenId, tx)
 
   const byServer = new Map<string, string[]>()
 
@@ -1007,8 +1127,9 @@ export async function writeAccessLevels(
     ])
   }
 
-  // Ask is stored only where it overrides a level for all tokens; anywhere
-  // else but in a group it is the absence of a row (lib/core/tool-access.ts).
+  // Ask is stored only where it overrides a level for all tokens or the one
+  // the tool starts at; anywhere else but in a group it is the absence of a
+  // row (lib/core/tool-access.ts).
   const overridden = new Set(
     (
       await (tx ?? db()).vaultToolAccess.findMany({
@@ -1032,6 +1153,7 @@ export async function writeAccessLevels(
     (level) =>
       level.access !== "ask" ||
       groupId !== null ||
+      defaultToolAccess(level.tool, voiceDevice) !== "ask" ||
       overridden.has(accessKey(level.serverId, level.tool)),
   )
 
