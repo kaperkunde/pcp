@@ -897,7 +897,8 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the
   owner's press (and once more by itself when it runs out, by the time
   left PCP worked out), calls its start tool (an https address only, its
-  host shown), then its finish tool with the code the owner pastes, from
+  host shown; its `next` text shown as the service's words, one line,
+  bounded, nothing hidden), then its finish tool with the code the owner pastes, from
   `upstream.ts finishServiceSignin`: never stored, in no request-log line
   or answer, scrubbed from errors; no token's levels apply to the page's
   calls. An assistant gets `connect_account` (Write; who is signed in only

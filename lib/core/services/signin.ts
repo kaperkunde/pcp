@@ -12,6 +12,7 @@ import type { ServiceSignin } from "./definition"
 import {
   MAX_SIGNIN_CODE_CHARS,
   MAX_SIGNIN_EXPIRY_MS,
+  MAX_SIGNIN_INSTRUCTIONS_CHARS,
   MAX_SIGNIN_URL_CHARS,
 } from "./limits"
 import { loadService, serviceBehind, type LoadedService } from "./services"
@@ -71,6 +72,12 @@ export type SigninStart = {
    * named no end, or one in the past or more than a day ahead.
    */
   msLeft: number | null
+  /**
+   * What the start tool says to do (its answer's `next`), shown to the owner
+   * in place of PCP's own "copy the code": plain text, bounded, nothing
+   * hidden in it. Null when it says nothing.
+   */
+  instructions: string | null
 }
 
 /**
@@ -161,20 +168,33 @@ export function answerText(result: CallToolResult, max = 500): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
-/** A name the service gave (who is signed in): one short line of text. */
-function shownName(value: unknown): string | null {
+/**
+ * Text the service gave, as the owner reads it: one line, the characters
+ * that draw nothing taken out (controls, zero-width, direction overrides,
+ * tags), at most `max` characters.
+ */
+function shownText(value: unknown, max: number): string | null {
   if (typeof value !== "string") {
     return null
   }
 
-  const text = value
-    .replace(
-      /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g,
-      "",
-    )
-    .trim()
+  const characters = Array.from(
+    value
+      .replace(/\s+/g, " ")
+      .replace(
+        /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu,
+        "",
+      )
+      .trim(),
+  )
 
-  return text ? text.slice(0, 200) : null
+  if (characters.length === 0) {
+    return null
+  }
+
+  return characters.length > max
+    ? `${characters.slice(0, max).join("")}…`
+    : characters.join("")
 }
 
 /** What the status tool's answer says, as the definition names its fields. */
@@ -190,7 +210,7 @@ export function readSigninState(
 
   return {
     signedIn,
-    who: signin.status.who ? shownName(fields?.[signin.status.who]) : null,
+    who: signin.status.who ? shownText(fields?.[signin.status.who], 200) : null,
   }
 }
 
@@ -329,6 +349,7 @@ export async function startSignin(
     host: url.host,
     expiresAt: expires === null ? null : new Date(expires).toISOString(),
     msLeft: expires === null ? null : expires - now,
+    instructions: shownText(fields?.next, MAX_SIGNIN_INSTRUCTIONS_CHARS),
   }
 }
 
