@@ -264,8 +264,9 @@ Hosted PCP is a PCP that pcp.gg runs for its owner, on its own servers
 this section says what it will and will not protect, and its parts land before
 it is sold. What is above holds, except for who runs the server process.
 
-**Its operator runs the server process.** Everything under "a compromised
-server process" below is in the operator's reach: whoever runs the machine can
+**Its operator runs the server process**, with root on the machine. Everything
+under "a compromised server process" below is in the operator's reach: whoever
+runs it can
 change the software, and what they change can read a request's key while it is
 served, and so the password at the next sign-in, a token on the next call to
 `/mcp` and a secret at its next use. A copy of the disk or a backup still

@@ -349,6 +349,10 @@ and publishes no port, and the relay passes bytes it cannot read. What differs
 is that the certificate's key is on the operator's machine
 ([SECURITY.md](SECURITY.md#hosted-pcp)).
 
+**Backups.** pcp.gg's hosts take an encrypted backup of each hosted PCP's data
+every 6 hours, keep 7 daily and 4 weekly, and delete them within a day of the
+PCP being erased. The vault in them is as encrypted as on disk.
+
 **Moving.** An export of a self-hosted PCP restores into a hosted one and back.
 A restore into a hosted PCP never takes the file's host settings or pinned
 address, and keeps what belongs to features that are off, inert. An export
