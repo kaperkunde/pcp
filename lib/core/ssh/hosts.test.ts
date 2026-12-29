@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
@@ -15,6 +15,7 @@ import {
   createSshServer,
   forgetSshHostKey,
   parseSshAddress,
+  refusePrivateSshHost,
   replaceSshKey,
   sshServerView,
   updateSshServer,
@@ -387,5 +388,62 @@ describe("deleting an SSH server", () => {
     await deleteServer(ctx, id)
 
     expect(await listSecrets(ctx)).toEqual([])
+  })
+})
+
+describe("on a hosted PCP", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it("refuses a private host as the owner adds or moves the server", async () => {
+    vi.stubEnv("PCP_EDITION", "self")
+    const id = await addServer()
+    vi.stubEnv("PCP_EDITION", "hosted")
+
+    for (const host of ["127.0.0.1", "10.0.0.5", "fd00::1", "localhost"]) {
+      await expect(
+        createSshServer(ctx, {
+          name: "Home box",
+          host,
+          port: 22,
+          username: "deploy",
+        }),
+        host,
+      ).rejects.toMatchObject({
+        name: "NotInEditionError",
+        message: `${host} is, or resolves to, a private or local address. This PCP is hosted by pcp.gg, which does not offer private addresses yet.`,
+      })
+    }
+
+    await expect(
+      updateSshServer(ctx, id, {
+        name: "Build box",
+        host: "192.168.1.20",
+        port: 22,
+        username: "deploy",
+      }),
+    ).rejects.toMatchObject({ name: "NotInEditionError" })
+    // Nothing made, the server where it was.
+    expect(await db().mcpServer.count({ where: { kind: "ssh" } })).toBe(1)
+  })
+
+  it("lets a public host, and a name that does not resolve now, through", async () => {
+    vi.stubEnv("PCP_EDITION", "hosted")
+
+    await expect(
+      refusePrivateSshHost("build.example", async () => ["93.184.216.34"]),
+    ).resolves.toBeUndefined()
+    await expect(
+      refusePrivateSshHost("gone.example", async () => {
+        throw new Error("ENOTFOUND")
+      }),
+    ).resolves.toBeUndefined()
+    await expect(
+      refusePrivateSshHost("mixed.example", async () => [
+        "93.184.216.34",
+        "10.0.0.5",
+      ]),
+    ).rejects.toMatchObject({ name: "NotInEditionError" })
   })
 })
