@@ -13,11 +13,15 @@ import { PCPGG_RESTART_AFTER_MS } from "./pcpgg"
  * own codes (4000-4999: a key it refused or that is in use elsewhere, a
  * protocol it did not understand, "try again") came over a working network,
  * and no restart would change it. The connector's status does not carry the
- * code, so the watch reads it off the connector's own socket (`WebSocket`).
+ * code, so the watch reads it off the connector's own socket (`WebSocket`),
+ * the newest one only: a socket the connector gave up on a dead line can
+ * close many minutes later, after its successor was made.
  */
 export function pcpggWatch(giveUp: () => void) {
   let timer: NodeJS.Timeout | undefined
   let answered = false
+  /** Sockets made so far; the newest is the connector's. */
+  let made = 0
 
   const reached = () => {
     clearTimeout(timer)
@@ -33,11 +37,14 @@ export function pcpggWatch(giveUp: () => void) {
     WebSocket: class extends globalThis.WebSocket {
       constructor(url: string | URL) {
         super(url)
+        const mine = ++made
         answered = false
         // Added before the connector's own listener, so it has run by the
         // time the connector reports the status.
         this.addEventListener("close", (event) => {
-          answered = event.code >= 4000 && event.code < 5000
+          if (mine === made) {
+            answered = event.code >= 4000 && event.code < 5000
+          }
         })
       }
     },
