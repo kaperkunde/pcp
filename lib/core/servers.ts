@@ -38,6 +38,8 @@ export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
   checkSigning,
+  checkJwtValues,
+  type JwtValues,
   signingHeaderNames,
   tokenRoles,
   type SigningConfig,
@@ -57,6 +59,7 @@ import {
   deleteSecret,
   validateSecretValue,
 } from "./secrets"
+import { readSupportConfig } from "./support/config"
 import { readVoiceProviders } from "./voice/config"
 
 /**
@@ -67,7 +70,8 @@ import { readVoiceProviders } from "./voice/config"
  * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
  * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
  * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
- * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts).
+ * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts), or
+ * the reports about PCP (kind "support", lib/core/support/server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -93,6 +97,7 @@ export type ServerKind =
   | "storage"
   | "device"
   | "voice"
+  | "support"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -109,6 +114,7 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "storage",
   "device",
   "voice",
+  "support",
 ]
 
 /**
@@ -166,6 +172,17 @@ export function isVoiceKind(kind: string): kind is "voice" {
   return kind === "voice"
 }
 
+/**
+ * PCP Support's url: its tools handle the reports about PCP this vault
+ * keeps (lib/core/support/server.ts), so nothing is reached at an address.
+ */
+export const SUPPORT_URL = "pcp:support"
+
+/** The reports about PCP, as a server of PCP's own. */
+export function isSupportKind(kind: string): kind is "support" {
+  return kind === "support"
+}
+
 /** A mail account rather than an MCP server or an API endpoint. */
 export function isMailKind(kind: string): kind is MailKind {
   return kind === "jmap" || kind === "imap"
@@ -206,6 +223,8 @@ export function kindNoun(kind: string): string {
       return "your phone"
     case "voice":
       return "PCP Voice"
+    case "support":
+      return "PCP Support"
     case "service":
       return "a service"
     case "storage":
@@ -645,6 +664,8 @@ export type SignedAuthInput = {
   signTokenSecretId?: string | null
   /** OAuth 1.0a's token secret: optional. */
   signTokenSecretSecretId?: string | null
+  /** A JWT's key id, issuer and the like: the server's own, no secrets. */
+  jwtValues?: { [K in keyof JwtValues]?: string | null } | null
 }
 
 export type SignedAuth = {
@@ -655,6 +676,7 @@ export type SignedAuth = {
   signKeyIdSecretId: string | null
   signTokenSecretId: string | null
   signTokenSecretSecretId: string | null
+  jwtValues: JwtValues | null
   newSecret: NewSecret | null
   newKeyIdSecret: NewSecret | null
 }
@@ -694,7 +716,8 @@ async function typedOrHeld(
  * typed into the owner's form), and the token and token secret a scheme
  * takes besides, which must be held already. The configuration is checked
  * through (signing/config.ts); a token or token secret the scheme does not
- * take is dropped.
+ * take is dropped. A JWT takes the private key as that secret, and instead
+ * of the others plain values of the server's own.
  */
 export async function normalizeSignedAuth(
   ctx: VaultContext,
@@ -704,27 +727,38 @@ export async function normalizeSignedAuth(
 ): Promise<SignedAuth> {
   const signing = checkSigning(input.signing)
   const roles = tokenRoles(signing)
+  const jwtValues =
+    signing.scheme === "jwt"
+      ? checkJwtValues(signing.jwt, input.jwtValues ?? {})
+      : null
+  const keyIdSecretId = jwtValues ? null : input.signKeyIdSecretId
 
-  if (!input.signKeyIdSecretId) {
+  if (!jwtValues && !keyIdSecretId) {
     throw invalid(
       "Choose the secret that holds the key id (the access key, client id or consumer key).",
     )
   }
 
   if (!input.authSecretId) {
-    throw invalid("Choose the secret the requests are signed with.")
+    throw invalid(
+      jwtValues
+        ? "Choose the secret that holds the private key."
+        : "Choose the secret the requests are signed with.",
+    )
   }
 
-  const newKeyIdSecret = await typedOrHeld(
-    ctx,
-    input.signKeyIdSecretId,
-    { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
-    {
-      base: `${sender.name} key id`,
-      description: `The key id ${sender.name}'s requests are signed for.`,
-    },
-    null,
-  )
+  const newKeyIdSecret = keyIdSecretId
+    ? await typedOrHeld(
+        ctx,
+        keyIdSecretId,
+        { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
+        {
+          base: `${sender.name} key id`,
+          description: `The key id ${sender.name}'s requests are signed for.`,
+        },
+        null,
+      )
+    : null
   const newSecret = await typedOrHeld(
     ctx,
     input.authSecretId,
@@ -747,12 +781,13 @@ export async function normalizeSignedAuth(
   return {
     signing,
     authSecretId: newSecret ? null : input.authSecretId,
-    signKeyIdSecretId: newKeyIdSecret ? null : input.signKeyIdSecretId,
+    signKeyIdSecretId: newKeyIdSecret ? null : (keyIdSecretId ?? null),
     signTokenSecretId: await optional(input.signTokenSecretId, "token"),
     signTokenSecretSecretId: await optional(
       input.signTokenSecretSecretId,
       "token_secret",
     ),
+    jwtValues,
     newSecret,
     newKeyIdSecret,
   }
@@ -1596,6 +1631,13 @@ export async function deleteServer(ctx: VaultContext, id: string) {
     throw new PcpError(
       "state",
       "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+    )
+  }
+
+  if (isSupportKind(existing.kind) && (await readSupportConfig(ctx)).on) {
+    throw new PcpError(
+      "state",
+      "This stays while reporting is on: turn it off or block its tools instead, or switch reporting off on the Support page first.",
     )
   }
 

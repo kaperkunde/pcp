@@ -1,7 +1,8 @@
 import type { VaultContext } from "../context"
 import { decryptString, encryptString } from "../crypto"
 import { db } from "../db"
-import { checkSigning, type SigningConfig } from "./config"
+import { readServerMeta, SERVER_META_SELECT } from "../server-meta"
+import { checkSigning, type JwtValues, type SigningConfig } from "./config"
 
 /**
  * Where an endpoint's signing configuration is kept (#228): beside its
@@ -57,4 +58,17 @@ export async function storedSigning(
   })
 
   return openSigning(ctx, serverId, row?.sealedSigning ?? null)
+}
+
+/** What a JWT says of this one server: its own, in its sealed values. */
+export async function storedJwtValues(
+  ctx: VaultContext,
+  serverId: string,
+): Promise<JwtValues> {
+  const row = await db().mcpServer.findFirst({
+    where: { id: serverId, vaultId: ctx.vaultId },
+    select: SERVER_META_SELECT,
+  })
+
+  return (row && readServerMeta(ctx, row).jwtValues) ?? {}
 }

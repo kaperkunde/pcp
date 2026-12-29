@@ -8,7 +8,7 @@ import {
   type ClientProfile,
   type ClientProfileId,
 } from "./profiles"
-import { sessionKey, startSession } from "./sessions"
+import { conversationKey, sessionKey, startSession } from "./sessions"
 
 /**
  * Which app a request to /mcp comes from, and the profile PCP answers it
@@ -122,7 +122,8 @@ export function chosenProfile(
 
 /**
  * The client of one request and the profile it is answered with. An
- * initialize starts its session over.
+ * initialize starts its session over: its conversation's when it names one,
+ * else the one the client's requests without an id share.
  */
 export function detectClient(
   token: TokenClient,
@@ -145,7 +146,9 @@ export function detectClient(
     oauthClientName: token.oauthClientName ?? undefined,
   })
   const chosen = token.clientProfile !== null
-  const key = sessionKey(token.tokenId, client?.name ?? detected.id)
+  const key = request.conversation
+    ? conversationKey(token.tokenId, request.conversation)
+    : sessionKey(token.tokenId, client?.name ?? detected.id)
 
   if (request.initialize) {
     startSession(key)

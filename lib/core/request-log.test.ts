@@ -68,6 +68,27 @@ function day(name: string, lines: string[]): void {
 }
 
 describe("appendRequestLog", () => {
+  it("still writes after a scratch database went with lines on their way", async () => {
+    const entry = {
+      vaultId: "v",
+      dek: reader.dek,
+      tokenId: "t",
+      tool: "search",
+      ok: true,
+      ms: 1,
+    }
+
+    for (let round = 0; round < 3; round++) {
+      const scratch = await scratchDatabase()
+      // As the gateway logs a call: nobody waits for these.
+      for (let i = 0; i < 200; i++) void appendRequestLog(entry)
+      await scratch.cleanup()
+    }
+
+    await appendRequestLog(entry)
+    expect((await readRequestLog(reader)).entries).toHaveLength(1)
+  })
+
   it("cuts the names a caller chose, so a request cannot grow the log at will", async () => {
     await appendRequestLog({
       vaultId: "v",

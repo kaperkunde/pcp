@@ -1,8 +1,8 @@
 import { z } from "zod"
 
 import { TURN_ID, SAY_ID } from "./ids"
-import { MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
-import { cleanSpoken } from "./turn-text"
+import { MAX_FALLBACK_CHARS, MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
+import { cleanSpoken, lastWords } from "./turn-text"
 
 /**
  * One turn of the owner's, as the phone posts it (contract 5.4) and as the
@@ -51,26 +51,58 @@ export const TURN_BODY = z.object({
 
 export type TurnBody = z.infer<typeof TURN_BODY>
 
-/** A turn as the session sees it: each delivered once, oldest first. */
+/**
+ * A line the phone said by itself because the session did not speak in time
+ * after the owner's turn `turn`, posted as it is said.
+ */
+export const FALLBACK_BODY = z.object({
+  text: z.string().min(1).max(MAX_FALLBACK_CHARS),
+  at: z.string().max(40),
+  turn: z.number().int().min(1).max(1_000_000),
+  waited_ms: z.number().int().min(0).max(600_000),
+})
+
+export type FallbackBody = z.infer<typeof FALLBACK_BODY>
+
+/**
+ * A turn as the session sees it: each delivered once, oldest first. What is
+ * empty, false or null is left out, since every answer stays in its context.
+ */
 export const SESSION_TURN = z.object({
   n: z.number().int(),
   at: z.string(),
   lang: z.string(),
   heard: z.string(),
-  typed: z.boolean(),
-  local: z.array(z.object({ kind: z.enum(LOCAL_KINDS), text: z.string() })),
-  handled_locally: z.boolean(),
+  typed: z.literal(true).optional(),
+  local: z
+    .array(z.object({ kind: z.enum(LOCAL_KINDS), text: z.string() }))
+    .optional(),
+  handled_locally: z.literal(true).optional(),
   interrupted: z
-    .object({ say_id: z.string(), spoken: z.string(), unspoken: z.string() })
-    .nullable(),
-  answer_to: z.string().nullable(),
-  option: z.object({ id: z.string(), label: z.string() }).nullable(),
+    .object({ say_id: z.string(), spoken: z.string() })
+    .optional()
+    .describe("They cut that line off: the last words of it they heard."),
+  answer_to: z.string().optional(),
+  option: z.object({ id: z.string(), label: z.string() }).optional(),
 })
 
 export type SessionTurn = z.infer<typeof SESSION_TURN>
 
-/** A turn and what only its rendering says: the phone's "go ahead". */
-export type KeptTurn = SessionTurn & { go_ahead: boolean }
+/** A turn as PCP keeps it until the session has it. */
+export type KeptTurn = {
+  n: number
+  at: string
+  lang: string
+  heard: string
+  typed: boolean
+  go_ahead: boolean
+  local: Array<{ kind: (typeof LOCAL_KINDS)[number]; text: string }>
+  handled_locally: boolean
+  /** `spoken`: the end of what was heard; the session wrote the line. */
+  interrupted: { say_id: string; spoken: string } | null
+  answer_to: string | null
+  option: { id: string; label: string } | null
+}
 
 /**
  * The phone's words as PCP passes them on: control and invisible characters
@@ -96,8 +128,7 @@ export function keptTurn(
     handled_locally: body.handled_locally,
     interrupted: body.interrupted && {
       say_id: body.interrupted.say_id,
-      spoken: cleanSpoken(body.interrupted.spoken),
-      unspoken: cleanSpoken(body.interrupted.unspoken),
+      spoken: lastWords(cleanSpoken(body.interrupted.spoken)),
     },
     answer_to: body.answer_to,
     option:
@@ -109,6 +140,17 @@ export function keptTurn(
 }
 
 /** A turn as the session's structured answer has it. */
-export function sessionTurn({ go_ahead: _go, ...turn }: KeptTurn): SessionTurn {
-  return turn
+export function sessionTurn(turn: KeptTurn): SessionTurn {
+  return {
+    n: turn.n,
+    at: turn.at,
+    lang: turn.lang,
+    heard: turn.heard,
+    ...(turn.typed ? { typed: true } : {}),
+    ...(turn.local.length > 0 ? { local: turn.local } : {}),
+    ...(turn.handled_locally ? { handled_locally: true } : {}),
+    ...(turn.interrupted ? { interrupted: turn.interrupted } : {}),
+    ...(turn.answer_to ? { answer_to: turn.answer_to } : {}),
+    ...(turn.option ? { option: turn.option } : {}),
+  }
 }

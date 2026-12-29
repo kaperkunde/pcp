@@ -9,10 +9,11 @@ import { vaultOwnerFacts } from "../repos/share-review"
 import { openJson, sealJson } from "../sealed"
 import { supportEndpoint } from "../upstream"
 import { PCP_COMMIT, PCP_VERSION } from "../version"
-import { readSupportConfig } from "./config"
+import { checkEmail, readSupportConfig, type SupportConfig } from "./config"
 import {
   SUPPORT_AGENT_PER_DAY,
   SUPPORT_ASSISTANT_PER_DAY,
+  SUPPORT_ASSISTANT_SENDS_PER_DAY,
   SUPPORT_DAY_MS,
   SUPPORT_KEEP_MS,
   SUPPORT_LISTED,
@@ -22,16 +23,24 @@ import {
   SUPPORT_STALE_SEND_MS,
 } from "./limits"
 import { scrubReport } from "./scrub"
-import { requestReport, SupportError } from "./send"
+import {
+  pageEndpoint,
+  pageReportsUrl,
+  requestPageReport,
+  requestReport,
+  SupportError,
+} from "./send"
 
 /**
  * Reports about PCP itself: a problem or an idea, from the owner (the
  * Support page), an assistant (report_problem) or the owner's AI agent
  * (a trouble in a review). Each is scrubbed (scrub.ts), kept sealed, and
  * shown to the owner exactly as it would leave; it leaves only on their
- * press, either carried by them to the public support page or sent by PCP
- * with their own key. The one exception is the agent's, where the owner
- * turned that on: then without anything the model wrote (`agentTrouble`).
+ * press: sent by PCP, to the support page's app or with their own key, or
+ * carried by them to that page. Two exceptions, each the owner's choice: an
+ * assistant sends one it may handle at the level they gave it (server.ts),
+ * and the agent's go by themselves where they turned that on, without
+ * anything the model wrote (`agentTrouble`).
  */
 
 export type ReportSource = "owner" | "assistant" | "agent"
@@ -49,7 +58,12 @@ type Stored = {
   /** It went by itself, so without `details`. */
   auto?: true
   issue?: number
+  /** A link the support page mailed, which the owner still has to open. */
+  confirm?: Confirm
 }
+
+/** `arrives`: the report reaches the team only once the link is opened. */
+type Confirm = { email: string; for: "arrives" | "updates" }
 
 export type Report = {
   id: string
@@ -65,12 +79,20 @@ export type Report = {
   removed: number
   auto: boolean
   issue: number | null
+  confirm: Confirm | null
   createdAt: Date
+}
+
+/** A report as an assistant that may handle it has it. */
+export type AssistantReport = Report & {
+  /** Its own token wrote it. */
+  own: boolean
 }
 
 type Row = {
   id: string
   source: string
+  tokenId: string | null
   status: string
   sealed: Uint8Array
   createdAt: Date
@@ -121,11 +143,12 @@ function openReport(ctx: VaultContext, row: Row): Report {
     removed: stored.removed,
     auto: stored.auto === true,
     issue: stored.issue ?? null,
+    confirm: stored.confirm ?? null,
     createdAt: row.createdAt,
   }
 }
 
-async function requireOn(ctx: VaultContext) {
+export async function requireOn(ctx: VaultContext) {
   const config = await readSupportConfig(ctx)
 
   if (!config.on) {
@@ -392,6 +415,59 @@ export async function listReports(ctx: VaultContext): Promise<Report[]> {
   return rows.map((row) => openReport(ctx, row))
 }
 
+/**
+ * What a token may handle: the reports it wrote itself, and those of other
+ * assistants where the owner said so. Never the owner's or the AI agent's.
+ */
+async function handledBy(ctx: VaultContext, tokenId: string) {
+  const { shared } = await readSupportConfig(ctx)
+  return {
+    vaultId: ctx.vaultId,
+    source: "assistant",
+    ...(shared ? {} : { tokenId }),
+  }
+}
+
+export async function findAssistantReport(
+  ctx: VaultContext,
+  tokenId: string,
+  id: string,
+): Promise<AssistantReport | null> {
+  const row = await db().supportReport.findFirst({
+    where: { ...(await handledBy(ctx, tokenId)), id },
+  })
+  return row ? { ...openReport(ctx, row), own: row.tokenId === tokenId } : null
+}
+
+/** The newest reports a token may handle. */
+export async function listAssistantReports(
+  ctx: VaultContext,
+  tokenId: string,
+  status: "waiting" | "all",
+): Promise<{ reports: AssistantReport[]; more: boolean }> {
+  const rows = await db().supportReport.findMany({
+    where: {
+      ...(await handledBy(ctx, tokenId)),
+      // A send that crashed still waits (`stale`), so it is looked at too.
+      ...(status === "waiting"
+        ? { status: { in: ["waiting", "sending"] } }
+        : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: SUPPORT_LISTED + 1,
+  })
+  return {
+    reports: rows
+      .slice(0, SUPPORT_LISTED)
+      .map((row) => ({
+        ...openReport(ctx, row),
+        own: row.tokenId === tokenId,
+      }))
+      .filter((report) => status === "all" || report.status === "waiting"),
+    more: rows.length > SUPPORT_LISTED,
+  }
+}
+
 /** Moves a report on, if it is still in one of `from`. */
 async function setStatus(
   ctx: VaultContext,
@@ -412,6 +488,8 @@ async function setStatus(
 }
 
 const MOVED = "This report was already answered. Open the page again."
+const CHANGED =
+  "The report changed since you opened it. Read it again before you send or discard it."
 
 /** The owner's own wording of a waiting report, scrubbed again. */
 export async function editReport(
@@ -446,11 +524,34 @@ export async function editReport(
   }
 }
 
+/** `basis`: only while it says what an assistant read. */
 export async function discardReport(
   ctx: VaultContext,
   id: string,
+  basis?: string,
 ): Promise<void> {
-  if (!(await setStatus(ctx, id, ["waiting"], "discarded"))) {
+  const row = await findRow(ctx, id)
+
+  if (!row || openReport(ctx, row).status !== "waiting") {
+    throw new PcpError("state", MOVED)
+  }
+
+  if (basis !== undefined && openReport(ctx, row).basis !== basis) {
+    throw new PcpError("state", CHANGED)
+  }
+
+  // The row as read, so an edit or a send in between stops it.
+  const { count } = await db().supportReport.updateMany({
+    where: {
+      id,
+      vaultId: ctx.vaultId,
+      status: row.status,
+      changedAt: row.changedAt,
+    },
+    data: { status: "discarded", changedAt: new Date() },
+  })
+
+  if (count !== 1) {
     throw new PcpError("state", MOVED)
   }
 }
@@ -467,24 +568,92 @@ export async function carryReport(
   }
 }
 
+/** How PCP sends a report, or null where only the owner can take it. */
+export function sendsBy(config: SupportConfig): "key" | "page" | null {
+  return config.direct ? "key" : pageReportsUrl(config.page) ? "page" : null
+}
+
+/**
+ * Hands a report over. The key it is sent under is the same for the same
+ * words and address, so a second try is not a second report.
+ */
+async function handOver(
+  ctx: VaultContext,
+  config: SupportConfig,
+  report: Report,
+  email: string,
+): Promise<{ issue: number | null; confirm: Confirm["for"] | null }> {
+  const signal = AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS)
+  const sendKey = keyedHash(
+    ctx.dek,
+    "pcp support send",
+    JSON.stringify([report.id, report.outgoing, email]),
+  )
+
+  if (config.direct && config.reporter) {
+    const { issue } = await requestReport(
+      await supportEndpoint(ctx, config.direct),
+      { reporter: config.reporter, text: report.outgoing },
+      sendKey,
+      signal,
+    )
+    return { issue, confirm: null }
+  }
+
+  return requestPageReport(
+    pageEndpoint(pageReportsUrl(config.page)!),
+    { text: report.outgoing, ...(email ? { email } : {}) },
+    sendKey,
+    signal,
+  )
+}
+
 /** Sends a report the owner agreed to, exactly as it was shown (`basis`). */
 export async function sendReport(
   ctx: VaultContext,
   id: string,
   basis: string,
+  email = "",
 ): Promise<Report> {
-  await deliver(ctx, id, { basis })
+  await deliver(ctx, id, { basis, email: checkEmail(email) })
   return (await readReport(ctx, id))!
+}
+
+/**
+ * Sends a waiting report for an assistant the owner's level lets through,
+ * exactly as it read it (`basis`), with the email address the owner set.
+ */
+export async function sendAssistantReport(
+  ctx: VaultContext,
+  report: AssistantReport,
+  basis: string,
+): Promise<AssistantReport> {
+  const { email } = await readSupportConfig(ctx)
+  await deliver(ctx, report.id, { basis, email: email ?? "", assistant: true })
+  return { ...(await readReport(ctx, report.id))!, own: report.own }
+}
+
+/** Assistants' reports that left in the last day, or are leaving now. */
+function assistantSends(ctx: VaultContext): Promise<number> {
+  return db().supportReport.count({
+    where: {
+      vaultId: ctx.vaultId,
+      source: "assistant",
+      status: { in: ["sending", "sent"] },
+      changedAt: { gt: new Date(Date.now() - SUPPORT_DAY_MS) },
+    },
+  })
 }
 
 async function deliver(
   ctx: VaultContext,
   id: string,
-  how: { basis: string } | { auto: true },
+  how: { basis: string; email: string; assistant?: true } | { auto: true },
 ): Promise<void> {
+  const byAssistant = "basis" in how && how.assistant === true
   const config = await requireOn(ctx)
 
-  if (!config.direct || !config.reporter) {
+  if (!sendsBy(config) || ("auto" in how && !config.direct)) {
     throw new PcpError(
       "state",
       "PCP cannot send reports itself: take this one to the support page.",
@@ -497,13 +666,28 @@ async function deliver(
     throw notFound("report")
   }
 
+  // Sent already, but it only arrives with a link the owner may not have got.
+  const again =
+    !byAssistant &&
+    row.status === "sent" &&
+    openReport(ctx, row).confirm?.for === "arrives"
+
   // One send at a time; the row as read, so an edit in between stops it.
   const { count } = await db().supportReport.updateMany({
     where: {
       id,
       vaultId: ctx.vaultId,
       changedAt: row.changedAt,
-      status: stale(row) ? "sending" : { in: ["waiting", "carried"] },
+      status: stale(row)
+        ? "sending"
+        : {
+            // One the owner took to the page may have arrived already.
+            in: [
+              "waiting",
+              ...(byAssistant ? [] : ["carried"]),
+              ...(again ? ["sent"] : []),
+            ],
+          },
     },
     data: { status: "sending", changedAt: new Date() },
   })
@@ -523,23 +707,29 @@ async function deliver(
 
   try {
     if ("basis" in how && report.basis !== how.basis) {
+      throw new PcpError("state", CHANGED)
+    }
+
+    // Counted with this one claimed, so several at once cannot pass it.
+    if (
+      byAssistant &&
+      (await assistantSends(ctx)) > SUPPORT_ASSISTANT_SENDS_PER_DAY
+    ) {
       throw new PcpError(
         "state",
-        "The report changed since you opened it. Read it again before you send it.",
+        `Assistants' reports already went out ${SUPPORT_ASSISTANT_SENDS_PER_DAY} times today. This one waits: send it tomorrow, or let the owner send it on PCP's Support page.`,
       )
     }
 
-    const { issue } = await requestReport(
-      await supportEndpoint(ctx, config.direct),
-      { reporter: config.reporter, text: report.outgoing },
-      AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS),
-    )
+    const email = "basis" in how ? how.email : ""
+    const { issue, confirm } = await handOver(ctx, config, report, email)
     await setStatus(ctx, id, ["sending"], "sent", {
       ...stored,
       ...(issue !== null ? { issue } : {}),
+      confirm: confirm ? { email, for: confirm } : undefined,
     })
   } catch (error) {
-    await setStatus(ctx, id, ["sending"], "waiting")
+    await setStatus(ctx, id, ["sending"], again ? "sent" : "waiting")
     throw error instanceof SupportError
       ? new PcpError("upstream", error.message)
       : error

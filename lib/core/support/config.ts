@@ -6,14 +6,19 @@ import { invalid } from "../errors"
 import { newId } from "../ids"
 import { byName, SECRET_META_SELECT, secretName } from "../secret-meta"
 import { getSetting, setSetting } from "../settings"
-import { DEFAULT_SUPPORT_PAGE, SUPPORT_MAX_URL_CHARS } from "./limits"
+import {
+  DEFAULT_SUPPORT_PAGE,
+  SUPPORT_MAX_EMAIL_CHARS,
+  SUPPORT_MAX_URL_CHARS,
+} from "./limits"
 
 /**
  * Where reports about PCP go, kept as the vault's setting SETTING_SUPPORT
- * and the owner's alone to change. PCP ships no key: by default the owner
- * takes a report to the public support page themselves. With an address and
- * a key of the owner's own (a Kaido they run or have an app on), PCP can
- * send it, and only then may the AI agent's reports go by themselves.
+ * and the owner's alone to change. PCP ships no key: on the owner's press a
+ * report goes to the support page's app without one (`send.ts
+ * pageReportsUrl`), or they take it there themselves. With an address and a
+ * key of the owner's own (a Kaido they run or have an app on), PCP sends it
+ * there instead, and only then may the AI agent's reports go by themselves.
  */
 
 export const SETTING_SUPPORT = "support"
@@ -25,13 +30,17 @@ export type AgentReports = (typeof AGENT_REPORTS)[number]
 
 export type SupportConfig = {
   on: boolean
-  /** The page the owner takes a report to. */
+  /** The page of the app reports go to, sent by PCP or taken by the owner. */
   page: string
   /** Sends a report from PCP: Kaido's address and the key, a text secret. */
   direct: { url: string; secretId: string } | null
   agent: AgentReports
   /** Who this PCP is to the support system: random, says nothing else. */
   reporter: string | null
+  /** For answers: goes along to the support page, never with a key. */
+  email: string | null
+  /** Whether an assistant may handle what the others wrote (server.ts). */
+  shared: boolean
 }
 
 export const DEFAULT_SUPPORT: SupportConfig = {
@@ -40,6 +49,8 @@ export const DEFAULT_SUPPORT: SupportConfig = {
   direct: null,
   agent: "ask",
   reporter: null,
+  email: null,
+  shared: false,
 }
 
 const Url = z.string().min(1).max(SUPPORT_MAX_URL_CHARS)
@@ -52,6 +63,14 @@ const ConfigSchema = z.strictObject({
     .nullable(),
   agent: z.enum(AGENT_REPORTS),
   reporter: z.string().min(1).max(100).nullable(),
+  // Added later: a setting from before them reads as it did.
+  email: z
+    .string()
+    .min(1)
+    .max(SUPPORT_MAX_EMAIL_CHARS)
+    .nullable()
+    .default(null),
+  shared: z.boolean().default(false),
 })
 
 /**
@@ -105,6 +124,21 @@ function checkUrl(input: string, what: string): string {
   return trimmed.replace(/\/+$/, "")
 }
 
+/** An email address the owner typed; empty for none. */
+export function checkEmail(input: string): string {
+  const email = input.trim()
+
+  if (
+    email &&
+    (email.length > SUPPORT_MAX_EMAIL_CHARS ||
+      !z.email().safeParse(email).success)
+  ) {
+    throw invalid("Enter a whole email address, or none.")
+  }
+
+  return email
+}
+
 /** The setting as the owner filled it in, checked and written. */
 export async function saveSupportConfig(
   ctx: VaultContext,
@@ -114,6 +148,8 @@ export async function saveSupportConfig(
     directUrl: string
     secretId: string | null
     agent: string
+    email?: string
+    shared?: boolean
   },
 ): Promise<SupportConfig> {
   const agent = AGENT_REPORTS.find((known) => known === input.agent)
@@ -151,7 +187,7 @@ export async function saveSupportConfig(
 
   if (agent === "auto" && !direct) {
     throw invalid(
-      "Reports can only go by themselves when PCP can send them: fill in the support system's address and key too.",
+      "Reports can only go by themselves with a key of yours: fill in the support system's address and key too.",
     )
   }
 
@@ -162,6 +198,8 @@ export async function saveSupportConfig(
     direct,
     agent,
     reporter: reporter ?? (direct ? `pcp-${newId()}` : null),
+    email: checkEmail(input.email ?? "") || null,
+    shared: input.shared ?? false,
   }
 
   await setSetting(

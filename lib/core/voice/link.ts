@@ -1,3 +1,4 @@
+import type { ApprovalDetails } from "./approval-details"
 import { newCallId } from "./ids"
 import {
   MAX_APPROVAL_LABEL_CHARS,
@@ -55,6 +56,8 @@ export type OwnerAsked = {
   tokenId: string
   requestId: string
   label: string
+  /** What is asked, as PCP's own facts; left out when it has none. */
+  details?: ApprovalDetails | null
   url: string
   /** Until when it waits. */
   expiresAt: number

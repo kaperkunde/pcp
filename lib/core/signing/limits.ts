@@ -49,5 +49,15 @@ export const MAX_TOKEN_CHARS = 8192
 export const MAX_CACHED_TOKENS = 500
 /** An AWS region or service name. */
 export const MAX_AWS_NAME_CHARS = 32
+/** A JWT's lifetime and how far back it may be dated, in seconds. */
+export const MIN_JWT_LIFETIME_S = 60
+export const MAX_JWT_LIFETIME_S = 24 * 60 * 60
+export const MAX_JWT_BACKDATE_S = 600
+/** A JWT's key id, issuer, subject, audience or scope. */
+export const MAX_JWT_VALUE_CHARS = 1000
+/** The answer of a token address a JWT is exchanged at. */
+export const MAX_JWT_ANSWER_BYTES = 64 * 1024
+/** How long before its end a token made with a JWT is replaced. */
+export const JWT_RENEW_EARLY_MS = 60_000
 /** An OAuth 1.0a realm. */
 export const MAX_REALM_CHARS = 200

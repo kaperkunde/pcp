@@ -63,7 +63,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: node scripts/version.mjs set "$VERSION"
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@12.31.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         # Hoisted, so the standalone output holds files rather than pnpm's
         # symlinks, which an installer cannot carry (desktop/README.md).

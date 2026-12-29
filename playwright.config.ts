@@ -247,6 +247,15 @@ export default defineConfig(
         use: signedIn("permissions"),
       },
       {
+        // Two assistants in one group: it starts with the first one's
+        // permissions, a change to it reaches both, one keeps a level and an
+        // option of its own, and deleting it changes nothing for them.
+        name: "token-groups",
+        testMatch: /token-groups\.spec\.ts/,
+        dependencies: ["setup"],
+        use: signedIn("token-groups"),
+      },
+      {
         // The owner's AI agent (#237): its settings, its review of a waiting
         // request on the request's page, and Agent approves.
         name: "agent",

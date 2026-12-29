@@ -6,6 +6,24 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## A voice call's turns are shorter
+
+In the answers of `speak`, `listen` and `ask`, a turn in `turns` leaves out
+what does not apply (`typed`, `local`, `handled_locally`, `interrupted`,
+`answer_to`, `option`), where it was false, empty or null. `interrupted` has no
+`unspoken` any more, and its `spoken` is only the last words heard. A turn sent
+to a session as a message starts with `[voice N]`, no longer with
+`[voice <voice id> turn N]`.
+
+## `memory` no longer takes `migration_done`
+
+PCP no longer asks an assistant to move what its app remembers into PCP: the
+steps are gone from the instructions and from what `search` with no arguments
+and `every` answer, and so are the **Memory migration** switch and the
+command that turned it off. `migration_done` is refused as an unknown
+command; there is nothing to call instead. Every other command, and every
+memory and skill kept so far, is as it was.
+
 ## `search` answers with fewer results, and says an owner's note once a session
 
 The result lines are as they were. What changed is how many there are and what

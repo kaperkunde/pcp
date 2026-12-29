@@ -1,7 +1,10 @@
+import { checkRateLimit } from "@kaperkunde/security"
+
 import { isSetUp } from "../vault"
 import { runUpdateRound } from "./check"
 import { desktopInstaller, installHost } from "./install"
 import {
+  CHECK_NOW_LIMIT,
   type UpdateChannel,
   UPDATE_FIRST_TICK_MS,
   UPDATE_TICK_MS,
@@ -180,6 +183,23 @@ export function setUpdateChannel(channel: UpdateChannel): Promise<void> {
       ...(lastInstall ? { lastInstall } : {}),
     })
   })
+}
+
+/**
+ * The owner picks a channel, on Settings or by saving an assistant's
+ * proposal: while the daily check is on, PCP asks at once what it has (it
+ * counts as a Check now). Answers what that found, or null when it did not
+ * ask.
+ */
+export async function followChannel(
+  channel: UpdateChannel,
+): Promise<UpdateStatus | null> {
+  await setUpdateChannel(channel)
+
+  return (await getUpdateConfig()).check &&
+    checkRateLimit("updates:check-now", CHECK_NOW_LIMIT).allowed
+    ? checkNow()
+    : null
 }
 
 /** The owner's "Check now": asks at once, whether or not the timer is on. */

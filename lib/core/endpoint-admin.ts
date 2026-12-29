@@ -43,7 +43,7 @@ import { readPatches, valueAt, type PatchOperation } from "./openapi/patch"
 import { readCallPlan } from "./openapi/plan"
 import { canonicalJson } from "./permission-rules"
 import { validateBaseUrl, validateSpecUrl } from "./openapi/urls"
-import type { SigningConfig } from "./signing/config"
+import type { JwtValues, SigningConfig } from "./signing/config"
 import {
   authHeaderNames,
   normalizeNameAndDescription,
@@ -873,7 +873,8 @@ export async function createApprovedEndpoint(
      */
     signing?: {
       config: SigningConfig
-      keyIdSecretId: string
+      keyIdSecretId?: string | null
+      jwtValues?: JwtValues
       tokenSecretId?: string | null
       tokenSecretSecretId?: string | null
     }
@@ -927,7 +928,8 @@ export async function createApprovedEndpoint(
       ? {
           // Another server of a definition signs as the definition does.
           ...(asked.definitionId ? {} : { signing: asked.signing.config }),
-          signKeyIdSecretId: asked.signing.keyIdSecretId,
+          signKeyIdSecretId: asked.signing.keyIdSecretId ?? null,
+          jwtValues: asked.signing.jwtValues ?? null,
           signTokenSecretId: asked.signing.tokenSecretId ?? null,
           signTokenSecretSecretId: asked.signing.tokenSecretSecretId ?? null,
         }

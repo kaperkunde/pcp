@@ -14,7 +14,8 @@ import {
   supportSecretChoices,
 } from "@/lib/core/support/config"
 import { DEFAULT_SUPPORT_PAGE } from "@/lib/core/support/limits"
-import { listReports, type Report } from "@/lib/core/support/reports"
+import { listReports, sendsBy, type Report } from "@/lib/core/support/reports"
+import { ensureSupportServer } from "@/lib/core/support/server"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Support" }
@@ -40,6 +41,7 @@ export default async function SupportPage() {
     supportSecretChoices(ctx),
     listReports(ctx),
   ])
+  const server = await ensureSupportServer(ctx, { now: true })
 
   return (
     <PageColumn width="narrow">
@@ -74,8 +76,12 @@ export default async function SupportPage() {
                 title={report.body.split("\n")[0]!.slice(0, 120)}
                 description={
                   <>
-                    {FROM[report.source]} · {STATUS[report.status]} ·{" "}
-                    <LocalDate value={report.createdAt} />
+                    {FROM[report.source]} ·{" "}
+                    {report.status === "sent" &&
+                    report.confirm?.for === "arrives"
+                      ? "Waits for the link in your mail"
+                      : STATUS[report.status]}{" "}
+                    · <LocalDate value={report.createdAt} />
                   </>
                 }
               />
@@ -85,13 +91,20 @@ export default async function SupportPage() {
       ) : null}
 
       <List>
+        {server ? (
+          <ListRow
+            href={`/servers/${server}`}
+            title="What assistants may do"
+            description="Read, send or discard the reports assistants wrote. They ask you first until you set a level."
+          />
+        ) : null}
         <Disclosure
           inList
           title="Where reports go"
           description={
             config.on
-              ? config.direct
-                ? "Sent from PCP with your key, once you agree"
+              ? sendsBy(config)
+                ? `Sent from PCP${config.direct ? " with your key" : ""}, once you agree`
                 : "You take them to the support page yourself"
               : "Off"
           }

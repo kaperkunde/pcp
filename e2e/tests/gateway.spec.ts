@@ -141,11 +141,20 @@ test("issues an API token and describes the servers behind it", async ({
       "register_server",
       "propose_tool_access",
       "propose_tool_groups",
+      // Groups of tokens, by name, and proposed.
+      "list_token_groups",
+      "propose_token_group",
       // A server's limits, read and proposed (#143).
       "get_server_limits",
       "propose_server_limits",
       // A server's sign-in, proposed (#249).
       "change_sign_in",
+      // A service that runs, read and proposed.
+      "get_service",
+      "change_service",
+      // A server's name, words and On switch, and taking it out, proposed.
+      "change_server",
+      "remove_server",
       // The owner's settings, read and proposed (#264).
       "get_settings",
       "propose_settings_change",

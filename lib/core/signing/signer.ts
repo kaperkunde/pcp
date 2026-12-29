@@ -3,16 +3,24 @@ import { createHmac, randomBytes } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/client"
 
 import { PcpError } from "../errors"
+import { AddressBlockedError } from "../openapi/address"
 import type { CallOutcome } from "../openapi/call"
 import { USER_AGENT } from "../openapi/limits"
 import type { BuiltRequest } from "../openapi/request"
+import type { SendOptions } from "../openapi/transport"
+import { PublicOnlyRefusal } from "../public-only"
+import { withThrottle } from "../throttle-signal"
 import {
   tokenTiming,
+  type JwtConfig,
+  type JwtValues,
   type Recipe,
   type SigningConfig,
   type TokenStep,
 } from "./config"
+import { jwtSource, tokenFetch, type TokenRequestHeard } from "./jwt"
 import {
+  JWT_RENEW_EARLY_MS,
   MAX_TOKEN_CHARS,
   MAX_TOKEN_LIFETIME_S,
   MIN_TOKEN_CHARS,
@@ -36,12 +44,14 @@ import { forgetToken, tokenFor, type Obtained } from "./token"
 export type SigningKeys = {
   /** The key id: an access key, a client id, a consumer key. */
   keyId: string
-  /** The secret the HMAC is made with. */
+  /** The secret the HMAC is made with; for a JWT, the private key. */
   secret: string
   /** AWS: the session token; OAuth 1.0a: the token. Empty for none. */
   token: string
   /** OAuth 1.0a: the token's secret. Empty for none. */
   tokenSecret: string
+  /** A JWT's key id, issuer and the like: no secrets. */
+  jwt?: JwtValues
 }
 
 /** Sends a request the signer makes itself: the token call. */
@@ -91,11 +101,13 @@ function cacheKey(
   serverId: string,
   baseUrl: string,
   keys: SigningKeys,
-  recipe: Recipe,
+  how: Recipe | JwtConfig,
 ): string {
   const fingerprint = createHmac("sha256", PROCESS_KEY)
     .update(
-      [baseUrl, keys.keyId, keys.secret, JSON.stringify(recipe)].join("\0"),
+      [baseUrl, keys.keyId, keys.secret, JSON.stringify([how, keys.jwt])].join(
+        "\0",
+      ),
     )
     .digest("hex")
 
@@ -215,15 +227,112 @@ export function clockMessage(name: string, code: string | null): string {
 }
 
 /**
+ * Signs in with a JWT made with the owner's private key: the same bearer
+ * token for every call until shortly before it ends, and a new one once the
+ * API answers 401.
+ */
+function jwtSigner(
+  config: JwtConfig,
+  keys: SigningKeys,
+  endpoint: SignedEndpoint,
+  now: () => number,
+  reach: Pick<SendOptions, "dial"> | undefined,
+): RequestSigner {
+  const key = cacheKey(endpoint.id, endpoint.url, keys, config)
+  const got = new Set<string>()
+  let last: string | null = null
+
+  const obtain = async (): Promise<Obtained> => {
+    const heard: TokenRequestHeard = {}
+    const answer = await jwtSource(
+      config,
+      keys.jwt ?? {},
+      keys.secret,
+      endpoint.url,
+      tokenFetch(endpoint, reach, heard),
+    ).token()
+
+    if (!answer.ok) {
+      if (heard.error instanceof AddressBlockedError) {
+        throw new PublicOnlyRefusal(heard.error.message)
+      }
+
+      const limited = answer.code === "RATE_LIMITED"
+      const refused = !limited && answer.code !== "UNAVAILABLE"
+
+      throw withThrottle(
+        new TokenRefused(
+          `PCP could not sign in to ${endpoint.name}: ${answer.message}${refused ? " Check the private key and what goes with it on its page in PCP." : ""}`,
+          refused,
+        ),
+        heard.throttle ??
+          (limited ? { reason: "Too many token requests" } : null),
+      )
+    }
+
+    const { token: value, expiresAt } = answer
+
+    return {
+      value,
+      // One that does not say when it ends is not kept.
+      refreshAt:
+        expiresAt === null
+          ? 0
+          : expiresAt - Math.min(JWT_RENEW_EARLY_MS, (expiresAt - now()) / 2),
+    }
+  }
+
+  return {
+    async sign() {
+      last = await tokenFor(key, now(), obtain)
+      got.add(last)
+
+      return { authorization: `Bearer ${last}` }
+    },
+    redact: () => [keys.secret, ...got],
+    judge: (outcome) => ({
+      renew: outcome.status === 401,
+      clock: false,
+      code: null,
+    }),
+    forget() {
+      if (last !== null) {
+        forgetToken(key, last)
+      }
+    },
+  }
+}
+
+type SignedEndpoint = {
+  id: string
+  name: string
+  url: string
+  publicOnly: boolean
+}
+
+/**
  * Builds the signer for one endpoint's calls. `name` words its messages;
- * `now` and `nonce` are for tests.
+ * `now` and `nonce` are for tests. `reach` is a service's way in, for a
+ * token asked of the API itself.
  */
 export function makeSigner(
   config: SigningConfig,
   keys: SigningKeys,
-  endpoint: { id: string; name: string; url: string },
-  { now = Date.now, nonce }: { now?: () => number; nonce?: () => string } = {},
+  endpoint: SignedEndpoint,
+  {
+    now = Date.now,
+    nonce,
+    reach,
+  }: {
+    now?: () => number
+    nonce?: () => string
+    reach?: Pick<SendOptions, "dial">
+  } = {},
 ): RequestSigner {
+  if (config.scheme === "jwt") {
+    return jwtSigner(config.jwt, keys, endpoint, now, reach)
+  }
+
   const secrets = [keys.keyId, keys.secret, keys.token, keys.tokenSecret]
   const got: string[] = []
   let last: string | null = null

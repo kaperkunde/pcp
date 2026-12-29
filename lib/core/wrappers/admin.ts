@@ -28,6 +28,7 @@ import {
 import { canonicalJson } from "../permission-rules"
 import { resolveSecretRef } from "../secret-refs"
 import { createSecretNamedAfter } from "../secrets"
+import { addToReach } from "../token-group-rows"
 import { tierOfCalls } from "../tool-tiers"
 import {
   contentInstance,
@@ -1133,15 +1134,8 @@ export async function applyWrapperChange(
       await setPersonalNote(ctx, "server", id, ask.note)
     }
 
-    const token = await db().apiToken.findUnique({
-      where: { id: tokenId },
-      select: { allowAllServers: true },
-    })
-
     // A token that reaches only some servers reaches the wrapper it asked for.
-    if (token && !token.allowAllServers) {
-      await db().apiTokenServer.create({ data: { tokenId, serverId: id } })
-    }
+    await addToReach(ctx, tokenId, { serverId: id })
 
     const slug = serverSlug(
       ctx,

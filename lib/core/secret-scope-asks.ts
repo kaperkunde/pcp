@@ -10,6 +10,7 @@ import {
   scopeCovers,
   type SecretConsumer,
 } from "./secret-scope"
+import { isServiceSettings } from "./services/changes"
 import type { ServiceChangeAsk } from "./services/proposals"
 import { signInNamedSecretIds, type SignInChangeAsk } from "./sign-in-changes"
 import type { WrapperChangeAsk } from "./wrappers/admin"
@@ -84,6 +85,14 @@ async function namedSecrets(
     return ids.map((id) => ({
       id,
       consumers: [{ id: null, name: asked.name }],
+    }))
+  }
+
+  // A change of a service that runs: what it newly binds.
+  if (kind === "service_change" && isServiceSettings(args)) {
+    return args.binds.map(({ secretId, consumers }) => ({
+      id: secretId,
+      consumers,
     }))
   }
 

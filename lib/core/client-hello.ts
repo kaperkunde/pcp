@@ -9,6 +9,8 @@
  * client (`LABEL_HEADERS`): never the authorization header's.
  */
 
+import { sha256Hex } from "./crypto"
+
 export type ClientInfo = { name?: string; title?: string; version?: string }
 
 export type ClientHello = {
@@ -30,6 +32,13 @@ const LABEL_HEADERS = ["mcp-protocol-version", "x-anthropic-client"]
 const PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
 const CLIENT_INFO_META = "io.modelcontextprotocol/clientInfo"
 const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
+/**
+ * ChatGPT's anonymized id of the conversation a tool call comes from. OpenAI
+ * documents it for tool calls only, so an initialize or a listing has none.
+ */
+const CONVERSATION_META = "openai/session"
+/** What such an id may look like: visible ASCII, bounded. */
+const CONVERSATION_ID = /^[\x21-\x7e]{1,200}$/
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value.slice(0, MAX_TEXT) : undefined
@@ -65,6 +74,19 @@ function capabilities(declared: unknown): Record<string, string[]> {
   }
 
   return result
+}
+
+/**
+ * The conversation a request's `_meta` names, as a hash (the id itself is
+ * kept nowhere), or undefined without a usable id. The client's own word: it
+ * picks what PCP says once (clients/sessions.ts) and grants nothing.
+ */
+function conversation(meta: Record<string, unknown>): string | undefined {
+  const id = meta[CONVERSATION_META]
+
+  return typeof id === "string" && CONVERSATION_ID.test(id)
+    ? sha256Hex(id)
+    : undefined
 }
 
 /** The values of the headers that label the client, by name. */
@@ -134,6 +156,8 @@ export type ClientSeen = {
   client?: ClientInfo
   protocolVersion?: string
   capabilities?: Record<string, string[]>
+  /** It named its conversation (`CONVERSATION_META`); never the id. */
+  conversation?: true
   userAgent?: string
   /** The values of `LABEL_HEADERS` the request carried. */
   labels: Record<string, string>
@@ -162,6 +186,7 @@ export function clientSeen(
       CLIENT_CAPABILITIES_META in meta
         ? capabilities(meta[CLIENT_CAPABILITIES_META])
         : undefined,
+    conversation: conversation(meta) ? true : undefined,
     userAgent: text(headers.get("user-agent") ?? undefined),
     labels,
     headers: headerNames(headers),
@@ -186,11 +211,13 @@ export function clientSeen(
  * What one request says about its client, for picking its profile
  * (clients/detect.ts): the client named by initialize or, under 2026-07-28,
  * in the request's `_meta`, its user agent and the values of the headers
- * that label it. Whether it is an initialize, which starts a session.
+ * that label it. Whether it is an initialize, which starts a session, and
+ * the conversation it names, hashed, where the client sends one.
  */
 export type RequestClient = {
   initialize: boolean
   client?: ClientInfo
+  conversation?: string
   userAgent?: string
   labels: Record<string, string>
 }
@@ -208,10 +235,12 @@ export function requestClient(body: string, headers: Headers): RequestClient {
       : CLIENT_INFO_META in meta
         ? clientInfo(meta[CLIENT_INFO_META])
         : undefined
+  const named = conversation(meta)
 
   return {
     initialize,
     ...(client?.name ? { client } : {}),
+    ...(named ? { conversation: named } : {}),
     userAgent: text(headers.get("user-agent") ?? undefined),
     labels,
   }

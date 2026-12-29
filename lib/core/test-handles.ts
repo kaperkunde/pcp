@@ -21,6 +21,7 @@ function textOf(result: unknown): string {
 /** The tools a client lists (#113); everything else of PCP's is behind them. */
 const ENTRIES = new Set([
   "search",
+  "import_file",
   ...["read", "write", "destructive"].flatMap((tier) => [
     `execute_${tier}`,
     `run_${tier}`,
@@ -158,7 +159,8 @@ export async function listEveryTool(
   const found = textOf(
     await client.callTool({
       name: "search",
-      arguments: { query: "", kind: "pcp", limit: 50 },
+      // No limit: search then lists every one of them.
+      arguments: { query: "", kind: "pcp" },
     }),
   )
   const names = found

@@ -281,6 +281,8 @@ export const acmeIssuer: Issuer = async ({
   challenges,
   challengeTypes,
 }) => {
+  // acme-client's @peculiar/x509 needs this polyfill loaded first.
+  await import("reflect-metadata")
   const acme = await import("acme-client")
   // acme-client retries a failed request five times, waiting up to 25
   // seconds between tries. One retry (honouring Retry-After) is plenty: a
@@ -368,6 +370,8 @@ export async function alpnCertificate(
   domain: string,
   keyAuthorization: string,
 ): Promise<{ key: string; cert: string }> {
+  // @peculiar/x509 needs this polyfill loaded first, and does not load it.
+  await import("reflect-metadata")
   const x509 = await import("@peculiar/x509")
   const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" }
   const keys = await crypto.subtle.generateKey(algorithm, true, [

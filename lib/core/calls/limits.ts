@@ -42,11 +42,14 @@ export const MAX_RERUN_REASON_CHARS = 300
  * driven step by step, and a click or a key repeats on purpose), SSH's
  * run_command (a command run again is the usual way to look again) and
  * stores (a file saved, moved or deleted twice fails or does the same), and
- * PCP Voice (a voice set again, after another was tried, is a new choice).
+ * PCP Voice (a voice set again, after another was tried, is a new choice),
+ * and PCP Support (a report is sent once by its own state, and one that
+ * could not be sent is tried again).
  */
 export const UNGUARDED_KINDS: ReadonlySet<string> = new Set([
   "browser",
   "ssh",
   "storage",
   "voice",
+  "support",
 ])

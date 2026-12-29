@@ -38,6 +38,7 @@ import {
   guarded,
 } from "@/lib/server/action-state"
 import { confirmOwner } from "@/lib/server/password-attempts"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext, requireSession } from "@/lib/server/session"
 
 export type CreateTokenResult = ActionState<{ token: string; id: string }>
@@ -45,35 +46,6 @@ export type CreateTokenResult = ActionState<{ token: string; id: string }>
 export type UpdateTokenResult = ActionState<{ message: string }>
 
 const DAY_MS = 24 * 60 * 60 * 1000
-
-function revalidateToken(id: string) {
-  revalidatePath("/tokens")
-  revalidatePath(`/tokens/${id}`)
-}
-
-/**
- * A switch drawn with what it was when the page was (a hidden
- * `<name>Was`, "on" or "off"): its new value when the owner flipped it,
- * otherwise undefined, so a page drawn before an assistant changed it does
- * not change it back. Undefined too where the form does not show it.
- */
-function flipped(formData: FormData, name: string): boolean | undefined {
-  const was = field(formData, `${name}Was`)
-
-  if (was !== "on" && was !== "off") {
-    return undefined
-  }
-
-  const now = field(formData, name) === "on"
-
-  return now === (was === "on") ? undefined : now
-}
-
-/** A level for all tokens shows on every token's page. */
-function revalidateEveryToken() {
-  revalidatePath("/tokens")
-  revalidatePath("/tokens/[id]", "page")
-}
 
 export async function createTokenAction(
   _previous: CreateTokenResult,
@@ -104,7 +76,7 @@ export async function createTokenAction(
     })
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -117,7 +89,7 @@ export async function revokeTokenAction(id: string): Promise<ActionState> {
     return {}
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -130,7 +102,7 @@ export async function deleteTokenAction(id: string): Promise<ActionState> {
     return {}
   })
 
-  revalidatePath("/tokens")
+  revalidateTokenPages()
 
   return result
 }
@@ -171,9 +143,6 @@ export async function updateTokenAction(
       serverIds: fields(formData, "serverIds"),
       manageEndpoints: field(formData, "manageEndpoints") === "on",
       keepMemories: field(formData, "keepMemories") === "on",
-      // The assistant turns it off (memory migration_done); only the
-      // owner's switch on the token's page turns it on.
-      memoryMigration: flipped(formData, "memoryMigration"),
       webFetch: field(formData, "webFetch") === "on",
       runCode: field(formData, "runCode") === "on",
       manageWrappers: field(formData, "manageWrappers") === "on",
@@ -186,7 +155,7 @@ export async function updateTokenAction(
     return { message: "Saved." }
   })
 
-  revalidateToken(id)
+  revalidateTokenPages()
 
   return result
 }
@@ -218,7 +187,7 @@ export async function setVoiceKeysAction(
     }
   })
 
-  revalidateToken(id)
+  revalidateTokenPages()
 
   return result
 }
@@ -303,7 +272,7 @@ export async function setToolAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -339,7 +308,7 @@ export async function endAllowanceAction(
     return {}
   })
 
-  revalidatePath(`/tokens/${tokenId}`)
+  revalidateTokenPages()
   revalidatePath("/secrets")
 
   return result
@@ -359,7 +328,7 @@ export async function setToolAccessSharedAction(
     return {}
   })
 
-  revalidateEveryToken()
+  revalidateTokenPages()
 
   return result
 }
@@ -381,7 +350,7 @@ export async function setServerToolAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -397,7 +366,7 @@ export async function copyTokenAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -421,7 +390,7 @@ export async function setClientProfileAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -449,7 +418,7 @@ export async function setGroupAccessAction(
     return {}
   })
 
-  revalidateToken(tokenId)
+  revalidateTokenPages()
 
   return result
 }
@@ -467,7 +436,7 @@ export async function setGroupAccessSharedAction(
     return {}
   })
 
-  revalidateEveryToken()
+  revalidateTokenPages()
 
   return result
 }

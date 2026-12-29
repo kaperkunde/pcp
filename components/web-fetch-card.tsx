@@ -3,6 +3,7 @@
 import { useActionState, useOptimistic, useState, useTransition } from "react"
 
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
+import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
@@ -73,6 +74,11 @@ export function WebFetchCard({
   /** The token reaches the browser, which follows these sites too. */
   browser?: boolean
 }) {
+  const who =
+    useGroupScope() === "group"
+      ? "The assistants in this group"
+      : "An assistant with this token"
+
   return (
     <ListSection
       id="web-pages"
@@ -87,8 +93,8 @@ export function WebFetchCard({
       description={
         <>
           {webFetch
-            ? "An assistant with this token can fetch web pages through PCP, with none of your secrets, and from your own network only if you allow it below. "
-            : "An assistant with this token can open pages in PCP's browser, from your own network only if you allow it below. "}
+            ? `${who} can fetch web pages through PCP, with none of your secrets, and from your own network only if you allow it below. `
+            : `${who} can open pages in PCP's browser, from your own network only if you allow it below. `}
           A site&apos;s own level decides every request to it; a site set to By
           method gets the level of the request&apos;s method. Each site an
           assistant reaches for shows up here the first time.
@@ -211,7 +217,8 @@ function MethodRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: method.access,
-    shared: method.own === null && method.shared !== null,
+    shared:
+      method.own === null && method.inGroup === null && method.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
   const { label, hint } = FETCH_METHOD_LABELS[method.group]
@@ -252,9 +259,16 @@ function MethodRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "method", key: method.group }}
+        label={label}
+        own={method.own !== null}
+        inGroup={method.inGroup ? TOOL_ACCESS_LABELS[method.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || method.inGroup !== null}
         label={`All tokens for ${label}`}
         sharedLevel={method.shared ? TOOL_ACCESS_LABELS[method.shared] : null}
         onChange={share}
@@ -276,7 +290,7 @@ function ExitRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: exit.access,
-    shared: exit.own === null && exit.shared !== null,
+    shared: exit.own === null && exit.inGroup === null && exit.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -313,9 +327,16 @@ function ExitRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "exit", id: exit.id }}
+        label={`the exit ${exit.name}`}
+        own={exit.own !== null}
+        inGroup={exit.inGroup ? TOOL_ACCESS_LABELS[exit.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || exit.inGroup !== null}
         label={`All tokens for the exit ${exit.name}`}
         sharedLevel={exit.shared ? TOOL_ACCESS_LABELS[exit.shared] : null}
         onChange={share}
@@ -337,7 +358,7 @@ function PrivateRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: rule.access,
-    shared: rule.own === null && rule.shared !== null,
+    shared: rule.own === null && rule.inGroup === null && rule.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -375,13 +396,24 @@ function PrivateRow({
         disabled={locked || pending}
         onChange={(event) => change(event.target.checked)}
         trailing={
-          <AllTokensCheckbox
-            checked={shown.shared}
-            disabled={locked || pending}
-            label="All tokens for private addresses"
-            sharedLevel={rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null}
-            onChange={share}
-          />
+          <>
+            <GroupLevelNote
+              tokenId={tokenId}
+              target={{ kind: "private" }}
+              label={"private addresses"}
+              own={rule.own !== null}
+              inGroup={rule.inGroup ? FETCH_PRIVATE_LABELS[rule.inGroup] : null}
+            />
+            <AllTokensCheckbox
+              checked={shown.shared}
+              disabled={locked || pending || rule.inGroup !== null}
+              label="All tokens for private addresses"
+              sharedLevel={
+                rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null
+              }
+              onChange={share}
+            />
+          </>
         }
       />
       {error ? <FormError error={error} className="px-4 py-2" /> : null}
@@ -401,7 +433,7 @@ function SiteRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     level: site.level,
-    shared: site.own === null && site.shared !== null,
+    shared: site.own === null && site.inGroup === null && site.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -467,14 +499,22 @@ function SiteRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "site", key: site.host }}
+        label={site.host}
+        own={site.own !== null}
+        canShare={site.own !== "default"}
+        inGroup={site.inGroup ? FETCH_SITE_LABELS[site.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || site.inGroup !== null}
         label={`All tokens for ${site.host}`}
         sharedLevel={site.shared ? FETCH_SITE_LABELS[site.shared] : null}
         onChange={share}
       />
-      {locked ? null : (
+      {locked || (site.own === null && site.inGroup !== null) ? null : (
         <Button
           type="button"
           variant="plain"

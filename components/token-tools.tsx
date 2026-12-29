@@ -5,6 +5,7 @@ import { useId, useOptimistic, useState, useTransition } from "react"
 
 import { AgentToolInstructions } from "@/components/agent-tool-instructions"
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
+import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Button } from "@kaperkunde/ui/button"
@@ -260,11 +261,12 @@ function ServerTools({
   const [open, setOpen] = useState(false)
   const listId = useId()
   const unfolded = open || forceOpen
+  const whose = useGroupScope() === "group" ? "group" : "token"
 
   function setAll(level: ToolLevel) {
     if (
       !window.confirm(
-        `Set all ${server.tools.length} tools on ${server.name} to ${TOOL_LEVEL_LABELS[level]} for this token?`,
+        `Set all ${server.tools.length} tools on ${server.name} to ${TOOL_LEVEL_LABELS[level]} for this ${whose}?`,
       )
     ) {
       return
@@ -420,7 +422,7 @@ function ToolRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: tool.access,
-    shared: tool.own === null && tool.shared !== null,
+    shared: tool.own === null && tool.group === null && tool.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -471,10 +473,17 @@ function ToolRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "tool", serverId, tool: tool.name }}
+        label={`${slug}/${tool.name}`}
+        own={tool.own !== null}
+        inGroup={tool.group ? TOOL_LEVEL_LABELS[tool.group] : null}
+      />
       {advanced ? (
         <AllTokensCheckbox
           checked={shown.shared}
-          disabled={locked || pending}
+          disabled={locked || pending || tool.group !== null}
           label={`All tokens for ${slug}/${tool.name}`}
           sharedLevel={tool.shared ? TOOL_LEVEL_LABELS[tool.shared] : null}
           onChange={share}
@@ -541,8 +550,11 @@ function GroupRow({
 }) {
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
-    level: (group.own ?? group.shared ?? "default") as GroupLevel,
-    shared: group.own === null && group.shared !== null,
+    level: (group.own ??
+      group.group ??
+      group.shared ??
+      "default") as GroupLevel,
+    shared: group.own === null && group.group === null && group.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -576,10 +588,22 @@ function GroupRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "tool_group", id: group.id }}
+        label={`${slug}/${tool}, ${group.name}`}
+        own={group.own !== null}
+        inGroup={group.group ? TOOL_ACCESS_LABELS[group.group] : null}
+      />
       {advanced ? (
         <AllTokensCheckbox
           checked={shown.shared}
-          disabled={locked || pending || shown.level === "default"}
+          disabled={
+            locked ||
+            pending ||
+            shown.level === "default" ||
+            group.group !== null
+          }
           label={`All tokens for ${slug}/${tool}, ${group.name}`}
           sharedLevel={group.shared ? TOOL_ACCESS_LABELS[group.shared] : null}
           onChange={share}

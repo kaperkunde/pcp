@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type BrowserContext } from "@playwright/test"
 
 import { OWNER_PASSWORD } from "../lib/auth"
 import { callTool, type McpResponse } from "../lib/mcp"
@@ -55,7 +55,7 @@ async function voice(
 async function openStream(baseURL: string): Promise<Stream> {
   const abort = new AbortController()
   const response = await fetch(
-    `${baseURL}/api/voice/v1/stream?voice_id=${VOICE_ID}`,
+    `${baseURL}/api/voice/v1/stream?voice_id=${VOICE_ID}&show=1`,
     {
       headers: {
         authorization: `Bearer ${phoneToken}`,
@@ -111,7 +111,17 @@ async function openStream(baseURL: string): Promise<Stream> {
   }
 }
 
-async function signInPhone(page: Page, baseURL: string): Promise<string> {
+/**
+ * Signs the phone in, in a tab of its own that is closed after. The sign-in
+ * ends at the app's scheme, where a full Chromium (not the headless shell)
+ * asks whether to open the app: its own dialog, which no locator sees, which
+ * stays over the tab on PCP's next pages and takes every click meant for them.
+ */
+async function signInPhone(
+  context: BrowserContext,
+  baseURL: string,
+): Promise<string> {
+  const page = await context.newPage()
   const registered = await fetch(`${baseURL}/oauth/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -126,7 +136,7 @@ async function signInPhone(page: Page, baseURL: string): Promise<string> {
   })
   const clientId = (await registered.json()).client_id as string
   const verifier = randomBytes(32).toString("base64url")
-  const devtools = await page.context().newCDPSession(page)
+  const devtools = await context.newCDPSession(page)
   await devtools.send("Page.enable")
   const answer = new Promise<URLSearchParams>((resolve) => {
     devtools.on("Page.frameRequestedNavigation", ({ url }) => {
@@ -149,13 +159,16 @@ async function signInPhone(page: Page, baseURL: string): Promise<string> {
   await clickHydrated(page.getByRole("button", { name: "Allow" }))
   await confirmWithPassword(page, OWNER_PASSWORD)
 
+  const code = (await answer).get("code")!
+  await page.close()
+
   const exchanged = await fetch(`${baseURL}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "authorization_code",
       client_id: clientId,
-      code: (await answer).get("code")!,
+      code,
       code_verifier: verifier,
       redirect_uri: APP_REDIRECT,
     }),
@@ -194,7 +207,7 @@ test("the phone signs in, announces itself and opens its stream", async ({
   page,
   baseURL,
 }) => {
-  phoneToken = await signInPhone(page, baseURL!)
+  phoneToken = await signInPhone(page.context(), baseURL!)
   sessionToken = await createToken(page, `Session ${RUN}`)
 
   const announced = await voice(baseURL!, "/device", "PUT", {
@@ -249,6 +262,53 @@ test("what the session says reaches the phone, and its turn releases listen", as
   expect(text(await listening)).toContain("What time is it?")
 })
 
+test("a line the phone said itself is told with the session's next answer", async ({
+  baseURL,
+}) => {
+  const said = await voice(
+    baseURL!,
+    `/conversations/${VOICE_ID}/fallbacks`,
+    "POST",
+    {
+      text: "I'm looking at the clock",
+      at: new Date().toISOString(),
+      turn: 1,
+      waited_ms: 2_000,
+    },
+  )
+  expect(said.status).toBe(204)
+
+  const spoke = await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: {
+      voice_id: VOICE_ID,
+      text: "I'll compare it with your calendar.",
+      working: true,
+    },
+  })
+  expect(text(spoke)).toContain("I'm looking at the clock")
+  expect(text(spoke)).toContain("within 2 seconds")
+  expect(await stream.next("say")).toMatchObject({ working: true })
+})
+
+test("a link in a spoken line is shown on the phone, its label alone said", async ({
+  baseURL,
+}) => {
+  const spoke = await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: {
+      voice_id: VOICE_ID,
+      text: "Approve it at [npm](https://www.npmjs.com/login).",
+    },
+  })
+  expect(text(spoke)).toContain("on the phone's screen")
+  expect(await stream.next("say")).toMatchObject({ text: "Approve it at npm." })
+  expect(await stream.next("show")).toMatchObject({
+    text: null,
+    links: [{ label: "npm", site: "www.npmjs.com" }],
+  })
+})
+
 test("a tool of the phone's runs on it once the owner allows the call", async ({
   page,
   baseURL,
@@ -262,6 +322,14 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
   expect(url, text(asked)).toBeTruthy()
   const card = await stream.next("approval")
   expect(card.url).toContain(url)
+  expect(card.details).toMatchObject({
+    kind: "call",
+    action: "use",
+    server_kind: "device",
+    tool: "get_time",
+    access: "read",
+    calls: 1,
+  })
 
   await page.goto(url!)
   const allowed = answerAndAdvance(

@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { TOOL_ACCESS_LEVELS, type ToolAccess } from "../constants"
 import type { VaultContext } from "../context"
 import { keyedHash } from "../crypto"
@@ -8,6 +10,7 @@ import { levelNameKey } from "../level-names"
 import { hiddenCharacter } from "../memories"
 import { parsePointer } from "../openapi/patch"
 import { openJson, sealJson } from "../sealed"
+import { groupDecides, groupIdOf } from "../token-group-rows"
 import { checkSyntax } from "../code/quickjs"
 import {
   openTool,
@@ -175,12 +178,13 @@ export function groupingKey(serverId: string, tool: string): string {
 export async function loadGroupings(
   ctx: VaultContext,
   serverIds: readonly string[],
+  client: Prisma.TransactionClient = db(),
 ): Promise<Map<string, Grouping>> {
   if (serverIds.length === 0) {
     return new Map()
   }
 
-  const rows = await db().toolGrouping.findMany({
+  const rows = await client.toolGrouping.findMany({
     where: { vaultId: ctx.vaultId, serverId: { in: [...serverIds] } },
     include: { groups: true },
   })
@@ -767,9 +771,13 @@ export async function removeGrouping(
 
 // ---- Levels -----------------------------------------------------------------
 
-/** A group's levels for one token: its own and the ones for all tokens. */
+/**
+ * A group's levels for one token: its own, those of the group of tokens it
+ * is in (token-groups.ts), and the ones for all tokens.
+ */
 export type GroupLevels = {
   own: Map<string, ToolAccess>
+  group: Map<string, ToolAccess>
   shared: Map<string, ToolAccess>
 }
 
@@ -777,17 +785,25 @@ function isLevel(value: string): value is ToolAccess {
   return (TOOL_ACCESS_LEVELS as readonly string[]).includes(value)
 }
 
-/** Every group level for one token: its own, and the ones for all tokens. */
+/** Every group level for one token, as GroupLevels holds them. */
 export async function loadGroupLevels(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<GroupLevels> {
-  const [own, shared] = await Promise.all([
-    db().apiTokenToolGroupAccess.findMany({
+  const inGroup = await groupIdOf(tokenId, client)
+  const [own, group, shared] = await Promise.all([
+    client.apiTokenToolGroupAccess.findMany({
       where: { tokenId },
       select: { groupId: true, access: true },
     }),
-    db().vaultToolGroupAccess.findMany({
+    inGroup
+      ? client.apiTokenToolGroupAccess.findMany({
+          where: { tokenId: inGroup },
+          select: { groupId: true, access: true },
+        })
+      : [],
+    client.vaultToolGroupAccess.findMany({
       where: { vaultId: ctx.vaultId },
       select: { groupId: true, access: true },
     }),
@@ -799,15 +815,23 @@ export async function loadGroupLevels(
       ),
     )
 
-  return { own: map(own), shared: map(shared) }
+  return { own: map(own), group: map(group), shared: map(shared) }
 }
 
-/** What applies to a group: the token's own level, else all tokens', else none. */
+/**
+ * What applies to a group: the token's own level, else that of the group of
+ * tokens it is in, else all tokens', else none.
+ */
 export function effectiveGroupLevel(
   levels: GroupLevels,
   groupId: string,
 ): ToolAccess | null {
-  return levels.own.get(groupId) ?? levels.shared.get(groupId) ?? null
+  return (
+    levels.own.get(groupId) ??
+    levels.group.get(groupId) ??
+    levels.shared.get(groupId) ??
+    null
+  )
 }
 
 async function requireGroup(ctx: VaultContext, groupId: string): Promise<void> {
@@ -860,10 +884,13 @@ export async function setGroupLevelShared(
   shared: boolean,
 ): Promise<void> {
   await requireGroup(ctx, groupId)
-  const level = effectiveGroupLevel(
-    await loadGroupLevels(ctx, tokenId),
-    groupId,
-  )
+  const levels = await loadGroupLevels(ctx, tokenId)
+
+  if (levels.group.has(groupId)) {
+    throw groupDecides()
+  }
+
+  const level = effectiveGroupLevel(levels, groupId)
 
   if (shared) {
     if (level === null) {
@@ -1143,28 +1170,4 @@ export async function copyGroupings(
       }
     }
   })
-}
-
-/**
- * One token's own group levels made another's, as copyTokenAccess makes its
- * tool levels: what the target had is replaced.
- */
-export function copyTokenGroupLevels(
-  targetId: string,
-  rows: Array<{ groupId: string; access: string }>,
-) {
-  return [
-    db().apiTokenToolGroupAccess.deleteMany({ where: { tokenId: targetId } }),
-    ...(rows.length > 0
-      ? [
-          db().apiTokenToolGroupAccess.createMany({
-            data: rows.map((row) => ({
-              tokenId: targetId,
-              groupId: row.groupId,
-              access: row.access,
-            })),
-          }),
-        ]
-      : []),
-  ]
 }

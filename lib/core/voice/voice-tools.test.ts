@@ -11,10 +11,13 @@ import { setupVault } from "../vault"
 import {
   deviceChannel,
   forgetChannels,
+  noteFallback,
   openStream,
   postTurn,
   reportSay,
   setCallState,
+  turnNotSent,
+  turnSent,
   type Channel,
 } from "./channel"
 import { newTurnId } from "./ids"
@@ -38,6 +41,9 @@ type EventData = {
   request_id: string
   label: string
   options: Array<{ id: string }>
+  shows?: unknown[]
+  working?: boolean
+  tools?: Array<{ server: string | null; tool: string }>
 }
 
 type Structured = {
@@ -46,6 +52,9 @@ type Structured = {
   answered: boolean
   answer: unknown
   ask_id: string
+  shown: string | null
+  reply_due: string | null
+  phone_said?: string
   turns: Array<Record<string, unknown> & { heard: string }>
 }
 
@@ -128,6 +137,8 @@ async function run(
 
 const says = () => events.filter((each) => each.event === "say")
 
+const shows = () => events.filter((each) => each.event === "show")
+
 const eventually = async (check: () => boolean) =>
   vi.waitFor(() => expect(check()).toBe(true))
 
@@ -148,6 +159,21 @@ const turn = (over: Partial<TurnBody> = {}): TurnBody => ({
   session_id: null,
   session_attached: false,
   ...over,
+})
+
+it("shows the link of a question with it", async () => {
+  channel.canShow = true
+  phoneOn()
+  const asking = run("ask", {
+    voice_id: VOICE,
+    question: "Did you open [npm](https://www.npmjs.com/)?",
+    timeout_seconds: 1,
+  })
+  await eventually(() => shows().length > 0)
+
+  expect(says()[0]!.data.text).toBe("Did you open npm?")
+  expect(shows()[0]!.data.say_id).toBe(says()[0]!.data.say_id)
+  expect((await asking).structuredContent.shown).toBe("yes")
 })
 
 describe("speak", () => {
@@ -192,6 +218,142 @@ describe("speak", () => {
     })
 
     expect(says()[0]!.data.text).toBe("[sighs] Well. Done.")
+  })
+
+  it("lets the tags that switch voices through as they are", async () => {
+    phoneOn()
+    const text =
+      "He said: [voice:21m00Tcm4TlvDq8ikWAM] Hi. [voice:aws/Joanna-2 model:eleven_v3] Hello. [model:tts-1] Bye. [voice:default] The end."
+    await run("speak", { voice_id: VOICE, text })
+
+    expect(says()[0]!.data.text).toBe(text)
+  })
+
+  it("says a link's label, never its address, whatever the app can show", async () => {
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "[sighs] Approve it at [the **npm** page](https://www.npmjs.com/login?next=/a_(b)).",
+    })
+
+    expect(says()[0]!.data.text).toBe("[sighs] Approve it at the **npm** page.")
+    expect(shows()).toEqual([])
+    expect(answer.structuredContent.shown).toBe("no")
+    expect(answer.content[0]!.text).toContain("cannot show")
+  })
+
+  it("shows a spoken line's link on an app that can", async () => {
+    channel.canShow = true
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "Approve it at [npm](https://www.npmjs.com/login).",
+    })
+
+    expect(says()[0]!.data.text).toBe("Approve it at npm.")
+    expect(shows()[0]!.data).toMatchObject({
+      say_id: says()[0]!.data.say_id,
+      text: null,
+      links: [
+        {
+          label: "npm",
+          url: "https://www.npmjs.com/login",
+          site: "www.npmjs.com",
+        },
+      ],
+    })
+    expect(answer.structuredContent.shown).toBe("yes")
+  })
+
+  it("shows text alone, which is no word spoken", async () => {
+    channel.canShow = true
+    channel.replyDue = true
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "# Steps\n\n1. Stop\n2. Start",
+    })
+
+    expect(says()).toEqual([])
+    expect(shows()[0]!.data).toMatchObject({
+      say_id: null,
+      text: "# Steps\n\n1. Stop\n2. Start",
+      links: [],
+    })
+    expect(answer.structuredContent).toMatchObject({
+      say_id: null,
+      delivered: true,
+      shown: "yes",
+    })
+    expect(answer.structuredContent.reply_due).toBeTruthy()
+  })
+
+  it("stops what is said for something to show, when asked to", async () => {
+    channel.canShow = true
+    phoneOn()
+    await run("speak", { voice_id: VOICE, text: "A long story." })
+    await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "Look.",
+      interrupt: true,
+    })
+
+    expect(events.map((each) => each.event).slice(-2)).toEqual([
+      "say_cancel",
+      "show",
+    ])
+  })
+
+  it("keeps what it shows for a phone that is away", async () => {
+    channel.canShow = true
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "[npm](https://www.npmjs.com/)",
+    })
+
+    expect(answer.structuredContent).toMatchObject({
+      shown: "later",
+      delivered: false,
+    })
+    phoneOn()
+    expect(events[1]!.data.shows).toHaveLength(1)
+  })
+
+  it("shows nothing once the call has ended", async () => {
+    channel.canShow = true
+    phoneOn()
+    setCallState(channel, "ended")
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      show: "Late.",
+    })
+
+    expect(answer.structuredContent.shown).toBe("no")
+    expect(shows()).toEqual([])
+  })
+
+  it("refuses a link that is not https before anything is said", async () => {
+    channel.canShow = true
+    phoneOn()
+    for (const args of [
+      { text: "See [this](http://example.com)." },
+      { text: "Hi.", show: "[this](javascript:alert(1))" },
+    ]) {
+      const answer = await run("speak", { voice_id: VOICE, ...args })
+      expect(answer.isError).toBe(true)
+      expect(answer.content[0]!.text).toContain("Only https")
+    }
+    expect([...says(), ...shows()]).toEqual([])
+  })
+
+  it("wants something to say, a status or something to show", async () => {
+    const answer = await run("speak", { voice_id: VOICE, text: "" })
+
+    expect(answer.isError).toBe(true)
   })
 
   it("waits until the phone said it", async () => {
@@ -314,6 +476,276 @@ describe("listen", () => {
     expect(JSON.stringify(answer)).not.toContain("Secret plans")
     // Nobody heard it, so the phone is not told that somebody did.
     expect(events.map((e) => e.event)).not.toContain("turns_delivered")
+  })
+})
+
+describe("a reply the owner waits for", () => {
+  const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+
+  it("is asked for from what they said until something is spoken", async () => {
+    phoneOn()
+    expect((await listen()).structuredContent.reply_due).toBeNull()
+
+    postTurn(channel, turn({ heard: "What is on tomorrow?" }))
+    const heard = await listen()
+    expect(heard.structuredContent.reply_due).toContain("speak one short line")
+    expect(
+      heard.content[0]!.text.endsWith(heard.structuredContent.reply_due!),
+    ).toBe(true)
+
+    // A status is not heard, and a silent wait changes nothing.
+    const status = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      status: "Checking",
+    })
+    expect(status.structuredContent.reply_due).not.toBeNull()
+    expect((await listen()).structuredContent).toMatchObject({
+      state: "silence",
+      reply_due: expect.any(String),
+    })
+
+    const spoken = await run("speak", { voice_id: VOICE, text: "Let me see." })
+    expect(spoken.structuredContent.reply_due).toBeNull()
+    expect((await listen()).structuredContent.reply_due).toBeNull()
+  })
+
+  it("comes with the turn, without what does not apply to it", async () => {
+    phoneOn()
+    const body = turn({ heard: "And Friday?", local: [] })
+    postTurn(channel, body)
+    const heard = await listen()
+
+    expect(heard.structuredContent.turns).toEqual([
+      { n: body.n, at: body.at, lang: "en", heard: "And Friday?" },
+    ])
+    expect(heard.content[0]!.text).toContain("never an approval")
+    expect(heard.content[0]!.text).toContain(`\n[voice ${body.n}] And Friday?`)
+  })
+
+  it("is due for what they said while it spoke", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "And Friday?" }))
+    const answer = await run("speak", { voice_id: VOICE, text: "Hello." })
+
+    expect(answer.structuredContent.reply_due).not.toBeNull()
+  })
+
+  it("is due after an answer to a question", async () => {
+    phoneOn()
+    const waiting = run("ask", { voice_id: VOICE, question: "Shall I?" })
+    await eventually(() => channel.held !== null)
+    postTurn(channel, turn())
+
+    expect((await waiting).structuredContent).toMatchObject({
+      answered: true,
+      reply_due: expect.any(String),
+    })
+  })
+
+  it("is asked for in a turn sent as a message, and after it", async () => {
+    phoneOn()
+    await run("speak", { voice_id: VOICE, text: "Hello." })
+    const body = turn({ session_id: "s1", session_attached: true })
+    const posted = postTurn(channel, body)
+    expect(posted).toMatchObject({
+      route: "message",
+      message: expect.stringContaining("speak one short line"),
+    })
+    turnSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.reply_due).not.toBeNull()
+  })
+
+  it("is not due for what the phone answered, no words or an ended call", async () => {
+    phoneOn()
+    postTurn(channel, turn({ handled_locally: true }))
+    expect((await listen()).structuredContent.reply_due).toBeNull()
+    postTurn(channel, turn({ heard: "" }))
+    expect((await listen()).structuredContent.reply_due).toBeNull()
+
+    postTurn(channel, turn({ heard: "Bye" }))
+    setCallState(channel, "ended")
+    expect((await listen()).structuredContent.reply_due).toBeNull()
+  })
+})
+
+describe("a line the phone said in its place", () => {
+  const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+  const line = (turnN: number, text = "I'm opening your calendar") => ({
+    text,
+    at: new Date().toISOString(),
+    turn: turnN,
+    waited_ms: 2_100,
+  })
+  const NOTE =
+    'The phone said for you: "I\'m opening your calendar", because you did not speak within 2 seconds.'
+
+  it("is told once, with the next answer, and leaves no line due", async () => {
+    phoneOn()
+    const said = turn({ heard: "What is on tomorrow?" })
+    postTurn(channel, said)
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+    const fallback = line(said.n)
+    noteFallback(channel, fallback)
+    noteFallback(channel, fallback)
+
+    const next = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      status: "Reading",
+    })
+    expect(next.structuredContent.phone_said).toContain(NOTE)
+    expect(
+      next.structuredContent.phone_said!.split("said for you"),
+    ).toHaveLength(2)
+    expect(next.structuredContent.reply_due).toBeNull()
+    expect(next.content[0]!.text).toContain("yourself first next time")
+
+    // Nor again in what the phone said since, as the next turn lists it.
+    postTurn(
+      channel,
+      turn({
+        local: [{ kind: "filler", text: fallback.text, at: fallback.at }],
+      }),
+    )
+    const later = await listen()
+    expect(later.structuredContent.phone_said).toBeUndefined()
+    expect(later.structuredContent.turns[0]!.local).toBeUndefined()
+    expect(later.structuredContent.reply_due).not.toBeNull()
+  })
+
+  it("releases no held call, and waits for one that is read", async () => {
+    phoneOn()
+    const gone = new AbortController()
+    const waiting = run("listen", { voice_id: VOICE }, { signal: gone.signal })
+    await eventually(() => channel.held !== null)
+    noteFallback(channel, line(1))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(channel.held).not.toBeNull()
+    gone.abort()
+    await expect(waiting).rejects.toThrow()
+    await eventually(() => channel.held === null)
+
+    expect((await listen()).structuredContent.phone_said).toContain(NOTE)
+  })
+
+  it("goes with the next turn's message, the same words on a retry", async () => {
+    phoneOn()
+    noteFallback(channel, line(1))
+    const body = turn({ session_id: "s1", session_attached: true })
+    const first = postTurn(channel, body) as { message: string }
+    expect(first.message).toContain(NOTE)
+    // On its way: no other answer says it too.
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+    turnNotSent(channel, body.turn_id)
+    expect(postTurn(channel, body)).toEqual(first)
+    turnSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.phone_said).toBeUndefined()
+  })
+
+  it("is told with the turn when its message never went", async () => {
+    phoneOn()
+    noteFallback(channel, line(1))
+    const body = turn({ session_id: "s1", session_attached: true })
+    postTurn(channel, body)
+    turnNotSent(channel, body.turn_id)
+
+    expect((await listen()).structuredContent.phone_said).toContain(NOTE)
+  })
+
+  it("blames nobody while the owner's words were on their way", async () => {
+    phoneOn()
+    const body = turn({ session_id: "s1", session_attached: true })
+    postTurn(channel, body)
+    noteFallback(channel, line(body.n))
+    turnSent(channel, body.turn_id)
+
+    const { phone_said: said, reply_due: due } = (await listen())
+      .structuredContent
+    expect(said).toContain("still on their way")
+    expect(said).not.toContain("next time")
+    expect(due).toBeNull()
+  })
+
+  it("keeps a line due for what they said after it", async () => {
+    phoneOn()
+    const first = turn()
+    postTurn(channel, first)
+    postTurn(channel, turn({ heard: "And Friday?" }))
+    await listen()
+    noteFallback(channel, line(first.n))
+
+    expect((await listen()).structuredContent.reply_due).not.toBeNull()
+  })
+})
+
+describe("what the phone hears of the session's work", () => {
+  const activity = () =>
+    events.filter((each) => each.event === "activity").at(-1)?.data
+
+  it("marks a line that has more to come", async () => {
+    phoneOn()
+    await run("speak", {
+      voice_id: VOICE,
+      text: "I'll look for Anna's mail.",
+      working: true,
+    })
+    expect(says()[0]!.data.working).toBe(true)
+    expect(activity()).toMatchObject({ working: true, status: null })
+
+    await run("speak", { voice_id: VOICE, text: "She wrote on Friday." })
+    expect(says()[1]!.data.working).toBeUndefined()
+    expect(activity()).toMatchObject({ working: false })
+  })
+
+  it("follows the turns, the statuses and the tools by name", async () => {
+    phoneOn()
+    postTurn(channel, turn())
+    await run("listen", { voice_id: VOICE })
+    expect(activity()).toMatchObject({ working: true, tools: [] })
+
+    await client.callTool({
+      name: "execute_read",
+      arguments: { tool: "list_tools", arguments: {} },
+    })
+    expect(activity()!.tools).toMatchObject([
+      { server: null, tool: "list_tools" },
+    ])
+
+    await run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+    expect(activity()).toMatchObject({ working: false })
+    await run("listen", {
+      voice_id: VOICE,
+      timeout_seconds: 1,
+      status: "Reading your mail",
+    })
+    expect(activity()).toMatchObject({
+      working: true,
+      status: { text: "Reading your mail", at: expect.any(String) },
+    })
+  })
+
+  it("leaves out another assistant's calls, and says it all on a return", async () => {
+    await run("speak", { voice_id: VOICE, text: "", status: "Reading" })
+    const other = await connect(
+      (await createApiToken(ctx, { name: "Other", allowAllServers: true }))
+        .token,
+    )
+    await other.callTool({
+      name: "execute_read",
+      arguments: { tool: "list_tools", arguments: {} },
+    })
+    await other.close()
+    phoneOn()
+
+    expect(events[0]).toMatchObject({
+      event: "hello",
+      data: {
+        activity: { working: true, status: { text: "Reading" }, tools: [] },
+      },
+    })
   })
 })
 

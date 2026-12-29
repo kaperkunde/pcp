@@ -96,7 +96,7 @@ export async function activityLog(
   const [page, tokens] = await Promise.all([
     readRequestLog(ctx, query),
     db().apiToken.findMany({
-      where: { vaultId: ctx.vaultId },
+      where: { vaultId: ctx.vaultId, isGroup: false },
       select: { ...TOKEN_NAME_SELECT, revokedAt: true },
       orderBy: { createdAt: "desc" },
     }),

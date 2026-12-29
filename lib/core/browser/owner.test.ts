@@ -586,8 +586,14 @@ describe.skipIf(!executable)("the owner's tabs", { timeout: 90_000 }, () => {
     ])
 
     expect((await browserOverview(ctx)).profile).toMatchObject({ cookies: 1 })
-    expect((await browserOverview(ctx, { fresh: true })).profile).toMatchObject(
-      { cookies: 2 },
+    expect((await browserOverview(ctx, { fresh: true })).signInsSave).toBe(
+      "saving",
+    )
+    await vi.waitFor(async () =>
+      expect(await browserOverview(ctx)).toMatchObject({
+        signInsSave: null,
+        profile: { cookies: 2 },
+      }),
     )
   })
 
@@ -610,6 +616,9 @@ describe.skipIf(!executable)("the owner's tabs", { timeout: 90_000 }, () => {
   it("gives Chromium a folder of its own outside the user's home, gone once it closes", async () => {
     // A system user with no home, as PCP's image runs as: Chromium's crash
     // reporter cannot make its database under ~/.config.
+    // Claude Code's cloud container starts Chromium through a script that,
+    // as root, drops the folders it was given, unless told to keep them.
+    vi.stubEnv("CHROMIUM_KEEP_HOME", "1")
     const home = process.env.HOME
     process.env.HOME = "/nonexistent/pcp-home"
     try {

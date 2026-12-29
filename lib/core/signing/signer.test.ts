@@ -53,7 +53,12 @@ function signerFor(
       token: "",
       tokenSecret: "",
     },
-    { id: "server-1", name: "HYXi", url: `${ORIGIN}/signed` },
+    {
+      id: "server-1",
+      name: "HYXi",
+      url: `${ORIGIN}/signed`,
+      publicOnly: false,
+    },
     { now },
   )
 }
@@ -219,7 +224,12 @@ describe("a recipe's token step", () => {
         token: "",
         tokenSecret: "",
       },
-      { id: "server-2", name: "HYXi", url: `${ORIGIN}/signed` },
+      {
+        id: "server-2",
+        name: "HYXi",
+        url: `${ORIGIN}/signed`,
+        publicOnly: false,
+      },
     )
 
     const error = await sendSigned(
@@ -240,7 +250,12 @@ describe("a recipe's token step", () => {
 describe("the built-in schemes' signers", () => {
   it("signs with AWS Signature V4 and OAuth 1.0a, needing no token step", async () => {
     const keys = { keyId: "AKID", secret: "SECRET", token: "", tokenSecret: "" }
-    const endpoint = { id: "s", name: "API", url: "https://api.example" }
+    const endpoint = {
+      id: "s",
+      name: "API",
+      url: "https://api.example",
+      publicOnly: false,
+    }
     const built: BuiltRequest = {
       url: "https://api.example/v1/x?a=1",
       method: "GET",

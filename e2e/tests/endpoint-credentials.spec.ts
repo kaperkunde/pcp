@@ -1,9 +1,19 @@
+import { generateKeyPairSync } from "node:crypto"
+
 import { expect, test, type Page } from "@playwright/test"
 
 import { keyedSpec, startUpstream, type Upstream } from "../fixtures/upstream"
 import { HYXI_SIGNING } from "../../lib/core/signing/examples"
+import { startTestApi } from "../../lib/core/openapi/test-api"
+import { readJwt } from "../../lib/core/signing/fake-signed-api"
 import { callTool, toolText } from "../lib/mcp"
-import { addSecret, allowAllTools, createToken } from "../lib/ui"
+import {
+  addSecret,
+  allowAllTools,
+  chooseSegment,
+  clickHydrated,
+  createToken,
+} from "../lib/ui"
 
 // APIs whose credential is more than one bearer token, proposed by an
 // assistant that names the secrets and never sees them: HTTP Basic (a user
@@ -297,4 +307,80 @@ test("an assistant proposes an API that signs its requests, the owner reads the 
   await page.goto("/servers")
   await page.getByRole("link").filter({ hasText: proposed }).click()
   await expect(page.getByText("Signed requests").first()).toBeVisible()
+})
+
+test("the owner adds App Store Connect with its private key pasted in, and a call that lists the apps carries a token signed with it", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+  })
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString()
+  const name = `App Store ${RUN}`
+  const slug = `app-store-${RUN}`
+  const api = await startTestApi((request, res) => {
+    const jwt = readJwt(request.headers.authorization, publicKey)
+    const known =
+      jwt?.header.kid === "2X9R4HXF34" && jwt.claims.iss === "issuer-1"
+    res.statusCode = known ? 200 : 401
+    res.setHeader("content-type", "application/json")
+    res.end(JSON.stringify({ data: known ? [{ id: "app-1" }] : [] }))
+  })
+
+  try {
+    await page.goto("/servers/endpoints/new")
+    await page.getByLabel("Name", { exact: true }).fill(name)
+    await clickHydrated(
+      page.getByRole("button", { name: "Upload a file instead" }),
+    )
+    await page.getByLabel("Schema file").setInputFiles({
+      name: "openapi.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(
+        JSON.stringify({
+          openapi: "3.0.1",
+          info: { title: "App Store Connect API", version: "4" },
+          servers: [{ url: api.origin }],
+          paths: {
+            "/v1/apps": {
+              get: {
+                operationId: "apps_getCollection",
+                responses: { "200": { description: "Apps" } },
+              },
+            },
+          },
+        }),
+      ),
+    })
+    await page.getByText("More options").click()
+    await page.getByLabel("Base URL (optional)").fill(api.origin)
+    await chooseSegment(page, "Signed requests")
+    await page.getByLabel("Signed with").selectOption("jwt")
+    await page.getByLabel("Key ID").fill("2X9R4HXF34")
+    await page.getByLabel("Issuer ID").fill("issuer-1")
+
+    // Pasted as from the .p8 file: its lines stay.
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.evaluate((text) => navigator.clipboard.writeText(text), pem)
+    await page.getByRole("button", { name: "Type a new secret" }).click()
+    await page.getByLabel("New secret's value").focus()
+    await page.keyboard.press("ControlOrMeta+V")
+    await page.getByRole("button", { name: "Save and use it" }).click()
+    await expect(page.getByLabel("New secret's value")).toBeHidden()
+    await page.getByRole("button", { name: "Add endpoint" }).click()
+    await expect(page).toHaveURL(/\/servers\/[0-9a-f-]+$/)
+
+    await allowAllTools(page, TOKEN_NAME, slug)
+    const result = await callTool(baseURL!, token, "execute_read", {
+      server: slug,
+      tool: "apps_getCollection",
+      arguments: {},
+    })
+    expect(result.body.result?.isError ?? false, toolText(result)).toBe(false)
+    expect(toolText(result)).toContain("app-1")
+  } finally {
+    await api.close()
+  }
 })

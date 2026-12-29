@@ -44,12 +44,13 @@ import { IconTile } from "@/components/ui/icon-tile"
 import { ShownInFull } from "@/components/shown-in-full"
 import { SkillReview } from "@/components/skill-review"
 import { SecretChangeReview } from "@/components/secret-change-review"
+import { TokenGroupReview } from "@/components/token-group-review"
 import { ToolGroupsReview } from "@/components/tool-groups-review"
 import { WrapperReview } from "@/components/wrapper-review"
 import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { reviewToolChoices } from "@/lib/core/agent/grant"
 import { readReview, reviewRequest, stillWaits } from "@/lib/core/agent/review"
-import { tabFor } from "@/lib/core/browser/owner"
+import { getTab } from "@/lib/core/browser/runtime"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
 import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
 import type { PermissionView } from "@/lib/core/permissions"
@@ -141,6 +142,18 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+
+  // A hand-over is answered on its tab while the tab is open. Only whether
+  // it is open is asked: nothing here waits for its page to answer.
+  if (
+    view.kind === "browser_handover" &&
+    pending &&
+    view.browserTabId &&
+    getTab(ctx.vaultId, view.browserTabId)
+  ) {
+    redirect(`/browser?tab=${encodeURIComponent(view.browserTabId)}`)
+  }
+
   // Your AI agent reviews every request (#237): one it has not reviewed at
   // this version yet (none could be handed on, PCP restarted) is reviewed
   // once this page is sent, with this request's key.
@@ -173,16 +186,6 @@ export default async function PermissionPage({
       (memory && view.status === "declined")) &&
     view.outcome
 
-  // A hand-over is answered on its tab while the tab is open.
-  if (
-    view.kind === "browser_handover" &&
-    pending &&
-    view.browserTabId &&
-    (await tabFor(ctx, view.browserTabId))
-  ) {
-    redirect(`/browser?tab=${encodeURIComponent(view.browserTabId)}`)
-  }
-
   const proposal =
     access && pending
       ? await getAccessProposal(ctx, id, await listOwnToolTiers(ctx))
@@ -196,6 +199,7 @@ export default async function PermissionPage({
     view.settingsChange !== null ||
     view.wrapper !== null ||
     view.toolGroups !== null ||
+    view.tokenGroup !== null ||
     view.skill !== null ||
     view.repo !== null,
   )
@@ -269,7 +273,14 @@ export default async function PermissionPage({
             />
           </>
         ) : (
-          <PermissionLines lines={view.lines} />
+          <PermissionLines
+            lines={
+              // What each token gains and loses has a review of its own.
+              view.tokenGroup
+                ? view.lines.filter((line) => !view.ownerOnly.includes(line))
+                : view.lines
+            }
+          />
         )}
         {view.files.length > 0 ? (
           <PermissionFiles
@@ -288,7 +299,9 @@ export default async function PermissionPage({
             open={
               view.kind === "script_use" ||
               view.kind === "pcp_update" ||
-              view.kind === "run"
+              view.kind === "run" ||
+              view.kind === "settings_change" ||
+              view.serverKind === "support"
             }
           />
         ) : null}
@@ -315,6 +328,7 @@ export default async function PermissionPage({
         ) : null}
         {view.wrapper ? <WrapperReview shown={view.wrapper} /> : null}
         {view.toolGroups ? <ToolGroupsReview shown={view.toolGroups} /> : null}
+        {view.tokenGroup ? <TokenGroupReview shown={view.tokenGroup} /> : null}
         {view.secretChange ? (
           <SecretChangeReview shown={view.secretChange} />
         ) : null}
@@ -465,6 +479,7 @@ function RequestTile({ view }: { view: PermissionView }) {
       return <IconTile size="lg" icon={ListChecks} className={tile} />
     case "repo_change":
     case "repo_share":
+    case "repo_link":
       return <IconTile size="lg" icon={FolderGit2} className={tile} />
     case "note_change":
       return <IconTile size="lg" icon={StickyNote} className={tile} />
@@ -724,6 +739,17 @@ function PendingNote({ view }: { view: PermissionView }) {
           .
         </p>
       )
+    case "repo_link":
+      return (
+        <p className={note}>
+          Nothing happens until you agree, and then only what is shown above.
+          Linked repositories, and what each may do, are under{" "}
+          <Link href="/settings/repositories" className="underline">
+            Settings › Repositories
+          </Link>
+          .
+        </p>
+      )
     case "note_change":
       return (
         <p className={note}>
@@ -735,10 +761,9 @@ function PendingNote({ view }: { view: PermissionView }) {
     case "service_change":
       return (
         <p className={note}>
-          Launching or updating it pulls the image exactly as shown above, by
-          its digest, and runs it on that SSH server with the secrets named
-          there; nothing runs until you agree. You can stop, update or remove it
-          on its page under{" "}
+          Agreeing runs it on that SSH server exactly as shown above: the image
+          by its digest, with the secrets named there. Nothing changes until you
+          agree. You can stop, update or remove it on its page under{" "}
           <Link href="/servers" className="underline">
             Servers
           </Link>
@@ -751,6 +776,38 @@ function PendingNote({ view }: { view: PermissionView }) {
           Saving writes the values above, and only if these settings did not
           change since the assistant asked; nothing else in Settings changes.
           Each answer is about this change alone: the next one asks you again.
+        </p>
+      )
+    case "server_change":
+      return (
+        <p className={note}>
+          Your yes makes exactly what is shown above, and only if the server did
+          not change since the assistant asked. You can do the same yourself on{" "}
+          {view.serverId ? (
+            <Link href={`/servers/${view.serverId}`} className="underline">
+              the server&apos;s page
+            </Link>
+          ) : (
+            <>
+              its page under{" "}
+              <Link href="/servers" className="underline">
+                Servers
+              </Link>
+            </>
+          )}
+          .
+        </p>
+      )
+    case "token_group_change":
+      return (
+        <p className={note}>
+          Applying it makes only this, and only if every line above is still so.
+          You can change a group, and what an assistant in it has of its own,
+          any time under{" "}
+          <Link href="/tokens" className="underline">
+            Assistants
+          </Link>
+          .
         </p>
       )
     case "sign_in_change":

@@ -49,7 +49,7 @@ import {
 } from "./access-requests"
 import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
 import { openRequestTool, sealedLevelName } from "./level-names"
-import type { SyncResult } from "./catalogue"
+import { canRereadTools, type SyncResult } from "./catalogue"
 import {
   DEFAULT_PASSWORD_RECIPE,
   DEFAULT_TOKEN_RECIPE,
@@ -98,6 +98,17 @@ import {
   type SettingsChangeAsk,
   type SettingsChangeShown,
 } from "./settings-changes"
+import {
+  applyServerChange,
+  describeServerChangeAsk,
+  type ServerChangeAsk,
+} from "./server-changes"
+import {
+  applyTokenGroupChange,
+  describeTokenGroupAsk,
+  type TokenGroupChangeAsk,
+  type TokenGroupShown,
+} from "./token-group-changes"
 import {
   applySignInChange,
   describeSignInChangeAsk,
@@ -148,7 +159,12 @@ import {
   type ConnectLinks,
   type ServerState,
 } from "./connect"
-import { OWNER_LINK_RULE, markdownLink, nextMessageCheck } from "./owner-link"
+import {
+  backgroundCheck,
+  OWNER_LINK_RULE,
+  markdownLink,
+  nextMessageCheck,
+} from "./owner-link"
 import { withPublicOnlyLink } from "./public-only"
 import {
   handoverTab,
@@ -208,7 +224,13 @@ import {
   type ExtraAuthHeader,
   type ServerInput,
 } from "./servers"
-import { schemeWords, signingText, type SigningConfig } from "./signing/config"
+import {
+  jwtValueLines,
+  type JwtValues,
+  schemeWords,
+  signingText,
+  type SigningConfig,
+} from "./signing/config"
 import {
   effectiveAccess,
   effectiveLevel,
@@ -252,6 +274,7 @@ import {
   INTERRUPTED_OUTCOME,
 } from "./permission-close"
 import { RUN_COMMAND, stdinAsText } from "./ssh/tools"
+import { supportCallShown } from "./support/server"
 import { familyError, textAnswer } from "./tools/family"
 import {
   describeBrowseAsk,
@@ -330,6 +353,7 @@ import {
   browserExitsFor,
   callServerTool,
   restartServicesUsingSecret,
+  changeService,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -347,6 +371,12 @@ import {
   isServiceUpdate,
   type ServiceUpdateAsk,
 } from "./services/updates"
+import {
+  applyServiceSettings,
+  isServiceSettings,
+  type ServiceSettingsAsk,
+} from "./services/changes"
+import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
 import { signinOffer } from "./services/signin"
 import {
   applyWrapperChange,
@@ -379,7 +409,9 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { approvalDetails } from "./voice/approval-details"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
+import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 import {
   applySecretChange,
@@ -409,7 +441,8 @@ import {
  *
  * The assistant ends its reply with the link and calls check_permission
  * on the owner's next message, whatever it says (their words rarely say
- * whether they answered); it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
+ * whether they answered), or keeps it waiting in the background where its
+ * app can; it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
  * apps fold the text written before a tool call into the tool's row and
  * show a summary of their own, so a link followed by check_permission in
  * the same reply was often never seen. Prompts in the client (elicitation)
@@ -498,8 +531,10 @@ export type PermissionScope = {
  */
 export type RegisterSigning = {
   config: SigningConfig
-  keyIdSecretId: string
-  keyIdSecretName: string
+  /** Not for a JWT, whose key id is one of its plain values. */
+  keyIdSecretId?: string | null
+  keyIdSecretName?: string | null
+  jwtValues?: JwtValues
   tokenSecretId?: string | null
   tokenSecretName?: string | null
   tokenSecretSecretId?: string | null
@@ -604,7 +639,11 @@ export type PermissionAsk =
   | { kind: "repo_change"; input: RepoChangeAsk }
   | { kind: "repo_share"; input: RepoShareAsk }
   | { kind: "note_change"; input: NoteChangeAsk }
-  | { kind: "service_change"; input: ServiceChangeAsk | ServiceUpdateAsk }
+  | { kind: "repo_link"; input: RepoLinkAsk }
+  | {
+      kind: "service_change"
+      input: ServiceChangeAsk | ServiceUpdateAsk | ServiceSettingsAsk
+    }
   | MemoryAsk
   | SkillAsk
   | AccessAsk
@@ -620,8 +659,10 @@ export type PermissionAsk =
   | { kind: "tab_pace"; input: TabPaceAsk }
   | { kind: "limits_change"; input: LimitsChangeAsk }
   | { kind: "sign_in_change"; input: SignInChangeAsk }
+  | { kind: "server_change"; input: ServerChangeAsk }
   | { kind: "settings_change"; input: SettingsChangeAsk }
   | { kind: "tool_groups_change"; input: ToolGroupsChangeAsk }
+  | { kind: "token_group_change"; input: TokenGroupChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
@@ -633,6 +674,57 @@ export type PermissionAsk =
 /** The requests about a secret the browser types (browser-secrets.ts). */
 function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
   return kind === "secret_use" || kind === "secret_request"
+}
+
+/** A service_change of a service there is, rather than one to launch. */
+function changesService(
+  input: unknown,
+): input is ServiceUpdateAsk | ServiceSettingsAsk {
+  return isServiceUpdate(input) || isServiceSettings(input)
+}
+
+/** The yes button of a proposal whose kind covers several; null: the kind's. */
+function proposalYes(kind: PermissionKind, args: unknown): string | null {
+  if (kind === "repo_link") {
+    return { link: "Link it", unlink: "Unlink it", sync: "Sync now" }[
+      (args as RepoLinkAsk).action
+    ]
+  }
+
+  if (kind === "service_change") {
+    return isServiceUpdate(args)
+      ? "Update it"
+      : isServiceSettings(args)
+        ? "Change it"
+        : null
+  }
+
+  return null
+}
+
+/** An image update or a change of settings the owner agreed to, made. */
+async function applyToService(
+  ctx: VaultContext,
+  ask: ServiceUpdateAsk | ServiceSettingsAsk,
+  executor: PermissionExecutor,
+  publicUrl: string,
+): Promise<string> {
+  return isServiceSettings(ask)
+    ? applyServiceSettings(ctx, ask, {
+        change: (changeCtx, id, change) =>
+          (executor.changeService ?? changeService)(changeCtx, id, change, {
+            publicUrl,
+          }),
+      })
+    : applyServiceUpdate(ctx, ask, {
+        update: (updateCtx, id, change) =>
+          (executor.updateService ?? updateService)(
+            updateCtx,
+            id,
+            { publicUrl },
+            change,
+          ),
+      })
 }
 
 /** Runs what the owner allowed. Tests swap in a stub. */
@@ -649,6 +741,8 @@ export type PermissionExecutor = {
   launchService?: typeof launchService
   /** An image update the owner agreed to; the real one when left out. */
   updateService?: typeof updateService
+  /** A change of a service's settings the owner agreed to; the real one when left out. */
+  changeService?: typeof changeService
   /**
    * The services a secret's new value goes to, made again with it
    * (rotate_secret); the real ones when left out.
@@ -707,6 +801,8 @@ export type PermissionView = {
   wrapper: WrapperShown | null
   /** A tool's groups an assistant proposed (#232), in full beside what is there now. */
   toolGroups: ToolGroupsShown | null
+  /** What a proposed change to a group of tokens does to each token. */
+  tokenGroup: TokenGroupShown | null
   /**
    * A run's declared calls that ask (#226, code/declared.ts), each in full,
    * for the page to list; null for other requests and once answered.
@@ -790,6 +886,8 @@ export type PermissionView = {
      * provider issues; one-time codes, from the site's seed).
      */
     defaultRecipe: PasswordRecipe | null
+    /** A private key a JWT is signed with: several lines, never sent. */
+    privateKey?: boolean
   } | null
   /**
    * update_secret_sites: the secret's sites now and each change asked for,
@@ -1346,6 +1444,11 @@ function describeAsk(ask: PermissionAsk): {
         target: `repo_share:${ask.input.repoId}\n${ask.input.item.kind}:${ask.input.item.id}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "repo_link":
+      return {
+        target: `repo_link:${ask.input.action}\n${ask.input.action === "link" ? `${ask.input.coords.owner}/${ask.input.coords.name}` : ask.input.repoId}`,
+        args: ask.input as Record<string, unknown>,
+      }
     case "note_change":
       return {
         target: `note:${ask.input.target}:${ask.input.id}`,
@@ -1355,7 +1458,9 @@ function describeAsk(ask: PermissionAsk): {
       return {
         target: isServiceUpdate(ask.input)
           ? `service_update:${ask.input.serviceId}\n${ask.input.to}`
-          : `service:${ask.input.host.id}\n${ask.input.name}`,
+          : isServiceSettings(ask.input)
+            ? `service_settings:${ask.input.serviceId}`
+            : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -1415,6 +1520,15 @@ function describeAsk(ask: PermissionAsk): {
         target: `sign_in:${ask.input.serverId}:${ask.input.basis}\n${JSON.stringify(ask.input.after)}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "server_change": {
+      const { action, serverId, basis, shown: _, ...change } = ask.input
+
+      return {
+        // The server as it was: asked again once it changed, a new request.
+        target: `server_${action}:${serverId}:${basis}\n${JSON.stringify(change)}`,
+        args: ask.input as Record<string, unknown>,
+      }
+    }
     case "settings_change":
       return {
         // The settings as they were: asked again once they changed, a new request.
@@ -1424,6 +1538,11 @@ function describeAsk(ask: PermissionAsk): {
     case "tool_groups_change":
       return {
         target: `tool_groups:${ask.input.serverId}\n${ask.input.tool}`,
+        args: ask.input as Record<string, unknown>,
+      }
+    case "token_group_change":
+      return {
+        target: `token_group:${JSON.stringify([ask.input.group, ask.input.add, ask.input.remove])}`,
         args: ask.input as Record<string, unknown>,
       }
     case "pcp_update":
@@ -1458,7 +1577,13 @@ function toolNameOf(ask: PermissionAsk): string {
       return "register_server"
     case "service_change":
       // An image update is asked by the service's own tool.
-      return isServiceUpdate(ask.input) ? "update" : "register_server"
+      return isServiceUpdate(ask.input)
+        ? "update"
+        : isServiceSettings(ask.input)
+          ? "change_service"
+          : "register_server"
+    case "repo_link":
+      return `${ask.input.action}_repository`
     case "access":
       return "propose_tool_access"
     case "endpoint_change":
@@ -1493,10 +1618,14 @@ function toolNameOf(ask: PermissionAsk): string {
       return "propose_server_limits"
     case "sign_in_change":
       return "change_sign_in"
+    case "server_change":
+      return ask.input.action === "remove" ? "remove_server" : "change_server"
     case "settings_change":
       return "propose_settings_change"
     case "tool_groups_change":
       return "propose_tool_groups"
+    case "token_group_change":
+      return "propose_token_group"
     case "pcp_update":
       return "update_pcp"
     case "run":
@@ -1882,7 +2011,10 @@ function signingLines(input: RegisterArgs): string[] {
 
   return [
     `Authentication: signed requests, with ${schemeWords(signing.config)}`,
-    `Key id: your secret "${signing.keyIdSecretName}"`,
+    ...(signing.keyIdSecretName
+      ? [`Key id: your secret "${signing.keyIdSecretName}"`]
+      : []),
+    ...jwtValueLines(signing.jwtValues ?? {}),
     `Signed with: ${secret} (never sent itself)`,
     ...(signing.tokenSecretName
       ? [`The ${tokenWords}: your secret "${signing.tokenSecretName}"`]
@@ -1893,6 +2025,12 @@ function signingLines(input: RegisterArgs): string[] {
     ...(signing.config.scheme === "recipe"
       ? [
           `The recipe, which says what PCP signs and sends in which header (shared by every server of its definition):\n${signingText(signing.config)}`,
+        ]
+      : []),
+    ...(signing.config.scheme === "jwt" &&
+    signing.config.jwt.preset === "custom"
+      ? [
+          `How the JWT is made (shared by every server of its definition):\n${signingText(signing.config)}`,
         ]
       : []),
   ]
@@ -1958,6 +2096,7 @@ async function summarizeRow(
   wrapper?: WrapperShown
   repo?: RepoShown
   toolGroups?: ToolGroupsShown
+  tokenGroup?: TokenGroupShown
   ownerOnly?: string[]
 }> {
   const args = readArgs(ctx, row)
@@ -2016,6 +2155,12 @@ async function summarizeRow(
     }
   }
 
+  if (row.kind === "repo_link") {
+    const { shown } = args as RepoLinkAsk
+
+    return { ...shown, lines: [...shown.lines, asker] }
+  }
+
   if (row.kind === "note_change") {
     const { shown } = args as NoteChangeAsk
 
@@ -2025,7 +2170,9 @@ async function summarizeRow(
   if (row.kind === "service_change") {
     const asked = isServiceUpdate(args)
       ? describeServiceUpdate(args)
-      : describeServiceAsk(args as ServiceChangeAsk)
+      : isServiceSettings(args)
+        ? args.shown
+        : describeServiceAsk(args as ServiceChangeAsk)
 
     return { ...asked, lines: [...asked.lines, asker] }
   }
@@ -2082,6 +2229,26 @@ async function summarizeRow(
     const asked = await describeSignInChangeAsk(
       ctx,
       args as SignInChangeAsk,
+      row.status === "pending",
+    )
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "server_change") {
+    const asked = await describeServerChangeAsk(
+      ctx,
+      args as ServerChangeAsk,
+      row.status === "pending",
+    )
+
+    return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "token_group_change") {
+    const asked = await describeTokenGroupAsk(
+      ctx,
+      args as TokenGroupChangeAsk,
       row.status === "pending",
     )
 
@@ -2263,9 +2430,12 @@ async function summarizeRow(
           : input.authType === "oauth" &&
               (input.endpoint || input.mail || input.calendar)
             ? `PCP will send your OAuth token for this account to ${where} with every call. Only add it if you trust the address${input.endpoint ? " and the sign-in addresses" : ""}.`
-            : input.authType === "signed" && input.signing
-              ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
-              : null
+            : input.authType === "signed" &&
+                input.signing?.config.scheme === "jwt"
+              ? `PCP will sign in to ${where} as you, with a token it makes with your private key; the key itself is never sent. Only add it if you trust the address${"exchange" in input.signing.config.jwt ? " and the one the token comes from" : ""}.`
+              : input.authType === "signed" && input.signing
+                ? `PCP will sign every call to ${where} with your secrets and send what the ${input.signing.config.scheme === "recipe" ? "recipe" : "scheme"} places there, your key id "${input.signing.keyIdSecretName}" among it. Only add it if you trust the address.`
+                : null
 
     if (input.mail) {
       const { protocol, smtpUrl, readOnly, mailFrom, checked, privateAddress } =
@@ -2429,8 +2599,20 @@ async function summarizeRow(
   const kept = row.restoreKept
     ? await requestKeptValues(ctx, row.tokenId, placeholdersIn(args).kept)
     : []
+  // A report about PCP to send or discard: the whole text, and where to.
+  const report =
+    row.server?.kind === "support"
+      ? await supportCallShown(
+          ctx,
+          row.tokenId,
+          row.toolName,
+          args,
+          row.status === "pending",
+        )
+      : null
   const groupAsk = readGroupAsk(ctx, row)
   const shownGroups = [
+    ...(report?.ownerOnly ?? []),
     ...groupLines(groupAsk, await valueAnswerOf(ctx, row, groupAsk)),
     // The folders it reaches or files it hands on that ask (#238): the
     // owner's to read, never the assistant's (which folders have levels).
@@ -2452,25 +2634,32 @@ async function summarizeRow(
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
       ...shownGroups,
       asker,
-      ...previewArgs(args),
+      // The report itself says more than its id and version.
+      ...previewArgs(
+        report ? { ...args, report: undefined, version: undefined } : args,
+      ),
     ],
     // What the groups are is the owner's to read; an assistant is told only
     // that the level depends on the arguments (#232).
     ownerOnly: shownGroups,
     files,
     kept,
-    warning: destructive
-      ? "This is a Destructive tool: it can change or delete things for good."
-      : null,
-    full: argsInFull(
-      args,
-      stdin === null
-        ? []
-        : [{ label: "stdin_base64, decoded as text", text: visible(stdin) }],
-      // A call that carries files shows its arguments as they are under
-      // the chips, so the owner can see where each one goes.
-      { always: files.length > 0 },
-    ),
+    warning:
+      report?.warning ??
+      (destructive
+        ? "This is a Destructive tool: it can change or delete things for good."
+        : null),
+    full:
+      report?.full ??
+      argsInFull(
+        args,
+        stdin === null
+          ? []
+          : [{ label: "stdin_base64, decoded as text", text: visible(stdin) }],
+        // A call that carries files shows its arguments as they are under
+        // the chips, so the owner can see where each one goes.
+        { always: files.length > 0 },
+      ),
   }
 }
 
@@ -2627,6 +2816,7 @@ async function toView(
     skill = null,
     wrapper = null,
     toolGroups = null,
+    tokenGroup = null,
     repo = null,
     full = null,
     files = [],
@@ -2668,6 +2858,7 @@ async function toView(
     skill,
     wrapper,
     toolGroups,
+    tokenGroup,
     repo,
     run:
       kind === "run" && status === "pending"
@@ -2698,10 +2889,13 @@ async function toView(
               readGroupAsk(ctx, row)!,
               await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
             )
-          : kind === "service_change" && isServiceUpdate(readArgs(ctx, row))
+          : proposalYes(kind, readArgs(ctx, row))
             ? decisionsFor(kind).map((decision) =>
                 decision.value === "allow_once"
-                  ? { ...decision, label: "Update it" }
+                  ? {
+                      ...decision,
+                      label: proposalYes(kind, readArgs(ctx, row))!,
+                    }
                   : decision,
               )
             : kind === "secret_use" &&
@@ -2716,34 +2910,41 @@ async function toView(
                         ? { ...decision, label: "Always at this site" }
                         : decision,
                   )
-              : kind === "secret_change"
+              : kind === "server_change" &&
+                  (readArgs(ctx, row) as ServerChangeAsk).action === "remove"
                 ? decisionsFor(kind).map((decision) =>
                     decision.value === "allow_once"
-                      ? {
-                          ...decision,
-                          label:
-                            SECRET_CHANGE_YES[
-                              (readArgs(ctx, row) as SecretChangeAsk).action
-                            ],
-                        }
+                      ? { ...decision, label: "Remove it" }
                       : decision,
                   )
-                : kind === "secret_request" &&
-                    (readArgs(ctx, row) as SecretRequestAsk).origins.length ===
-                      0
-                  ? // No sites, so no uses to choose: it is saved, or not.
-                    decisionsFor(kind)
-                      .filter(
-                        (decision) =>
-                          decision.value === "allow_once" ||
-                          decision.value === "decline",
-                      )
-                      .map((decision) =>
-                        decision.value === "allow_once"
-                          ? { ...decision, label: "Save it" }
-                          : decision,
-                      )
-                  : decisionsFor(kind),
+                : kind === "secret_change"
+                  ? decisionsFor(kind).map((decision) =>
+                      decision.value === "allow_once"
+                        ? {
+                            ...decision,
+                            label:
+                              SECRET_CHANGE_YES[
+                                (readArgs(ctx, row) as SecretChangeAsk).action
+                              ],
+                          }
+                        : decision,
+                    )
+                  : kind === "secret_request" &&
+                      (readArgs(ctx, row) as SecretRequestAsk).origins
+                        .length === 0
+                    ? // No sites, so no uses to choose: it is saved, or not.
+                      decisionsFor(kind)
+                        .filter(
+                          (decision) =>
+                            decision.value === "allow_once" ||
+                            decision.value === "decline",
+                        )
+                        .map((decision) =>
+                          decision.value === "allow_once"
+                            ? { ...decision, label: "Save it" }
+                            : decision,
+                        )
+                    : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -2799,6 +3000,22 @@ async function toView(
           )
         : null,
   }
+}
+
+/** A server the owner just turned on, its tools read again as their switch does. */
+async function rereadOnceOn(
+  ctx: VaultContext,
+  server: Parameters<PermissionExecutor["syncTools"]>[1],
+  publicUrl: string,
+  executor: PermissionExecutor,
+): Promise<string> {
+  if (!canRereadTools(server)) {
+    return ""
+  }
+
+  const sync = await executor.syncTools(ctx, server, { publicUrl })
+
+  return sync.status === "ok" ? "Its tools were read again." : sync.message
 }
 
 /**
@@ -2935,6 +3152,7 @@ type NewSecret = {
   generate?: PasswordRecipe | null
   /** Null where PCP makes none: an OAuth client's secret, one-time codes. */
   defaultRecipe: PasswordRecipe | null
+  privateKey?: boolean
 }
 
 function newSecretOf(
@@ -3013,6 +3231,7 @@ function newSecretOf(
         login: args.authType === "basic" ? (args.authUsername ?? null) : null,
         use: registerSecretUse(args),
         generate: args.newSecretGenerate ?? null,
+        ...(args.signing?.config.scheme === "jwt" ? { privateKey: true } : {}),
         // An OAuth client's secret, or a signing secret, is the provider's
         // to issue.
         defaultRecipe:
@@ -3106,15 +3325,8 @@ function outcomeOf(view: PermissionView): CallToolResult {
       )
     case "declined":
       return text(view.outcome ?? "The owner said no, so nothing ran.")
-    case "running": {
-      const since = view.decidedAt
-        ? `, ${ageText(Date.now() - view.decidedAt.getTime()).replace(/ ago$/, "")} since it was allowed`
-        : ""
-
-      return text(
-        `The owner allowed it; it is still running${since}. This is not its answer yet: call check_permission with id "${view.id}" again right away, it waits for the run to finish.`,
-      )
-    }
+    case "running":
+      return text(stillRunningText(view))
     case "withdrawn":
       return text(
         "You withdrew this request, so the owner was not asked any more and nothing ran.",
@@ -3135,6 +3347,15 @@ function outcomeOf(view: PermissionView): CallToolResult {
   }
 }
 
+/** A request the owner allowed whose run has not finished. */
+function stillRunningText(view: PermissionView): string {
+  const since = view.decidedAt
+    ? `, ${ageText(Date.now() - view.decidedAt.getTime()).replace(/ ago$/, "")} since it was allowed`
+    : ""
+
+  return `The owner allowed it; it is still running${since}. This is not its answer yet: call check_permission with id "${view.id}" again right away, it waits for the run to finish.`
+}
+
 async function outcomeFromRow(
   ctx: VaultContext,
   id: string,
@@ -3149,7 +3370,7 @@ async function outcomeFromRow(
 
 function pendingText(view: PermissionView, detail?: string): string {
   if (view.kind === "access") {
-    return `Not done yet: the owner saves tool levels themselves.\n\n${summaryText(view)}${detail ? `\n\n${detail}` : ""}\n\nThe owner opens the link below signed in to PCP. Your levels are filled in there and each change is marked; they can adjust any of them, and nothing changes until they save. ${nextMessageCheck(`check_permission with id "${view.id}"`)} It says what they saved (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
+    return `Not done yet: the owner saves tool levels themselves.\n\n${summaryText(view)}${detail ? `\n\n${detail}` : ""}\n\nThe owner opens the link below signed in to PCP. Your levels are filled in there and each change is marked; they can adjust any of them, and nothing changes until they save. ${nextMessageCheck(`check_permission with id "${view.id}"`)} ${backgroundCheck("that check")} It says what they saved (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
   }
 
   const typed = view.valueFrom
@@ -3170,7 +3391,7 @@ function pendingText(view: PermissionView, detail?: string): string {
     ],
   }
 
-  return `Not done yet: this needs the owner's permission.\n\n${summaryText(told)}\n\nThe owner answers on the page at the link below, signed in to PCP.${typed} ${nextMessageCheck(`check_permission with id "${view.id}"`)} It gives the result (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
+  return `Not done yet: this needs the owner's permission.\n\n${summaryText(told)}\n\nThe owner answers on the page at the link below, signed in to PCP.${typed} ${nextMessageCheck(`check_permission with id "${view.id}"`)} ${backgroundCheck("that check")} It gives the result (and waits a little if they are still on it). The request stays open until ${view.expiresAt.toISOString()}.\n\n${linkLastText(view.url, view.title)}`
 }
 
 /**
@@ -3276,9 +3497,13 @@ export async function withPermission(
             ? (ask.input.browse?.serverId ?? null)
             : ask.kind === "note_change" && ask.input.target === "server"
               ? ask.input.id
-              : ask.kind === "service_change" && isServiceUpdate(ask.input)
+              : ask.kind === "service_change" && changesService(ask.input)
                 ? ask.input.serviceId
-                : null
+                : // A removal's row outlives the server it takes out: a row
+                  // that names a server goes with it (a cascade).
+                  ask.kind === "server_change" && ask.input.action === "change"
+                  ? ask.input.serverId
+                  : null
     const requestTool = sealedLevelName(
       scope.ctx,
       "permission_request",
@@ -3373,6 +3598,7 @@ export async function withPermission(
       tokenId: scope.tokenId,
       requestId: id,
       label: view.title,
+      details: await approvalDetails(scope.ctx, ask, view),
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
     })
@@ -3984,7 +4210,7 @@ export async function decidePermission(
   // A repository change is a manage-endpoints token's to propose; one that
   // lost that since asking gets nothing applied.
   if (
-    (kind === "repo_change" || kind === "repo_share") &&
+    (kind === "repo_change" || kind === "repo_share" || kind === "repo_link") &&
     !row.token.manageEndpoints
   ) {
     return finishUnrun(
@@ -4413,15 +4639,21 @@ export async function decidePermission(
                       },
                     ),
                   )
-                : kind === "repo_change"
+                : kind === "repo_change" || kind === "repo_link"
                   ? text(
-                      await applyRepoChange(
-                        ctx,
-                        row.tokenId,
-                        readArgs(ctx, row) as RepoChangeAsk,
-                        alsoAllow,
-                        { publicUrl },
-                      ),
+                      kind === "repo_link"
+                        ? await applyRepoLink(
+                            ctx,
+                            readArgs(ctx, row) as RepoLinkAsk,
+                            { publicUrl },
+                          )
+                        : await applyRepoChange(
+                            ctx,
+                            row.tokenId,
+                            readArgs(ctx, row) as RepoChangeAsk,
+                            alsoAllow,
+                            { publicUrl },
+                          ),
                     )
                   : kind === "note_change"
                     ? text(
@@ -4431,20 +4663,14 @@ export async function decidePermission(
                         ),
                       )
                     : kind === "service_change" &&
-                        isServiceUpdate(readArgs(ctx, row))
+                        changesService(readArgs(ctx, row))
                       ? text(
-                          await applyServiceUpdate(
+                          await applyToService(
                             ctx,
-                            readArgs(ctx, row) as ServiceUpdateAsk,
-                            {
-                              update: (updateCtx, id, change) =>
-                                (executor.updateService ?? updateService)(
-                                  updateCtx,
-                                  id,
-                                  { publicUrl },
-                                  change,
-                                ),
-                            },
+                            readArgs(ctx, row) as
+                              ServiceUpdateAsk | ServiceSettingsAsk,
+                            executor,
+                            publicUrl,
                           ),
                         )
                       : kind === "service_change"
@@ -4493,152 +4719,187 @@ export async function decidePermission(
                                             row,
                                           ) as SettingsChangeAsk,
                                           chosenSettings,
+                                          row.tokenId,
                                         ),
                                       )
-                                    : kind === "sign_in_change"
+                                    : kind === "server_change"
                                       ? text(
-                                          await applySignInChange(
+                                          await applyServerChange(
                                             ctx,
                                             readArgs(
                                               ctx,
                                               row,
-                                            ) as SignInChangeAsk,
+                                            ) as ServerChangeAsk,
                                             {
-                                              ...(typedValue
-                                                ? { secretValue: typedValue }
-                                                : {}),
                                               syncTools: (server) =>
-                                                executor.syncTools(
+                                                rereadOnceOn(
                                                   ctx,
                                                   server,
-                                                  {
-                                                    publicUrl,
-                                                  },
+                                                  publicUrl,
+                                                  executor,
                                                 ),
                                             },
                                           ),
                                         )
-                                      : kind === "tool_groups_change"
+                                      : kind === "sign_in_change"
                                         ? text(
-                                            await applyToolGroupsChange(
+                                            await applySignInChange(
                                               ctx,
                                               readArgs(
                                                 ctx,
                                                 row,
-                                              ) as ToolGroupsChangeAsk,
+                                              ) as SignInChangeAsk,
                                               {
-                                                ctx,
-                                                publicUrl,
-                                                executor,
+                                                ...(typedValue
+                                                  ? { secretValue: typedValue }
+                                                  : {}),
+                                                syncTools: (server) =>
+                                                  executor.syncTools(
+                                                    ctx,
+                                                    server,
+                                                    {
+                                                      publicUrl,
+                                                    },
+                                                  ),
                                               },
                                             ),
                                           )
-                                        : kind === "secret_use"
-                                          ? await executeSecretUse(
-                                              ctx,
-                                              row,
-                                              secretLevel(choice),
-                                              publicUrl,
-                                              executor,
-                                            )
-                                          : kind === "script_use"
-                                            ? await executeScriptUse(
+                                        : kind === "tool_groups_change"
+                                          ? text(
+                                              await applyToolGroupsChange(
                                                 ctx,
-                                                row,
-                                                choice,
-                                                publicUrl,
-                                                executor,
-                                                sites?.keep,
-                                              )
-                                            : kind === "exit_use"
-                                              ? await executeExitUse(
+                                                readArgs(
                                                   ctx,
                                                   row,
+                                                ) as ToolGroupsChangeAsk,
+                                                {
+                                                  ctx,
                                                   publicUrl,
                                                   executor,
+                                                },
+                                              ),
+                                            )
+                                          : kind === "secret_use"
+                                            ? await executeSecretUse(
+                                                ctx,
+                                                row,
+                                                secretLevel(choice),
+                                                publicUrl,
+                                                executor,
+                                              )
+                                            : kind === "script_use"
+                                              ? await executeScriptUse(
+                                                  ctx,
+                                                  row,
+                                                  choice,
+                                                  publicUrl,
+                                                  executor,
+                                                  sites?.keep,
                                                 )
-                                              : kind === "secret_request"
-                                                ? text(
-                                                    await applySecretRequest(
-                                                      ctx,
-                                                      row.tokenId,
-                                                      readArgs(
-                                                        ctx,
-                                                        row,
-                                                      ) as SecretRequestAsk,
-                                                      {
-                                                        value: typedValue,
-                                                        origins,
-                                                        level:
-                                                          secretLevel(choice),
-                                                        loginName,
-                                                        generated:
-                                                          typedValue !==
-                                                            secretValue &&
-                                                          !fromResult,
-                                                        fromResult,
-                                                      },
-                                                    ),
+                                              : kind === "exit_use"
+                                                ? await executeExitUse(
+                                                    ctx,
+                                                    row,
+                                                    publicUrl,
+                                                    executor,
                                                   )
-                                                : kind === "secret_sites_change"
+                                                : kind === "secret_request"
                                                   ? text(
-                                                      await applySecretSitesChange(
+                                                      await applySecretRequest(
                                                         ctx,
+                                                        row.tokenId,
                                                         readArgs(
                                                           ctx,
                                                           row,
-                                                        ) as SecretSitesChangeAsk,
-                                                        sites ?? {},
+                                                        ) as SecretRequestAsk,
+                                                        {
+                                                          value: typedValue,
+                                                          origins,
+                                                          level:
+                                                            secretLevel(choice),
+                                                          loginName,
+                                                          generated:
+                                                            typedValue !==
+                                                              secretValue &&
+                                                            !fromResult,
+                                                          fromResult,
+                                                        },
                                                       ),
                                                     )
-                                                  : kind === "secret_change"
+                                                  : kind ===
+                                                      "secret_sites_change"
                                                     ? text(
-                                                        await applySecretChange(
+                                                        await applySecretSitesChange(
                                                           ctx,
                                                           readArgs(
                                                             ctx,
                                                             row,
-                                                          ) as SecretChangeAsk,
-                                                          {
-                                                            keep: sites?.keep,
-                                                            value: typedValue,
-                                                            generate,
-                                                            fromResult,
-                                                          },
-                                                          {
-                                                            remakeServices:
-                                                              executor.remakeServices ??
-                                                              ((
-                                                                remakeCtx,
-                                                                secretId,
-                                                              ) =>
-                                                                restartServicesUsingSecret(
-                                                                  remakeCtx,
-                                                                  secretId,
-                                                                  { publicUrl },
-                                                                )),
-                                                          },
+                                                          ) as SecretSitesChangeAsk,
+                                                          sites ?? {},
                                                         ),
                                                       )
-                                                    : kind === "pcp_update"
+                                                    : kind === "secret_change"
                                                       ? text(
-                                                          await applyPcpUpdate(
+                                                          await applySecretChange(
+                                                            ctx,
                                                             readArgs(
                                                               ctx,
                                                               row,
-                                                            ) as PcpUpdateAsk,
+                                                            ) as SecretChangeAsk,
+                                                            {
+                                                              keep: sites?.keep,
+                                                              value: typedValue,
+                                                              generate,
+                                                              fromResult,
+                                                            },
+                                                            {
+                                                              remakeServices:
+                                                                executor.remakeServices ??
+                                                                ((
+                                                                  remakeCtx,
+                                                                  secretId,
+                                                                ) =>
+                                                                  restartServicesUsingSecret(
+                                                                    remakeCtx,
+                                                                    secretId,
+                                                                    {
+                                                                      publicUrl,
+                                                                    },
+                                                                  )),
+                                                            },
                                                           ),
                                                         )
-                                                      : await executeRegister(
-                                                          ctx,
-                                                          row,
-                                                          publicUrl,
-                                                          executor,
-                                                          typedValue,
-                                                          allowPrivate === true,
-                                                          chosenAccess,
-                                                          chosenLimits,
-                                                        )
+                                                      : kind ===
+                                                          "token_group_change"
+                                                        ? text(
+                                                            await applyTokenGroupChange(
+                                                              ctx,
+                                                              readArgs(
+                                                                ctx,
+                                                                row,
+                                                              ) as TokenGroupChangeAsk,
+                                                            ),
+                                                          )
+                                                        : kind === "pcp_update"
+                                                          ? text(
+                                                              await applyPcpUpdate(
+                                                                readArgs(
+                                                                  ctx,
+                                                                  row,
+                                                                ) as PcpUpdateAsk,
+                                                              ),
+                                                            )
+                                                          : await executeRegister(
+                                                              ctx,
+                                                              row,
+                                                              publicUrl,
+                                                              executor,
+                                                              typedValue,
+                                                              allowPrivate ===
+                                                                true,
+                                                              chosenAccess,
+                                                              chosenLimits,
+                                                            )
   } catch (error) {
     if (!isPcpError(error)) {
       console.error("[permissions] running an allowed request failed", {
@@ -5931,17 +6192,8 @@ async function executeRegister(
     await writeServerLimits(ctx, id, limits)
   }
 
-  const token = await db().apiToken.findUniqueOrThrow({
-    where: { id: row.tokenId },
-    select: { allowAllServers: true },
-  })
-
   // A token scoped to chosen servers reaches the one it just added.
-  if (!token.allowAllServers) {
-    await db().apiTokenServer.create({
-      data: { tokenId: row.tokenId, serverId: id },
-    })
-  }
+  await addToReach(ctx, row.tokenId, { serverId: id })
 
   await db().permissionRequest.update({
     where: { id: row.id },
@@ -6352,7 +6604,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here. ${nextMessageCheck(`check_permission with id "${view.id}" again`)}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless this check runs in the background. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -6480,7 +6732,11 @@ export async function checkPermissions(
     } else if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
-        `Request ${id}: still waiting for the owner. ${assistantSummary(view)}`,
+        `Request ${id}: ${
+          view.status === "pending"
+            ? `still waiting for the owner. ${assistantSummary(view)}`
+            : stillRunningText(view)
+        }`,
       )
       if (view.status === "pending") {
         links.push(markdownLink(view.title, view.url))
@@ -6554,6 +6810,7 @@ export async function checkPermissions(
       nextMessageCheck(
         `check_permission with ids ${JSON.stringify(waiting.map((entry) => entry.id))} again`,
       ),
+      backgroundCheck("that check"),
     )
   }
 
