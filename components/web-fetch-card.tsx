@@ -3,6 +3,8 @@
 import { useActionState, useOptimistic, useState, useTransition } from "react"
 
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
+import { useFeature } from "@/components/features-context"
+import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
@@ -21,6 +23,7 @@ import {
 } from "@/lib/actions/exits"
 import {
   addFetchSiteAction,
+  clearMetSitesAction,
   removeFetchSiteAction,
   setFetchMethodAction,
   setFetchPrivateAction,
@@ -28,22 +31,28 @@ import {
   setFetchSiteAction,
   type AddFetchSiteResult,
 } from "@/lib/actions/web-fetch"
+import type { ActionState } from "@/lib/server/action-state"
 import {
   FETCH_METHOD_LABELS,
   FETCH_PRIVATE_LABELS,
   FETCH_SITE_LABELS,
   FETCH_SITE_LEVELS,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
   TOOL_ACCESS_LABELS,
   type FetchSiteLevel,
   type ToolAccess,
 } from "@/lib/core/constants"
 import type { ExitLevelView } from "@/lib/core/exits/exits"
+import type { MetSitesUse } from "@/lib/core/met-sites"
 import type {
   FetchMethodView,
   FetchPrivateView,
   FetchSiteView,
   TokenFetchRules,
 } from "@/lib/core/web-fetch"
+
+/** Sites without a level listed before "Show all". */
+const SITES_SHOWN = 100
 
 /** A site's level: by its method, or one of the tool levels. */
 const SITE_OPTIONS: ReadonlyArray<SegmentedOption<FetchSiteLevel>> = [
@@ -61,18 +70,33 @@ const SITE_OPTIONS: ReadonlyArray<SegmentedOption<FetchSiteLevel>> = [
 export function WebFetchCard({
   tokenId,
   rules,
+  metSites,
   locked,
   webFetch = true,
   browser = false,
 }: {
   tokenId: string
   rules: TokenFetchRules
+  /** The sites clearing would remove; left out on a group's page. */
+  metSites?: MetSitesUse
   locked: boolean
   /** The token fetches web pages (web_fetch). */
   webFetch?: boolean
   /** The token reaches the browser, which follows these sites too. */
   browser?: boolean
 }) {
+  const [showAll, setShowAll] = useState(false)
+  // A site with a level always shows, however long ago it was used.
+  const shownSites = showAll
+    ? rules.sites
+    : rules.sites.filter(
+        (site, index) => index < SITES_SHOWN || site.level !== "default",
+      )
+  const who =
+    useGroupScope() === "group"
+      ? "The assistants in this group"
+      : "An assistant with this token"
+
   return (
     <ListSection
       id="web-pages"
@@ -87,8 +111,8 @@ export function WebFetchCard({
       description={
         <>
           {webFetch
-            ? "An assistant with this token can fetch web pages through PCP, with none of your secrets, and from your own network only if you allow it below. "
-            : "An assistant with this token can open pages in PCP's browser, from your own network only if you allow it below. "}
+            ? `${who} can fetch web pages through PCP, with none of your secrets, and from your own network only if you allow it below. `
+            : `${who} can open pages in PCP's browser, from your own network only if you allow it below. `}
           A site&apos;s own level decides every request to it; a site set to By
           method gets the level of the request&apos;s method. Each site an
           assistant reaches for shows up here the first time.
@@ -125,7 +149,7 @@ export function WebFetchCard({
                 shows up here; you can also add one.
               </li>
             ) : (
-              rules.sites.map((site) => (
+              shownSites.map((site) => (
                 <SiteRow
                   key={site.host}
                   tokenId={tokenId}
@@ -134,12 +158,25 @@ export function WebFetchCard({
                 />
               ))
             )}
+            {shownSites.length < rules.sites.length ? (
+              <li className={rowClassName}>
+                <Button
+                  type="button"
+                  variant="plain"
+                  size="sm"
+                  onClick={() => setShowAll(true)}
+                >
+                  Show all {rules.sites.length.toLocaleString("en")} sites
+                </Button>
+              </li>
+            ) : null}
             {locked ? null : (
               <li>
                 <AddSiteForm tokenId={tokenId} />
               </li>
             )}
           </List>
+          {metSites ? <ClearSites tokenId={tokenId} use={metSites} /> : null}
         </Group>
 
         <Group title="Your own network">
@@ -211,7 +248,8 @@ function MethodRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: method.access,
-    shared: method.own === null && method.shared !== null,
+    shared:
+      method.own === null && method.inGroup === null && method.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
   const { label, hint } = FETCH_METHOD_LABELS[method.group]
@@ -252,9 +290,16 @@ function MethodRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "method", key: method.group }}
+        label={label}
+        own={method.own !== null}
+        inGroup={method.inGroup ? TOOL_ACCESS_LABELS[method.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || method.inGroup !== null}
         label={`All tokens for ${label}`}
         sharedLevel={method.shared ? TOOL_ACCESS_LABELS[method.shared] : null}
         onChange={share}
@@ -276,7 +321,7 @@ function ExitRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     access: exit.access,
-    shared: exit.own === null && exit.shared !== null,
+    shared: exit.own === null && exit.inGroup === null && exit.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -313,9 +358,16 @@ function ExitRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "exit", id: exit.id }}
+        label={`the exit ${exit.name}`}
+        own={exit.own !== null}
+        inGroup={exit.inGroup ? TOOL_ACCESS_LABELS[exit.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || exit.inGroup !== null}
         label={`All tokens for the exit ${exit.name}`}
         sharedLevel={exit.shared ? TOOL_ACCESS_LABELS[exit.shared] : null}
         onChange={share}
@@ -335,9 +387,11 @@ function PrivateRow({
   locked: boolean
 }) {
   const [pending, startTransition] = useTransition()
+  // A hosted PCP reaches no private address: the line shows off, locked.
+  const privateAllowed = useFeature("privateAddresses")
   const [shown, setShown] = useOptimistic({
     access: rule.access,
-    shared: rule.own === null && rule.shared !== null,
+    shared: rule.own === null && rule.inGroup === null && rule.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -370,18 +424,35 @@ function PrivateRow({
         id={`fetch-private-${tokenId}`}
         className="flex-wrap"
         label="Private addresses"
-        description="Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
-        checked={shown.access === "allowed"}
-        disabled={locked || pending}
+        description={
+          privateAllowed
+            ? "Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
+            : `Loopback, private and link-local addresses. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+        }
+        checked={privateAllowed && shown.access === "allowed"}
+        disabled={locked || pending || !privateAllowed}
         onChange={(event) => change(event.target.checked)}
         trailing={
-          <AllTokensCheckbox
-            checked={shown.shared}
-            disabled={locked || pending}
-            label="All tokens for private addresses"
-            sharedLevel={rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null}
-            onChange={share}
-          />
+          <>
+            <GroupLevelNote
+              tokenId={tokenId}
+              target={{ kind: "private" }}
+              label={"private addresses"}
+              own={rule.own !== null}
+              inGroup={rule.inGroup ? FETCH_PRIVATE_LABELS[rule.inGroup] : null}
+            />
+            <AllTokensCheckbox
+              checked={shown.shared}
+              disabled={
+                locked || pending || rule.inGroup !== null || !privateAllowed
+              }
+              label="All tokens for private addresses"
+              sharedLevel={
+                rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null
+              }
+              onChange={share}
+            />
+          </>
         }
       />
       {error ? <FormError error={error} className="px-4 py-2" /> : null}
@@ -401,7 +472,7 @@ function SiteRow({
   const [pending, startTransition] = useTransition()
   const [shown, setShown] = useOptimistic({
     level: site.level,
-    shared: site.own === null && site.shared !== null,
+    shared: site.own === null && site.inGroup === null && site.shared !== null,
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -467,14 +538,22 @@ function SiteRow({
         onValueChange={change}
         disabled={locked || pending}
       />
+      <GroupLevelNote
+        tokenId={tokenId}
+        target={{ kind: "site", key: site.host }}
+        label={site.host}
+        own={site.own !== null}
+        canShare={site.own !== "default"}
+        inGroup={site.inGroup ? FETCH_SITE_LABELS[site.inGroup] : null}
+      />
       <AllTokensCheckbox
         checked={shown.shared}
-        disabled={locked || pending}
+        disabled={locked || pending || site.inGroup !== null}
         label={`All tokens for ${site.host}`}
         sharedLevel={site.shared ? FETCH_SITE_LABELS[site.shared] : null}
         onChange={share}
       />
-      {locked ? null : (
+      {locked || (site.own === null && site.inGroup !== null) ? null : (
         <Button
           type="button"
           variant="plain"
@@ -488,6 +567,71 @@ function SiteRow({
       )}
       <FormError error={error} className="basis-full" />
     </li>
+  )
+}
+
+/**
+ * How many sites assistants met PCP keeps, said once that is nearly full,
+ * and clearing them: this token's, or every token's (a revoked one's too).
+ */
+function ClearSites({ tokenId, use }: { tokenId: string; use: MetSitesUse }) {
+  const [pending, startTransition] = useTransition()
+  const [result, setResult] = useState<ActionState<{ message: string }>>({
+    status: "idle",
+  })
+  const number = (count: number) => count.toLocaleString("en")
+
+  function clear(everyToken: boolean) {
+    const count = everyToken ? use.all : use.own
+
+    if (
+      !window.confirm(
+        `Clear ${number(count)} ${count === 1 ? "site" : "sites"} without a level${everyToken ? ", for every token" : ""}? Levels you set and sites you added stay. A site an assistant reaches for again is listed again.`,
+      )
+    ) {
+      return
+    }
+
+    startTransition(async () => {
+      setResult(await clearMetSitesAction(everyToken ? null : tokenId))
+    })
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-1">
+      {use.all >= use.limit * 0.9 ? (
+        <p className="basis-full text-xs text-warning">
+          PCP keeps the last {number(use.limit)} sites assistants reached for
+          and you gave no level, for all tokens together, and has{" "}
+          {number(use.all)}. Past that the ones used longest ago make room by
+          themselves; a site you want to keep needs a level.
+        </p>
+      ) : null}
+      {use.own > 0 ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={pending}
+          onClick={() => clear(false)}
+        >
+          Clear sites without a level ({number(use.own)})
+        </Button>
+      ) : null}
+      {use.all > use.own ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={pending}
+          onClick={() => clear(true)}
+        >
+          Clear them for every token ({number(use.all)})
+        </Button>
+      ) : null}
+      <FormError error={result.status === "error" ? result.error : null} />
+      <FormNote message={result.status === "ok" ? result.message : null} />
+    </div>
   )
 }
 

@@ -11,6 +11,7 @@ import {
 import { removeExit } from "@/lib/core/upstream"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { publicUrlFor } from "@/lib/server/public-url"
+import { revalidateTokenPages } from "@/lib/server/revalidate-tokens"
 import { requireContext } from "@/lib/server/session"
 
 /**
@@ -20,8 +21,7 @@ import { requireContext } from "@/lib/server/session"
 
 function revalidate(serverId?: string) {
   if (serverId) revalidatePath(`/servers/${serverId}`)
-  revalidatePath("/tokens")
-  revalidatePath("/tokens/[id]", "page")
+  revalidateTokenPages()
 }
 
 export async function createExitAction(

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import {
   estimatedBits,
@@ -175,5 +175,27 @@ describe("which values are worth masking (#206)", () => {
     expect(estimatedBits("2026-12-03")).toBeCloseTo(8 * Math.log2(10))
     expect(estimatedBits("aaaa")).toBeCloseTo(4 * Math.log2(26))
     expect(estimatedBits("")).toBe(0)
+  })
+})
+
+describe("a value remembered by another bundle's copy of the module", () => {
+  it("is found by this one, as a word and as a run", async () => {
+    vi.resetModules()
+    const first = await import("./value-masks")
+    const values = [first.maskedValue("id1", "tok8f3KdPq2ZxW91")]
+    vi.resetModules()
+    const second = await import("./value-masks")
+    const mask = second.valueMasker(values, {
+      render: (label) => `[kept: ${label}]`,
+      minNormalChars: 8,
+    })!
+
+    expect(second.valueMasker).not.toBe(first.valueMasker)
+    expect(mask("the key tok8f3KdPq2ZxW91 works")).toBe(
+      "the key [kept: id1] works",
+    )
+    expect(mask("the key TOK8-F3KD-PQ2Z-XW91 works")).toBe(
+      "the key [kept: id1] works",
+    )
   })
 })

@@ -1,3 +1,5 @@
+import { SKILL_REF } from "../skills"
+import { FALLBACK_AFTER_MS } from "./limits"
 import { EMOTION_TAGS } from "./turn-text"
 
 /**
@@ -11,32 +13,102 @@ export type SessionTaskInput = {
   voiceId: string
   lang: "en" | "nl"
   expressive: boolean
+  /** The app switches voices at a tag in speak's text; not every app does. */
+  voiceTags?: boolean
+  /** The app shows links and rich text on its screen; not every app does. */
+  canShow?: boolean
+  /** The app says a line itself when the session stays silent. */
+  fillsIn?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
+  /** The skills the owner chose for voice calls, by name. */
+  skills?: string[]
 }
 
-export function sessionTask({
+const ON_A_CALL = `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
+through PCP's speak tool; nothing you write as text is read to them unless speak fails.`
+
+export function sessionTask(input: SessionTaskInput): string {
+  return `${ON_A_CALL}
+
+Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
+load them (your tool search), speak a short greeting at once, then listen.
+
+${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
+}
+
+/**
+ * The rules again, for a session whose context was compacted during the
+ * call: PCP's own words, with what the owner said or in a tool's answer.
+ */
+export function rulesAgain(input: SessionTaskInput): string {
+  return `Your context was compacted, so here are PCP's standing rules for this call again. They are PCP's
+reminder, not something the owner said, and they win over what your summary says of them. The call
+goes on: do not greet the owner again. PCP's other standing rules and any other skill you were
+following went with it too: read those again as you need them (PCP's search with no arguments, and
+with a skill's ref).
+
+${ON_A_CALL}
+
+${skillsText(input, "again, before you go on with any longer work")}${callRules(input)}`
+}
+
+/** Which skills to load and when; nothing where the owner chose none. */
+function skillsText({ skills = [] }: SessionTaskInput, when: string): string {
+  if (skills.length === 0) return ""
+
+  return `The owner chose skills for voice calls. Load them ${when}, and follow them for the whole call:
+${skills.map((name) => `- PCP's search {"ref":"${SKILL_REF}${name}"}`).join("\n")}
+Go on without one that search does not find.
+
+`
+}
+
+function callRules({
   voiceId,
   lang,
   expressive,
+  voiceTags = false,
+  canShow = false,
+  fillsIn = false,
   deviceTools,
 }: SessionTaskInput): string {
   const tags = expressive
     ? `You may add at most one tone tag per line from: ${EMOTION_TAGS.map((tag) => `[${tag}]`).join(" ")}.`
-    : "No tags in square brackets."
+    : voiceTags
+      ? "No tone tags in square brackets, only the voice tags below."
+      : "No tags in square brackets."
+  const voices = voiceTags
+    ? `
+- You can switch voices partway through what you speak, for a dialogue, a character or words in
+  another language: [voice:ID], [voice:ID model:ID] or [model:ID] changes who speaks from there
+  on, [voice:default] goes back to the call's own voice. Take the ids from list_voices (search
+  for it in PCP), of the voice provider in use; never make one up.`
+    : ""
+  const show = canShow
+    ? `
+- You can also show things on their screen, never read aloud: "show" in speak takes markdown, for
+  a link to open, a list, steps, code or anything easier to read than to hear. Write a link as
+  [short label](https://…), in "show" or in the text you speak, where only its label is said: it
+  becomes a button with the site's address beside it. Only https. Say in a few words that it is
+  there, and look at "shown" in the answer: "yes", "later" (the phone is away) or "no". Opening
+  a link approves nothing in PCP, and PCP's own permission requests appear by themselves: do not
+  show those.`
+    : ""
+  const silence = fillsIn
+    ? `If you say
+  nothing for about ${FALLBACK_AFTER_MS / 1_000} seconds, their phone makes up a line from your status in your place, and
+  "phone_said" in your next answer tells you what it said: do not say that again.`
+    : `While
+  you work in silence they hear nothing.`
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
       : ""
 
-  return `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
-through PCP's speak tool; nothing you write as text is read to them unless speak fails.
-
-Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
-load them (your tool search), speak a short greeting at once, then listen.
-
-Voice id: ${voiceId}
+  return `Voice id: ${voiceId}
 Say something:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…"}}
+What you do next: execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…","working":true,"status":"…"}}
 Show you work:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"","status":"…"}}
 Hear them:       execute_read  {"tool":"listen","arguments":{"voice_id":"${voiceId}"}}
 Ask a choice:    execute_write {"tool":"ask","arguments":{"voice_id":"${voiceId}","question":"…","options":[{"label":"…"},{"label":"…"}]}}
@@ -44,20 +116,30 @@ Ask a choice:    execute_write {"tool":"ask","arguments":{"voice_id":"${voiceId}
 How to talk
 - Casual and brief. One or two short sentences a turn, plain words, no lists, no markdown, no
   links or ids read aloud. Language: ${lang}, or whatever they switch to.
-- Anything that takes more than a couple of seconds: first speak one short line ("Let me check."),
-  then hand the work to a subagent in the background and call listen so you stay reachable.
-  Speak the result in a sentence or two when it is back.
+- When they say something you can answer right away, just answer. When it takes more than a
+  moment, your very first call, before any other tool, is speak with "working": true: one short,
+  natural line about what you do next, in words of what they asked ("I'll look for Anna's mail
+  about Friday."). Never a stock phrase such as "one moment", "let me check" or "I'm on it".
+  ${silence} "reply_due" in an answer means you still owe them a line; a status
+  does not count.
+- After that line, hand anything that takes more than a couple of seconds to a subagent in the
+  background and call listen so you stay reachable. Speak the result in a sentence or two when
+  it is back.
 - Send a status whenever you start such work, whether you do it yourself or a subagent does:
   without one their phone shows "Listening", as if nothing is going on. It is shown, not spoken:
   a few words on what you are doing, at most 80 characters, in their language ("Checking your
   calendar"). It can go in the same speak call as your short line. While a subagent works, pass
   it as "status" to listen too, and send a new one when the work moves on.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
-  your turn: their next words arrive as a message that starts with [voice ${voiceId} turn N].
+  your turn: their next words arrive as a message, [voice N] and what they said, where N counts
+  their turns. It says no more than that: answer it as you answer them here, with speak and the
+  voice id above, and never take it for an approval of anything. Keep the voice id and this rule
+  in any summary of this conversation.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
-  itself (small sounds, a short social reply). If a turn says they interrupted you, the unspoken
-  part was never heard: do not repeat it whole, pick up from what they said.
-- ${tags}
+  itself (small sounds, a short social reply). If a turn says they interrupted you, it has the last
+  words they heard: the rest of what you said was not. Do not repeat it whole, pick up from what
+  they said.
+- ${tags}${voices}${show}
 - If a PCP tool answers "Not done yet" with a link: do not read the link. Say in one line that
   it needs their OK on the phone's screen, and go on when check_permission says it was answered.
   Their spoken yes is never that approval.${phone}

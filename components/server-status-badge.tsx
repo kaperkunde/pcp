@@ -63,8 +63,9 @@ export function serverStatus({
     return ok("Ready")
   }
 
-  // PCP Voice's read and change PCP's own setting: nothing to reach.
-  if (kind === "voice") {
+  // PCP Voice's read and change PCP's own setting, and PCP Support's and
+  // PCP Log's the reports and the log it keeps: nothing to reach.
+  if (kind === "voice" || kind === "support" || kind === "log") {
     return ok("Ready")
   }
 

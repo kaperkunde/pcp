@@ -139,12 +139,6 @@ model ApiToken {
   /// its own, and the shared ones the owner agreed to. Sharing one always
   /// asks the owner. Off unless the owner turns it on.
   keepMemories         Boolean   @default(false) @map("keep_memories")
-  /// While on (and keepMemories is), the instructions ask the assistant to
-  /// offer to move the memories and skills its client keeps elsewhere into
-  /// PCP, asking the owner before it moves them and again before it deletes
-  /// the originals. The assistant turns it off when it is done (the memory
-  /// tool's migration_done); only the owner turns it on. On for a new token.
-  memoryMigration      Boolean   @default(true) @map("memory_migration")
   /// Whether the assistant may fetch web pages through the gateway
   /// (web_fetch), following the token's site and method levels
   /// (WebFetchRule). Off unless the owner turns it on.
@@ -214,6 +208,18 @@ model ApiToken {
   /// The server (mcp_server, kind `device`) with this phone's own tools; null
   /// until it announced itself. A plain id: a relation would rebuild the table.
   deviceServerId       String?   @map("device_server_id")
+  /// A group of tokens, not a token (lib/core/token-groups.ts): its row holds
+  /// the permissions its members share, in the same columns and level tables
+  /// as a token's own. Its grant is empty from the start and it has no value,
+  /// so nothing ever signs in with it.
+  isGroup              Boolean   @default(false) @map("is_group")
+  /// The group this token is in: it follows the group's levels where it has
+  /// none of its own. A plain id: a relation would rebuild the table.
+  groupId              String?   @map("group_id")
+  /// What the token has of its own in place of its group's servers, skills
+  /// and switches, as JSON (lib/core/token-group-rows.ts). The columns above,
+  /// ApiTokenServer and ApiTokenSkill always hold what applies.
+  groupOwn             String?   @map("group_own")
 
   servers            ApiTokenServer[]
   skills             ApiTokenSkill[]
@@ -905,6 +911,8 @@ model McpServer {
   /// fixed "pcp:storage": where its files are is in storage_root. device:
   /// the fixed "pcp:device": its tools run on the phone, over its stream.
   /// voice: the fixed "pcp:voice": its tools change the voice setting.
+  /// support: the fixed "pcp:support": its tools handle support_report rows.
+  /// log: the fixed "pcp:log": its tools read the request log.
   plainUrl         String  @map("url")
   enabled          Boolean @default(true)
 
@@ -977,7 +985,7 @@ model McpServer {
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
   /// mcp | openapi | jmap | imap | ssh | caldav | browser | wrapper |
-  /// service | storage | device. An openapi
+  /// service | storage | device | voice | support | log. An openapi
   /// server is an HTTP API described by an OpenAPI schema; its tools are the
   /// schema's operations and PCP calls them directly (lib/core/endpoints.ts).
   /// jmap and imap are mail accounts with a fixed set of mail tools

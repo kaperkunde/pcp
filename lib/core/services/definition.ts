@@ -324,7 +324,8 @@ const signinField = z.string().regex(SIGNIN_FIELD, {
 /**
  * The account a service signs in to (format 6), as a step of PCP's own:
  * the owner opens PCP's sign-in page, which calls `start` (its answer's
- * `url` field is the provider's page; `expires`, when the sign-in ends),
+ * `url` field is the provider's page; `expires`, when the sign-in ends; a
+ * `next` field, when it has one, is what the page tells the owner to do),
  * then `finish` with the code the owner pasted as its `argument`, then
  * `status` (its `signed_in` field, true or false, and `who`, the account's
  * name). Each tool is one the server it registers serves.

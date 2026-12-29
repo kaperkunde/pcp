@@ -43,7 +43,6 @@ function builtOwnTools(ctx: VaultContext) {
       skillIds: [],
       manageEndpoints: true,
       keepMemories: true,
-      memoryMigration: false,
       webFetch: true,
       runCode: true,
       manageWrappers: true,

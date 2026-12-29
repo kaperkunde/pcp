@@ -4,6 +4,7 @@ import type { VaultContext } from "./context"
 import { keyedHash } from "./crypto"
 import { db } from "./db"
 import { notFound } from "./errors"
+import type { JwtValues } from "./signing/config"
 import {
   groupSelect,
   type Opened,
@@ -58,6 +59,8 @@ export type ServerMeta = {
   davHomeUrl: string | null
   /** device: the owner's phone, as it last announced itself. */
   device?: DeviceMeta | null
+  /** signed with a JWT: whose key it is (signing/config.ts), not a secret. */
+  jwtValues?: JwtValues | null
 }
 
 /**
@@ -121,6 +124,7 @@ const BLANK: ServerMeta = {
   sshHostKey: null,
   davHomeUrl: null,
   device: null,
+  jwtValues: null,
 }
 
 export const SERVER_META_KEYS = Object.keys(BLANK) as ServerMetaKey[]
@@ -130,7 +134,7 @@ export const SERVER_META: SealedGroup<ServerMeta, "meta"> = {
   idKey: "id",
   aad: (id) => `mcp_server:${id}:meta`,
   blank: BLANK,
-  sealedOnly: ["device"],
+  sealedOnly: ["device", "jwtValues"],
 }
 
 /** The columns a reader selects to read every sealed value of a server. */
@@ -453,6 +457,35 @@ async function clearStatus(ctx: VaultContext, id: string): Promise<void> {
  */
 const STALE_AFTER_SUCCESS: string[] = ["auth_required", "refused", "error"]
 
+/** Whether the owner signs in to it: its own OAuth, or their Google sign-in. */
+export function signsInWithOAuth(server: { authType: string }): boolean {
+  return server.authType === "oauth" || server.authType === "google"
+}
+
+/**
+ * Whether reading a server's tools again is pointless until the owner did
+ * something: gave it a client, or signed in. One marked as needing a sign-in
+ * while PCP still holds one is tried with it, renewed if need be: the mark
+ * may be from a moment that is over. Not an API endpoint: reading its schema
+ * never uses the sign-in.
+ */
+export function waitsForOwner(server: {
+  kind: string
+  status: string
+  authType: string
+  oauthConnectedAt: Date | null
+}): boolean {
+  return (
+    server.status === "client_required" ||
+    (server.status === "auth_required" &&
+      !(
+        signsInWithOAuth(server) &&
+        server.oauthConnectedAt &&
+        server.kind !== "openapi"
+      ))
+  )
+}
+
 /**
  * A call that went well: an alert about this server is over, unless a
  * newer one landed while the call ran (another call failed meanwhile), which
@@ -462,15 +495,10 @@ const STALE_AFTER_SUCCESS: string[] = ["auth_required", "refused", "error"]
  */
 export async function clearAlertAfterSuccess(
   ctx: VaultContext,
-  server: { id: string; status: string; authType?: string },
+  server: { id: string; status: string },
   startedAt: Date,
 ): Promise<void> {
-  if (
-    !STALE_AFTER_SUCCESS.includes(server.status) ||
-    // An OAuth server that needs connecting is not made well by one call.
-    (server.status === "auth_required" &&
-      (server.authType === "oauth" || server.authType === "google"))
-  ) {
+  if (!STALE_AFTER_SUCCESS.includes(server.status)) {
     return
   }
 
@@ -478,13 +506,22 @@ export async function clearAlertAfterSuccess(
     await db().$transaction(async (tx) => {
       const row = await tx.mcpServer.findUnique({
         where: { id: server.id },
-        select: { status: true, statusAt: true },
+        select: {
+          status: true,
+          statusAt: true,
+          authType: true,
+          oauthConnectedAt: true,
+        },
       })
 
       if (
         !row ||
         !STALE_AFTER_SUCCESS.includes(row.status) ||
-        (row.statusAt && row.statusAt > startedAt)
+        (row.statusAt && row.statusAt > startedAt) ||
+        // Without a sign-in, one call that needed none does not make it well.
+        (row.status === "auth_required" &&
+          signsInWithOAuth(row) &&
+          !row.oauthConnectedAt)
       ) {
         return
       }
@@ -501,6 +538,20 @@ export async function clearAlertAfterSuccess(
       server: server.id,
     })
   }
+}
+
+/**
+ * Whether the owner can clear a server's alert: not one that only their
+ * signing in, or giving it a client, takes away.
+ */
+export function alertClearable(server: {
+  status: string
+  authType: string
+}): boolean {
+  return (
+    STALE_AFTER_SUCCESS.includes(server.status) &&
+    !(server.status === "auth_required" && signsInWithOAuth(server))
+  )
 }
 
 /**
@@ -523,13 +574,7 @@ export async function clearAlerts(
     },
     select: { id: true, status: true, authType: true },
   })
-  const clearable = rows.filter(
-    (row) =>
-      !(
-        row.status === "auth_required" &&
-        (row.authType === "oauth" || row.authType === "google")
-      ),
-  )
+  const clearable = rows.filter(alertClearable)
 
   for (const row of clearable) {
     await clearStatus(ctx, row.id)

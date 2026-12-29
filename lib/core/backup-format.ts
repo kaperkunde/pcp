@@ -96,11 +96,13 @@ const bytesOrNull = bytes.nullable()
 /**
  * A row whose columns were renamed in PCP when their values were sealed
  * (#96): an older file names them by their old names, which are read as
- * the new ones. The column itself is the same.
+ * the new ones. The column itself is the same. `dropped` are columns PCP no
+ * longer has: an older file still names them, and they are left out.
  */
 function renamedFrom<T extends z.ZodType>(
   names: Record<string, string>,
   schema: T,
+  dropped: string[] = [],
 ): T {
   // Typed as the row it reads into: what a file of this PCP holds.
   return z.preprocess((value) => {
@@ -115,6 +117,10 @@ function renamedFrom<T extends z.ZodType>(
         row[now] = row[old]
         delete row[old]
       }
+    }
+
+    for (const column of dropped) {
+      delete row[column]
     }
 
     return row
@@ -193,9 +199,6 @@ const ApiTokenRow = renamedFrom(
     allSkills: z.boolean().default(true),
     manageEndpoints: z.boolean(),
     keepMemories: z.boolean(),
-    // Memory migration, added in 0.5: an older file's tokens make the offer
-    // once, as the tokens of a vault that updated do.
-    memoryMigration: z.boolean().default(true),
     webFetch: z.boolean(),
     runCode: z.boolean().default(false),
     manageWrappers: z.boolean().default(false),
@@ -230,7 +233,14 @@ const ApiTokenRow = renamedFrom(
     voiceDevice: z.boolean().default(false),
     voiceKeys: z.boolean().default(false),
     deviceServerId: id.nullable().default(null),
+    // Groups of tokens (lib/core/token-groups.ts), added after 0.7.3: an
+    // older file has none.
+    isGroup: z.boolean().default(false),
+    groupId: id.nullable().default(null),
+    groupOwn: str.nullable().default(null),
   }),
+  // The memory migration offer, from 0.5 until it was removed.
+  ["memoryMigration"],
 )
 
 const ApiTokenServerRow = z.strictObject({ tokenId: id, serverId: id })
@@ -1127,9 +1137,18 @@ export function checkReferences(payload: ExportPayload): void {
       .map((grant) => grant.id),
   )
 
+  const tokenGroups = new Set(
+    tables.apiTokens.filter((token) => token.isGroup).map((token) => token.id),
+  )
+
   for (const token of tables.apiTokens) {
     pointsAt(token.grantId, tokenKeys, "a token's key")
     pointsAt(token.deviceServerId, servers, "a phone's server")
+    pointsAt(token.groupId, tokenGroups, "a token's group")
+
+    if (token.isGroup && token.groupId !== null) {
+      throw problem("a group of tokens is in another group")
+    }
   }
 
   for (const link of tables.apiTokenServers) {
@@ -1329,7 +1348,8 @@ export function previewOf(
 ): ExportPreview {
   const { tables, host } = payload
   const ctx = dek ? { vaultId: payload.vault.id, dek } : null
-  const tokens = [...tables.apiTokens]
+  const tokens = tables.apiTokens
+    .filter((token) => !token.isGroup)
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
     .map((row): ExportedToken => ({
       name: ctx ? openedName(ctx, row) : row.sealedName ? null : row.plainName,

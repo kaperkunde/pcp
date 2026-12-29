@@ -2,12 +2,15 @@ import { resetRateLimits } from "@kaperkunde/security"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { VaultContext } from "../context"
+import { db } from "../db"
 import { decidePermission } from "../permissions"
 import { createServer } from "../servers"
 import { setToolAccess } from "../tool-access"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
-import { forgetChannels } from "./channel"
+import { createSkill } from "../skills"
+import { writeCallSkills } from "./call-skills"
+import { deviceChannel, forgetChannels, takeRules } from "./channel"
 import { VoiceError } from "./errors"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
@@ -17,6 +20,7 @@ import {
   ACCESS_LABEL,
   answerPermissionPrompt,
   answerQuestion,
+  checkCompaction,
   lookupSession,
   recentRepos,
   requestAccess,
@@ -375,6 +379,118 @@ describe("starting a session", () => {
     await sendTurn(phone.scope, "session_1", "hello")
 
     expect(made("send_message")).toHaveLength(1)
+  })
+})
+
+describe("a session whose context was compacted", () => {
+  const channelOf = () => deviceChannel(ctx.vaultId, phone.tokenId, voiceId)
+  const check = (over: object = {}) =>
+    checkCompaction(phone.scope, channelOf(), {
+      session_id: "session_1",
+      lang: "nl",
+      handled_locally: false,
+      ...over,
+    })
+  /** As a turn a while later: nothing read the status lately. */
+  const later = () => {
+    channelOf().statusReadAt = 0
+  }
+  const compactedAt = (seq: number) => {
+    fake.status = {
+      state: "working",
+      last_compaction: { seq, at: `2026-03-01T00:00:0${seq}Z` },
+      last_compaction_note: null,
+    }
+  }
+
+  beforeEach(async () => {
+    await addService()
+    await allow(...ALL)
+  })
+
+  it("gets the call's rules and skills again, once per compaction", async () => {
+    const { id } = await createSkill(ctx, {
+      name: "voice-manners",
+      description: "How to talk.",
+      body: "Be kind.",
+      tools: [],
+    })
+    await writeCallSkills(ctx, [id])
+    await startSession(phone.scope, start)
+    const task = made("start_session")[0]!.args.task as string
+    expect(task).toContain('{"ref":"skill:voice-manners"}')
+
+    fake.status = { state: "working", last_compaction: null }
+    await sessionView(phone.scope, "session_1")
+    expect(takeRules(channelOf())).toBeNull()
+
+    // The phone's own look is enough to notice it.
+    compactedAt(3)
+    await sessionView(phone.scope, "session_1")
+    const rules = takeRules(channelOf())!
+    expect(rules).toContain("Your context was compacted")
+    expect(rules).toContain('{"ref":"skill:voice-manners"}')
+    // What the call was started with still counts.
+    expect(rules).toContain("at most one tone tag")
+    expect(rules).toContain('search "iphone"')
+    expect(rules).toContain("Language: en")
+    expect(rules).not.toContain("Start now")
+    expect(rules.slice(rules.indexOf("Voice id:"))).toBe(
+      task.slice(task.indexOf("Voice id:")),
+    )
+
+    await sessionView(phone.scope, "session_1")
+    compactedAt(2)
+    await sessionView(phone.scope, "session_1")
+    expect(takeRules(channelOf())).toBeNull()
+    compactedAt(4)
+    await sessionView(phone.scope, "session_1")
+    expect(takeRules(channelOf())).not.toBeNull()
+  })
+
+  it("is looked at as a turn arrives, not on every one", async () => {
+    compactedAt(3)
+    // Two at once wait for the one look.
+    await Promise.all([check(), check()])
+    await check()
+    expect(made("session_status")).toHaveLength(1)
+    // PCP forgot this call's start: the rules any app can follow.
+    const rules = takeRules(channelOf())!
+    expect(rules).toContain("Language: nl")
+    expect(rules).toContain(voiceId)
+
+    later()
+    await check({ handled_locally: true })
+    expect(made("session_status")).toHaveLength(1)
+    await check()
+    expect(made("session_status")).toHaveLength(2)
+    expect(takeRules(channelOf())).toBeNull()
+  })
+
+  it("is never a request to the owner, nor a reason for a turn to fail", async () => {
+    compactedAt(3)
+    await setToolAccess(ctx, phone.tokenId, serverId, "session_status", "ask")
+    await check()
+    expect(made("session_status")).toHaveLength(0)
+    expect(await db().permissionRequest.count()).toBe(0)
+
+    await setToolAccess(
+      ctx,
+      phone.tokenId,
+      serverId,
+      "session_status",
+      "allowed",
+    )
+    await fake.close()
+    later()
+    await expect(check()).resolves.toBeUndefined()
+    expect(takeRules(channelOf())).toBeNull()
+  })
+
+  it("is not asked about again where the service cannot say", async () => {
+    await check()
+    expect(made("session_status")).toHaveLength(1)
+    expect(channelOf().statusReadAt).toBe(Number.POSITIVE_INFINITY)
   })
 })
 

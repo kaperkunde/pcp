@@ -388,6 +388,11 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
   repo_share: {
     decline: "Not now",
   },
+  // A repository linked, unlinked or synced; the page's button says which.
+  repo_link: {
+    allow_once: "Link it",
+    decline: "Not now",
+  },
   // A service an assistant proposed, launched as the owner saw it whole.
   service_change: {
     allow_once: "Launch it",
@@ -462,6 +467,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Change the sign-in",
     decline: "Not now",
   },
+  // A server's name, words or On switch, or taking it out, as an assistant
+  // proposed it (server-changes.ts), made as shown.
+  server_change: {
+    allow_once: "Change it",
+    decline: "Not now",
+  },
   // Settings an assistant proposed (#264), saved as the owner left them:
   // this change alone, never a standing yes.
   settings_change: {
@@ -474,10 +485,28 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Save the groups",
     decline: "Not now",
   },
+  // A group of tokens an assistant proposed to make or change who is in,
+  // made as shown: this one alone, never a standing yes.
+  token_group_change: {
+    allow_once: "Apply to the group",
+    decline: "Not now",
+  },
+  // One of your tokens an assistant proposed to rename or revoke
+  // (token-changes.ts); a revoke names its yes on the page.
+  token_change: {
+    allow_once: "Rename it",
+    decline: "Not now",
+  },
   // A newer PCP an assistant asked to install (update_pcp): this install
   // only, never a standing yes, whatever the levels.
   pcp_update: {
     allow_once: "Install and restart",
+    decline: "Not now",
+  },
+  // The sites assistants met and you gave no level (met-sites.ts), cleared
+  // this once.
+  met_sites_clear: {
+    allow_once: "Clear the sites",
     decline: "Not now",
   },
   // One run of a program whose declaration names calls that ask (#226):

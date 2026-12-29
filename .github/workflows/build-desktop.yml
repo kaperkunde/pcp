@@ -1,14 +1,24 @@
-# The desktop apps (desktop/) for one tagged version, built on macOS and
-# Windows runners and attached to that version's GitHub Release, which the
-# caller has drafted: release.yml, for a release from main. Builds of develop
-# have no apps (develop.yml). The installers keep stable names
-# (PCP-mac-arm64.dmg, PCP-mac-x64.dmg, PCP-windows-x64.exe), so
-# releases/latest/download/<name> always points at the latest release's. Beside each go the files the app's
-# own updater reads (desktop/main.mjs): the update file for its architecture,
-# latest-<arch>[-mac].yml, and on macOS the zip it installs from.
+# One desktop app (desktop/) for one tagged version, built on a macOS or
+# Windows runner and attached to that version's GitHub Release, which the
+# caller has drafted: release.yml, once for each app, for a release from
+# main. Builds of develop have no apps (develop.yml). The installers keep
+# stable names (PCP-mac-arm64.dmg, PCP-mac-x64.dmg, PCP-windows-x64.exe), so
+# releases/latest/download/<name> always points at the latest release's.
+# Beside each go the files the app's own updater reads (desktop/main.mjs):
+# the update file for its architecture, latest-<arch>[-mac].yml, and on
+# macOS the zip it installs from.
 #
 # The version is written into the checkout's package.json before the build,
 # which a release's tag already carries.
+#
+# GitHub's runners build. A Mac app has a backup: when the repository variable
+# RELEASE_MAC_RUNNER holds the label of a runner of the organization's own and
+# GitHub's macOS runner has not started within a few minutes, the same steps
+# are queued there as well, and whichever does not start first is dropped
+# before it builds (scripts/mac-runner.mjs). Without the variable the jobs for
+# it are skipped. Only for a release from main; the runner group must accept
+# this file at refs/heads/main and nothing else (desktop/README.md, "A Mac of
+# our own as backup"), since a pull request could write any label it likes.
 
 name: build desktop apps
 
@@ -19,72 +29,86 @@ on:
         description: MAJOR.MINOR.PATCH; tagged vVERSION.
         required: true
         type: string
+      name:
+        description: The app, as its job is called.
+        required: true
+        type: string
+      os:
+        description: GitHub's runner that builds it.
+        required: true
+        type: string
+      arch:
+        description: arm64 or x64.
+        required: true
+        type: string
+      asset:
+        description: The installer's stable name.
+        required: true
+        type: string
+      updates:
+        description: The files the app's updater reads, separated by spaces.
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   desktop:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS app (Apple silicon)
-            os: macos-latest
-            arch: arm64
-            asset: PCP-mac-arm64.dmg
-            updates: PCP-mac-arm64.zip latest-arm64-mac.yml
-          - name: macOS app (Intel)
-            os: macos-latest
-            arch: x64
-            asset: PCP-mac-x64.dmg
-            updates: PCP-mac-x64.zip latest-x64-mac.yml
-          - name: Windows app
-            os: windows-latest
-            arch: x64
-            asset: PCP-windows-x64.exe
-            updates: latest-x64.yml
-    runs-on: ${{ matrix.os }}
+    name: ${{ inputs.name }}
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 40
+    # What `drop` cancels it by.
+    concurrency:
+      group: desktop-${{ github.run_id }}-${{ inputs.asset }}-github
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: v${{ inputs.version }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
-      - name: Set the version
+      - &version
+        name: Set the version
         env:
           VERSION: ${{ inputs.version }}
         run: node scripts/version.mjs set "$VERSION"
-      - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
-      - name: Install dependencies
+      - &pnpm
+        name: Install pnpm
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
+      - &dependencies
+        name: Install dependencies
         # Hoisted, so the standalone output holds files rather than pnpm's
         # symlinks, which an installer cannot carry (desktop/README.md).
         run: pnpm install --frozen-lockfile --config.node-linker=hoisted
-      - name: Generate Prisma client
+      - &prisma
+        name: Generate Prisma client
         run: pnpm db:generate
       # The commit the tag names and the time of the build, which the app
       # carries (next.config.ts, shown on Settings → Updates and by
       # get_version), as the image's build arguments do.
-      - name: Build
+      - &build
+        name: Build
         run: |
           PCP_COMMIT="$(git rev-parse HEAD)" \
           PCP_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             pnpm build
-      - name: Install Electron and electron-builder
+      - &electron
+        name: Install Electron and electron-builder
         run: pnpm install --frozen-lockfile
         working-directory: desktop
-      - name: Package
+      - &package
+        name: Package
         # Signed and notarized when the secrets exist, unsigned otherwise
         # (desktop/README.md, "Signing").
-        run: pnpm dist --arch ${{ matrix.arch }}
+        run: pnpm dist --arch ${{ inputs.arch }}
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -97,15 +121,29 @@ jobs:
           # The Developer ID provisioning profile that lets Touch ID keep its
           # key in a keychain item macOS opens only for a fingerprint.
           MAC_PROVISIONING_PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
-      - name: Attach to the release
+      - &attach
+        name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
-          ASSET: ${{ matrix.asset }}
-          UPDATES: ${{ matrix.updates }}
+          ASSET: ${{ inputs.asset }}
+          UPDATES: ${{ inputs.updates }}
+          BUILT_ON: ${{ runner.environment == 'self-hosted' && 'our own Mac' || 'a GitHub runner' }}
         run: |
           ls -la desktop/dist
+          echo "$ASSET was built on $BUILT_ON." | tee -a "$GITHUB_STEP_SUMMARY"
+          # An app that is attached whole stays as it is: a job run again
+          # does not replace what people may have downloaded.
+          attached="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
+          missing=""
+          for file in $ASSET $UPDATES; do
+            grep -qxF "$file" <<< "$attached" || missing="$missing $file"
+          done
+          if [ -z "$missing" ]; then
+            echo "::notice::v$VERSION has $ASSET already; this build is not attached."
+            exit 0
+          fi
           gh release upload "v$VERSION" "desktop/dist/$ASSET" --clobber
           # Without these the app cannot update itself and sends the owner to
           # the download page instead, so a missing one warns, not fails.
@@ -116,3 +154,90 @@ jobs:
               echo "::warning::desktop/dist/$file was not built; this app cannot install v$VERSION by itself."
             fi
           done
+
+  # The jobs below are the backup for a Mac app, skipped without the variable.
+  late:
+    name: ${{ inputs.name }}, wait for GitHub's runner
+    if: >-
+      vars.RELEASE_MAC_RUNNER != '' && startsWith(inputs.os, 'macos-') &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      late: ${{ steps.late.outputs.late }}
+    steps:
+      - *checkout
+      - id: late
+        name: Wait for GitHub's runner
+        run: node scripts/mac-runner.mjs late
+        env: &jobs
+          GH_TOKEN: ${{ github.token }}
+          HOSTED_JOB_NAME: ${{ inputs.name }}
+          OWN_JOB_NAME: ${{ inputs.name }}, our own Mac
+
+  own:
+    name: ${{ inputs.name }}, our own Mac
+    needs: late
+    if: >-
+      needs.late.outputs.late == 'true' && vars.RELEASE_MAC_RUNNER != '' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RELEASE_MAC_RUNNER || inputs.os }}
+    timeout-minutes: 55
+    concurrency:
+      group: desktop-${{ github.run_id }}-${{ inputs.asset }}-own
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *node
+      - name: Wait until GitHub's job is dropped
+        run: node scripts/mac-runner.mjs handover
+        env: *jobs
+      - *version
+      - *pnpm
+      - *dependencies
+      - *prisma
+      - *build
+      - *electron
+      - *package
+      - *attach
+
+  decide:
+    name: ${{ inputs.name }}, first to start
+    needs: late
+    if: needs.late.outputs.late == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      drop: ${{ steps.decide.outputs.drop }}
+    steps:
+      - *checkout
+      - id: decide
+        name: Wait for either to start
+        run: node scripts/mac-runner.mjs decide
+        env: *jobs
+
+  drop:
+    # Enters the other job's concurrency group, which cancels that job whether
+    # it runs or still waits for a runner. If nothing was decided, the own
+    # Mac's is dropped: it would wait for a day.
+    name: ${{ inputs.name }}, drop the other
+    needs: [late, decide]
+    if: ${{ !cancelled() && needs.late.outputs.late == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    concurrency:
+      group: desktop-${{ github.run_id }}-${{ inputs.asset }}-${{ needs.decide.outputs.drop || 'own' }}
+      cancel-in-progress: true
+    steps:
+      - name: Say which
+        env:
+          DROPPED: ${{ needs.decide.outputs.drop || 'own' }}
+        run: echo "Dropped the job for the $DROPPED runner."

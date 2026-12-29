@@ -55,7 +55,7 @@ import {
   type LimitInputs,
 } from "@/components/limits-fields"
 import { loginNameHints } from "@/components/secret-field-hints"
-import { SecretInput } from "@/components/secret-input"
+import { SecretValueInput } from "@/components/secret-input"
 
 /** The answers that carry out the request, rather than turn it down. */
 const AGREES: Decision[] = ["allow_once", "allow_for", "always", "always_value"]
@@ -177,6 +177,8 @@ export function PermissionDecision({
     generate?: PasswordRecipe | null
     /** What PCP makes when the assistant asked for nothing; null for none. */
     defaultRecipe?: PasswordRecipe | null
+    /** Several lines, signed with and never sent. */
+    privateKey?: boolean
     /** The value field's own label and hint, in place of a new secret's. */
     label?: string
     hint?: string
@@ -460,14 +462,17 @@ export function PermissionDecision({
                 ? `From the provider's developer settings, where you created the client. It is saved under Secrets as "${secret.name}", encrypted, and sent only to the token address above; the assistant never sees it. Leave it empty for a client without a secret.`
                 : secret.login
                   ? `An app password, if the server offers them, rather than your own. It is saved under Secrets as "${secret.name}", encrypted, and sent only to the address above; the assistant never sees it.`
-                  : "The key or token itself. It is saved under Secrets, encrypted, and sent only to the address above; the assistant never sees it.")
+                  : secret.privateKey
+                    ? "The whole text of the .p8 or .pem file, its first and last line included, without a passphrase. It is saved under Secrets, encrypted; PCP signs with it and never sends it, and the assistant never sees it."
+                    : "The key or token itself. It is saved under Secrets, encrypted, and sent only to the address above; the assistant never sees it.")
       }
     >
-      <SecretInput
+      <SecretValueInput
         id={`permission-${id}-secret`}
         name="secret-value"
         value={secretValue}
-        onChange={(event) => setSecretValue(event.target.value)}
+        onValueChange={setSecretValue}
+        lines={secret.privateKey}
         disabled={pending}
       />
     </Field>

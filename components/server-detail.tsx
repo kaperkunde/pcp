@@ -43,7 +43,11 @@ import {
   setSignInParamsAction,
   type ServerActionResult,
 } from "@/lib/actions/servers"
-import { PUBLIC_ONLY_ANCHOR } from "@/lib/core/constants"
+import { useFeature } from "@/components/features-context"
+import {
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
+  PUBLIC_ONLY_ANCHOR,
+} from "@/lib/core/constants"
 import type { ItemAbout } from "@/lib/core/item-about"
 import type { AuthType, ServerKind, ServerStatus } from "@/lib/core/servers"
 import type { OAuthConnection } from "@/lib/core/upstream"
@@ -135,6 +139,8 @@ export function ServerDetail({
   // An MCP server's and an endpoint's address rule: on the page, where a
   // refusal's link (#public-only) leads.
   const addressRule = server.kind === "mcp" || endpoint
+  // A hosted PCP reaches public addresses only: the switch shows on, locked.
+  const privateAllowed = useFeature("privateAddresses")
   // Kept here rather than in the form: saving moves the server on from
   // "needs a client", which removes the form, and the note should stay.
   const [clientState, saveClient] = useActionState<
@@ -391,12 +397,14 @@ export function ServerDetail({
               id={PUBLIC_ONLY_ANCHOR}
               label="Public addresses only"
               description={
-                endpoint
-                  ? "Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
-                  : "Refuse private, local and link-local addresses, and PCP's own, for every request to the server and its sign-in, redirects included. On for servers an assistant proposes; turn it off only for a server on your own network that you trust, or when this machine can only reach the internet through a proxy."
+                !privateAllowed
+                  ? `Refuse private, local and link-local addresses, and PCP's own, for every request. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+                  : endpoint
+                    ? "Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
+                    : "Refuse private, local and link-local addresses, and PCP's own, for every request to the server and its sign-in, redirects included. On for servers an assistant proposes; turn it off only for a server on your own network that you trust, or when this machine can only reach the internet through a proxy."
               }
-              checked={publicOnly}
-              disabled={pending}
+              checked={publicOnly || !privateAllowed}
+              disabled={pending || !privateAllowed}
               className="scroll-mt-24"
               onChange={(event) => {
                 const next = event.target.checked
@@ -472,6 +480,10 @@ function advancedSummary(kind: ServerKind): string {
       return "Name and description, pacing"
     case "voice":
       return "Where its providers are set"
+    case "support":
+      return "Where reports go"
+    case "log":
+      return "Where the log is"
     default:
       return "Address, sign-in, headers, sign-in app, short name"
   }
@@ -517,7 +529,9 @@ function SignInRow({
     server.kind === "service" ||
     server.kind === "storage" ||
     server.kind === "device" ||
-    server.kind === "voice"
+    server.kind === "voice" ||
+    server.kind === "support" ||
+    server.kind === "log"
   ) {
     return null
   }
@@ -675,9 +689,13 @@ function RemoveServer({ server }: { server: ServerDetailProps["server"] }) {
                   ? "Takes your phone's own tools away from assistants. The phone stays signed in, and its tools come back when it next calls, asking you first again; to stop the phone, revoke its token."
                   : server.kind === "voice"
                     ? "Takes these tools away from assistants. They stay while Settings → Voice has a provider: turn them off above instead."
-                    : server.kind === "wrapper"
-                      ? "Deletes the wrapper and its tools. The tools it stands in for show in search again; secrets you added stay."
-                      : "Deletes the server, its tool list and any OAuth tokens PCP holds for it. Secrets you added stay."
+                    : server.kind === "support"
+                      ? "Takes these tools away from assistants. They stay while reporting is on, on the Support page: turn them off above instead."
+                      : server.kind === "log"
+                        ? "PCP Log is always there: turn it off above, or block its tools, instead."
+                        : server.kind === "wrapper"
+                          ? "Deletes the wrapper and its tools. The tools it stands in for show in search again; secrets you added stay."
+                          : "Deletes the server, its tool list and any OAuth tokens PCP holds for it. Secrets you added stay."
 
   return (
     <div className="flex flex-col items-center gap-1.5 pt-2 text-center">

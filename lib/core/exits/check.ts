@@ -4,6 +4,7 @@ import {
   canonicalAddress,
   isOwnAddress,
   isPublicAddress,
+  privateAddressesAllowed,
 } from "../openapi/address"
 
 /**
@@ -22,7 +23,8 @@ import {
  *   credentials, not a site on its network.
  * - Its private and other non-public ranges: only for a token whose
  *   "private" line allows private addresses, as web fetch follows it from
- *   PCP's side.
+ *   PCP's side, and never on a hosted PCP (lib/core/edition.ts), where
+ *   that line has no effect.
  * - PCP's own addresses: never, as for web fetch.
  * - Every other address is public, and passes.
  *
@@ -107,5 +109,5 @@ export function exitVerdict(
     return "ok"
   }
 
-  return allowPrivate ? "ok" : "private"
+  return allowPrivate && privateAddressesAllowed() ? "ok" : "private"
 }

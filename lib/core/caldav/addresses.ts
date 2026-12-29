@@ -1,5 +1,6 @@
 import { isIP } from "node:net"
 
+import { featureOn, notInEditionMessage, NotInEditionError } from "../edition"
 import { invalid } from "../errors"
 import {
   bareHostname,
@@ -22,6 +23,26 @@ import { registrableDomain } from "../registrable-domain"
 
 export const PLAIN_HTTP_REFUSED =
   "The CalDAV address uses http://, which sends the sign-in unencrypted. PCP allows that only for a server on your own network (a private, loopback or link-local address, or a name that resolves only to those). Use an https:// address."
+
+/**
+ * Why http:// was refused on a hosted PCP: it is allowed only for a server
+ * on the owner's own network, which a hosted PCP never reaches.
+ */
+export function hostedPlainHttpRefused(): string {
+  return `The CalDAV address uses http://, which is allowed only for a server on your own network. ${notInEditionMessage("privateAddresses")} Use an https:// address.`
+}
+
+/**
+ * Refuses http:// outright where private addresses are not allowed, as a
+ * feature this edition does not have (code `not_in_edition`).
+ */
+function refuseHostedPlainHttp(url: URL): void {
+  if (url.protocol === "http:" && !featureOn("privateAddresses")) {
+    const error = new NotInEditionError("privateAddresses")
+    error.message = hostedPlainHttpRefused()
+    throw error
+  }
+}
 
 function isPrivateAddress(address: string): boolean {
   return (
@@ -55,6 +76,8 @@ export function validateCalDavUrl(raw: string): string {
       "The CalDAV address must start with https:// (or http:// on your own network).",
     )
   }
+
+  refuseHostedPlainHttp(url)
 
   if (url.protocol === "http:") {
     const host = bareHostname(url)
@@ -91,6 +114,8 @@ export async function requireEncryptedOrPrivate(
   if (url.protocol !== "http:") {
     return
   }
+
+  refuseHostedPlainHttp(url)
 
   const host = bareHostname(url)
 

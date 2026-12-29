@@ -19,6 +19,7 @@ import {
   shareDescription,
   siblingInstances,
 } from "./definition-rows"
+import { featureOn, requireFeature } from "./edition"
 import { invalid, isPcpError, PcpError } from "./errors"
 import { newId } from "./ids"
 import { executeCall, type FileKeeper } from "./openapi/call"
@@ -75,6 +76,7 @@ import {
 import { PCP_VERSION } from "./version"
 import {
   checkSigning,
+  type JwtValues,
   signingHeaderNames,
   type SigningConfig,
 } from "./signing/config"
@@ -177,6 +179,8 @@ export type EndpointInput = {
   signKeyIdSecretValue?: string | null
   signTokenSecretId?: string | null
   signTokenSecretSecretId?: string | null
+  /** signed with a JWT: its key id, issuer and the like, this one's own. */
+  jwtValues?: { [K in keyof JwtValues]?: string | null } | null
   /**
    * Makes the endpoint an instance of this definition (lib/core/
    * definitions.ts): its schema, edits, where the schema is read from and
@@ -226,6 +230,7 @@ async function normalizeEndpoint(
     signKeyIdSecretId: null,
     signTokenSecretId: null,
     signTokenSecretSecretId: null,
+    jwtValues: null,
     newKeyIdSecret: null,
   }
   const { newSecret, ...auth } =
@@ -293,7 +298,8 @@ async function normalizeEndpoint(
     specSource,
     specUrl: specSource === "url" ? validateSpecUrl(input.specUrl ?? "") : null,
     readOnly: input.readOnly,
-    publicOnly: input.publicOnly === true,
+    // A hosted PCP reaches public addresses only (lib/core/edition.ts).
+    publicOnly: input.publicOnly === true || !featureOn("privateAddresses"),
     ownerBaseUrl: input.baseUrl?.trim() || null,
     newSecret,
   } as const
@@ -1160,13 +1166,14 @@ export async function createEndpoint(
   )
 }
 
-/** The columns of signed requests' other secrets: null unless it signs. */
+/** Signed requests' other secrets and a JWT's values: null unless it signs. */
 function signingSecretColumns(
   data: {
     authType: string
     signKeyIdSecretId: string | null
     signTokenSecretId: string | null
     signTokenSecretSecretId: string | null
+    jwtValues: JwtValues | null
   },
   keyIdSecretId: string | null,
 ) {
@@ -1176,6 +1183,7 @@ function signingSecretColumns(
     signKeyIdSecretId: signs ? (keyIdSecretId ?? data.signKeyIdSecretId) : null,
     signTokenSecretId: signs ? data.signTokenSecretId : null,
     signTokenSecretSecretId: signs ? data.signTokenSecretSecretId : null,
+    jwtValues: signs ? data.jwtValues : null,
   }
 }
 
@@ -1236,6 +1244,10 @@ export async function updateEndpoint(
 
   const data = await normalizeEndpoint(ctx, input, existing.authSecretId)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
+  if (input.publicOnly === false) {
+    requireFeature("privateAddresses")
+  }
+
   const publicOnly = input.publicOnly ?? existing.publicOnly
   const stored = await storedSpec(ctx, id)
 

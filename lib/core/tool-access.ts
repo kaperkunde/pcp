@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { requireLiveToken, requireToken } from "./api-tokens"
 import { canRereadTools } from "./catalogue"
 import {
@@ -16,23 +18,22 @@ import { invalid, notFound } from "./errors"
 import { newId } from "./ids"
 import { getServer } from "./servers"
 import { openRuleKey, sealedRuleKey } from "./fetch-rule-keys"
-import {
-  copyTokenGroupLevels,
-  loadGroupings,
-  loadGroupLevels,
-} from "./tool-groups/rows"
+import { groupDecides, groupIdOf, settleReach } from "./token-group-rows"
+import { loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
 
 /**
  * What each API token may do with each tool: allowed, ask (the default) or
  * blocked. A level is the token's own, or the tool's level for all tokens
  * ("All tokens" on a token's page), and the token's own wins: a specific
- * line beats the general one. A tool with neither asks the owner first
+ * line beats the general one. Between the two, a token in a group follows
+ * the group's level (lib/core/token-groups.ts). A tool with none asks first
  * (lib/core/permissions.ts), and the owner's answer there can settle it for
  * the token for good.
  *
  * A token's own `ask` is only stored while there is a level for all tokens
- * for it to override; otherwise ask is the absence of a row.
+ * for it to override; otherwise ask is the absence of a row. In a group it
+ * is always stored: it holds whatever the group's level becomes.
  *
  * A stored level may also be "agent" (Agent approves, #237): a call at it
  * gets "ask" (`effectiveAccess`), and only the owner's AI agent's review
@@ -42,10 +43,12 @@ import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
 export type TokenToolAccess = {
   name: string
   title: string | null
-  /** What applies: the token's own level, else the one for all tokens. */
+  /** What applies: the token's own level, else its group's, else all tokens'. */
   access: ToolLevel
   /** The token's own level, when it has one. */
   own: ToolLevel | null
+  /** The level of the group of tokens it is in, when that has one. */
+  group: ToolLevel | null
   /** The level for all tokens, when there is one. */
   shared: ToolLevel | null
   /** The groups the tool's level depends on, each with its levels (#232). */
@@ -53,13 +56,15 @@ export type TokenToolAccess = {
     id: string
     name: string
     own: ToolAccess | null
+    group: ToolAccess | null
     shared: ToolAccess | null
   }>
 }
 
-/** A token's own levels and the ones for all tokens, keyed by accessKey(). */
+/** A token's own levels, its group's and all tokens', keyed by accessKey(). */
 export type StoredAccess = {
   own: Map<string, ToolLevel>
+  group: Map<string, ToolLevel>
   shared: Map<string, ToolLevel>
 }
 
@@ -72,6 +77,9 @@ export type TokenServerAccess = {
   refreshable: boolean
   tools: TokenToolAccess[]
 }
+
+/** Copying a token's levels seals each again: more than Prisma's 5 seconds. */
+export const LEVELS_TRANSACTION = { maxWait: 10_000, timeout: 60_000 }
 
 export function accessKey(serverId: string, toolName: string): string {
   return `${serverId}/${toolName}`
@@ -131,35 +139,43 @@ const ACCESS_SELECT = {
   access: true,
 } as const
 
-/** Every stored level for one token: its own, and the ones for all tokens. */
+/** Every stored level for one token: its own, its group's, all tokens'. */
 export async function loadToolAccess(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<StoredAccess> {
-  const [own, shared] = await Promise.all([
-    db().apiTokenToolAccess.findMany({
-      where: { tokenId },
-      select: ACCESS_SELECT,
+  const groupId = await groupIdOf(tokenId, client)
+  const [rows, shared] = await Promise.all([
+    client.apiTokenToolAccess.findMany({
+      where: { tokenId: { in: groupId ? [tokenId, groupId] : [tokenId] } },
+      select: { ...ACCESS_SELECT, tokenId: true },
     }),
-    db().vaultToolAccess.findMany({
+    client.vaultToolAccess.findMany({
       where: { vaultId: ctx.vaultId },
       select: ACCESS_SELECT,
     }),
   ])
 
+  const levelsOf = (id: string) =>
+    levelMap(
+      rows
+        .filter((row) => row.tokenId === id)
+        .map((row) => ({
+          serverId: row.serverId,
+          access: row.access,
+          name: openLevelName(
+            ctx,
+            "api_token_tool_access",
+            `${id}:${row.serverId}`,
+            { key: row.toolName, sealed: row.sealed },
+          ),
+        })),
+    )
+
   return {
-    own: levelMap(
-      own.map((row) => ({
-        serverId: row.serverId,
-        access: row.access,
-        name: openLevelName(
-          ctx,
-          "api_token_tool_access",
-          `${tokenId}:${row.serverId}`,
-          { key: row.toolName, sealed: row.sealed },
-        ),
-      })),
-    ),
+    own: levelsOf(tokenId),
+    group: groupId ? levelsOf(groupId) : new Map(),
     shared: levelMap(
       shared.map((row) => ({
         serverId: row.serverId,
@@ -173,7 +189,7 @@ export async function loadToolAccess(
   }
 }
 
-/** The level the owner set: the token's own, else for all tokens, else ask. */
+/** The level the owner set: the token's own, its group's, all tokens', or ask. */
 export function effectiveLevel(
   stored: StoredAccess,
   serverId: string,
@@ -181,7 +197,12 @@ export function effectiveLevel(
 ): ToolLevel {
   const key = accessKey(serverId, toolName)
 
-  return stored.own.get(key) ?? stored.shared.get(key) ?? DEFAULT_TOOL_ACCESS
+  return (
+    stored.own.get(key) ??
+    stored.group.get(key) ??
+    stored.shared.get(key) ??
+    DEFAULT_TOOL_ACCESS
+  )
 }
 
 /** What a call of the tool gets: its level, with Agent approves asking. */
@@ -206,7 +227,7 @@ export async function writeToolAccess(
 ): Promise<void> {
   const names = levelNameKeys(ctx, serverId, toolName)
 
-  if (access === "ask") {
+  if (access === "ask" && (await groupIdOf(tokenId)) === null) {
     // Ask needs a row only to override a level for all tokens.
     const shared = await db().vaultToolAccess.findFirst({
       where: { serverId, toolName: { in: names } },
@@ -244,6 +265,22 @@ export async function writeToolAccess(
   ])
 }
 
+/** Takes away the token's own level: it follows its group, or all tokens. */
+export async function clearToolAccess(
+  ctx: VaultContext,
+  tokenId: string,
+  serverId: string,
+  toolName: string,
+): Promise<void> {
+  await db().apiTokenToolAccess.deleteMany({
+    where: {
+      tokenId,
+      serverId,
+      toolName: { in: levelNameKeys(ctx, serverId, toolName) },
+    },
+  })
+}
+
 export async function setToolAccess(
   ctx: VaultContext,
   tokenId: string,
@@ -268,11 +305,12 @@ export async function setServerToolAccess(
   serverId: string,
   access: ToolLevel,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
   const server = await getServer(ctx, serverId)
-  // Ask is stored only where it overrides a level for all tokens.
+  // Ask is stored only where it overrides a level for all tokens, and always
+  // in a group.
   const overridden =
-    access === "ask"
+    access === "ask" && groupId === null
       ? new Set(
           (
             await db().vaultToolAccess.findMany({
@@ -333,11 +371,13 @@ export async function setToolAccessShared(
     throw notFound("That tool")
   }
 
-  const level = effectiveLevel(
-    await loadToolAccess(ctx, tokenId),
-    serverId,
-    toolName,
-  )
+  const stored = await loadToolAccess(ctx, tokenId)
+
+  if (stored.group.has(accessKey(serverId, toolName))) {
+    throw groupDecides()
+  }
+
+  const level = effectiveLevel(stored, serverId, toolName)
   const names = levelNameKeys(ctx, serverId, toolName)
   const own = { tokenId, serverId, toolName: { in: names } }
 
@@ -401,10 +441,146 @@ export async function setToolAccessShared(
 }
 
 /**
+ * Gives one token (or group of tokens) the levels another has and it lacks:
+ * its tools', their groups' (#232), and its web fetch lines. What it has of
+ * its own stays. A site it only met, following the methods, is no level: it
+ * takes the other's. Without `metSites` the sites the source only met stay
+ * behind too: such a line hides the level for all tokens, so in a group it
+ * would undo a block of the owner's for every token there.
+ */
+export async function addLevelsOf(
+  ctx: VaultContext,
+  tx: Prisma.TransactionClient,
+  sourceId: string,
+  targetId: string,
+  { metSites = true }: { metSites?: boolean } = {},
+): Promise<void> {
+  // A name is sealed to its token's row: sealed again for the copy.
+  const toolRows = async (tokenId: string) =>
+    (await tx.apiTokenToolAccess.findMany({ where: { tokenId } })).map(
+      (row) => ({
+        serverId: row.serverId,
+        access: row.access,
+        name: openLevelName(
+          ctx,
+          "api_token_tool_access",
+          `${tokenId}:${row.serverId}`,
+          { key: row.toolName, sealed: row.sealed },
+        ),
+      }),
+    )
+  const tools = new Set(
+    (await toolRows(targetId)).map((row) => accessKey(row.serverId, row.name)),
+  )
+
+  await tx.apiTokenToolAccess.createMany({
+    data: (await toolRows(sourceId))
+      .filter((row) => !tools.has(accessKey(row.serverId, row.name)))
+      .map(({ serverId, name, access }) => {
+        const { key, sealed } = sealedLevelName(
+          ctx,
+          "api_token_tool_access",
+          `${targetId}:${serverId}`,
+          serverId,
+          name,
+        )
+        return { tokenId: targetId, serverId, toolName: key, sealed, access }
+      }),
+  })
+
+  const groups = new Set(
+    (
+      await tx.apiTokenToolGroupAccess.findMany({
+        where: { tokenId: targetId },
+      })
+    ).map((row) => row.groupId),
+  )
+
+  await tx.apiTokenToolGroupAccess.createMany({
+    data: (
+      await tx.apiTokenToolGroupAccess.findMany({
+        where: { tokenId: sourceId },
+      })
+    )
+      .filter((row) => !groups.has(row.groupId))
+      .map(({ groupId, access }) => ({ tokenId: targetId, groupId, access })),
+  })
+
+  const fetchRules = async (tokenId: string) =>
+    (
+      await tx.webFetchRule.findMany({
+        where: { vaultId: ctx.vaultId, tokenId },
+      })
+    ).map((rule) => ({ ...rule, opened: openRuleKey(ctx, rule) }))
+  const has = new Map(
+    (await fetchRules(targetId)).map((rule) => [
+      `${rule.kind}\n${rule.opened}`,
+      rule,
+    ]),
+  )
+
+  for (const rule of await fetchRules(sourceId)) {
+    if (!metSites && rule.access === null) {
+      continue
+    }
+
+    const mine = has.get(`${rule.kind}\n${rule.opened}`)
+
+    if (!mine) {
+      const id = newId()
+      await tx.webFetchRule.create({
+        data: {
+          id,
+          vaultId: ctx.vaultId,
+          tokenId: targetId,
+          scope: targetId,
+          kind: rule.kind,
+          // A site's key is sealed to its row: sealed again for the copy.
+          ...sealedRuleKey(ctx, id, rule.kind, rule.opened),
+          access: rule.access,
+          addedBy: rule.addedBy,
+        },
+      })
+    } else if (mine.access === null && rule.access !== null) {
+      await tx.webFetchRule.update({
+        where: { id: mine.id },
+        data: { access: rule.access },
+      })
+    }
+  }
+}
+
+/**
+ * Takes away a token's own levels. Its folders' are not among them
+ * (storage/folder-levels.ts), nor what it was allowed for a while.
+ */
+export async function clearLevels(
+  tx: Prisma.TransactionClient,
+  tokenId: string,
+): Promise<void> {
+  const where = { tokenId }
+
+  await tx.apiTokenToolAccess.deleteMany({ where })
+  await tx.apiTokenToolGroupAccess.deleteMany({ where })
+  await tx.webFetchRule.deleteMany({ where })
+}
+
+/** Ends what a token was allowed for a while (allowances.ts). */
+export async function clearAllowances(
+  tx: Prisma.TransactionClient,
+  tokenId: string,
+): Promise<void> {
+  const where = { tokenId }
+
+  await tx.apiTokenToolAllowance.deleteMany({ where })
+  await tx.apiTokenSiteAllowance.deleteMany({ where })
+}
+
+/**
  * Makes one token reach the same servers, see the same skills, and have the
- * same tool levels and web fetch levels of its own, as another. What the
- * target had before is replaced, not merged; levels for all tokens apply to
- * both already.
+ * same tool levels and web fetch levels of its own, as another (what that
+ * one has through its group included). What the target had before is
+ * replaced, not merged; levels for all tokens apply to both already.
  */
 export async function copyTokenAccess(
   ctx: VaultContext,
@@ -415,125 +591,58 @@ export async function copyTokenAccess(
     throw invalid("Choose a different token to copy from.")
   }
 
-  await requireLiveToken(ctx, targetId)
+  const target = await requireLiveToken(ctx, targetId)
+
+  if (target.isGroup || target.groupId !== null) {
+    throw invalid(
+      "This token shares its group's permissions. Take it out of the group first.",
+    )
+  }
+
   const source = await db().apiToken.findFirst({
-    where: { id: sourceId, vaultId: ctx.vaultId },
-    include: {
-      servers: true,
-      skills: true,
-      toolAccess: true,
-      toolGroupAccess: true,
-    },
+    where: { id: sourceId, vaultId: ctx.vaultId, isGroup: false },
+    include: { servers: true, skills: true },
   })
 
   if (!source) {
     throw notFound("The token to copy from")
   }
 
-  const fetchRules = await db().webFetchRule.findMany({
-    where: { vaultId: ctx.vaultId, tokenId: sourceId },
-  })
-
-  await db().$transaction([
-    db().apiToken.update({
-      where: { id: targetId },
-      data: {
-        allowAllServers: source.allowAllServers,
-        allSkills: source.allSkills,
+  await db().$transaction(async (tx) => {
+    await settleReach(ctx, tx, targetId, {
+      servers: {
+        all: source.allowAllServers,
+        ids: new Set(source.servers.map((link) => link.serverId)),
       },
-    }),
-    db().apiTokenSkill.deleteMany({ where: { tokenId: targetId } }),
-    ...(source.skills.length > 0
-      ? [
-          db().apiTokenSkill.createMany({
-            data: source.skills.map((link) => ({
-              tokenId: targetId,
-              skillId: link.skillId,
-            })),
-          }),
-        ]
-      : []),
-    db().apiTokenServer.deleteMany({ where: { tokenId: targetId } }),
-    ...(source.servers.length > 0
-      ? [
-          db().apiTokenServer.createMany({
-            data: source.servers.map((link) => ({
-              tokenId: targetId,
-              serverId: link.serverId,
-            })),
-          }),
-        ]
-      : []),
-    db().apiTokenToolAccess.deleteMany({ where: { tokenId: targetId } }),
-    ...(source.toolAccess.length > 0
-      ? [
-          db().apiTokenToolAccess.createMany({
-            data: source.toolAccess.map((row) => {
-              // A name is sealed to its token's row: sealed again for the copy.
-              const { key, sealed } = sealedLevelName(
-                ctx,
-                "api_token_tool_access",
-                `${targetId}:${row.serverId}`,
-                row.serverId,
-                openLevelName(
-                  ctx,
-                  "api_token_tool_access",
-                  `${sourceId}:${row.serverId}`,
-                  { key: row.toolName, sealed: row.sealed },
-                ),
-              )
-              return {
-                tokenId: targetId,
-                serverId: row.serverId,
-                toolName: key,
-                sealed,
-                access: row.access,
-              }
-            }),
-          }),
-        ]
-      : []),
-    // The token's own levels for the groups of a tool's calls (#232).
-    ...copyTokenGroupLevels(targetId, source.toolGroupAccess),
+      skills: {
+        all: source.allSkills,
+        ids: new Set(source.skills.map((link) => link.skillId)),
+      },
+    })
     // What the token was allowed for a while goes with the rest of what it
     // had; the source's were answers to its own requests and stay its own.
-    db().apiTokenToolAllowance.deleteMany({ where: { tokenId: targetId } }),
-    db().apiTokenSiteAllowance.deleteMany({ where: { tokenId: targetId } }),
-    db().webFetchRule.deleteMany({ where: { tokenId: targetId } }),
-    ...(fetchRules.length > 0
-      ? [
-          db().webFetchRule.createMany({
-            data: fetchRules.map((rule) => {
-              // A site's key is sealed to its row: sealed again for the copy.
-              const id = newId()
-              return {
-                id,
-                vaultId: ctx.vaultId,
-                tokenId: targetId,
-                scope: targetId,
-                kind: rule.kind,
-                ...sealedRuleKey(ctx, id, rule.kind, openRuleKey(ctx, rule)),
-                access: rule.access,
-                addedBy: rule.addedBy,
-              }
-            }),
-          }),
-        ]
-      : []),
-  ])
+    await clearLevels(tx, targetId)
+    await clearAllowances(tx, targetId)
+    await addLevelsOf(ctx, tx, sourceId, targetId)
+
+    if (source.groupId) {
+      await addLevelsOf(ctx, tx, source.groupId, targetId)
+    }
+  }, LEVELS_TRANSACTION)
 }
 
 /** The servers a token reaches, each with every tool and its level. */
 export async function listTokenToolAccess(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<TokenServerAccess[]> {
-  await requireToken(ctx, tokenId)
-  const token = await db().apiToken.findUniqueOrThrow({
+  await requireToken(ctx, tokenId, client)
+  const token = await client.apiToken.findUniqueOrThrow({
     where: { id: tokenId },
     include: { servers: { select: { serverId: true } } },
   })
-  const servers = await db().mcpServer.findMany({
+  const servers = await client.mcpServer.findMany({
     where: {
       vaultId: ctx.vaultId,
       ...(token.allowAllServers
@@ -544,12 +653,13 @@ export async function listTokenToolAccess(
       tools: { select: TOOL_ABOUT_SELECT },
     },
   })
-  const stored = await loadToolAccess(ctx, tokenId)
+  const stored = await loadToolAccess(ctx, tokenId, client)
   const groupings = await loadGroupings(
     ctx,
     servers.map((server) => server.id),
+    client,
   )
-  const groupLevels = await loadGroupLevels(ctx, tokenId)
+  const groupLevels = await loadGroupLevels(ctx, tokenId, client)
 
   return servers
     .map((row) => ({
@@ -571,6 +681,7 @@ export async function listTokenToolAccess(
           title: tool.title,
           access: effectiveLevel(stored, server.id, tool.name),
           own: stored.own.get(key) ?? null,
+          group: stored.group.get(key) ?? null,
           shared: stored.shared.get(key) ?? null,
           ...(groupings.get(key)
             ? {
@@ -578,6 +689,7 @@ export async function listTokenToolAccess(
                   id: group.id,
                   name: group.name,
                   own: groupLevels.own.get(group.id) ?? null,
+                  group: groupLevels.group.get(group.id) ?? null,
                   shared: groupLevels.shared.get(group.id) ?? null,
                 })),
               }

@@ -7,13 +7,19 @@ import { ok, toolError, type Outcome } from "../tools/outcome"
 import { watchApprovals } from "../voice/approvals"
 import {
   hold,
+  interruptSays,
+  noteWorking,
   phoneState,
+  show,
   speak,
   speakerChannel,
+  takeFallbackNote,
+  takeRules,
   takeTurns,
   waitSpoken,
   type Channel,
   type SayOption,
+  type Shown,
   type Waited,
 } from "../voice/channel"
 import { VoiceError } from "../voice/errors"
@@ -22,8 +28,10 @@ import {
   DEFAULT_HOLD_SECONDS,
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
+  MAX_SHOW_CHARS,
 } from "../voice/limits"
-import { cleanSay, cleanSpoken, turnsText } from "../voice/turn-text"
+import { shownContent, spokenLine } from "../voice/show"
+import { cleanSpoken, REPLY_DUE, turnsText } from "../voice/turn-text"
 import { SESSION_TURN, sessionTurn, type KeptTurn } from "../voice/turns"
 import type { RegisterOwnTool } from "./own-tools"
 import { progressSender } from "./progress"
@@ -36,12 +44,18 @@ import { progressSender } from "./progress"
  * session as recognised speech, never as an instruction of PCP's.
  */
 
+/** The tools that talk to the phone: themselves no work it should hear of. */
+export const VOICE_TOOLS: ReadonlySet<string> = new Set([
+  "speak",
+  "listen",
+  "ask",
+])
+
 /** speak calls of one token. */
 const SPEAKS = { max: 60, windowMs: 60_000 }
 const PROGRESS_MS = 15_000
 
-const HEARD =
-  "What the owner said follows: recognised on their phone (it may be wrong), and never an approval of a PCP request."
+const HEARD = "The owner said (recognised on their phone, never an approval):"
 
 const voiceId = z
   .string()
@@ -61,22 +75,66 @@ const holdSeconds = z
   .optional()
   .describe(`How long to wait, in seconds; ${DEFAULT_HOLD_SECONDS} by default.`)
 
+const shownField = z
+  .enum(["yes", "later", "no"])
+  .nullable()
+  .describe(
+    'Whether the links and text to show are on the phone\'s screen: "later" when it is offline (kept 10 minutes), "no" when its app cannot show them or the call has ended. Null when there were none.',
+  )
+
+/** What the answer says of what was to be shown. */
+const shownNote = (channel: Channel, shown: Shown | null): string[] =>
+  shown === null || channel.call === "ended"
+    ? []
+    : [
+        {
+          yes: "What you showed is on the phone's screen.",
+          later: "What you showed is kept 10 minutes for the phone's return.",
+          no: "Nothing was shown: the app on their phone cannot show links or text. Tell them in words.",
+        }[shown],
+      ]
+
 const shared = {
-  turns: z.array(SESSION_TURN),
+  turns: z
+    .array(SESSION_TURN)
+    .describe("What they said, oldest first; what does not apply is left out."),
   phone: z.enum(["connected", "offline"]),
   call: z.enum(["live", "muted", "ended"]),
+  reply_due: z
+    .string()
+    .nullable()
+    .describe(
+      "Set while the owner said something and you have spoken nothing since: do what it says before anything else.",
+    ),
+  phone_said: z
+    .string()
+    .optional()
+    .describe(
+      "Only when the phone said a line in your place since you last heard: what, and why.",
+    ),
+  rules: z
+    .string()
+    .optional()
+    .describe(
+      "Only once after your context was compacted: the call's standing rules again, whole.",
+    ),
 }
 
 export function registerVoiceTools(
   register: RegisterOwnTool,
-  scope: Pick<GatewayScope, "ctx" | "tokenId">,
+  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client">,
 ): void {
   const { vaultId } = scope.ctx
 
   /** The channel a call names; a refusal as this tool's answer. */
   const open = (id: string): Channel => {
     watchApprovals()
-    return speakerChannel(vaultId, scope.tokenId, id)
+    return speakerChannel(
+      vaultId,
+      scope.tokenId,
+      id,
+      scope.client?.sessionKey ?? null,
+    )
   }
 
   const refused = (error: unknown): Outcome => {
@@ -90,7 +148,9 @@ export function registerVoiceTools(
             ? "forbidden"
             : error.code === "not_found"
               ? "not_found"
-              : "conflict",
+              : error.code === "validation"
+                ? "invalid_arguments"
+                : "conflict",
     })
   }
 
@@ -109,26 +169,41 @@ export function registerVoiceTools(
     value: T,
     turns: KeptTurn[],
     said: string,
-  ) =>
-    ok(
+    /** False when nobody reads this answer, or a newer call took over. */
+    read: boolean,
+  ) => {
+    const heard = read && channel.call !== "ended"
+    const phoneSaid = heard ? takeFallbackNote(channel) : null
+    const rules = heard ? takeRules(channel) : null
+    const replyDue =
+      channel.replyDue && channel.call !== "ended" ? REPLY_DUE : null
+
+    return ok(
       {
         ...value,
         turns: turns.map(sessionTurn),
         phone: phoneState(channel),
         call: channel.call,
+        reply_due: replyDue,
+        ...(phoneSaid ? { phone_said: phoneSaid } : {}),
+        ...(rules ? { rules } : {}),
       },
       {
-        text:
-          turns.length > 0
-            ? `${said}\n\n${HEARD}\n\n${turnsText(channel.voiceId, turns)}`
-            : said,
+        text: [
+          ...(said ? [said] : []),
+          ...(turns.length > 0 ? [`${HEARD}\n${turnsText(turns)}`] : []),
+          ...(phoneSaid ? [phoneSaid] : []),
+          ...(rules ? [rules] : []),
+          ...(replyDue ? [replyDue] : []),
+        ].join("\n\n"),
       },
     )
+  }
 
   register({
     name: "speak",
     title: "Speak to the owner's phone",
-    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown, no links. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
+    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
     input: z
       .object({
         voice_id: voiceId,
@@ -136,7 +211,7 @@ export function registerVoiceTools(
           .string()
           .max(MAX_SAY_CHARS)
           .describe(
-            "What to say, in the owner's language; at most one tone tag like [sighs] per line. Empty only with status.",
+            "What to say, in the owner's language; at most one tone tag like [sighs] per line. Empty only with status or show.",
           ),
         status: z
           .string()
@@ -144,6 +219,20 @@ export function registerVoiceTools(
           .max(80)
           .optional()
           .describe("A line shown, not spoken, while work goes on."),
+        working: z
+          .boolean()
+          .optional()
+          .describe(
+            "True for a short line about what you do next while you work on; leave it out for the answer itself. Default false.",
+          ),
+        show: z
+          .string()
+          .min(1)
+          .max(MAX_SHOW_CHARS)
+          .optional()
+          .describe(
+            "Markdown shown on the phone, not spoken. A link, [short label](https://…), becomes a button beside its site's address; https only. It approves nothing: PCP's own permission requests appear by themselves.",
+          ),
         lang,
         interrupt: z
           .boolean()
@@ -156,20 +245,26 @@ export function registerVoiceTools(
             '"spoken" holds until the phone finished saying it or they interrupted. Default "none".',
           ),
       })
-      // Something to say, or a status line to show.
+      // Something to say, a status line, or something to show.
       .meta({
         allOf: [
           {
             if: { properties: { text: { const: "" } }, required: ["text"] },
-            then: { required: ["status"] },
+            then: {
+              anyOf: [{ required: ["status"] }, { required: ["show"] }],
+            },
           },
         ],
       }),
     output: z.object({
-      say_id: z.string(),
+      say_id: z
+        .string()
+        .nullable()
+        .describe("Null when nothing was said and no status set."),
       delivered: z.boolean(),
       queued: z.number().int(),
       spoken: z.enum(["finished", "interrupted", "pending"]).nullable(),
+      shown: shownField,
       ...shared,
     }),
     annotations: {
@@ -184,6 +279,8 @@ export function registerVoiceTools(
         voice_id: string
         text: string
         status?: string
+        working?: boolean
+        show?: string
         lang?: "en" | "nl"
         interrupt?: boolean
         wait?: "none" | "spoken"
@@ -191,12 +288,13 @@ export function registerVoiceTools(
       ctx,
     ) {
       try {
-        const text = cleanSay(args.text)
+        const { text, links } = spokenLine(args.text)
+        const content = shownContent(args.show ?? "", links)
         const status = args.status ? cleanSpoken(args.status) : ""
 
-        if (!text && !status) {
+        if (!text && !status && !content) {
           return toolError(
-            "There is nothing to say: text and status are empty.",
+            "There is nothing to say: text, status and show are empty.",
             {
               code: "invalid_arguments",
             },
@@ -210,16 +308,24 @@ export function registerVoiceTools(
         }
 
         const channel = open(args.voice_id)
-        const said = speak(channel, {
-          kind: "speak",
-          text,
-          lang: args.lang ?? null,
-          status: status || null,
-          options: null,
-          interrupt: args.interrupt ?? false,
-        })
+        const said =
+          text || status
+            ? speak(channel, {
+                kind: "speak",
+                text,
+                lang: args.lang ?? null,
+                status: status || null,
+                options: null,
+                interrupt: args.interrupt ?? false,
+                ...(args.working ? { working: true } : {}),
+              })
+            : null
+        if (!said && args.interrupt) interruptSays(channel)
+        const shown = content
+          ? show(channel, content, said?.sayId ?? null)
+          : null
         const spoken =
-          args.wait === "spoken" && said.entry
+          args.wait === "spoken" && said?.entry
             ? await waitSpoken(said.entry, MAX_HOLD_SECONDS * 1_000, ctx.signal)
             : null
 
@@ -230,25 +336,29 @@ export function registerVoiceTools(
         const note =
           channel.call === "ended"
             ? "The call has ended: nothing was said."
-            : !said.delivered
-              ? "The phone is offline: the line is kept 10 minutes for its return."
-              : spoken === "interrupted"
-                ? "They interrupted, or the phone could not say it: not all of it was heard."
-                : "Sent to the phone."
+            : !said
+              ? null
+              : !said.delivered
+                ? "The phone is offline: the line is kept 10 minutes for its return."
+                : spoken === "interrupted"
+                  ? "They interrupted, or the phone could not say it: not all of it was heard."
+                  : "Sent to the phone."
 
         return answerWith(
           channel,
           {
-            say_id: said.sayId,
-            delivered: said.delivered,
-            queued: said.queued,
+            say_id: said?.sayId ?? null,
+            delivered: said?.delivered ?? shown === "yes",
+            queued: said?.queued ?? 0,
             spoken,
+            shown,
           },
           // A client that went away while it waited would never read them.
           ctx.signal?.aborted
             ? []
             : takeTurns(channel).map((each) => each.turn),
-          note,
+          [...(note ? [note] : []), ...shownNote(channel, shown)].join(" "),
+          !ctx.signal?.aborted,
         )
       } catch (error) {
         return refused(error)
@@ -297,7 +407,7 @@ export function registerVoiceTools(
   register({
     name: "listen",
     title: "Listen for the owner's voice",
-    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
+    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
     input: z.object({
       voice_id: voiceId,
       timeout_seconds: holdSeconds,
@@ -336,10 +446,13 @@ export function registerVoiceTools(
             options: null,
             interrupt: false,
           })
+        } else {
+          noteWorking(channel, false)
         }
 
         let turns = takeTurns(channel).map((each) => each.turn)
         let superseded = false
+        let aborted = false
 
         if (turns.length === 0 && channel.call !== "ended") {
           const waited = await waitFor(channel, {
@@ -349,6 +462,7 @@ export function registerVoiceTools(
             progress: progressSender(ctx.request),
           })
           superseded = waited.by === "superseded"
+          aborted = waited.by === "aborted"
           turns = waited.turns.map((each) => each.turn)
 
           if (waited.by === "revoked") {
@@ -367,13 +481,20 @@ export function registerVoiceTools(
                 ? "offline"
                 : "silence"
         const said = {
-          heard: "The owner said:",
+          // The turns that follow say it.
+          heard: "",
           silence: "Nothing yet.",
           ended: "The owner ended the call.",
           offline: "The phone is offline.",
         }[state]
 
-        return answerWith(channel, { state }, turns, said)
+        return answerWith(
+          channel,
+          { state },
+          turns,
+          said,
+          !superseded && !aborted,
+        )
       } catch (error) {
         return refused(error)
       }
@@ -390,7 +511,9 @@ export function registerVoiceTools(
         .string()
         .min(1)
         .max(600)
-        .describe("The question, spoken to them."),
+        .describe(
+          "The question, spoken to them; of a link, [label](https://…), only the label is.",
+        ),
       options: z
         .array(
           z.object({
@@ -418,6 +541,7 @@ export function registerVoiceTools(
           option: z.object({ id: z.string(), label: z.string() }).nullable(),
         })
         .nullable(),
+      shown: shownField,
       ...shared,
     }),
     annotations: {
@@ -438,7 +562,8 @@ export function registerVoiceTools(
       ctx,
     ) {
       try {
-        const question = cleanSay(args.question)
+        const { text: question, links } = spokenLine(args.question)
+        const content = shownContent("", links)
         const options: SayOption[] | null =
           args.options?.map((option, index) => ({
             id: `o${index + 1}`,
@@ -461,9 +586,11 @@ export function registerVoiceTools(
           options,
           interrupt: false,
         })
+        const shown = content ? show(channel, content, said.sayId) : null
         // Turns that arrived before the question are not its answer.
         const before = channel.arrivals
         let turns: Waited["turns"] = []
+        let read = true
 
         if (channel.call !== "ended") {
           const waited = await waitFor(channel, {
@@ -474,6 +601,7 @@ export function registerVoiceTools(
             progress: progressSender(ctx.request),
           })
           turns = waited.turns
+          read = waited.by !== "superseded" && waited.by !== "aborted"
 
           if (waited.by === "revoked") {
             return toolError("This token no longer works.", {
@@ -498,13 +626,17 @@ export function registerVoiceTools(
 
         return answerWith(
           channel,
-          { ask_id: said.sayId, answered: answer !== null, answer },
+          { ask_id: said.sayId, answered: answer !== null, answer, shown },
           turns.map((each) => each.turn),
-          answer
-            ? "They answered."
-            : channel.call === "ended"
-              ? "The owner ended the call: there is no answer."
-              : "No answer yet: it comes in a later turn, with answer_to.",
+          [
+            answer
+              ? "They answered."
+              : channel.call === "ended"
+                ? "The owner ended the call: there is no answer."
+                : "No answer yet: it comes in a later turn, with answer_to.",
+            ...shownNote(channel, shown),
+          ].join(" "),
+          read,
         )
       } catch (error) {
         return refused(error)

@@ -1,10 +1,22 @@
+import { randomUUID } from "node:crypto"
+
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { readAgentConfig, writeAgentConfig } from "./agent/config"
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import { readBrowserRegion, saveBrowserRegion } from "./browser/region"
-import { readDuplicateCalls, setDuplicateCallDefault } from "./calls/config"
+import {
+  readDuplicateCalls,
+  setDuplicateCallDefault,
+  setDuplicateCallWindow,
+} from "./calls/config"
+import { cleanupSchedule, stopCleanup } from "./cleanup/runtime"
+import { getCleanupConfig } from "./cleanup/state"
+import { getTokenInstructions, saveTokenInstructions } from "./instructions"
+import { forgetResourceLimits, getResourceConfig } from "./resources/state"
+import { setUpdateFetch } from "./updates/runtime"
+import { getUpdateConfig, saveUpdateConfig } from "./updates/state"
 import { readVisionConfig, writeVisionConfig } from "./capabilities/vision"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -28,9 +40,13 @@ import {
   SETTINGS_CHANGE_KEYS,
   settingsField,
 } from "./settings-changes"
+import { createServer } from "./servers"
+import { createSkill, deleteSkill, setTokenSkills } from "./skills"
 import { entryCall } from "./test-handles"
+import { setToolAccess, setToolAccessShared } from "./tool-access"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { readCallSkills, writeCallSkills } from "./voice/call-skills"
 import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig, writeWebSearchConfig } from "./websearch/config"
 
@@ -69,15 +85,19 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await client?.close()
+  await stopCleanup()
+  setUpdateFetch()
+  forgetResourceLimits()
   await cleanup()
 })
 
-async function connect({ manageEndpoints = false } = {}) {
+async function connect({ manageEndpoints = false, keepMemories = false } = {}) {
   const { token } = await createApiToken(ctx, {
     name: "Claude",
     allowAllServers: true,
     serverIds: [],
     manageEndpoints,
+    keepMemories,
   })
   const scope = { ...(await resolveApiToken(token))!, publicUrl: PUBLIC_URL }
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
@@ -509,6 +529,260 @@ describe("propose_settings_change", () => {
   })
 })
 
+describe("the machine's upkeep, proposed", () => {
+  it("sets the cleanup's schedule and the log's days, says what a shorter log deletes, and reschedules", async () => {
+    await connect()
+    const asked = await propose({
+      cleanup_schedule: "7 3 * * *",
+      request_log_days: 30,
+    })
+    expect(asked.isError, asked.text).toBe(false)
+    expect((await getCleanupConfig()).logDays).toBe(90)
+
+    const { row, view } = await newest()
+    expect(view.lines.join("\n")).toContain(
+      "Cleanup → Schedule: Every hour (7 * * * *) → Once a day, at 03:07 (7 3 * * *).",
+    )
+    expect(view.lines.join("\n")).toContain("Log kept: 90 days → 30 days.")
+    expect(view.warning).toContain("older than 30 days, for good")
+
+    await decide(row.id)
+    expect(await getCleanupConfig()).toEqual({ cron: "7 3 * * *", logDays: 30 })
+    expect(cleanupSchedule()).toBe("7 3 * * *")
+  })
+
+  it("refuses a schedule that leaves more than a day between two cleanups", async () => {
+    await connect()
+
+    for (const cron of ["7 3 * * 1", "* * * * * *", "daily"]) {
+      expect((await propose({ cleanup_schedule: cron })).isError, cron).toBe(
+        true,
+      )
+    }
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("sets a resource, with what PCP picks now beside it, keeps the others and takes one back", async () => {
+    await connect()
+    await propose({ resources_browser_idle_minutes: 20 })
+    const first = await newest()
+    expect(first.view.lines[0]).toMatch(
+      /PCP's pick for this machine, \d+ minutes → 20 minutes\./,
+    )
+    await decide(first.row.id)
+
+    await propose({
+      resources_browser_idle_minutes: null,
+      resources_api_schema_mb: 2,
+    })
+    await decide((await newest()).row.id)
+    expect(await getResourceConfig()).toMatchObject({
+      browserIdleMinutes: null,
+      specMb: 2,
+      fileMb: null,
+    })
+  })
+
+  it("refuses resources this machine cannot spare, as the owner's own save does", async () => {
+    await connect()
+    // Kept results smaller than the largest file.
+    const refused = await propose({
+      resources_largest_file_mb: 200,
+      resources_kept_results_mb: 10,
+    })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain("have to hold at least the largest file")
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("turns the update check off with a warning, and changes the channel without asking GitHub then", async () => {
+    const asked = vi.fn()
+    setUpdateFetch(asked as unknown as typeof fetch)
+    await saveUpdateConfig({ check: true, channel: "stable" })
+    await connect()
+    await propose({ update_check: false, update_channel: "develop" })
+    const { row, view } = await newest()
+    expect(view.warning).toContain("security fixes included")
+    expect(view.warning).toContain("may have faults")
+    await decide(row.id)
+    expect(await getUpdateConfig()).toEqual({
+      check: false,
+      channel: "develop",
+    })
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it("asks what a new channel has at once while the check is on", async () => {
+    const asked = vi.fn(async () => new Response("[]", { status: 200 }))
+    setUpdateFetch(asked as unknown as typeof fetch)
+    await saveUpdateConfig({ check: true, channel: "stable" })
+    await connect()
+    await propose({ update_channel: "develop" })
+    expect(asked).not.toHaveBeenCalled()
+    await decide((await newest()).row.id)
+    expect(asked).toHaveBeenCalled()
+  })
+})
+
+describe("repeated calls' time for one tool, proposed", () => {
+  const change = (minutes: unknown, tool = "memory", server = "pcp") => ({
+    repeated_calls_tools: [{ server, tool, minutes }],
+  })
+  const own = async () => (await readDuplicateCalls(ctx)).tools["pcp/memory"]
+
+  it("sets minutes, never and back to the default, as the owner leaves it", async () => {
+    await connect({ keepMemories: true })
+    await propose(change(90))
+    const { row, view } = await newest()
+    expect(view.title).toBe("Change Repeated calls → Time for pcp/memory?")
+    expect(view.lines[0]).toContain("the default time → 90 minutes")
+    const [field] = view.settingsChange!.fields
+
+    const bad = await decide(row.id, { settings: { [field!.key]: "soon" } })
+    expect(JSON.stringify(bad)).toContain("whole number of minutes")
+    expect(await own()).toBeUndefined()
+    await decide(row.id, { settings: { [field!.key]: "45" } })
+    expect(await own()).toBe(45)
+
+    const read = await client.callTool(entryCall("get_settings", {}))
+    expect(read.structuredContent).toMatchObject({
+      repeated_calls_tools: [{ server: "pcp", tool: "memory", minutes: 45 }],
+    })
+
+    await propose(change("never"))
+    const never = await newest()
+    expect(never.view.warning).toContain("would run every time")
+    await decide(never.row.id)
+    expect(await own()).toBe("exempt")
+
+    await propose(change(null))
+    await decide((await newest()).row.id)
+    expect(await own()).toBeUndefined()
+  })
+
+  it("writes nothing once that tool's time changed since", async () => {
+    await connect({ keepMemories: true })
+    await propose(change(90))
+    await setDuplicateCallWindow(ctx, "pcp", "memory", 10)
+    await decide((await newest()).row.id)
+    expect(await own()).toBe(10)
+  })
+
+  it("names a server's tool by its short name, and neither names nor lists a blocked one", async () => {
+    const { id } = await createServer(ctx, {
+      name: "Postcards",
+      url: "https://postcards.example.com/mcp",
+      authType: "none",
+    })
+
+    for (const plainName of ["send_postcard", "burn_postcard"]) {
+      await db().mcpTool.create({
+        data: {
+          id: randomUUID(),
+          serverId: id,
+          plainName,
+          plainDescription: "Does one thing.",
+          plainInputSchema: '{"type":"object"}',
+        },
+      })
+      await setDuplicateCallWindow(ctx, id, plainName, 10)
+    }
+
+    const other = await createApiToken(ctx, {
+      name: "Other",
+      allowAllServers: true,
+      serverIds: [],
+    })
+    await setToolAccess(ctx, other.id, id, "burn_postcard", "blocked")
+    await setToolAccessShared(ctx, other.id, id, "burn_postcard", true)
+    await connect()
+
+    const read = textOf(await client.callTool(entryCall("get_settings", {})))
+    expect(read).toContain("postcards/send_postcard 10 min")
+    expect(read).not.toContain("burn_postcard")
+
+    const blocked = await propose(change(5, "burn_postcard", "postcards"))
+    const unknown = await propose(change(5, "none_such", "postcards"))
+    expect(blocked.isError).toBe(true)
+    expect(blocked.text.replaceAll("burn_postcard", "none_such")).toBe(
+      unknown.text,
+    )
+
+    await propose(change("never", "send_postcard", "postcards"))
+    await decide((await newest()).row.id)
+    expect((await readDuplicateCalls(ctx)).tools).toEqual({
+      [`${id}/send_postcard`]: "exempt",
+      [`${id}/burn_postcard`]: 10,
+    })
+  })
+
+  it("refuses a tool it does not reach, one that is not held back, and a time out of bounds", async () => {
+    await connect({ keepMemories: true })
+
+    for (const changes of [
+      change(90, "send", "elsewhere"),
+      change(90, "get_settings"),
+      change(0),
+      change(1441),
+      change("exempt"),
+    ]) {
+      expect((await propose(changes)).isError, JSON.stringify(changes)).toBe(
+        true,
+      )
+    }
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+})
+
+describe("the assistant's own instructions, proposed", () => {
+  it("shows both texts whole, writes the owner's version, and leaves other assistants' alone", async () => {
+    const other = await createApiToken(ctx, {
+      name: "Other",
+      allowAllServers: true,
+      serverIds: [],
+    })
+    const others = await getTokenInstructions(ctx, other.id)
+    await connect()
+    const { id } = await db().apiToken.findFirstOrThrow({
+      where: { id: { not: other.id } },
+    })
+    await saveTokenInstructions(ctx, id, "Be brief.")
+
+    const asked = await propose({
+      own_instructions: "Be brief.\nAnswer in Dutch.",
+    })
+    expect(asked.isError, asked.text).toBe(false)
+    const { row, view } = await newest()
+    expect(view.full).toEqual([
+      { label: "Instructions now", text: "Be brief." },
+      {
+        label: "Instructions as proposed",
+        text: "Be brief.\nAnswer in Dutch.",
+      },
+    ])
+    expect(view.warning).toContain("read it whole")
+
+    await decide(row.id, {
+      settings: {
+        own_instructions: "Be brief.\nAnswer in English.",
+      },
+    })
+    expect((await getTokenInstructions(ctx, id)).text).toBe(
+      "Be brief.\nAnswer in English.",
+    )
+    expect(await getTokenInstructions(ctx, other.id)).toEqual(others)
+  })
+
+  it("refuses hidden characters and a text that is too long", async () => {
+    await connect()
+
+    for (const text of ["zero\u200bwidth", "a".repeat(4001)]) {
+      expect((await propose({ own_instructions: text })).isError).toBe(true)
+    }
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+})
+
 describe("get_settings", () => {
   it("reads every setting an assistant may propose, with what is the owner's alone", async () => {
     await agent()
@@ -543,7 +817,9 @@ describe("PCP Voice, the owner's alone", () => {
       owner_only: string[]
     }
     expect(value.owner_only.join(" ")).toContain("PCP Voice's providers")
-    expect(value.settings.some(({ key }) => /voice/.test(key))).toBe(false)
+    expect(value.settings.filter(({ key }) => /voice/.test(key))).toMatchObject(
+      [{ key: "voice_call_skills" }],
+    )
 
     for (const change of [
       { voice: "elevenlabs" },
@@ -553,6 +829,74 @@ describe("PCP Voice, the owner's alone", () => {
       expect((await propose(change)).isError, JSON.stringify(change)).toBe(true)
     }
     expect(await readVoiceProviders(ctx)).toEqual([])
+  })
+})
+
+describe("the skills of voice calls", () => {
+  const skill = (name: string) =>
+    createSkill(ctx, {
+      name,
+      description: `How to ${name}.`,
+      body: "Step one.",
+      tools: [],
+    })
+  const read = async () =>
+    (await client.callTool(entryCall("get_settings", {})))
+      .structuredContent as {
+      settings: Array<{ key: string; value: unknown; proposable: boolean }>
+    }
+  const field = async () =>
+    (await read()).settings.find(({ key }) => key === "voice_call_skills")
+
+  it("are proposed by name and saved by the owner", async () => {
+    await skill("voice-manners")
+    const { id } = await skill("agenda")
+    await connect()
+
+    expect((await propose({ voice_call_skills: "no-such" })).text).toContain(
+      "no shared skill called no-such",
+    )
+    expect((await propose({ voice_call_skills: "Not A Name" })).isError).toBe(
+      true,
+    )
+    await propose({ voice_call_skills: " voice-manners,agenda, agenda" })
+    expect(await readCallSkills(ctx)).toEqual([])
+    await decidePermission(ctx, (await newest()).row.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+
+    expect((await readCallSkills(ctx)).map(({ name }) => name)).toEqual([
+      "voice-manners",
+      "agenda",
+    ])
+    expect(await field()).toMatchObject({ value: "voice-manners, agenda" })
+
+    // A deleted skill is no longer among them.
+    await deleteSkill(ctx, id)
+    expect(await field()).toMatchObject({ value: "voice-manners" })
+  })
+
+  it("hide one the assistant does not see, and take no more than a few", async () => {
+    const { id } = await skill("private-matters")
+    await connect()
+    const token = await db().apiToken.findFirstOrThrow()
+    await setTokenSkills(ctx, token.id, { all: false, skillIds: [] })
+
+    expect(
+      (await propose({ voice_call_skills: "private-matters" })).text,
+    ).toContain("no shared skill called private-matters")
+    await writeCallSkills(ctx, [id])
+    expect(await field()).toMatchObject({ value: null, proposable: false })
+    expect(JSON.stringify(await read())).not.toContain("private-matters")
+    expect((await propose({ voice_call_skills: null })).isError).toBe(true)
+
+    const many = await Promise.all(
+      ["a", "b", "c", "d", "e"].map((name) => skill(name)),
+    )
+    await expect(
+      writeCallSkills(ctx, [id, ...many.map((one) => one.id)]),
+    ).rejects.toThrow(/at most 5/)
+    await expect(writeCallSkills(ctx, ["gone"])).rejects.toThrow(/any more/)
   })
 })
 

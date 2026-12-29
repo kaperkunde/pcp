@@ -164,6 +164,10 @@ Reuse these before writing a new one; each settles a question once.
   it while it waits, and `AnsweredBefore alone` at the top of the page says
   what came of the answer. Once answered, the request's page shows the
   outcome as for any request.
+- **A slow part of a page** (`components/browser-manager.tsx`): what the rest
+  of a page does not need (saving the browser's sign-ins) never holds it. Its
+  own row says it is under way and shows what came of it by itself, or that
+  it failed, with Try again.
 - **A server's form** (`components/server-form-parts.tsx`): the frame,
   sections, name and short name, a choice field (segmented or select),
   switch groups, More options and the footer, shared by the MCP server,
@@ -179,6 +183,13 @@ Reuse these before writing a new one; each settles a question once.
   form that sends the settings it does not show as they are, so each
   section saves alone. A new expiry for an expired token asks for the
   password first, as making one does.
+- **A group of assistants** (`components/token-groups.tsx`,
+  `components/token-group-scope.tsx`): a group's page is a token's page with
+  the same controls, its members first. On the page of an assistant in one,
+  each level says where it comes from ("from its group", or "Its own" with
+  what the group has), with Use the group's and Share with the group beside
+  its own; a level from anywhere else says nothing. A site that goes by
+  method has no level to share, so only the first.
 - **Your phone** (`components/voice-device-fields.tsx`,
   `components/device-card.tsx`): a phone's sign-in has "This is your phone"
   where an assistant's has More options, one sentence and one box, never

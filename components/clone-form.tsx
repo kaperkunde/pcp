@@ -20,11 +20,15 @@ import { ButtonLink } from "@kaperkunde/ui/button"
 import { Input } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { SwitchRow } from "@kaperkunde/ui/switch"
+import { useFeature } from "@/components/features-context"
 import {
   cloneServerAction,
   type DefinitionActionResult,
 } from "@/lib/actions/definitions"
-import { MAX_PERSONAL_NOTE } from "@/lib/core/constants"
+import {
+  MAX_PERSONAL_NOTE,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
+} from "@/lib/core/constants"
 
 type AuthType = "none" | "header" | "basic" | "oauth"
 
@@ -88,6 +92,8 @@ export function CloneForm({
   )
   const endpoint = source.kind === "openapi"
   const prefix = `clone-${source.id}`
+  // A hosted PCP keeps "Public addresses only" on (and stores it on).
+  const privateAllowed = useFeature("privateAddresses")
   const [name, setName] = useState(variant?.name ?? `${source.name} (copy)`)
   const [url, setUrl] = useState(variant?.url ?? "")
   const [note, setNote] = useState("")
@@ -222,8 +228,13 @@ export function CloneForm({
               id={`${prefix}-public-only`}
               name="publicOnly"
               label="Public addresses only"
-              description="Refuse private, loopback and link-local addresses."
-              defaultChecked={variant.switches.publicOnly}
+              description={
+                privateAllowed
+                  ? "Refuse private, loopback and link-local addresses."
+                  : `Refuse private, loopback and link-local addresses. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+              }
+              defaultChecked={variant.switches.publicOnly || !privateAllowed}
+              disabled={!privateAllowed}
             />
           </div>
         </FormSection>

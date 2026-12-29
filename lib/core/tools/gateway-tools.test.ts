@@ -13,6 +13,7 @@ import {
   MEMORY_REMINDER,
   MIRRORED_LEAD,
   ownToolsOf,
+  keyRules,
   STANDING_LEAD,
   TRY_PROGRAM_RULE,
   type GatewayScope,
@@ -46,6 +47,7 @@ const LISTED = [
   "run_read",
   "run_write",
   "run_destructive",
+  "import_file",
 ]
 
 /**
@@ -61,6 +63,15 @@ const OWN_TOOLS = [
   "get_server_limits",
   "propose_server_limits",
   "change_sign_in",
+  "get_service",
+  "change_service",
+  "list_repositories",
+  "link_repository",
+  "unlink_repository",
+  "sync_repository",
+  "change_server",
+  "remove_server",
+  "clear_sites",
   "get_settings",
   "propose_settings_change",
   "create_notification",
@@ -80,6 +91,10 @@ const OWN_TOOLS = [
   "register_server",
   "propose_tool_access",
   "propose_tool_groups",
+  "list_token_groups",
+  "propose_token_group",
+  "rename_token",
+  "revoke_token",
   "update_endpoint",
   "get_endpoint",
   "list_secrets",
@@ -141,14 +156,24 @@ function described(tool: Tool): Described {
 
 /**
  * Proposals: nothing happens until the owner agrees, and each is new.
- * delete_secret's is Destructive all the same.
+ * delete_secret's, remove_server's and revoke_token's are Destructive all the same.
  */
 const PROPOSALS = [
   "register_server",
   "propose_tool_access",
   "propose_tool_groups",
+  "propose_token_group",
+  "rename_token",
+  "revoke_token",
   "propose_server_limits",
   "change_sign_in",
+  "change_service",
+  "link_repository",
+  "unlink_repository",
+  "sync_repository",
+  "change_server",
+  "remove_server",
+  "clear_sites",
   "propose_settings_change",
   "request_secret",
   "edit_secret",
@@ -211,7 +236,7 @@ afterEach(async () => {
 })
 
 describe("PCP's own tools", () => {
-  it("are listed as the seven entries alone, search first, the rest behind them (#113)", async () => {
+  it("are listed as the entries alone, search first, the rest behind them (#113)", async () => {
     const { tools } = await client.listTools()
 
     expect(tools.map((tool) => tool.name)).toEqual(LISTED)
@@ -229,6 +254,7 @@ describe("PCP's own tools", () => {
       ["run_read", true],
       ["run_write", false],
       ["run_destructive", false],
+      ["import_file", false],
     ])
     expect(
       tools
@@ -273,9 +299,14 @@ describe("PCP's own tools", () => {
 
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: false,
-        // Deleting a secret is Destructive, so it runs only through
-        // execute_destructive, though it asks the owner first (#162).
-        destructiveHint: name === "delete_secret",
+        // Deleting a secret or a server and revoking a token are Destructive,
+        // so they run only through execute_destructive, though they ask the
+        // owner first (#162).
+        destructiveHint: [
+          "delete_secret",
+          "remove_server",
+          "revoke_token",
+        ].includes(name),
         idempotentHint: false,
       })
     }
@@ -314,6 +345,7 @@ describe("PCP's own tools", () => {
         "get_settings",
         "get_version",
         "get_wrapper",
+        "import_file",
         "list_secrets",
         "notify",
         "speak",
@@ -322,8 +354,21 @@ describe("PCP's own tools", () => {
         "propose_server_limits",
         "propose_settings_change",
         "change_sign_in",
+        "get_service",
+        "change_service",
+        "list_repositories",
+        "link_repository",
+        "unlink_repository",
+        "sync_repository",
+        "change_server",
+        "remove_server",
+        "clear_sites",
         "propose_tool_access",
         "propose_tool_groups",
+        "list_token_groups",
+        "propose_token_group",
+        "rename_token",
+        "revoke_token",
         "read_image",
         "receive_file",
         "register_server",
@@ -369,9 +414,19 @@ describe("PCP's own tools", () => {
       "check_upload",
       "propose_tool_access",
       "propose_tool_groups",
+      "propose_token_group",
+      "rename_token",
+      "revoke_token",
       "propose_server_limits",
       "propose_settings_change",
       "change_sign_in",
+      "change_service",
+      "link_repository",
+      "unlink_repository",
+      "sync_repository",
+      "change_server",
+      "remove_server",
+      "clear_sites",
       "request_secret",
       "edit_secret",
       "rotate_secret",
@@ -388,6 +443,18 @@ describe("PCP's own tools", () => {
         tools.find((tool) => tool.name === name)!.description,
         name,
       ).toMatch(/next message[^.]*whatever it says/)
+    }
+  })
+
+  it("let a check be kept in the background once the link is delivered, wherever the rule is given", () => {
+    const rules = [
+      everyTool.find((tool) => tool.name === "check_permission")!.description!,
+      keyRules({ skills: false, memories: false }).join("\n"),
+    ]
+
+    for (const rule of rules) {
+      expect(rule).toMatch(/keep (it|that check) running there/)
+      expect(rule).toMatch(/If you are not sure the link stays visible/)
     }
   })
 
@@ -439,7 +506,7 @@ describe("PCP's own tools", () => {
       const first = tool.description!.slice(0, 25)
 
       expect(first, tool.name).toMatch(
-        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask) )/,
+        /^(Check first: |(Search|List|Get|Execute|Run|Check|Connect|Withdraw|Read|Share|Receive|Request|Import|Install|Propose|Change|Fetch|Save|Edit|Convert|Find|Make|Move|Delete|Remove|View|Update|Rotate|Describe|Report|Publish|Wait|Send|Speak|Listen|Ask|Link|Unlink|Sync|Rename|Revoke) )/,
       )
       // A verb and an object, not a verb alone.
       expect(first.trim().split(/\s+/).length, tool.name).toBeGreaterThan(2)
@@ -459,10 +526,19 @@ describe("PCP's own tools", () => {
       check_permission: /permission/,
       withdraw_request: /request/,
       check_server: /server/,
+      clear_sites: /^Remove web sites/,
       connect_account: /^Connect an account/,
       get_server_limits: /^Get a server's limits/,
       propose_server_limits: /^Propose server limits/,
       change_sign_in: /^Change a server's sign-in/,
+      get_service: /^Get a service's settings/,
+      change_service: /^Change a service's settin/,
+      list_repositories: /^List linked repositories/,
+      link_repository: /^Link a GitHub repository/,
+      unlink_repository: /^Unlink a GitHub repositor/,
+      sync_repository: /^Sync a linked GitHub repo/,
+      change_server: /^Change a server's name/,
+      remove_server: /^Remove a server from PCP/,
       get_settings: /^Get PCP's settings/,
       propose_settings_change: /^Propose settings changes/,
       create_notification: /^Make a notification ID/,
@@ -478,6 +554,7 @@ describe("PCP's own tools", () => {
       read_result: /result/,
       share_result: /file/,
       receive_file: /file/,
+      import_file: /^Import a file attached/,
       create_upload_link: /files/,
       check_upload: /upload/,
       register_server: /^Install a container/,
@@ -495,6 +572,10 @@ describe("PCP's own tools", () => {
       update_endpoint: /endpoint/,
       propose_tool_access: /tool/,
       propose_tool_groups: /groups/,
+      list_token_groups: /^List token groups/,
+      propose_token_group: /^Propose a token group/,
+      rename_token: /^Rename an access token/,
+      revoke_token: /^Revoke an access token/,
       list_tools: /tool/,
       web_fetch: /web/,
       web_search: /^Search the web for pa/,
@@ -553,9 +634,68 @@ describe("PCP's own tools", () => {
       tools.find((tool) => tool.name === name)!.description!.length
 
     for (const tier of ["read", "write", "destructive"]) {
-      expect(length(`run_${tier}`)).toBeLessThan(3_000)
+      expect(length(`run_${tier}`)).toBeLessThan(1_500)
     }
     expect(length("register_server")).toBeLessThan(2_500)
+  })
+
+  it("keep what every conversation carries of the seven entries small, each with its own rules", async () => {
+    const listed = (await client.listTools()).tools
+    // import_file is listed too, for ChatGPT alone: no tier and no guide, so
+    // it has a limit of its own.
+    const tools = listed.filter((tool) => tool.name !== "import_file")
+    const importFile = listed.filter((tool) => tool.name === "import_file")
+
+    expect(tools).toHaveLength(7)
+    // 48,800 characters before the guides moved behind search's ref.
+    expect(JSON.stringify(tools).length).toBeLessThan(26_000)
+    expect(importFile).toHaveLength(1)
+    expect(JSON.stringify(importFile).length).toBeLessThan(2_000)
+
+    // import_file runs no tool: it has no guide, and never asks the owner.
+    for (const tool of tools.filter(
+      (entry) => !["search", "import_file"].includes(entry.name),
+    )) {
+      const said = JSON.stringify(tool)
+
+      // Its guide, asking the owner, and handles.
+      expect(tool.description, tool.name).toContain(
+        `search with ref "${tool.name}"`,
+      )
+      expect(tool.description, tool.name).toMatch(
+        /the owner has not allowed yet .*link/,
+      )
+      expect(said, tool.name).toContain("$result")
+
+      if (tool.name !== "execute_read") {
+        expect(said, tool.name).toContain("duplicate_call")
+      }
+      if (tool.name.startsWith("run_")) {
+        expect(tool.description, tool.name).toMatch(/check it before running/)
+      }
+    }
+  })
+
+  it("give an entry's full guide for its name as search's ref, with an app's prefix too", async () => {
+    const guide = async (ref: string) => {
+      const result = await client.callTool({
+        name: "search",
+        arguments: { ref },
+      })
+      expect(result.isError, ref).toBeFalsy()
+      return (result.content as Array<{ text: string }>)[0]!.text
+    }
+
+    const run = await guide("run_read")
+    expect(run).toContain("pcp.withTimeout")
+    expect(run).toContain("requires: ")
+    for (const ref of ["run_write", "pcp/run_read", "mcp__pcp__run_read"]) {
+      expect(await guide(ref), ref).toBe(run)
+    }
+
+    const execute = await guide("execute_write")
+    expect(execute).toMatch(/fields: [^]*decode: [^]*keep: /)
+    expect(await guide("execute_read")).toBe(execute)
   })
 
   it("says in execute_*'s keep description that a kept part is never read out", async () => {
@@ -630,7 +770,7 @@ describe("PCP's own tools", () => {
       '"limit" is 500, but the inputSchema says at most 50.',
     )
     expect(text).toContain(
-      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit).',
+      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit, schemas, searches).',
     )
     expect(appendRequestLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1101,7 +1241,6 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         skillIds: [],
         manageEndpoints: true,
         keepMemories: true,
-        memoryMigration: false,
         webFetch: true,
         runCode: true,
         manageWrappers: true,
@@ -1281,11 +1420,14 @@ describe("once a session, for the app on the other end (#53)", () => {
       keepMemories = true,
       instructions = false,
       reuse,
+      conversation,
     }: {
       keepMemories?: boolean
       instructions?: boolean
       /** A token made before, for a second session of it. */
       reuse?: { id: string; token: string }
+      /** A tool call of this ChatGPT conversation, not an initialize. */
+      conversation?: string
     } = {},
   ): Promise<Client> {
     const { id, token } =
@@ -1307,8 +1449,15 @@ describe("once a session, for the app on the other end (#53)", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: 0,
-            method: "initialize",
-            params: { clientInfo: { name: `app-${profile}` } },
+            ...(conversation
+              ? {
+                  method: "tools/call",
+                  params: { _meta: { "openai/session": conversation } },
+                }
+              : {
+                  method: "initialize",
+                  params: { clientInfo: { name: `app-${profile}` } },
+                }),
           }),
           new Headers(),
         ),
@@ -1483,6 +1632,42 @@ describe("once a session, for the app on the other end (#53)", () => {
       await texts(other, "search", { ref: "check_permission" }),
     ).toHaveLength(1)
     await other.close()
+  })
+
+  it("tells each ChatGPT conversation of a token its own rules and answers", async () => {
+    const one = await connectAs("chatgpt", { conversation: "one" })
+    const two = await connectAs("chatgpt", { reuse: made, conversation: "two" })
+
+    for (const conversation of [one, two]) {
+      const first = await texts(conversation, "search", { query: "memory" })
+      expect(first).toHaveLength(3)
+      expect(first[1]).toBe(MEMORY_REMINDER)
+      expect(first[2]).toContain(MIRRORED_LEAD)
+    }
+
+    await one.callTool(
+      entryCall("memory", {
+        command: "create",
+        path: "/memories/shared/coffee.md",
+        file_text: "The owner drinks coffee black.",
+      }),
+    )
+    const row = await db().permissionRequest.findFirstOrThrow()
+    await decidePermission(ctx, row.id, "allow_once", { publicUrl: PUBLIC_URL })
+
+    // Another conversation connecting starts neither of them over.
+    const third = await connectAs("chatgpt", { reuse: made })
+
+    for (const conversation of [two, one]) {
+      const next = await texts(conversation, "search", { query: "memory" })
+      expect(next).toHaveLength(2)
+      expect(next[0]).toContain(row.id)
+      expect(
+        await texts(conversation, "search", { query: "memory" }),
+      ).toHaveLength(1)
+    }
+
+    await Promise.all([one.close(), two.close(), third.close()])
   })
 
   it("brings the owner's instructions along where the standing rules have not", async () => {

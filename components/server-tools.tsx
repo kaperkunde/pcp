@@ -73,6 +73,10 @@ function about(kind: ServerKind): string {
       return "What an assistant can find with search, for the parts your phone lets the app use. They run only while the phone is in a call, and ask you first until you set a level."
     case "voice":
       return "What an assistant can find with search: reading what PCP Voice speaks with, and changing the model or voice of a provider you added. Never a provider, an address or a key. They ask you first until you set a level."
+    case "support":
+      return "What an assistant can find with search: listing and reading the reports about PCP that assistants wrote, sending one to PCP's support, and discarding one. They ask you first until you set a level. Allow send_report, and reports go out without you reading them."
+    case "log":
+      return "What an assistant can find with search: reading the request log. Its own calls are allowed for all tokens until you choose otherwise; what your other assistants did asks you first."
     case "wrapper":
       return "What an assistant can find with search: each one runs its program. For a token, a tool here is blocked wherever a tool it calls is, and asks you wherever one of them asks."
     default:
@@ -100,6 +104,8 @@ function none(kind: ServerKind): string {
     case "device":
       return "No tools: the phone offers none now. Turn on calendars, reminders or location in the app's settings on the phone."
     case "voice":
+    case "support":
+    case "log":
       return "No tools yet: refresh them."
     default:
       return "No tools known yet. Connect the server, or refresh its tools."

@@ -174,9 +174,33 @@ jobs:
     name: desktop apps
     needs: release
     if: needs.release.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS app (Apple silicon)
+            os: macos-latest
+            arch: arm64
+            asset: PCP-mac-arm64.dmg
+            updates: PCP-mac-arm64.zip latest-arm64-mac.yml
+          - name: macOS app (Intel)
+            os: macos-latest
+            arch: x64
+            asset: PCP-mac-x64.dmg
+            updates: PCP-mac-x64.zip latest-x64-mac.yml
+          - name: Windows app
+            os: windows-latest
+            arch: x64
+            asset: PCP-windows-x64.exe
+            updates: latest-x64.yml
     uses: ./.github/workflows/build-desktop.yml
     with:
       version: ${{ needs.release.outputs.version }}
+      name: ${{ matrix.name }}
+      os: ${{ matrix.os }}
+      arch: ${{ matrix.arch }}
+      asset: ${{ matrix.asset }}
+      updates: ${{ matrix.updates }}
     secrets: inherit
     permissions:
       contents: write
@@ -198,6 +222,42 @@ jobs:
       id-token: write
       attestations: write
 
+  hosting:
+    name: tell pcp.gg
+    # pcp.gg's hosted PCPs move to the release's hosted image once it is
+    # built: pcp.gg rolls it out, its operator's PCP first, then in batches
+    # (pcp-gg's lib/hosting/rollout.ts). The secret is pcp.gg's
+    # HOSTING_RELEASE_SECRET; without it, or with pcp.gg not answering, the
+    # release goes on and the job warns. Nothing but the version is sent.
+    needs: [release, image]
+    if: needs.image.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Announce the release to pcp.gg
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SECRET: ${{ secrets.PCP_HOSTING_RELEASE_SECRET }}
+          URL: ${{ vars.PCPGG_HOSTING_RELEASE_URL || 'https://pcp.gg/api/hosting/release' }}
+        run: |
+          if [ -z "$SECRET" ]; then
+            echo "::warning::PCP_HOSTING_RELEASE_SECRET is not set; pcp.gg's hosted PCPs were not told about v$VERSION."
+            exit 0
+          fi
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/answer" \
+            --write-out '%{http_code}' --max-time 30 \
+            --retry 3 --retry-delay 10 --retry-all-errors \
+            --header "Authorization: Bearer $SECRET" \
+            --header 'Content-Type: application/json' \
+            --data "{\"version\":\"$VERSION\"}" \
+            "$URL")" || status=0
+          if [ "$status" != "202" ]; then
+            echo "::warning::pcp.gg answered $status to v$VERSION; its hosted PCPs stay on the previous release until the job is re-run."
+            exit 0
+          fi
+          echo "pcp.gg is rolling out v$VERSION to its hosted PCPs."
+
   publish:
     name: publish
     needs: [release, desktop, image]
@@ -210,14 +270,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.release.outputs.version }}
-          APPS: ${{ needs.desktop.result }}
           IMAGE: ${{ needs.image.result }}
           DIGEST: ${{ needs.image.outputs.digest }}
           SANDBOX_DIGEST: ${{ needs.image.outputs.sandbox-digest }}
         run: |
-          if [ "$APPS" != "success" ]; then
-            echo "::warning::A desktop app build did not succeed; v$VERSION is published without it. Re-run the failed job to attach it."
-          fi
+          # By what is attached, not by the jobs' result: a Mac app's build
+          # that was dropped for the other runner's counts as cancelled.
+          attached="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
+          for app in PCP-mac-arm64.dmg PCP-mac-x64.dmg PCP-windows-x64.exe; do
+            if ! grep -qxF "$app" <<< "$attached"; then
+              echo "::warning::$app was not built; v$VERSION is published without it. Re-run the failed job to attach it."
+            fi
+          done
           if [ "$IMAGE" != "success" ]; then
             echo "::warning::The container images did not build; v$VERSION is published without them and ghcr.io/$GH_REPO:latest (or ghcr.io/$GH_REPO-sandbox:latest) stays at the previous release. Re-run the failed job."
           fi

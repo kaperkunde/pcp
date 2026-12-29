@@ -7,6 +7,7 @@ import { db } from "../db"
 import { invalid, notFound, PcpError } from "../errors"
 import { keyedHash } from "../crypto"
 import { newId } from "../ids"
+import { groupDecides, groupIdOf } from "../token-group-rows"
 import {
   groupSelect,
   openRow,
@@ -150,8 +151,9 @@ function isUniqueViolation(error: unknown): boolean {
 export async function listExits(
   ctx: VaultContext,
   { serverId }: { serverId?: string } = {},
+  client: Prisma.TransactionClient = db(),
 ): Promise<ExitView[]> {
-  const rows = await db().exit.findMany({
+  const rows = await client.exit.findMany({
     where: { vaultId: ctx.vaultId, ...(serverId ? { serverId } : {}) },
     include: INCLUDE,
   })
@@ -377,31 +379,41 @@ function asAccess(value: string | null | undefined): ToolAccess | null {
 
 export type ExitDecision = {
   access: ToolAccess
-  /** Which line decided: the token's own, the one for all tokens, or none. */
-  by: "own" | "all" | "none"
+  /** Which line decided: the token's own, its group's, all tokens', or none. */
+  by: "own" | "group" | "all" | "none"
 }
 
-/** Whether a token may use an exit: its own line, else all tokens', else blocked. */
+/** Whether a token may use an exit: its own line, its group's, all tokens', or blocked. */
 export async function decideExit(
   vaultId: string,
   tokenId: string,
   exitId: string,
 ): Promise<ExitDecision> {
+  const groupId = await groupIdOf(tokenId)
   const rows = await db().webFetchRule.findMany({
-    where: { vaultId, kind: KIND, key: exitId, scope: { in: [tokenId, ALL] } },
+    where: {
+      vaultId,
+      kind: KIND,
+      key: exitId,
+      scope: { in: [tokenId, ALL, ...(groupId ? [groupId] : [])] },
+    },
   })
   const own = asAccess(rows.find((row) => row.scope === tokenId)?.access)
   const all = asAccess(rows.find((row) => row.scope === ALL)?.access)
 
+  const group = asAccess(rows.find((row) => row.scope === groupId)?.access)
+
   if (own) return { access: own, by: "own" }
+  if (group) return { access: group, by: "group" }
   if (all) return { access: all, by: "all" }
   return { access: "blocked", by: "none" }
 }
 
 export type ExitLevelView = ExitView & {
-  /** What applies to the token: its own line, else all tokens', else blocked. */
+  /** What applies to the token: its own line, its group's, all tokens', or blocked. */
   access: ToolAccess
   own: ToolAccess | null
+  inGroup: ToolAccess | null
   shared: ToolAccess | null
 }
 
@@ -409,14 +421,16 @@ export type ExitLevelView = ExitView & {
 export async function listExitLevels(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<ExitLevelView[]> {
+  const groupId = await groupIdOf(tokenId, client)
   const [exits, rows] = await Promise.all([
-    listExits(ctx),
-    db().webFetchRule.findMany({
+    listExits(ctx, {}, client),
+    client.webFetchRule.findMany({
       where: {
         vaultId: ctx.vaultId,
         kind: KIND,
-        scope: { in: [tokenId, ALL] },
+        scope: { in: [tokenId, ALL, ...(groupId ? [groupId] : [])] },
       },
     }),
   ])
@@ -429,7 +443,17 @@ export async function listExitLevels(
       rows.find((row) => row.key === exit.id && row.scope === ALL)?.access,
     )
 
-    return { ...exit, access: own ?? shared ?? "blocked", own, shared }
+    const inGroup = asAccess(
+      rows.find((row) => row.key === exit.id && row.scope === groupId)?.access,
+    )
+
+    return {
+      ...exit,
+      access: own ?? inGroup ?? shared ?? "blocked",
+      own,
+      inGroup,
+      shared,
+    }
   })
 }
 
@@ -466,6 +490,17 @@ export async function writeExitAccess(
   })
 }
 
+/** Takes away the token's own line for an exit: it follows its group's. */
+export async function clearExitLevel(
+  ctx: VaultContext,
+  tokenId: string,
+  exitId: string,
+): Promise<void> {
+  await db().webFetchRule.deleteMany({
+    where: { vaultId: ctx.vaultId, scope: tokenId, kind: KIND, key: exitId },
+  })
+}
+
 /** The token's own level for an exit, set on its page. */
 export async function setExitLevel(
   ctx: VaultContext,
@@ -473,7 +508,7 @@ export async function setExitLevel(
   exitId: string,
   rawAccess: string,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
   await getExit(ctx, exitId)
   const access = asAccess(rawAccess)
 
@@ -485,8 +520,8 @@ export async function setExitLevel(
     where: where(ctx.vaultId, ALL, exitId),
   })
 
-  // Blocked needs a line only to override one for all tokens.
-  if (access === "blocked" && !asAccess(shared?.access)) {
+  // Blocked needs a line only to override one for all tokens, or in a group.
+  if (access === "blocked" && groupId === null && !asAccess(shared?.access)) {
     await db().webFetchRule.deleteMany({
       where: { vaultId: ctx.vaultId, scope: tokenId, kind: KIND, key: exitId },
     })
@@ -510,6 +545,17 @@ export async function setExitLevelShared(
 ): Promise<void> {
   await requireLiveToken(ctx, tokenId)
   await getExit(ctx, exitId)
+  const groupId = await groupIdOf(tokenId)
+
+  if (
+    groupId &&
+    (await db().webFetchRule.count({
+      where: { ...where(ctx.vaultId, groupId, exitId).vaultId_scope_kind_key },
+    })) > 0
+  ) {
+    throw groupDecides()
+  }
+
   const { access } = await decideExit(ctx.vaultId, tokenId, exitId)
   const own = { vaultId: ctx.vaultId, scope: tokenId, kind: KIND, key: exitId }
   const all = { vaultId: ctx.vaultId, scope: ALL, kind: KIND, key: exitId }

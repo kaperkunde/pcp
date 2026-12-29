@@ -31,7 +31,8 @@ import { db } from "@/lib/core/db"
 import { isPcpError } from "@/lib/core/errors"
 import { oauthRedirectUrl } from "@/lib/core/oauth-client"
 import { storedSpec } from "@/lib/core/endpoints"
-import { storedSigning } from "@/lib/core/signing/rows"
+import { storedJwtValues, storedSigning } from "@/lib/core/signing/rows"
+import { jwtFieldValues } from "@/lib/jwt-fields"
 import { readCallPlan } from "@/lib/core/openapi/plan"
 import { serverLimitsView } from "@/lib/core/gate/proposals"
 import { pacingOverview, serverPacing } from "@/lib/core/pacing/config"
@@ -202,6 +203,27 @@ export default async function ServerPage({
         The voice providers, their keys and which phones get them are set on{" "}
         <Link href="/settings/voice" className="text-primary hover:underline">
           Settings → Voice
+        </Link>
+        , not here.
+      </p>
+    ) : kind === "support" ? (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        Where reports go, and whether assistants may handle each other&apos;s,
+        is set on the{" "}
+        <Link href="/support" className="text-primary hover:underline">
+          Support page
+        </Link>
+        , not here.
+      </p>
+    ) : kind === "log" ? (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        The log itself is on the{" "}
+        <Link href="/log" className="text-primary hover:underline">
+          Log page
+        </Link>
+        , and how long it is kept under{" "}
+        <Link href="/settings#cleanup" className="text-primary hover:underline">
+          Settings → Cleanup
         </Link>
         , not here.
       </p>
@@ -414,6 +436,10 @@ export default async function ServerPage({
             signing?.scheme === "recipe"
               ? JSON.stringify(signing.recipe, null, 2)
               : "",
+          jwt: jwtFieldValues(
+            signing?.scheme === "jwt" ? signing.jwt : null,
+            await storedJwtValues(ctx, server.id),
+          ),
           signKeyIdSecretId: server.signKeyIdSecretId ?? "",
           signTokenSecretId: server.signTokenSecretId ?? "",
           signTokenSecretSecretId: server.signTokenSecretSecretId ?? "",
@@ -447,10 +473,13 @@ export default async function ServerPage({
     )
 
   // A wrapper's tool is paced by the calls its program makes; PCP Voice's
-  // reach no place to pace.
+  // and PCP Support's reach no place to pace.
   const pace = await serverPacing(ctx, server.id)
   const pacing =
-    kind === "wrapper" || kind === "voice" ? null : (
+    kind === "wrapper" ||
+    kind === "voice" ||
+    kind === "support" ||
+    kind === "log" ? null : (
       <ServerPacingForm
         key={JSON.stringify(pace)}
         serverId={server.id}

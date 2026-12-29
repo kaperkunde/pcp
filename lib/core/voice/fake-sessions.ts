@@ -18,6 +18,9 @@ export type FakeSessions = {
   /** start_session: whether it sees the session's id at once. */
   seesId: boolean
   failStart: boolean
+  /** Whether it can delete a session, and whether archiving one fails. */
+  canDelete: boolean
+  failArchive: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
   /** How long list_sessions takes, and send_message. */
@@ -35,6 +38,8 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     status: { state: "working", recent: [], messages: [] },
     seesId: true,
     failStart: false,
+    canDelete: false,
+    failArchive: false,
     onStart: null,
     listDelayMs: 0,
     sendDelayMs: 0,
@@ -117,6 +122,13 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     tool("send_message", false, () => ({ sent: true, interrupted: false }))
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))
+    tool("archive_session", false, () => {
+      if (fake.failArchive) throw new Error("Claude did not answer.")
+      return { archived: true, already: false }
+    })
+    if (fake.canDelete) {
+      tool("delete_session", false, () => ({ deleted: true }))
+    }
 
     return server
   }

@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import type { ToolAccess } from "../constants"
 import type { VaultContext } from "../context"
 import { asBytes, decryptString, encryptString, keyedHash } from "../crypto"
@@ -6,6 +8,7 @@ import { invalid, notFound, PcpError } from "../errors"
 import { newId } from "../ids"
 import { collectHandleIds } from "../result-handles"
 import { SERVER_META_SELECT, serverName } from "../server-meta"
+import { groupIdOf } from "../token-group-rows"
 import { joinRelative, splitPath } from "./paths"
 
 /**
@@ -107,18 +110,24 @@ function isAccess(value: string): value is FolderAccess {
 
 /**
  * Each store's levels for a token (or for all tokens alone, `tokenId`
- * null): its own where it has one, else the one for all tokens.
+ * null): its own where it has one, else that of the group of tokens it is in
+ * (token-groups.ts), else the one for all tokens.
  */
 export async function loadFolderLevels(
   ctx: VaultContext,
   tokenId: string | null,
   storeIds?: string[],
 ): Promise<Map<string, StoreLevels>> {
+  const groupId = tokenId ? await groupIdOf(tokenId) : null
   const rows = await db().folderLevel.findMany({
     where: {
       vaultId: ctx.vaultId,
       ...(storeIds ? { serverId: { in: storeIds } } : {}),
-      OR: [{ tokenId: null }, ...(tokenId ? [{ tokenId }] : [])],
+      OR: [
+        { tokenId: null },
+        ...(tokenId ? [{ tokenId }] : []),
+        ...(groupId ? [{ tokenId: groupId }] : []),
+      ],
     },
     select: {
       id: true,
@@ -129,23 +138,17 @@ export async function loadFolderLevels(
     },
   })
   const byStore = new Map<string, StoreLevels>()
-  const own = new Set<string>()
+  // The most particular last, so it wins.
+  const rank = (row: { tokenId: string | null }) =>
+    row.tokenId === null ? 0 : row.tokenId === tokenId ? 2 : 1
 
-  for (const row of rows) {
+  for (const row of rows.sort((a, b) => rank(a) - rank(b))) {
     if (!isAccess(row.access)) continue
 
     const path = openPath(ctx, row)
     const levels = byStore.get(row.serverId) ?? new Map()
     byStore.set(row.serverId, levels)
-    const key = placeKey(row.serverId, path)
-
-    // The token's own wins over the one for all tokens.
-    if (row.tokenId !== null) {
-      levels.set(path, row.access)
-      own.add(key)
-    } else if (!own.has(key)) {
-      levels.set(path, row.access)
-    }
+    levels.set(path, row.access)
   }
 
   return byStore
@@ -803,8 +806,9 @@ export type FolderLevelView = {
 export async function listFolderLevels(
   ctx: VaultContext,
   { storeId, tokenId }: { storeId?: string; tokenId?: string | null } = {},
+  client: Prisma.TransactionClient = db(),
 ): Promise<FolderLevelView[]> {
-  const rows = await db().folderLevel.findMany({
+  const rows = await client.folderLevel.findMany({
     where: {
       vaultId: ctx.vaultId,
       ...(storeId ? { serverId: storeId } : {}),
@@ -922,6 +926,42 @@ export async function writeFolderLevel(
 }
 
 /**
+ * Gives a token (or group of tokens) the folder levels another has and it
+ * lacks (token-groups.ts), each sealed again for its new row.
+ */
+export async function addFolderLevelsOf(
+  ctx: VaultContext,
+  tx: Prisma.TransactionClient,
+  sourceId: string,
+  targetId: string,
+): Promise<void> {
+  const has = new Set(
+    (await tx.folderLevel.findMany({ where: { tokenId: targetId } })).map(
+      (row) => row.pathKey,
+    ),
+  )
+  const rows = await tx.folderLevel.findMany({ where: { tokenId: sourceId } })
+
+  await tx.folderLevel.createMany({
+    data: rows
+      .filter((row) => !has.has(row.pathKey))
+      .map((row) => {
+        const id = newId()
+        return {
+          id,
+          vaultId: ctx.vaultId,
+          serverId: row.serverId,
+          tokenId: targetId,
+          tokenKey: targetId,
+          pathKey: row.pathKey,
+          sealed: asBytes(encryptString(ctx.dek, openPath(ctx, row), aad(id))),
+          access: row.access,
+        }
+      }),
+  })
+}
+
+/**
  * An answer to a request that asked because of folders, for the token:
  * Always allow or Block writes the token's own level on each folder it
  * named (a kept file's folder too); never the tool's.
@@ -983,24 +1023,21 @@ export function folderAskName(ask: FolderAsk): string {
 /**
  * A store's levels for a token as the owner's pages read them, from the
  * rows `listFolderLevels` gave (the token's own winning, as
- * `loadFolderLevels`); `tokenId` null for all tokens alone.
+ * `loadFolderLevels`); `tokenId` null for all tokens alone, `groupId` the
+ * group of tokens it is in.
  */
 export function levelsOfViews(
   views: readonly FolderLevelView[],
   storeId: string,
   tokenId: string | null,
+  groupId: string | null = null,
 ): StoreLevels {
   const levels: StoreLevels = new Map()
 
-  for (const view of views) {
-    if (view.storeId === storeId && view.tokenId === null) {
-      levels.set(view.path, view.access)
-    }
-  }
-
-  if (tokenId !== null) {
+  // The most particular last, so it wins.
+  for (const whose of new Set([null, groupId, tokenId])) {
     for (const view of views) {
-      if (view.storeId === storeId && view.tokenId === tokenId) {
+      if (view.storeId === storeId && view.tokenId === whose) {
         levels.set(view.path, view.access)
       }
     }
@@ -1019,9 +1056,10 @@ export function folderLevelFor(
   storeId: string,
   tokenId: string | null,
   path: string,
+  groupId: string | null = null,
 ): { access: FolderAccess; at: string | null; own: boolean } {
   const found = levelAt(
-    levelsOfViews(views, storeId, tokenId),
+    levelsOfViews(views, storeId, tokenId, groupId),
     folderNames(path),
   )
   const own =

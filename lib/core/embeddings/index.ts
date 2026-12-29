@@ -275,26 +275,30 @@ export type SemanticOptions = {
 }
 
 /**
- * How near each item is to the query (cosine similarity), by key, for the
- * items that have a vector by the time the query's own came back; null
- * when the query could not be embedded, which leaves search to keywords.
- * Throws nothing.
+ * How near each item is to each query (cosine similarity), by key, for the
+ * items that have a vector by the time the queries' own came back, in one
+ * request; null for an empty query, and for all of them when they could not
+ * be embedded, which leaves search to keywords. Throws nothing.
  */
 export async function semanticScores(
   ctx: VaultContext,
   provider: EmbeddingProvider,
   items: EmbedItem[],
-  query: string,
+  queries: string[],
   {
     now = new Date(),
     queryTimeoutMs = EMBED_QUERY_TIMEOUT_MS,
     itemsTimeoutMs = EMBED_ITEMS_TIMEOUT_MS,
   }: SemanticOptions = {},
-): Promise<Map<string, number> | null> {
-  const asked = query.trim().slice(0, EMBED_MAX_QUERY_CHARS)
+): Promise<Array<Map<string, number> | null>> {
+  const none = queries.map(() => null)
+  const texts = queries.map((query) =>
+    query.trim().slice(0, EMBED_MAX_QUERY_CHARS),
+  )
+  const asked = [...new Set(texts.filter(Boolean))]
 
-  if (!asked || items.length === 0) {
-    return null
+  if (asked.length === 0 || items.length === 0) {
+    return none
   }
 
   try {
@@ -303,9 +307,8 @@ export async function semanticScores(
       ...item,
       hash: vectorHash(key, provider.fingerprint, item.text),
     }))
-    const queryVector = provider
-      .embed([asked], "query", within(queryTimeoutMs))
-      .then(([vector]) => vector ?? null)
+    const queryVectors = provider
+      .embed(asked, "query", within(queryTimeoutMs))
       .catch(() => null)
     const cached = await readCached(
       ctx,
@@ -319,17 +322,18 @@ export async function semanticScores(
     const made = missing.length
       ? await embedMissing(ctx, provider, missing, within(itemsTimeoutMs))
       : new Map<string, Float32Array>()
-    const vector = await queryVector
+    const vectors = await queryVectors
+    const dimensions = vectors?.[0]?.length
 
-    if (!vector) {
-      return null
+    if (!vectors || dimensions === undefined) {
+      return none
     }
 
     // The provider's vectors have another length than when these were kept
     // (another model behind the same address and name): they compare with
     // nothing, so they go, and later searches embed their items again.
     const outgrown = [...cached.values()].filter(
-      (row) => row.vector.length !== vector.length,
+      (row) => row.vector.length !== dimensions,
     )
 
     if (outgrown.length) {
@@ -350,24 +354,32 @@ export async function semanticScores(
       })
     }
 
-    const scores = new Map<string, number>()
+    return texts.map((text) => {
+      const vector = text ? vectors[asked.indexOf(text)] : undefined
 
-    for (const item of hashed) {
-      const itemVector = cached.get(item.hash)?.vector ?? made.get(item.hash)
-      const similarity = itemVector ? cosine(vector, itemVector) : null
-
-      if (similarity !== null) {
-        scores.set(item.key, similarity)
+      if (!vector) {
+        return null
       }
-    }
 
-    return scores
+      const scores = new Map<string, number>()
+
+      for (const item of hashed) {
+        const itemVector = cached.get(item.hash)?.vector ?? made.get(item.hash)
+        const similarity = itemVector ? cosine(vector, itemVector) : null
+
+        if (similarity !== null) {
+          scores.set(item.key, similarity)
+        }
+      }
+
+      return scores
+    })
   } catch (error) {
     console.warn(
       "[search] embeddings left out:",
       error instanceof Error ? error.message : String(error),
     )
-    return null
+    return none
   }
 }
 
@@ -378,20 +390,20 @@ export type ProviderOpener = (
 ) => Promise<EmbeddingProvider>
 
 /**
- * Search's similarities for a query, by the vault's provider, or null when
- * it has none or it failed (keywords alone, then).
+ * Search's similarities for each query, by the vault's provider, or null
+ * when it has none or it failed (keywords alone, then).
  */
 export async function searchSimilarities(
   ctx: VaultContext,
   items: SearchItems,
-  query: string,
+  queries: string[],
   open: ProviderOpener,
   options: SemanticOptions = {},
-): Promise<Map<string, number> | null> {
+): Promise<Array<Map<string, number> | null>> {
   const config = await readEmbeddingsConfig(ctx)
 
   if (!config) {
-    return null
+    return queries.map(() => null)
   }
 
   let provider: EmbeddingProvider
@@ -403,14 +415,14 @@ export async function searchSimilarities(
       "[search] embeddings left out:",
       error instanceof Error ? error.message : String(error),
     )
-    return null
+    return queries.map(() => null)
   }
 
   return semanticScores(
     ctx,
     provider,
     itemsToEmbed(items, config.embed),
-    query,
+    queries,
     options,
   )
 }

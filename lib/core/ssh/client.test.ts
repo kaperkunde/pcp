@@ -483,6 +483,9 @@ describe("the test server's record of what a client asked for", () => {
         port: server.port,
         username: "deploy",
         privateKey: own.privateKey,
+        // ssh2 sends a Unix socket channel only to a server that names itself
+        // OpenSSH unless told otherwise, and the test server is ssh2's own.
+        strictVendor: false,
       })
     })
     await new Promise<void>((resolve) =>

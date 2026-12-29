@@ -47,7 +47,7 @@ export type DeclaredCall = {
 }
 
 const ARGS_DESCRIPTION =
-  "Arguments this call has exactly, by name (top-level arguments of the tool's inputSchema): a call that matches the entry has each of these with this very value, and any value for the arguments left out. Fix what you know before the run starts, so the owner reads what will happen; plain values only, never a handle, a secret or a [kept: …] placeholder."
+  "Top-level arguments with exactly these values, plain ones only; those left out may be anything."
 
 /** run_<tier>'s `requires`, as its input schema publishes it. */
 export const requiresInput = z
@@ -57,9 +57,7 @@ export const requiresInput = z
         .string()
         .min(1)
         .max(200)
-        .describe(
-          "The server's short name as pcp.call takes it, or \"pcp\" for one of PCP's own tools a program may call.",
-        ),
+        .describe("The server's short name, or \"pcp\" for PCP's own tools."),
       tool: z
         .string()
         .min(1)

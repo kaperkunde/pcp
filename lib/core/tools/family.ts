@@ -9,8 +9,14 @@ import {
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { z } from "zod"
 
-import { isPcpError, PassOnlyError } from "../errors"
-import { ERROR_META_KEY, PCP_META, type ToolErrorCode } from "./outcome"
+import { notInEditionMessage, type Feature } from "../edition"
+import { isPcpError } from "../errors"
+import {
+  ERROR_META_KEY,
+  PCP_META,
+  pcpErrorCode,
+  type ToolErrorCode,
+} from "./outcome"
 import { placeholdersFor, type ValidateOptions } from "./validate"
 
 /**
@@ -143,9 +149,13 @@ export function refusalOf(
 
   return error.code === "validation"
     ? argumentsResult(label, [error.message], { notes })
-    : familyError(
-        error.message,
-        error instanceof PassOnlyError ? "pass_only" : error.code,
-        { notes },
-      )
+    : familyError(error.message, pcpErrorCode(error), { notes })
+}
+
+/**
+ * A family's tool this PCP's edition does not have (lib/core/edition.ts),
+ * as its answer: the tool error with the code `not_in_edition`.
+ */
+export function familyNotInEdition(feature: Feature): CallToolResult {
+  return familyError(notInEditionMessage(feature), "not_in_edition")
 }

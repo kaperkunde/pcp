@@ -17,6 +17,7 @@ import { newTokenInstructions, openInstructions } from "./instructions"
 import { createCredentialGrant, unlockWithCredential } from "./keys"
 import { sealedTokenName, tokenName } from "./token-names"
 import { parseBuiltinTools, storeBuiltinTools } from "./program-tools"
+import { settleReach } from "./token-group-rows"
 import { endTokenChannels } from "./voice/channel"
 import { cancelDeviceCalls } from "./voice/link"
 
@@ -46,11 +47,6 @@ export type ApiTokenSummary = {
   manageEndpoints: boolean
   /** May keep memories (the gateway's memory tool). */
   keepMemories: boolean
-  /**
-   * Its assistant is asked to offer to move memories it keeps elsewhere into
-   * PCP (with keepMemories); it turns this off, the owner turns it on.
-   */
-  memoryMigration: boolean
   /** May fetch web pages (the gateway's web_fetch tool). */
   webFetch: boolean
   /** May run programs that call its tools (the gateway's run_code tool). */
@@ -80,6 +76,10 @@ export type ApiTokenSummary = {
   voiceKeys: boolean
   /** The server with this phone's own tools, once it announced itself. */
   deviceServerId: string | null
+  /** A group of tokens (token-groups.ts), not a token. */
+  isGroup: boolean
+  /** The group it shares permissions with; null for none. */
+  groupId: string | null
 }
 
 export type TokenInput = {
@@ -90,11 +90,6 @@ export type TokenInput = {
   manageEndpoints?: boolean
   /** Left alone on an update when undefined. */
   keepMemories?: boolean
-  /**
-   * The owner's switch for the memory migration offer: left alone on an
-   * update when undefined; a new token starts with it on.
-   */
-  memoryMigration?: boolean
   /** Left alone on an update when undefined. */
   webFetch?: boolean
   /** Left alone on an update when undefined. */
@@ -129,11 +124,6 @@ export type ResolvedToken = {
   manageEndpoints: boolean
   /** May keep memories: its own, and the shared ones (memory). */
   keepMemories: boolean
-  /**
-   * With keepMemories: told to offer to move the memories and skills its
-   * client keeps elsewhere into PCP, until it says it is done.
-   */
-  memoryMigration: boolean
   /** May fetch web pages, as its site and method levels say (web_fetch). */
   webFetch: boolean
   /** May run programs whose calls follow its tool levels (run_code). */
@@ -186,7 +176,6 @@ type SummaryRow = {
   allowAllServers: boolean
   manageEndpoints: boolean
   keepMemories: boolean
-  memoryMigration: boolean
   webFetch: boolean
   runCode: boolean
   manageWrappers: boolean
@@ -204,6 +193,8 @@ type SummaryRow = {
   voiceDevice: boolean
   voiceKeys: boolean
   deviceServerId: string | null
+  isGroup: boolean
+  groupId: string | null
   servers: Array<{ server: Parameters<typeof serverName>[1] }>
   _count: { permissionRequests: number }
 }
@@ -218,7 +209,6 @@ function toSummary(ctx: VaultContext, row: SummaryRow): ApiTokenSummary {
     allowAllServers: row.allowAllServers,
     manageEndpoints: row.manageEndpoints,
     keepMemories: row.keepMemories,
-    memoryMigration: row.memoryMigration,
     webFetch: row.webFetch,
     runCode: row.runCode,
     manageWrappers: row.manageWrappers,
@@ -241,14 +231,17 @@ function toSummary(ctx: VaultContext, row: SummaryRow): ApiTokenSummary {
     voiceDevice: row.voiceDevice,
     voiceKeys: row.voiceKeys,
     deviceServerId: row.deviceServerId,
+    isGroup: row.isGroup,
+    groupId: row.groupId,
   }
 }
 
+/** Every token; groups of tokens are listTokenGroups' (token-groups.ts). */
 export async function listApiTokens(
   ctx: VaultContext,
 ): Promise<ApiTokenSummary[]> {
   const rows = await db().apiToken.findMany({
-    where: { vaultId: ctx.vaultId },
+    where: { vaultId: ctx.vaultId, isGroup: false },
     include: summaryInclude(new Date()),
     orderBy: { createdAt: "desc" },
   })
@@ -326,15 +319,8 @@ export const EXPIRED_TOKEN_NEEDS_OWNER =
   "This token has expired. Confirm it is you to give it a new expiry."
 
 /** Checks a token's name, servers and expiry; returns them cleaned up. */
-async function validateTokenInput(
-  ctx: VaultContext,
-  input: TokenInput,
-): Promise<{
-  name: string
-  serverIds: string[]
-  builtinTools: string[] | undefined
-}> {
-  const name = input.name.trim()
+function checkedTokenName(input: string): string {
+  const name = input.trim()
 
   if (!name) {
     throw invalid("Give the token a name so you can tell it apart later.")
@@ -344,6 +330,18 @@ async function validateTokenInput(
     throw invalid("Keep the token name under 80 characters.")
   }
 
+  return name
+}
+
+async function validateTokenInput(
+  ctx: VaultContext,
+  input: TokenInput,
+): Promise<{
+  name: string
+  serverIds: string[]
+  builtinTools: string[] | undefined
+}> {
+  const name = checkedTokenName(input.name)
   const serverIds = input.allowAllServers ? [] : [...new Set(input.serverIds)]
 
   if (!input.allowAllServers) {
@@ -516,32 +514,28 @@ export async function updateApiToken(
     builtinTools: input.builtinTools ?? parseBuiltinTools(token.builtinTools),
   })
 
-  await db().$transaction([
-    db().apiToken.update({
+  await db().$transaction(async (tx) => {
+    // In a group, what differs from the group becomes the token's own; a
+    // group's own row hands it on to its members (token-group-rows.ts).
+    await settleReach(ctx, tx, id, {
+      servers: { all: input.allowAllServers, ids: new Set(serverIds) },
+      switches: {
+        manageEndpoints: input.manageEndpoints,
+        keepMemories: input.keepMemories,
+        webFetch: input.webFetch,
+        runCode: input.runCode,
+        manageWrappers: input.manageWrappers,
+        shareFiles: input.shareFiles,
+        webSearch:
+          input.builtinTools === undefined
+            ? undefined
+            : builtinTools?.includes("web_search"),
+      },
+    })
+    await tx.apiToken.update({
       where: { id },
       data: {
         ...sealedTokenName(ctx, id, name),
-        allowAllServers: input.allowAllServers,
-        ...(input.manageEndpoints !== undefined
-          ? { manageEndpoints: input.manageEndpoints }
-          : {}),
-        ...(input.keepMemories !== undefined
-          ? { keepMemories: input.keepMemories }
-          : {}),
-        ...(input.memoryMigration !== undefined
-          ? { memoryMigration: input.memoryMigration }
-          : {}),
-        ...(input.webFetch !== undefined ? { webFetch: input.webFetch } : {}),
-        ...(input.runCode !== undefined ? { runCode: input.runCode } : {}),
-        ...(input.manageWrappers !== undefined
-          ? { manageWrappers: input.manageWrappers }
-          : {}),
-        ...(input.shareFiles !== undefined
-          ? { shareFiles: input.shareFiles }
-          : {}),
-        ...(input.builtinTools !== undefined
-          ? { builtinTools: storeBuiltinTools(builtinTools ?? []) }
-          : {}),
         ...(input.clientProfile !== undefined
           ? { clientProfile: checkedProfile(input.clientProfile) }
           : {}),
@@ -549,16 +543,21 @@ export async function updateApiToken(
           ? { expiresAt: input.expiresAt }
           : {}),
       },
-    }),
-    db().apiTokenServer.deleteMany({ where: { tokenId: id } }),
-    ...(serverIds.length > 0
-      ? [
-          db().apiTokenServer.createMany({
-            data: serverIds.map((serverId) => ({ tokenId: id, serverId })),
-          }),
-        ]
-      : []),
-  ])
+    })
+  })
+}
+
+/** Changes a live token's name and nothing else (token-changes.ts). */
+export async function renameApiToken(
+  ctx: VaultContext,
+  id: string,
+  name: string,
+): Promise<void> {
+  await requireLiveToken(ctx, id)
+  await db().apiToken.update({
+    where: { id },
+    data: sealedTokenName(ctx, id, checkedTokenName(name)),
+  })
 }
 
 /** A client profile the owner chose, checked: an unknown id is refused. */
@@ -695,7 +694,6 @@ function resolved(record: TokenRecord, dek: Buffer): ResolvedToken {
       : record.skills.map((link) => link.skillId),
     manageEndpoints: record.manageEndpoints,
     keepMemories: record.keepMemories,
-    memoryMigration: record.memoryMigration,
     webFetch: record.webFetch,
     runCode: record.runCode,
     manageWrappers: record.manageWrappers,
@@ -740,7 +738,7 @@ export async function revokeApiToken(
   id: string,
 ): Promise<void> {
   const record = await db().apiToken.findFirst({
-    where: { id, vaultId: ctx.vaultId },
+    where: { id, vaultId: ctx.vaultId, isGroup: false },
   })
 
   if (!record) {
@@ -789,7 +787,7 @@ async function revokeTokenRecord(record: {
  */
 export async function revokeAllApiTokens(ctx: VaultContext): Promise<number> {
   const live = await db().apiToken.findMany({
-    where: { vaultId: ctx.vaultId, revokedAt: null },
+    where: { vaultId: ctx.vaultId, revokedAt: null, isGroup: false },
     select: { id: true, grantId: true },
   })
 
@@ -881,7 +879,7 @@ export async function deleteApiToken(
   id: string,
 ): Promise<void> {
   const record = await db().apiToken.findFirst({
-    where: { id, vaultId: ctx.vaultId },
+    where: { id, vaultId: ctx.vaultId, isGroup: false },
   })
 
   if (!record) {

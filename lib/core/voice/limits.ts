@@ -18,6 +18,11 @@ export const VOICE_PROTOCOL_HEADER = "PCP-Voice-Protocol"
 /** How long `listen` and `ask` hold, and `speak` waiting to be spoken. */
 export const MAX_HOLD_SECONDS = 45
 export const DEFAULT_HOLD_SECONDS = 40
+/**
+ * Short turn messages in a row before one says again how to answer, for a
+ * session whose context was compacted since.
+ */
+export const MAX_SHORT_TURN_MESSAGES = 20
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
@@ -46,7 +51,32 @@ export const MAX_CHANNELS_PER_VAULT = 20
 export const MAX_WAITING_SAYS = 20
 export const MAX_INBOX_TURNS = 50
 export const MAX_SAY_CHARS = 1_200
+/**
+ * How long the session has to speak after the owner's words reached it,
+ * before the phone says a line of its own; and how many of those are kept.
+ */
+export const FALLBACK_AFTER_MS = 2 * SECOND
+export const MAX_FALLBACK_CHARS = 500
+export const MAX_KEPT_FALLBACKS = 20
+/** The tools an `activity` event names, newest first. */
+export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
+/** What a session shows on the phone at once, and how much a snapshot has. */
+export const MAX_SHOW_CHARS = 4_000
+export const MAX_SHOW_LINKS = 8
+export const MAX_SHOW_URL_CHARS = 2_000
+export const MAX_KEPT_SHOWS = 20
+
+/** Conversations deleted in one request, and how many ids PCP remembers. */
+export const MAX_DELETE_CONVERSATIONS = 20
+export const MAX_REMEMBERED_DELETED = 1_000
+/**
+ * A deletion waits this long for a session that is just starting, and this
+ * long for the sessions service to put one away: together within the minute
+ * a phone waits for an answer.
+ */
+export const DELETE_START_WAIT_MS = 15 * SECOND
+export const DELETE_SESSION_TIMEOUT_MS = 35 * SECOND
 
 /** Starting a session, and speech PCP passes on from a self-hosted voice. */
 export const START_SESSION_TIMEOUT_MS = 120 * SECOND
@@ -97,6 +127,8 @@ export const MAX_VOICE_BODY_BYTES = 64 * 1024
 
 /** Every request of one phone, whatever the route. */
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
+/** POST /conversations/delete. */
+export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** PUT /device. */
 export const ANNOUNCE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 export const KEY_HANDOFF_RATE: RateLimit = {
@@ -109,7 +141,19 @@ export const VOICE_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /voice/providers: a key typed in the app. */
 export const TYPED_KEY_RATE: RateLimit = { max: 10, windowMs: HOUR }
 
+/** The skills the owner may choose for voice calls: each is read whole. */
+export const MAX_CALL_SKILLS = 5
+/**
+ * Whether the session's context was compacted is asked as a turn arrives,
+ * unless something read its status this lately; a turn that goes as a
+ * message waits at most this long for the answer.
+ */
+export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
+export const COMPACTION_CHECK_WAIT_MS = 1_500
+
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60
+/** A server's or tool's name in a request's details. */
+export const MAX_APPROVAL_NAME_CHARS = 200
 /** Requests whose vault PCP remembers, to say when one ends. */
 export const MAX_REMEMBERED_REQUESTS = 500

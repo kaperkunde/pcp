@@ -3,6 +3,7 @@ import "server-only"
 import { headers } from "next/headers"
 
 import type { VaultContext } from "@/lib/core/context"
+import { hostedEnv, hostSettingsManaged } from "@/lib/core/edition"
 import {
   getSetting,
   getVaultSetting,
@@ -15,7 +16,9 @@ import { originFromHeaders } from "@kaperkunde/security"
  * Where PCP is reachable from outside, for OAuth redirect URIs and the
  * endpoint address shown to the owner. Nothing has to be configured: the
  * request's own Host (and a proxy's X-Forwarded-* headers) say where it
- * came in. The owner can pin it in Settings when that guess is wrong.
+ * came in. The owner can pin it in Settings when that guess is wrong. On a
+ * PCP pcp.gg hosts (lib/core/edition.ts), pcp.gg's `PCP_PUBLIC_URL` is the
+ * address and the owner pins none; without one, the request's.
  */
 
 export { originFromHeaders }
@@ -24,11 +27,21 @@ export async function requestOrigin(): Promise<string> {
   return originFromHeaders(await headers())
 }
 
+/**
+ * The address pcp.gg set for a hosted PCP; undefined where the owner
+ * decides (self-hosted), null where pcp.gg set none.
+ */
+export function managedPublicUrl(): string | null | undefined {
+  return hostSettingsManaged() ? (hostedEnv()?.publicUrl ?? null) : undefined
+}
+
 export async function publicUrlFor(
   ctx: VaultContext,
   request?: Request,
 ): Promise<string> {
-  const pinned = await getSetting(ctx, SETTING_PUBLIC_URL)
+  const managed = managedPublicUrl()
+  const pinned =
+    managed === undefined ? await getSetting(ctx, SETTING_PUBLIC_URL) : managed
 
   if (pinned) {
     return pinned
@@ -45,6 +58,12 @@ export async function publicUrlFor(
 export async function publicUrlWithoutSession(
   request: Request,
 ): Promise<string> {
+  const managed = managedPublicUrl()
+
+  if (managed !== undefined) {
+    return managed || originFromHeaders(request.headers)
+  }
+
   const vault = await ownerVault()
   const pinned = vault
     ? await getVaultSetting(vault.id, SETTING_PUBLIC_URL)

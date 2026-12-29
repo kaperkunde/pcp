@@ -15,6 +15,7 @@ import {
   shareDescription,
   shareToolDescription,
 } from "./definition-rows"
+import { featureOn, requireFeature } from "./edition"
 import { invalid, notFound, PcpError } from "./errors"
 import { newId } from "./ids"
 import { dropMailSession } from "./mail/imap-pool"
@@ -34,10 +35,16 @@ import {
   writeServer,
 } from "./server-meta"
 
-export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
+export {
+  alertClearable,
+  clearAlertAfterSuccess,
+  clearAlerts,
+} from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
   checkSigning,
+  checkJwtValues,
+  type JwtValues,
   signingHeaderNames,
   tokenRoles,
   type SigningConfig,
@@ -57,6 +64,7 @@ import {
   deleteSecret,
   validateSecretValue,
 } from "./secrets"
+import { readSupportConfig } from "./support/config"
 import { readVoiceProviders } from "./voice/config"
 
 /**
@@ -67,7 +75,9 @@ import { readVoiceProviders } from "./voice/config"
  * lib/core/caldav/), an SSH server (kind "ssh", lib/core/ssh/), a storage
  * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
  * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
- * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts).
+ * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts), or
+ * the reports about PCP (kind "support", lib/core/support/server.ts), or
+ * the request log (kind "log", lib/core/log-server/server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -93,6 +103,8 @@ export type ServerKind =
   | "storage"
   | "device"
   | "voice"
+  | "support"
+  | "log"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -109,6 +121,8 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "storage",
   "device",
   "voice",
+  "support",
+  "log",
 ]
 
 /**
@@ -166,6 +180,28 @@ export function isVoiceKind(kind: string): kind is "voice" {
   return kind === "voice"
 }
 
+/**
+ * PCP Support's url: its tools handle the reports about PCP this vault
+ * keeps (lib/core/support/server.ts), so nothing is reached at an address.
+ */
+export const SUPPORT_URL = "pcp:support"
+
+/** The reports about PCP, as a server of PCP's own. */
+export function isSupportKind(kind: string): kind is "support" {
+  return kind === "support"
+}
+
+/**
+ * PCP Log's url: its tools read the request log PCP keeps
+ * (lib/core/log-server/server.ts), so nothing is reached at an address.
+ */
+export const LOG_URL = "pcp:log"
+
+/** The request log, as a server of PCP's own. */
+export function isLogKind(kind: string): kind is "log" {
+  return kind === "log"
+}
+
 /** A mail account rather than an MCP server or an API endpoint. */
 export function isMailKind(kind: string): kind is MailKind {
   return kind === "jmap" || kind === "imap"
@@ -206,6 +242,10 @@ export function kindNoun(kind: string): string {
       return "your phone"
     case "voice":
       return "PCP Voice"
+    case "support":
+      return "PCP Support"
+    case "log":
+      return "PCP Log"
     case "service":
       return "a service"
     case "storage":
@@ -645,6 +685,8 @@ export type SignedAuthInput = {
   signTokenSecretId?: string | null
   /** OAuth 1.0a's token secret: optional. */
   signTokenSecretSecretId?: string | null
+  /** A JWT's key id, issuer and the like: the server's own, no secrets. */
+  jwtValues?: { [K in keyof JwtValues]?: string | null } | null
 }
 
 export type SignedAuth = {
@@ -655,6 +697,7 @@ export type SignedAuth = {
   signKeyIdSecretId: string | null
   signTokenSecretId: string | null
   signTokenSecretSecretId: string | null
+  jwtValues: JwtValues | null
   newSecret: NewSecret | null
   newKeyIdSecret: NewSecret | null
 }
@@ -694,7 +737,8 @@ async function typedOrHeld(
  * typed into the owner's form), and the token and token secret a scheme
  * takes besides, which must be held already. The configuration is checked
  * through (signing/config.ts); a token or token secret the scheme does not
- * take is dropped.
+ * take is dropped. A JWT takes the private key as that secret, and instead
+ * of the others plain values of the server's own.
  */
 export async function normalizeSignedAuth(
   ctx: VaultContext,
@@ -704,27 +748,38 @@ export async function normalizeSignedAuth(
 ): Promise<SignedAuth> {
   const signing = checkSigning(input.signing)
   const roles = tokenRoles(signing)
+  const jwtValues =
+    signing.scheme === "jwt"
+      ? checkJwtValues(signing.jwt, input.jwtValues ?? {})
+      : null
+  const keyIdSecretId = jwtValues ? null : input.signKeyIdSecretId
 
-  if (!input.signKeyIdSecretId) {
+  if (!jwtValues && !keyIdSecretId) {
     throw invalid(
       "Choose the secret that holds the key id (the access key, client id or consumer key).",
     )
   }
 
   if (!input.authSecretId) {
-    throw invalid("Choose the secret the requests are signed with.")
+    throw invalid(
+      jwtValues
+        ? "Choose the secret that holds the private key."
+        : "Choose the secret the requests are signed with.",
+    )
   }
 
-  const newKeyIdSecret = await typedOrHeld(
-    ctx,
-    input.signKeyIdSecretId,
-    { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
-    {
-      base: `${sender.name} key id`,
-      description: `The key id ${sender.name}'s requests are signed for.`,
-    },
-    null,
-  )
+  const newKeyIdSecret = keyIdSecretId
+    ? await typedOrHeld(
+        ctx,
+        keyIdSecretId,
+        { name: input.signKeyIdSecretName, value: input.signKeyIdSecretValue },
+        {
+          base: `${sender.name} key id`,
+          description: `The key id ${sender.name}'s requests are signed for.`,
+        },
+        null,
+      )
+    : null
   const newSecret = await typedOrHeld(
     ctx,
     input.authSecretId,
@@ -747,12 +802,13 @@ export async function normalizeSignedAuth(
   return {
     signing,
     authSecretId: newSecret ? null : input.authSecretId,
-    signKeyIdSecretId: newKeyIdSecret ? null : input.signKeyIdSecretId,
+    signKeyIdSecretId: newKeyIdSecret ? null : (keyIdSecretId ?? null),
     signTokenSecretId: await optional(input.signTokenSecretId, "token"),
     signTokenSecretSecretId: await optional(
       input.signTokenSecretSecretId,
       "token_secret",
     ),
+    jwtValues,
     newSecret,
     newKeyIdSecret,
   }
@@ -1025,7 +1081,8 @@ async function normalizeInput(
     oauthClientSecretId: null as string | null,
     oauthScope: null as string | null,
     oauthAuthorizeParams: null as string | null,
-    publicOnly: input.publicOnly === true,
+    // A hosted PCP reaches public addresses only (lib/core/edition.ts).
+    publicOnly: input.publicOnly === true || !featureOn("privateAddresses"),
   }
   let authExtraHeaders: ExtraAuthHeader[] = []
   let newSecret: NewSecret | null = null
@@ -1273,6 +1330,10 @@ export async function updateServer(
   )
   const extrasBefore = await extraAuthHeaders(ctx, id)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
+  if (input.publicOnly === false) {
+    requireFeature("privateAddresses")
+  }
+
   data.publicOnly = input.publicOnly ?? existing.publicOnly
 
   // Switching away from OAuth, or to a different client, drops the tokens
@@ -1543,6 +1604,11 @@ export async function setServerPublicOnly(
     )
   }
 
+  // A hosted PCP reaches public addresses only: the switch stays on.
+  if (!publicOnly) {
+    requireFeature("privateAddresses")
+  }
+
   return updateServerRow(ctx, id, { publicOnly })
 }
 
@@ -1596,6 +1662,20 @@ export async function deleteServer(ctx: VaultContext, id: string) {
     throw new PcpError(
       "state",
       "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+    )
+  }
+
+  if (isSupportKind(existing.kind) && (await readSupportConfig(ctx)).on) {
+    throw new PcpError(
+      "state",
+      "This stays while reporting is on: turn it off or block its tools instead, or switch reporting off on the Support page first.",
+    )
+  }
+
+  if (isLogKind(existing.kind)) {
+    throw new PcpError(
+      "state",
+      "PCP Log is always there: turn it off or block its tools instead.",
     )
   }
 

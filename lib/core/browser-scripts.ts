@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { requireLiveToken } from "./api-tokens"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -14,6 +16,7 @@ import {
   sealRuleRows,
 } from "./fetch-rule-keys"
 import { newId } from "./ids"
+import { groupIdOf } from "./token-group-rows"
 import { PERMISSION_TTL_MS } from "./permission-rules"
 
 /**
@@ -51,24 +54,35 @@ function asLevel(value: string | null | undefined): ScriptLevel | null {
   return value === "allowed" || value === "blocked" ? value : null
 }
 
-/** The token's level for scripts at a site: its own, else all tokens'; null asks. */
+/** The scopes a token's lines are read from: its own, its group's, all tokens'. */
+async function scopesOf(
+  tokenId: string,
+  client: Prisma.TransactionClient = db(),
+): Promise<string[]> {
+  const groupId = await groupIdOf(tokenId, client)
+  return groupId ? [tokenId, groupId, ALL] : [tokenId, ALL]
+}
+
+/** The token's level for scripts at a site: the first scope's; null asks. */
 export async function decideScript(
   ctx: VaultContext,
   tokenId: string,
   site: string,
 ): Promise<ScriptLevel | null> {
+  const scopes = await scopesOf(tokenId)
   const rows = await db().webFetchRule.findMany({
     where: {
       vaultId: ctx.vaultId,
       kind: KIND,
       key: { in: ruleKeys(ctx, KIND, site) },
-      scope: { in: [tokenId, ALL] },
+      scope: { in: scopes },
     },
   })
 
   return (
-    asLevel(rows.find((row) => row.scope === tokenId)?.access) ??
-    asLevel(rows.find((row) => row.scope === ALL)?.access)
+    scopes
+      .map((scope) => asLevel(rows.find((row) => row.scope === scope)?.access))
+      .find((level) => level !== null) ?? null
   )
 }
 
@@ -115,22 +129,34 @@ export type ScriptSiteView = {
   access: ScriptLevel
   /** Extra hosts allowed for the site's scripts. */
   reach: string[]
+  /** The line is the token's group's, where it has none of its own. */
+  inGroup: boolean
 }
 
-/** The token's own lines for scripts, for its page. */
+/** The token's own lines for scripts and its group's, for its page. */
 export async function listScriptSites(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<ScriptSiteView[]> {
-  const rows = await db().webFetchRule.findMany({
-    where: { vaultId: ctx.vaultId, kind: KIND, scope: tokenId },
+  const scopes = (await scopesOf(tokenId, client)).filter(
+    (scope) => scope !== ALL,
+  )
+  const rows = await client.webFetchRule.findMany({
+    where: { vaultId: ctx.vaultId, kind: KIND, scope: { in: scopes } },
   })
 
-  const reach = (await reachRows(ctx, tokenId)).filter(
-    (row) => row.scope === tokenId,
+  const reach = (await reachRows(ctx, tokenId, client)).filter(
+    (row) => row.scope !== ALL,
+  )
+  const own = new Set(
+    rows
+      .filter((row) => row.scope === tokenId)
+      .map((row) => openRuleKey(ctx, row)),
   )
 
   return rows
+    .filter((row) => row.scope === tokenId || !own.has(openRuleKey(ctx, row)))
     .flatMap((row) => {
       const access = asLevel(row.access)
       const site = openRuleKey(ctx, row)
@@ -140,11 +166,15 @@ export async function listScriptSites(
             {
               site,
               access,
-              reach: reach
-                .map((each) => openRuleKey(ctx, each).split("\n"))
-                .filter(([at]) => at === site)
-                .map(([, host]) => host!)
-                .sort(),
+              reach: [
+                ...new Set(
+                  reach
+                    .map((each) => openRuleKey(ctx, each).split("\n"))
+                    .filter(([at]) => at === site)
+                    .map(([, host]) => host!),
+                ),
+              ].sort(),
+              inGroup: row.scope !== tokenId,
             },
           ]
         : []
@@ -158,7 +188,7 @@ export async function removeScriptSite(
   tokenId: string,
   site: string,
 ): Promise<void> {
-  await requireLiveToken(ctx, tokenId)
+  const { groupId } = await requireLiveToken(ctx, tokenId)
 
   if (typeof site !== "string" || site === "" || site.length > 300) {
     throw invalid("Name the site.")
@@ -175,7 +205,7 @@ export async function removeScriptSite(
 
   // The extra hosts allowed for the site go with it.
   for (const row of await reachRows(ctx, tokenId)) {
-    if (reachSite(openRuleKey(ctx, row)) === site) {
+    if (row.scope !== groupId && reachSite(openRuleKey(ctx, row)) === site) {
       await db().webFetchRule.delete({ where: { id: row.id } })
     }
   }
@@ -247,12 +277,16 @@ export function scriptReaches(
   )
 }
 
-function reachRows(ctx: VaultContext, tokenId: string) {
-  return db().webFetchRule.findMany({
+async function reachRows(
+  ctx: VaultContext,
+  tokenId: string,
+  client: Prisma.TransactionClient = db(),
+) {
+  return client.webFetchRule.findMany({
     where: {
       vaultId: ctx.vaultId,
       kind: REACH_KIND,
-      scope: { in: [tokenId, ALL] },
+      scope: { in: await scopesOf(tokenId, client) },
     },
   })
 }

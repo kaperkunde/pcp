@@ -6,7 +6,7 @@ import { type ReactNode, Suspense, useActionState, useState } from "react"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@kaperkunde/ui/card"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
-import { Input, Select, Textarea } from "@kaperkunde/ui/input"
+import { Checkbox, Input, Select, Textarea } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { ListRow } from "@kaperkunde/ui/list"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
@@ -22,6 +22,7 @@ import {
   addVoiceProviderAction,
   changeVoiceProviderAction,
   removeVoiceProviderAction,
+  saveCallSkillsAction,
   useEndpointForVoiceAction as addEndpoint,
   type VoiceResult,
 } from "@/lib/actions/voice"
@@ -505,6 +506,75 @@ export function AddVoiceProvider({
             <Status state={state} />
           </div>
         </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** The skills a session follows on every voice call, among the shared ones. */
+export function CallSkills({
+  skills,
+  chosen,
+}: {
+  skills: Array<{ id: string; name: string; description: string }>
+  chosen: string[]
+}) {
+  const [state, action] = useActionState(saveCallSkillsAction, IDLE)
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Skills for voice calls</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          A session is told to load these as a call starts, and again when its
+          context was compacted during the call. It can only load a skill that
+          its assistant sees.
+        </p>
+        {skills.length === 0 ? (
+          <p className="text-sm">
+            You have no skills yet. Add one under{" "}
+            <Link href="/skills" className="underline">
+              Skills
+            </Link>
+            .
+          </p>
+        ) : (
+          <form
+            action={action}
+            // A refusal keeps the boxes as they were ticked.
+            onReset={(event) => event.preventDefault()}
+            className="flex flex-col gap-4"
+            aria-label="Skills for voice calls"
+          >
+            <div className="flex flex-col gap-2">
+              {skills.map((skill) => (
+                <label
+                  key={skill.id}
+                  className="flex cursor-pointer items-start gap-2 text-sm"
+                >
+                  <Checkbox
+                    name="skill"
+                    value={skill.id}
+                    defaultChecked={chosen.includes(skill.id)}
+                    aria-label={skill.name}
+                  />
+                  <span className="min-w-0">
+                    {skill.name}
+                    <span className="line-clamp-2 text-[13px] text-muted-foreground">
+                      {skill.description}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <Status state={state} />
+            <div>
+              <SubmitButton>Save</SubmitButton>
+            </div>
+          </form>
+        )}
       </CardContent>
     </Card>
   )

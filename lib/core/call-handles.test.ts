@@ -601,3 +601,286 @@ describe("call_tool with a call handle", () => {
     expect(await db().permissionRequest.count()).toBe(0)
   })
 })
+
+describe("search with schemas, and several searches at once", () => {
+  /** The tools an answer describes, each one's JSON on a line of its own. */
+  const describedIn = (text: string) =>
+    text
+      .split("\n")
+      .filter((line) => line.startsWith('{"'))
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            call_handle?: string
+            tool: string
+            run_with: string
+            inputSchema: unknown
+          },
+      )
+
+  /** An answer's sections, by their headings. */
+  const sections = (text: string) => text.split(/\n\n(?=## Search \d+: )/)
+
+  const editSchema = (name: string, schema: unknown) =>
+    editTools(ctx, { serverId, name }, { inputSchema: JSON.stringify(schema) })
+
+  it("gives the schema and the ref's own handle, ready to run", async () => {
+    const client = await connect()
+    const compact = await call(client, "search", {
+      query: "send_postcard",
+      limit: 1,
+    })
+    const found = await call(client, "search", {
+      query: "send_postcard",
+      limit: 1,
+      schemas: true,
+    })
+    const [tool, ...others] = describedIn(found.text)
+
+    // The same result line, with the description after it.
+    expect(found.text.startsWith(compact.text)).toBe(true)
+    expect(others).toEqual([])
+    expect(tool).toMatchObject({
+      tool: "send_postcard",
+      run_with: "execute_destructive",
+      inputSchema: SEND_SCHEMA,
+    })
+    expect(tool!.call_handle).toBe(
+      await describedHandle(client, "postcards", "send_postcard"),
+    )
+    expect(ran).toEqual([])
+
+    const bad = await call(client, "execute_destructive", {
+      call_handle: tool!.call_handle,
+      arguments: { recipient: "Grace" },
+    })
+    expect(bad.isError).toBe(true)
+    expect(ran).toEqual([])
+
+    const good = await call(client, "execute_destructive", {
+      call_handle: tool!.call_handle,
+      arguments: { to: "Grace" },
+    })
+    expect(good).toEqual({ isError: false, text: "ran send_postcard" })
+  })
+
+  it("still runs nothing by name, and gives no handle in a compact result", async () => {
+    const client = await connect()
+
+    for (const args of [
+      { query: "postcard" },
+      { query: "postcard", schemas: false },
+      { searches: [{ query: "postcard" }] },
+    ]) {
+      const { text } = await call(client, "search", args)
+      expect(text).toContain("tool postcards/send_postcard")
+      expect(text).not.toContain("ch_")
+      expect(text).not.toContain("inputSchema")
+    }
+
+    // Also after its schema was given: only the handle runs it.
+    await call(client, "search", { query: "postcard", schemas: true })
+
+    for (const args of [
+      { call_handle: "postcards/send_postcard" },
+      { call_handle: "send_postcard" },
+      { tool: "postcards/send_postcard" },
+      { tool: "send_postcard" },
+    ]) {
+      const result = await call(client, "execute_destructive", {
+        ...args,
+        arguments: { to: "Grace" },
+      })
+      expect(result.isError, JSON.stringify(args)).toBe(true)
+    }
+
+    expect(ran).toEqual([])
+  })
+
+  it("gives a handle that goes stale with its schema, for its token alone", async () => {
+    const { text } = await call(await connect(), "search", {
+      searches: [{ query: "send_postcard", limit: 1, schemas: true }],
+    })
+    const handle = describedIn(text)[0]!.call_handle
+
+    const other = await call(
+      await connect(await tokenScope("Other")),
+      "execute_destructive",
+      { call_handle: handle, arguments: { to: "Grace" } },
+    )
+    expect(other.text).toContain("not one search gave this token")
+
+    await editSchema("send_postcard", { ...SEND_SCHEMA, required: ["size"] })
+    const stale = await call(await connect(), "execute_destructive", {
+      call_handle: handle,
+      arguments: { to: "Grace" },
+    })
+    expect(stale.isError).toBe(true)
+    expect(stale.text).toContain("The tool changed since you described it")
+    expect(ran).toEqual([])
+  })
+
+  it("answers each search as on its own, with its own limit and schemas", async () => {
+    const client = await connect()
+    const searches = [
+      { query: "postcard", limit: 2, schemas: true },
+      { query: "postcard", limit: 1 },
+      { query: "list cards", server: "postcards" },
+      { ref: "postcards/list_cards" },
+      { query: "cards", server: "nowhere" },
+      { query: "check_permission", kind: "pcp", limit: 1, schemas: true },
+    ]
+    const { text, isError } = await call(client, "search", { searches })
+    const parts = sections(text)
+
+    expect(isError).toBe(false)
+    expect(parts).toHaveLength(searches.length)
+
+    for (const [index, search] of searches.entries()) {
+      const alone = await call(client, "search", search)
+      const [heading, ...rest] = parts[index]!.split("\n")
+
+      expect(heading).toContain(`## Search ${index + 1}: `)
+      expect(heading).toContain(
+        JSON.stringify("ref" in search ? search.ref : search.query),
+      )
+      expect(rest.join("\n")).toBe(
+        alone.isError ? `Refused: ${alone.text}` : alone.text,
+      )
+    }
+
+    expect(parts.map((part) => describedIn(part).length)).toEqual([
+      2, 0, 0, 0, 0, 1,
+    ])
+    // One of PCP's own tools is described too, run by name as ever.
+    expect(describedIn(parts[5]!)[0]).toMatchObject({
+      tool: "check_permission",
+      run_with: "execute_read",
+    })
+    expect(describedIn(parts[5]!)[0]).not.toHaveProperty("call_handle")
+    expect(ran).toEqual([])
+  })
+
+  it("describes a tool two searches found once, and never a blocked one", async () => {
+    await writeToolAccess(
+      ctx,
+      scope.tokenId,
+      serverId,
+      "ask_postcard",
+      "blocked",
+    )
+    const { text } = await call(await connect(), "search", {
+      searches: [
+        { query: "send_postcard", limit: 1, schemas: true },
+        { query: "postcard", kind: "tool", schemas: true },
+      ],
+    })
+
+    expect(
+      describedIn(text).filter((tool) => tool.tool === "send_postcard"),
+    ).toHaveLength(1)
+    expect(text).toContain("postcards/send_postcard: described under search 1.")
+    expect(text).not.toContain("ask_postcard")
+  })
+
+  it("names what is too long to describe instead of cutting it", async () => {
+    const long = (chars: number) => ({
+      ...SEND_SCHEMA,
+      properties: {
+        ...SEND_SCHEMA.properties,
+        note: { type: "string", description: "x".repeat(chars) },
+      },
+    })
+    await editSchema("send_postcard", long(30_000))
+    const client = await connect()
+    const { text } = await call(client, "search", {
+      query: "postcard",
+      kind: "tool",
+      schemas: true,
+    })
+
+    expect(describedIn(text).map((tool) => tool.tool)).not.toContain(
+      "send_postcard",
+    )
+    expect(describedIn(text).map((tool) => tool.tool)).toContain("ask_postcard")
+    expect(text).toMatch(/Not described here[^\n]*: postcards\/send_postcard\./)
+    // Its ref gives it whole.
+    await expect(
+      describedHandle(client, "postcards", "send_postcard"),
+    ).resolves.toMatch(/^ch_/)
+  })
+
+  it("keeps the whole answer bounded, each search's best tools first", async () => {
+    for (let index = 0; index < 12; index++) {
+      await db().mcpTool.create({
+        data: {
+          id: randomUUID(),
+          serverId,
+          plainName: `stamp_${index}`,
+          plainDescription: "Print a stamp.",
+          plainInputSchema: JSON.stringify({
+            type: "object",
+            properties: {
+              text: { type: "string", description: "y".repeat(10_200) },
+            },
+          }),
+        },
+      })
+    }
+
+    const client = await connect()
+    const { text } = await call(client, "search", {
+      searches: [
+        { query: "stamp", limit: 12, schemas: true },
+        { query: "send_postcard", limit: 1, schemas: true },
+        // Six refs of over 10,000 characters: the last do not fit.
+        ...Array.from({ length: 6 }, (_, index) => ({
+          ref: `postcards/stamp_${index}`,
+        })),
+      ],
+    })
+    const parts = sections(text)
+
+    expect(text.length).toBeLessThanOrEqual(60_000)
+    expect(parts).toHaveLength(8)
+    expect(parts[0]).toContain("Not described here")
+    expect(describedIn(parts[1]!)).toHaveLength(1)
+    expect(parts[7]).toContain("Left out: this call's answer is full")
+
+    // On its own, the first describes what fits and names every other one.
+    const alone = (
+      await call(client, "search", { query: "stamp", limit: 12, schemas: true })
+    ).text
+    const described = describedIn(alone).map((tool) => tool.tool)
+    const named = /Not described here[^\n]*/.exec(alone)![0]
+
+    expect(alone.length).toBeLessThanOrEqual(60_000)
+    expect(described.length).toBeGreaterThan(3)
+
+    for (let index = 0; index < 12; index++) {
+      expect(described.includes(`stamp_${index}`)).toBe(
+        !new RegExp(`postcards/stamp_${index}\\b`).test(named),
+      )
+    }
+  })
+
+  it("refuses arguments that do not go together", async () => {
+    const client = await connect()
+
+    for (const args of [
+      { query: "a", searches: [{ query: "b" }] },
+      { schemas: true, searches: [{ query: "b" }] },
+      { ref: "postcards/list_cards", schemas: true },
+      { schemas: true },
+      { searches: [] },
+      { searches: [{}] },
+      { searches: [{ limit: 3 }] },
+      { searches: [{ query: "a", ref: "postcards/list_cards" }] },
+      { searches: [{ ref: "postcards/list_cards", limit: 1 }] },
+      { searches: Array.from({ length: 9 }, () => ({ query: "a" })) },
+    ]) {
+      const result = await call(client, "search", args)
+      expect(result.isError, JSON.stringify(args)).toBe(true)
+    }
+  })
+})

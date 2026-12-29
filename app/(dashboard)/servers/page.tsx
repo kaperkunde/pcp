@@ -11,6 +11,8 @@ import { listServers } from "@/lib/core/servers"
 import { flowWrapperIds } from "@/lib/core/wrappers/definition"
 import { requireContext } from "@/lib/server/session"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
+import { ensureLogServer } from "@/lib/core/log-server/server"
+import { ensureSupportServer } from "@/lib/core/support/server"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 
 export const metadata: Metadata = { title: "Servers" }
@@ -20,18 +22,22 @@ export default async function ServersPage() {
   // PCP's own store is always there, for a vault from before it too.
   const ownStore = await ensureOwnStore(ctx)
   await ensureVoiceServer(ctx)
+  await ensureSupportServer(ctx)
+  await ensureLogServer(ctx)
   const [servers, tokens, flows] = await Promise.all([
     listServers(ctx),
     listApiTokens(ctx),
     flowWrapperIds(ctx),
   ])
-  // Only what PCP comes with (its own store, the browser, its voice): an assistant
+  // Only what PCP comes with (its own store, the browser, its voice, its reports and log): an assistant
   // can set up the rest when asked.
   const onlyOwn = servers.every(
     (server) =>
       server.id === ownStore ||
       server.kind === "browser" ||
-      server.kind === "voice",
+      server.kind === "voice" ||
+      server.kind === "support" ||
+      server.kind === "log",
   )
   const now = new Date()
   const hasToken = tokens.some(

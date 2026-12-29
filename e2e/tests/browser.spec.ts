@@ -393,6 +393,50 @@ test("the tabs view: a hand-over answered on its tab, old links led there, a sta
   ).toContainText("This tab is closed")
 })
 
+test("a hand-over's Review opens at once while the sign-ins are slow to save", async ({
+  page,
+  baseURL,
+}) => {
+  await answerEverythingWaiting(page)
+  const opened = toolText(
+    await browse(baseURL!, "tabs", {
+      action: "open",
+      url: `${upstream.browserUrl}/busy`,
+    }),
+  )
+  const tab =
+    opened.match(/Opened a new tab: ([^\s.]+)[ .]/)?.[1] ?? tabOf(opened)
+  await page.goto("/home")
+
+  // Reading the sign-ins out of Chromium waits for this page's database, for
+  // twenty seconds.
+  await browse(baseURL!, "click", {
+    tab,
+    target: { role: "button", name: "Upgrade the database" },
+  })
+  await browse(baseURL!, "hand_over", { tab, message: "Please look at this." })
+  await page.reload()
+
+  await page.getByRole("link", { name: "Review", exact: true }).click()
+  // The request with its answers, long before the save is done.
+  const waiting = page
+    .locator(`[data-tab-id="${tab}"]`)
+    .getByRole("group", { name: "Waiting for you" })
+  await expect(waiting).toContainText("Please look at this.", {
+    timeout: 6_000,
+  })
+  await expect(waiting.getByRole("button", { name: "Done" })).toBeEnabled()
+  await expect(page.getByText("Saving the newest sign-ins…")).toBeVisible()
+
+  // Once it is, the sign-ins are saved and the page says so by itself.
+  await expect(page.getByText("Saving the newest sign-ins…")).toHaveCount(0, {
+    timeout: 40_000,
+  })
+  await expect(page.getByTestId("browser-profile")).toContainText("Kept for")
+  await clickHydrated(waiting.getByRole("button", { name: "Done" }))
+  await expect(waiting).toHaveCount(0)
+})
+
 test("the live view: Done on a hand-over's tab answers its request", async ({
   page,
   baseURL,

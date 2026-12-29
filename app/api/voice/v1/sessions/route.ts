@@ -28,6 +28,12 @@ const START = z.object({
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),
   expressive: z.boolean(),
+  // Left out by an app that cannot switch voices within a line.
+  voice_tags: z.boolean().optional(),
+  // Left out by an app that cannot show links and rich text (`show` events).
+  show: z.boolean().optional(),
+  // Left out by an app that says no line itself when the session is silent.
+  fills_in: z.boolean().optional(),
   device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
 })
 
@@ -41,6 +47,9 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
     title: body.title,
     lang: body.lang,
     expressive: body.expressive,
+    voiceTags: body.voice_tags,
+    canShow: body.show,
+    fillsIn: body.fills_in,
     deviceTools: body.device_tools,
   })
 

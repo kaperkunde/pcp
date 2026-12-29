@@ -71,10 +71,11 @@ export async function editReportAction(
 export async function sendReportAction(
   id: string,
   basis: string,
+  email: string,
 ): Promise<SupportResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
-    await sendReport(ctx, id, basis)
+    await sendReport(ctx, id, basis, email)
     return {}
   })
 
@@ -116,6 +117,8 @@ export async function saveSupportAction(
       directUrl: field(formData, "directUrl"),
       secretId: field(formData, "secretId") || null,
       agent: field(formData, "agent"),
+      email: field(formData, "email"),
+      shared: field(formData, "shared") === "on",
     })
     return {
       message: config.on ? "Saved." : "Saved. Reporting is off.",

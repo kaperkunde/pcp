@@ -253,6 +253,53 @@ describe("the Docker image's installer", () => {
   })
 })
 
+// A pull request that changes what the image is built from builds it, and
+// publishes nothing: it may be a fork's.
+describe("the pull request's build of the image", () => {
+  const source = readFileSync(
+    path.join(root, ".github/workflows/docker-build.yml"),
+    "utf8",
+  )
+  const check = parse(source) as {
+    on: { pull_request: { paths: string[] } }
+    permissions: Record<string, string>
+    jobs: Record<string, { permissions?: unknown }>
+  }
+
+  it("runs for every file the Dockerfile takes by name, and the Node version", () => {
+    const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
+    const { paths } = check.on.pull_request
+    // Every COPY from the context but `COPY . .`: its sources, without the
+    // flags before them and the destination after.
+    const copied = [...dockerfile.matchAll(/^COPY (?!--from=)(.+)$/gm)]
+      .flatMap((m) =>
+        m[1]!
+          .split(/\s+/)
+          .filter((word) => !word.startsWith("--"))
+          .slice(0, -1),
+      )
+      .filter((file) => file !== ".")
+
+    expect(copied).toContain("pnpm-lock.yaml")
+    for (const file of [...copied, "Dockerfile", ".dockerignore", ".nvmrc"]) {
+      expect(
+        paths.some((p) => path.matchesGlob(file, p)),
+        file,
+      ).toBe(true)
+    }
+  })
+
+  it("only reads, and has no secret, login or push", () => {
+    expect(Object.keys(check.on)).toEqual(["pull_request"])
+    expect(check.permissions).toEqual({ contents: "read" })
+    for (const job of Object.values(check.jobs)) {
+      expect(job.permissions).toBeUndefined()
+    }
+    const steps = source.replace(/^\s*#.*\n/gm, "")
+    expect(steps).not.toMatch(/secrets|github\.token|login|push/i)
+  })
+})
+
 // #98: the images are signed by the workflow that builds them, keyless with
 // GitHub's OIDC, and install.sh accepts only that workflow's signature. The
 // identity install.sh checks has to be the file that signs.
@@ -361,6 +408,27 @@ describe("the images' signatures", () => {
     expect(run).toContain(
       'sh install.sh verify-image "$IMAGE-sandbox@$SANDBOX_DIGEST"',
     )
+  })
+
+  it("are announced to pcp.gg's hosting once built, never holding the release", () => {
+    const release = workflow("release.yml") as Workflow & {
+      jobs: Record<
+        string,
+        { needs?: string[]; if?: string; permissions?: object }
+      >
+    }
+    const hosting = release.jobs.hosting!
+    expect(hosting.needs).toEqual(["release", "image"])
+    expect(hosting.if).toBe("needs.image.result == 'success'")
+    expect(hosting.permissions).toEqual({})
+    expect(release.jobs.publish!.needs).not.toContain("hosting")
+    const step = hosting.steps![0] as Step & { env?: Record<string, string> }
+    expect(step.env?.SECRET).toBe("${{ secrets.PCP_HOSTING_RELEASE_SECRET }}")
+    // The secret goes in the header from the environment, never into the
+    // script's text, and a refusal only warns.
+    expect(step.run).toContain('--header "Authorization: Bearer $SECRET"')
+    expect(step.run).not.toContain("secrets.")
+    expect(step.run).not.toMatch(/exit 1/)
   })
 
   it("are made only by a release run from main", () => {

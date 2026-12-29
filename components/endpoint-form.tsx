@@ -31,6 +31,7 @@ import { Button } from "@kaperkunde/ui/button"
 import { Input, Textarea } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { SwitchRow } from "@kaperkunde/ui/switch"
+import { useFeature } from "@/components/features-context"
 import {
   createEndpointAction,
   updateEndpointAction,
@@ -39,6 +40,7 @@ import type { ServerActionResult } from "@/lib/actions/servers"
 import {
   DEFAULT_HEADER_NAME,
   DEFAULT_VALUE_TEMPLATE,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
   SPEC_FILE_ACCEPT,
 } from "@/lib/core/constants"
 
@@ -101,6 +103,7 @@ export const EMPTY_ENDPOINT: EndpointFormValues = {
   signingService: "",
   signingRealm: "",
   signingRecipe: "",
+  jwt: EMPTY_SIGNED.jwt,
   signKeyIdSecretId: "",
   signTokenSecretId: "",
   signTokenSecretSecretId: "",
@@ -121,7 +124,7 @@ const SIGN_IN_HINT: Record<AuthType, string> = {
   oauth:
     "You sign in with your account, as the schema says; PCP keeps the token and renews it.",
   signed:
-    "PCP signs every call with your secrets, as the API's scheme says, and never sends the secret itself.",
+    "PCP signs in with a key it never sends: a token signed with your private key (Apple App Store Connect, a GitHub App, a Google service account), or a signature on every call (AWS, OAuth 1.0a, HMAC).",
 }
 
 /**
@@ -162,6 +165,8 @@ export function EndpointForm({
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl)
   const [readOnly, setReadOnly] = useState(initial.readOnly)
   const [publicOnly, setPublicOnly] = useState(initial.publicOnly)
+  // A hosted PCP keeps "Public addresses only" on (and stores it on).
+  const privateAllowed = useFeature("privateAddresses")
   const [authType, setAuthType] = useState(initial.authType)
   // Open from the start when something in it is set; never closed under
   // the owner's typing.
@@ -291,8 +296,13 @@ export function EndpointForm({
       id={`${prefix}-public-only`}
       name="publicOnly"
       label="Public addresses only"
-      description="Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
-      checked={publicOnly}
+      description={
+        privateAllowed
+          ? "Refuse private, local and link-local addresses, for the schema and for every call. On for endpoints an assistant registers; turn it off only for an API on your own network that you trust this endpoint to reach, or when this machine can only reach the internet through a proxy."
+          : `Refuse private, local and link-local addresses, for the schema and for every call. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+      }
+      checked={publicOnly || !privateAllowed}
+      disabled={!privateAllowed}
       onChange={(event) => setPublicOnly(event.target.checked)}
     />
   )

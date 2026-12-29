@@ -74,6 +74,31 @@ test("its name, voice and voices are the owner's to change", async ({
   )
 })
 
+test("the skills of voice calls are ticked among the owner's own", async ({
+  page,
+}) => {
+  const SKILL = `voice-manners-${RUN}`
+  await page.goto("/skills")
+  await clickHydrated(page.getByRole("button", { name: "Add a skill" }))
+  const dialog = page.getByRole("dialog", { name: "Add a skill" })
+  await dialog.getByLabel("Name").fill(SKILL)
+  await dialog.getByLabel("When to use it").fill("How to talk on a call.")
+  await dialog.getByLabel("Steps").fill("1. Be brief.")
+  await dialog.getByRole("button", { name: "Save skill" }).click()
+  await expect(page.getByRole("heading", { name: SKILL })).toBeVisible()
+
+  await page.goto("/settings/voice")
+  const form = page.getByRole("form", { name: "Skills for voice calls" })
+  const box = form.getByRole("checkbox", { name: SKILL })
+  await expect(box).not.toBeChecked()
+  await clickHydrated(box)
+  await form.getByRole("button", { name: "Save" }).click()
+  await expect(form.getByText("Saved.")).toBeVisible()
+
+  await page.reload()
+  await expect(box).toBeChecked()
+})
+
 test("an assistant's tools for the model and voice are a server, which stays", async ({
   page,
 }) => {

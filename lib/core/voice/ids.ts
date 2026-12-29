@@ -20,6 +20,7 @@ function random(length: number): string {
 }
 
 export const newSayId = () => `say_${random(12)}`
+export const newShowId = () => `show_${random(12)}`
 export const newCallId = () => `dc_${random(16)}`
 export const newEpoch = () => random(8)
 /** The phone's to make; here for tests that play it (fake-phone.ts). */

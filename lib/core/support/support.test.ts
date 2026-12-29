@@ -37,6 +37,7 @@ import {
   sendReport,
   writeReport,
 } from "./reports"
+import { pageReportsUrl } from "./send"
 import { setSetting } from "../settings"
 
 // Reports about PCP against a scratch database and a fake of Kaido's intake
@@ -51,14 +52,18 @@ let secretId: string
 let kaido: Server
 let url: string
 let got: Array<{ path?: string; auth?: string; body: Record<string, unknown> }>
+let sendKeys: unknown[]
 let status: number
+let answer: unknown
 
 beforeEach(async () => {
   ;({ cleanup } = await scratchDatabase())
   ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
   ;({ id: secretId } = await createSecret(ctx, { name: "support", value: KEY }))
   got = []
+  sendKeys = []
   status = 201
+  answer = { id: "r", issue: 12, outcome: "new" }
   kaido = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on("data", (chunk: Buffer) => chunks.push(chunk))
@@ -68,9 +73,10 @@ beforeEach(async () => {
         auth: req.headers.authorization,
         body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
       })
+      sendKeys.push(req.headers["idempotency-key"])
       res
         .writeHead(status, { "Content-Type": "application/json" })
-        .end(JSON.stringify({ id: "r", issue: 12, outcome: "new" }))
+        .end(JSON.stringify(answer))
     })
   })
   await new Promise<void>((done) => kaido.listen(0, "127.0.0.1", done))
@@ -91,6 +97,16 @@ const direct = (agent = "ask") =>
     agent,
   })
 
+/** The support page of an app on the fake, or another address on it. */
+const toPage = (path = "/team/pcp") =>
+  saveSupportConfig(ctx, {
+    on: true,
+    page: `${url}${path}`,
+    directUrl: "",
+    secretId: null,
+    agent: "ask",
+  })
+
 const write = (text = "The log page stays empty.") =>
   writeReport(ctx, { kind: "problem", text, publicUrl: PUBLIC_URL })
 
@@ -106,15 +122,27 @@ const trouble = (same = "a", details?: string, values: string[] = []) =>
   })
 
 describe("where reports go", () => {
-  it("is the public page, with no key and nothing sent by itself, until the owner says otherwise", async () => {
+  it("is the public page's app, with no key, until the owner says otherwise", async () => {
     expect(await readSupportConfig(ctx)).toEqual({
       on: true,
       page: DEFAULT_SUPPORT_PAGE,
       direct: null,
       agent: "ask",
       reporter: null,
+      email: null,
+      shared: false,
     })
+    expect(pageReportsUrl(DEFAULT_SUPPORT_PAGE)).toBe(
+      `${new URL(DEFAULT_SUPPORT_PAGE).origin}/api/v1/apps/kaperkunde/pcp/reports`,
+    )
+  })
 
+  it("is taken there by the owner where the page's address names no app", async () => {
+    for (const path of ["", "/page", "/a/b/c", "/a/b%2Fc", "/a/.b"]) {
+      expect(pageReportsUrl(`https://support.example.com${path}`)).toBeNull()
+    }
+
+    await toPage("/page")
     const report = await write()
 
     await expect(sendReport(ctx, report.id, report.basis)).rejects.toThrow(
@@ -258,6 +286,116 @@ describe("the owner's report", () => {
   })
 })
 
+describe("a report sent without a key", () => {
+  it("goes to the page's app exactly as shown, with no key and no id", async () => {
+    await toPage()
+    answer = { outcome: "received", issue: 4 }
+    const report = await write()
+
+    expect(await sendReport(ctx, report.id, report.basis)).toMatchObject({
+      status: "sent",
+      issue: 4,
+      confirm: null,
+    })
+    expect(got).toEqual([
+      {
+        path: "/api/v1/apps/team/pcp/reports",
+        auth: undefined,
+        body: { text: report.outgoing },
+      },
+    ])
+  })
+
+  it("asks for an address where the page needs one, and refuses a broken one unsent", async () => {
+    await toPage()
+    status = 400
+    answer = { status: 400, field: "email", detail: "<b>theirs</b>" }
+    const report = await write()
+
+    await expect(sendReport(ctx, report.id, report.basis)).rejects.toThrow(
+      /needs an email address/,
+    )
+    await expect(
+      sendReport(ctx, report.id, report.basis, "ada@"),
+    ).rejects.toThrow(/whole email address/)
+    expect(got).toHaveLength(1)
+    expect((await readReport(ctx, report.id))!.status).toBe("waiting")
+  })
+
+  it("can be sent again until the mailed link was opened, as the same report", async () => {
+    await toPage()
+    answer = { outcome: "confirm_email", issue: null, mailed: true }
+    const report = await write()
+    const send = (email: string) =>
+      sendReport(ctx, report.id, report.basis, email)
+
+    expect(await send("ada@example.org")).toMatchObject({
+      status: "sent",
+      issue: null,
+      confirm: { email: "ada@example.org", for: "arrives" },
+    })
+
+    // A failed second try leaves it as it was.
+    status = 429
+    await expect(send("ada@example.org")).rejects.toThrow(/429/)
+    expect(await readReport(ctx, report.id)).toMatchObject({
+      status: "sent",
+      confirm: { for: "arrives" },
+    })
+
+    status = 201
+    await send("grace@example.org")
+    expect(sendKeys[0]).toBeTruthy()
+    expect(sendKeys[1]).toBe(sendKeys[0])
+    expect(sendKeys[2]).not.toBe(sendKeys[0])
+
+    answer = { outcome: "received", issue: 5 }
+    expect(await send("grace@example.org")).toMatchObject({
+      issue: 5,
+      confirm: null,
+    })
+    await expect(send("grace@example.org")).rejects.toThrow(/already answered/)
+    expect(got).toHaveLength(4)
+  })
+
+  it("arrived where the link is only for answers", async () => {
+    await toPage()
+    answer = { outcome: "confirm_email", issue: 6, mailed: true }
+    const report = await write()
+
+    expect(
+      await sendReport(ctx, report.id, report.basis, "ada@example.org"),
+    ).toMatchObject({ issue: 6, confirm: { for: "updates" } })
+    await expect(
+      sendReport(ctx, report.id, report.basis, "ada@example.org"),
+    ).rejects.toThrow(/already answered/)
+  })
+
+  it("stays waiting where the page does not say that it arrived", async () => {
+    await toPage()
+    const report = await write()
+
+    for (const [code, said, message] of [
+      [404, {}, /takes no reports from PCP/],
+      [302, {}, /HTTP 302/],
+      [200, { outcome: "received", issue: 1 }, /HTTP 200/],
+      [201, "hello", /did not say/],
+      [
+        201,
+        { outcome: "confirm_email", issue: null, mailed: false },
+        /could not mail/,
+      ],
+    ] as const) {
+      status = code
+      answer = said
+      await expect(
+        sendReport(ctx, report.id, report.basis, "ada@example.org"),
+      ).rejects.toThrow(message)
+      expect((await readReport(ctx, report.id))!.status).toBe("waiting")
+    }
+  })
+})
+
 describe("the AI agent's trouble", () => {
   it("waits for the owner, once for the same trouble and a few a day", async () => {
     await direct()
@@ -359,13 +497,26 @@ describe("report_problem", () => {
     expect(await listReports(ctx)).toHaveLength(1)
 
     await sendReport(ctx, kept!.id, kept!.basis)
-    expect(said(await report(from))).toContain("The owner sent this report")
+    expect(said(await report(from))).toContain("This report was sent")
 
     const other = await scope("Other")
     expect(said(await report(other))).toContain("Not sent yet")
     await discardReport(ctx, (await listReports(ctx))[0]!.id)
-    expect(said(await report(other))).toContain("chose not to send it")
+    expect(said(await report(other))).toContain("discarded and not sent")
     expect(got).toHaveLength(1)
+  })
+
+  it("says that a report waits for the mailed link, never that it arrived", async () => {
+    await toPage()
+    answer = { outcome: "confirm_email", issue: null, mailed: true }
+    const from = await scope()
+    await report(from)
+    const [kept] = await listReports(ctx)
+    await sendReport(ctx, kept!.id, kept!.basis, "ada@example.org")
+
+    const now = said(await report(from))
+    expect(now).toContain("once the owner opens the link")
+    expect(now).not.toContain("ada@")
   })
 
   it("stops at a day's reports per token, and is refused while reporting is off", async () => {

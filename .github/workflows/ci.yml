@@ -28,7 +28,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Generate Prisma client
@@ -57,7 +58,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Generate Prisma client
@@ -81,7 +83,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Generate Prisma client
@@ -129,7 +132,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         # Hoisted, as build-desktop.yml does: the standalone output must hold
         # files, not pnpm's symlinks.
@@ -157,7 +161,7 @@ jobs:
       - name: Build
         run: pnpm build
       - name: Start the app and wait for /api/health
-        run: pnpm stage && xvfb-run -a pnpm smoke
+        run: pnpm run stage && xvfb-run -a pnpm smoke
         working-directory: desktop
 
   desktop-changes:
@@ -218,7 +222,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install node-gyp
         run: pnpm install --frozen-lockfile
         env:
@@ -253,7 +258,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install pnpm
-        run: npm install -g --no-update-notifier pnpm@10.33.0
+        # The version package.json names, the one place an update changes.
+        run: npm install -g --no-update-notifier "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
         # Hoisted, as build-desktop.yml does: the standalone output must hold
         # files, not pnpm's symlinks.

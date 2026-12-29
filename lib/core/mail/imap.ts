@@ -9,6 +9,7 @@ import type {
   SearchObject,
 } from "imapflow"
 
+import { connectTarget } from "../openapi/address"
 import { describeFetchError } from "../openapi/http"
 import { withThrottle } from "../throttle-signal"
 import { PCP_VERSION } from "../version"
@@ -257,8 +258,12 @@ export type ImapDeps = {
 export const defaultImapDeps: ImapDeps = {
   async connect(address, login, options) {
     const { ImapFlow } = await import("imapflow")
+    // On a hosted PCP, the address the name was checked to have
+    // (connectTarget), with the name for TLS; otherwise the name as is.
+    const target = await connectTarget(address.host)
     const client = new ImapFlow({
-      host: address.host,
+      host: target.host,
+      ...(target.servername ? { servername: target.servername } : {}),
       port: address.port,
       secure: address.secure,
       // Upgrade or fail: never sign in over a connection in the clear.
@@ -295,9 +300,11 @@ export const defaultImapDeps: ImapDeps = {
     // Loaded when used, like imapflow, so nothing mail-related loads until
     // an account is.
     const nodemailer = await import("nodemailer")
+    const target = await connectTarget(address.host)
 
     return nodemailer.createTransport({
-      host: address.host,
+      host: target.host,
+      ...(target.servername ? { servername: target.servername } : {}),
       port: address.port,
       secure: address.secure,
       requireTLS: !address.secure,

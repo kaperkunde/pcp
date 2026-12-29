@@ -4,6 +4,8 @@ import https from "node:https"
 import type { AddressInfo } from "node:net"
 import tls from "node:tls"
 
+// Before @peculiar/x509, which needs it.
+import "reflect-metadata"
 import * as x509 from "@peculiar/x509"
 import acme from "acme-client"
 

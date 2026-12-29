@@ -13,7 +13,14 @@ import { setupVault } from "../vault"
 import { setFetchPrivate, setFetchSite } from "../web-fetch"
 import { callBrowserTool } from "./call"
 import { chromiumExecutable } from "./executable"
-import { handBackTab, takeOverTab, tabFor } from "./owner"
+import {
+  browserOverview,
+  closeOwnerTab,
+  handBackTab,
+  takeOverTab,
+  tabFor,
+} from "./owner"
+import { saveProfile } from "./profile"
 import { closeAllBrowsers, runningBrowser } from "./runtime"
 import { createBrowserServer } from "./server"
 import { isOwnerNeeded, type OwnerNeeded } from "./types"
@@ -144,6 +151,57 @@ describe.skipIf(!executable)(
           .status,
       ).toBe("executed")
       expect(await tabFor(ctx, tab)).toMatchObject({ control: "assistant" })
+    })
+
+    it("does not hold the owner's Browser page, which says the sign-ins are being saved", async () => {
+      const opened = await call("tabs", { action: "open", url: api.origin })
+      const tab = textOf(opened).match(/^Tab (\S+):/m)![1]!
+      await handOver(tab)
+      vi.mocked(saveProfile).mockClear()
+
+      // The page is stuck too: its tab keeps the title it had.
+      const { page } = runningBrowser(ctx.vaultId)!.tabs.get(tab)!
+      vi.spyOn(page, "title").mockReturnValue(new Promise(() => {}))
+
+      // Opened, opened again and refreshed: the hand-over is there each time,
+      // and only one save is asked for.
+      const started = Date.now()
+      for (const fresh of [true, true, false]) {
+        expect(await browserOverview(ctx, { fresh })).toMatchObject({
+          signInsSave: "saving",
+          tabs: [
+            {
+              id: tab,
+              title: "Form",
+              waiting: { message: "Please add the photos." },
+            },
+          ],
+        })
+      }
+      expect(Date.now() - started).toBeLessThan(4_000)
+      expect(runningBrowser(ctx.vaultId)!.saves).toBe(1)
+
+      // Closing the tab waits for the save only so long.
+      await closeOwnerTab(ctx, tab)
+      expect(Date.now() - started).toBeLessThan(15_000)
+      expect(await tabFor(ctx, tab)).toBeNull()
+    })
+
+    it("says so on the Browser page when the sign-ins could not be saved, until they are", async () => {
+      await call("tabs", { action: "open", url: api.origin })
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.mocked(saveProfile).mockRejectedValueOnce(new Error("no answer"))
+      await browserOverview(ctx, { fresh: true })
+      await vi.waitFor(async () =>
+        expect((await browserOverview(ctx)).signInsSave).toBe("failed"),
+      )
+      logged.mockRestore()
+
+      vi.mocked(saveProfile).mockResolvedValueOnce("hash")
+      await browserOverview(ctx, { fresh: true })
+      await vi.waitFor(async () =>
+        expect((await browserOverview(ctx)).signInsSave).toBeNull(),
+      )
     })
 
     it("answers the hand-over when the owner takes over and hands back on the Watch page, and leaves the page alone", async () => {

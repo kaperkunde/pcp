@@ -19,7 +19,7 @@ import {
   type GatewayServer,
 } from "./gateway"
 import { listMemories } from "./memories"
-import { OWNER_LINK_RULE } from "./owner-link"
+import { backgroundCheck, OWNER_LINK_RULE } from "./owner-link"
 import { permissionLinkIn } from "./tools/serve"
 import {
   askCodeCall,
@@ -1354,6 +1354,8 @@ describe("check_permission", () => {
     expect(textOf(late)).toContain(
       `On the owner's next message, whatever it says, call check_permission with id "${id}" again before you send the link again`,
     )
+    // A check kept in the background goes on, and does not send it again.
+    expect(textOf(late)).toContain(backgroundCheck("that check"))
     expect(textOf(late).split("\n").at(-1)).toBe(
       `[Allow postcards/add_numbers?](${PUBLIC_URL}/permissions/${id})`,
     )
@@ -1479,6 +1481,24 @@ describe("check_permission on several requests", () => {
       },
     ])
     expect(result.told).toEqual([b])
+  })
+
+  it("says an allowed one is still running, never that it waits for the owner", async () => {
+    const { scope, a, b } = await two()
+    await db().permissionRequest.update({
+      where: { id: a },
+      data: { status: "running", decidedAt: new Date() },
+    })
+
+    const { entries, text } = await checkPermissions(scope, [a, b], {
+      waitMs: 0,
+    })
+
+    expect(entries.map((entry) => entry.status)).toEqual(["running", "pending"])
+    expect(text).toContain(`Request ${a}: The owner allowed it; it is still`)
+    expect(text).toContain(`Request ${b}: still waiting for the owner`)
+    expect(text).toContain(backgroundCheck("that check"))
+    expect(text.split("\n").at(-1)).toContain(`/permissions/${b}`)
   })
 
   it("stops waiting at once when the client goes away", async () => {

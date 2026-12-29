@@ -865,7 +865,7 @@ describe("format 3: services", () => {
     const text = files["services/docling-service.yaml"]!
     expect(text).toContain(`pcp_format: ${FORMAT_OF_KIND.service}\n`)
     expect(FORMAT_OF_KIND.service).toBe(3)
-    expect(PCP_FORMAT).toBe(7)
+    expect(PCP_FORMAT).toBe(8)
     expect(text).toContain(`image: ${DOCLING.image}`)
     // Nothing of the instance: not its SSH server, address, container,
     // secrets or what it registered.
@@ -1246,6 +1246,38 @@ describe("an endpoint that signs its requests (format 7, #228)", () => {
     })
     expect(notes.join(" ")).toMatch(/signs its requests/)
     expect(await storedSigning(second, made)).toEqual(HYXI_SIGNING)
+  })
+
+  it("writes a JWT sign-in in format 8, without whose key it is, and refuses it in an older one", async () => {
+    const ctx = await freshVault()
+    const { createEndpoint } = await import("../endpoints")
+    const { createSecret } = await import("../secrets")
+    const key = await createSecret(ctx, { name: "Apple key", value: "PEM-1" })
+    const { id } = await createEndpoint(ctx, {
+      name: "Apple",
+      specSource: "upload",
+      specText: PETS_SPEC,
+      baseUrl: "https://api.appstoreconnect.apple.com",
+      readOnly: true,
+      authType: "signed",
+      signing: { scheme: "jwt", jwt: { preset: "app-store-connect" } },
+      jwtValues: { keyId: "2X9R4HXF34", issuer: "ISSUER-1" },
+      authSecretId: key.id,
+    })
+    const item = await localItem(ctx, "endpoint", id)
+    const files = serializeItem(item.document)
+    const path = "endpoints/apple/pcp.yaml"
+
+    expect(files[path]).toContain("pcp_format: 8\n")
+    expect(files[path]).toContain("preset: app-store-connect")
+    expect(files[path]).not.toMatch(/2X9R4HXF34|ISSUER-1|PEM-1|Apple key/)
+    expect((await readRepo(files)).items).toEqual([item.document])
+    expect(
+      await problemOf({
+        ...files,
+        [path]: files[path]!.replace("pcp_format: 8", "pcp_format: 7"),
+      }),
+    ).toMatch(/format 7, which has no JWT sign-in/)
   })
 
   it("refuses signed requests in an older format, and a recipe outside the vocabulary", async () => {
