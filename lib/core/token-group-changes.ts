@@ -82,7 +82,7 @@ export type TokenGroupShown = {
 type TokenListed = Named & { groupId: string | null }
 
 /** The live tokens of assistants, which a group can hold. */
-async function groupableTokens(
+export async function groupableTokens(
   ctx: VaultContext,
   client: Prisma.TransactionClient = db(),
 ): Promise<TokenListed[]> {
@@ -542,6 +542,11 @@ function byName<T extends Named>(all: T[], name: string, what: string): T {
       ? `No ${what} is called "${name.trim()}". list_token_groups has the names.`
       : `More than one ${what} is called "${name.trim()}", so its name does not say which. The owner can rename one, or do this on PCP's Assistants page.`,
   )
+}
+
+/** A live token of an assistant by the name list_token_groups answers. */
+export function tokenByName<T extends Named>(tokens: T[], name: string): T {
+  return byName(tokens, name, "token")
 }
 
 function checkNote(input: string): string {

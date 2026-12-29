@@ -20,6 +20,8 @@ import {
   normalizeNameAndDescription,
   renameServerSlug,
   type ServerKind,
+  alertClearable,
+  clearAlerts,
   setServerEnabled,
   setToolDescription,
   slugify,
@@ -32,13 +34,15 @@ import { readDefinition } from "./wrappers/definition"
 /**
  * An assistant's proposal of what the owner does on a server's page beside
  * its sign-in: its name, short name, description and tools' descriptions,
- * the On switch (change_server), and taking it out of PCP (remove_server),
- * as a `server_change` request. It always asks, whatever the token's levels,
+ * the On switch, read-only for a mail or calendar account or a storage
+ * folder, disconnecting its OAuth sign-in and clearing its alert
+ * (change_server), and taking it out of PCP (remove_server), as a
+ * `server_change` request. It always asks, whatever the token's levels,
  * shows each value now and after, and is made through the owner's own
  * functions, only while the server is as it was when asked (`basis`).
  *
  * Never the address, the credential (change_sign_in proposes that one),
- * public-only, read-only or a level: those are proposed by their own tools
+ * public-only or a level: those are proposed by their own tools
  * or are the owner's alone. A kind whose own tool or page holds more of it
  * (an endpoint's words, a wrapper, a service's container, an SSH server's
  * key and what runs on it) is refused before the owner is asked, naming
@@ -69,6 +73,7 @@ const FIXED_SLUG: ReadonlySet<ServerKind> = new Set([
   "device",
   "voice",
   "support",
+  "log",
 ] as const)
 
 /** Kinds taken out here: nothing of theirs is left running or locked. */
@@ -80,6 +85,14 @@ const REMOVABLE: ReadonlySet<ServerKind> = new Set([
   "caldav",
 ] as const)
 
+/** Kinds with a read-only switch proposed here. */
+const READ_ONLY: ReadonlySet<ServerKind> = new Set([
+  "jmap",
+  "imap",
+  "caldav",
+  "storage",
+] as const)
+
 /** change_server's arguments. */
 export type ServerChangeArgs = {
   server: string
@@ -88,6 +101,9 @@ export type ServerChangeArgs = {
   description?: string
   tool_descriptions?: Record<string, string | null>
   enabled?: boolean
+  read_only?: boolean
+  disconnect?: true
+  clear_alert?: true
   reason: string
 }
 
@@ -103,6 +119,11 @@ export type ServerChangeAsk = {
   /** Tool -> its description in the owner's words, null for the server's own. */
   toolDescriptions?: Record<string, string | null>
   enabled?: boolean
+  readOnly?: boolean
+  /** Forgets the tokens of its OAuth sign-in. */
+  disconnect?: true
+  /** Takes away the alert it shows. */
+  clearAlert?: true
   /** What the owner is shown, worked out when it was asked. */
   shown: { title: string; lines: string[]; warning: string | null }
 }
@@ -112,9 +133,14 @@ type LoadedServer = Awaited<ReturnType<typeof getServer>>
 /**
  * A key for the server as the owner is shown it: its words, where it is and
  * how it signs in, whether it is on, and every tool with its schema and
- * description, so nothing the yes covers can move behind the request.
+ * description, so nothing the yes covers can move behind the request. Its
+ * sign-in's date and its alert, which move by themselves, only where the
+ * change is about them.
  */
-function serverBasis(server: LoadedServer): string {
+function serverBasis(
+  server: LoadedServer,
+  change: Pick<ServerChangeAsk, "disconnect" | "clearAlert"> = {},
+): string {
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -135,6 +161,12 @@ function serverBasis(server: LoadedServer): string {
           tool.inputSchema,
           tool.operation,
         ]),
+        ...(change.disconnect
+          ? [["sign-in", server.oauthTokensId, server.oauthConnectedAt]]
+          : []),
+        ...(change.clearAlert
+          ? [["alert", server.status, server.statusMessage]]
+          : []),
       ]),
     )
     .digest("base64url")
@@ -187,6 +219,28 @@ function wordsRefusal(server: OpenServer): string | null {
   return WORDED.has(kind)
     ? null
     : `${server.name} is ${kindNoun(kind)}: the owner changes its name and description on its page in PCP.`
+}
+
+/** Why read-only is not proposed here for this server. */
+async function readOnlyRefusal(server: LoadedServer): Promise<string | null> {
+  const kind = asServerKind(server.kind)
+
+  if (kind === "openapi") {
+    return `${server.name} is an API endpoint: update_endpoint is about its read-only.`
+  }
+
+  if (
+    kind === "storage" &&
+    (await db().storageRoot.count({
+      where: { serverId: server.id, backend: "local" },
+    })) > 0
+  ) {
+    return `${server.name} is PCP's own store, which has no read-only setting.`
+  }
+
+  return READ_ONLY.has(kind)
+    ? null
+    : `${server.name} is ${kindNoun(kind)}, which has no read-only setting: only mail and calendar accounts, storage folders and API endpoints do.`
 }
 
 /** The wrappers whose tools call this server's. */
@@ -250,9 +304,16 @@ export function prepareServerChange(
       args.description !== undefined ||
       args.tool_descriptions !== undefined
 
-    if (!words && args.short_name === undefined && args.enabled === undefined) {
+    if (
+      !words &&
+      args.short_name === undefined &&
+      args.enabled === undefined &&
+      args.read_only === undefined &&
+      !args.disconnect &&
+      !args.clear_alert
+    ) {
       throw invalid(
-        "Nothing to change. Pass at least one of name, short_name, description, tool_descriptions or enabled.",
+        "Nothing to change. Pass at least one of name, short_name, description, tool_descriptions, enabled, read_only, disconnect or clear_alert.",
       )
     }
 
@@ -264,7 +325,14 @@ export function prepareServerChange(
 
     const change: Pick<
       ServerChangeAsk,
-      "name" | "slug" | "description" | "toolDescriptions" | "enabled"
+      | "name"
+      | "slug"
+      | "description"
+      | "toolDescriptions"
+      | "enabled"
+      | "readOnly"
+      | "disconnect"
+      | "clearAlert"
     > = {}
     const lines: string[] = []
     const warnings: string[] = []
@@ -386,6 +454,57 @@ export function prepareServerChange(
       }
     }
 
+    if (args.read_only !== undefined) {
+      const refused = await readOnlyRefusal(server)
+
+      if (refused) {
+        throw invalid(refused)
+      }
+
+      if (args.read_only !== server.readOnly) {
+        change.readOnly = args.read_only
+        lines.push(
+          args.read_only
+            ? "Read-only: off → on. Its tools that change things are taken away from every assistant, and refused if called; their levels stay for when it is turned off"
+            : "Read-only: on → off. Its tools that change things come back for every assistant that reaches it, at the levels they had, or asking you first where none was set",
+        )
+      }
+    }
+
+    if (args.disconnect) {
+      if (server.authType !== "oauth") {
+        throw invalid(
+          server.authType === "google"
+            ? `${server.name} signs in through the owner's Google account, which they disconnect on PCP's Google page.`
+            : `${server.name} does not sign in with OAuth, so there is nothing to disconnect. change_sign_in proposes another sign-in.`,
+        )
+      }
+
+      if (server.oauthTokensId) {
+        change.disconnect = true
+        lines.push(
+          "Disconnects its OAuth sign-in: PCP deletes the tokens it holds for it. The service itself may still list PCP as connected until you remove it there",
+        )
+        const callers = await wrappersCalling(ctx, server.id)
+        warnings.push(
+          `Its tools stop working until you connect it again on its page.${callers.length > 0 ? ` These wrappers call them: ${listed(callers)}.` : ""}`,
+        )
+      }
+    }
+
+    if (args.clear_alert && server.statusMessage) {
+      if (!alertClearable(server)) {
+        throw invalid(
+          `${server.name}'s alert goes once the owner does what it asks on its page: clearing it would not help.`,
+        )
+      }
+
+      change.clearAlert = true
+      lines.push(
+        `Clears its alert, which comes back if it goes wrong again: ${server.statusMessage}`,
+      )
+    }
+
     if (Object.keys(change).length === 0) {
       return null
     }
@@ -394,7 +513,7 @@ export function prepareServerChange(
       action: "change",
       serverId: server.id,
       serverName: server.name,
-      basis: serverBasis(server),
+      basis: serverBasis(server, change),
       ...change,
       shown: {
         title:
@@ -405,7 +524,7 @@ export function prepareServerChange(
           serverLine(server),
           ...lines,
           `Why, in the assistant's words: ${reason}`,
-          "Nothing else changes: its address, sign-in, tools' levels and tiers and your note stay as they are",
+          `Nothing else changes: its address,${change.disconnect ? "" : " sign-in,"} tools' levels and tiers and your note stay as they are`,
         ],
         warning: warnings.join(" ") || null,
       },
@@ -533,7 +652,7 @@ export async function describeServerChangeAsk(
 
   const server = await getServer(ctx, ask.serverId).catch(() => null)
 
-  return server && serverBasis(server) === ask.basis
+  return server && serverBasis(server, ask) === ask.basis
     ? ask.shown
     : {
         ...ask.shown,
@@ -550,7 +669,10 @@ export async function applyServerChange(
   ask: ServerChangeAsk,
   {
     syncTools,
+    disconnect,
   }: {
+    /** Forgets its OAuth sign-in, as Disconnect on its page does. */
+    disconnect: (serverId: string) => Promise<void>
     /** Reads a server's tools again once it is on (SyncResult's message). */
     syncTools: (server: OpenServer) => Promise<string>
   },
@@ -564,7 +686,7 @@ export async function applyServerChange(
     )
   }
 
-  if (serverBasis(server) !== ask.basis) {
+  if (serverBasis(server, ask) !== ask.basis) {
     throw new PcpError(
       "state",
       `${server.name} changed since this was asked, so nothing changed. Ask again if it is still wanted.`,
@@ -622,14 +744,31 @@ export async function applyServerChange(
 
   let read = ""
 
+  // Before its tools are read again, which may find something wrong anew.
+  if (ask.clearAlert) {
+    await clearAlerts(ctx, [server.id])
+    done.push("its alert was cleared")
+  }
+
+  if (ask.readOnly !== undefined) {
+    await writeServer(ctx, server.id, { readOnly: ask.readOnly })
+    done.push(ask.readOnly ? "it is read-only" : "it is no longer read-only")
+  }
+
   if (ask.enabled !== undefined) {
     await setServerEnabled(ctx, server.id, ask.enabled)
     done.push(ask.enabled ? "it is on" : "it is off")
+  }
 
-    // It may have changed while it was off, as the owner's switch reads it.
-    if (ask.enabled) {
-      read = await syncTools(await getServer(ctx, server.id))
-    }
+  // It may have changed while it was off, as the owner's switch reads it;
+  // and which tools it has goes by read-only.
+  if (ask.enabled || ask.readOnly !== undefined) {
+    read = await syncTools(await getServer(ctx, server.id))
+  }
+
+  if (ask.disconnect) {
+    await disconnect(server.id)
+    done.push("its sign-in was disconnected")
   }
 
   return `Changed ${server.name}: ${done.join("; ")}.${read ? ` ${read}` : ""}`

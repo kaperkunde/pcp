@@ -427,6 +427,8 @@ export type LogQuery = {
   /** Where the previous page stopped (`next`). */
   cursor?: string
   limit?: number
+  /** A caller's own say over a line: one it answers false for is left out. */
+  where?: (entry: RequestLogEntry) => boolean
 }
 
 export type LogPage = {
@@ -562,6 +564,10 @@ function matches(entry: RequestLogEntry, query: LogQuery): boolean {
   }
 
   if (query.outcome && outcomeOf(entry) !== query.outcome) {
+    return false
+  }
+
+  if (query.where && !query.where(entry)) {
     return false
   }
 
