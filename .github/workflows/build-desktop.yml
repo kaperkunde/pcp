@@ -56,6 +56,11 @@ permissions:
 jobs:
   desktop:
     name: ${{ inputs.name }}
+    # GitHub's runners only. The runner group of the own Mac accepts this
+    # file at main, and any workflow may call this file at main, a pull
+    # request's too: a label taken from the caller would put its job on the
+    # Mac. The own Mac is reached only through `own` below.
+    if: contains(fromJSON('["macos-latest", "windows-latest"]'), inputs.os)
     runs-on: ${{ inputs.os }}
     timeout-minutes: 40
     # What `drop` cancels it by.
@@ -108,9 +113,10 @@ jobs:
         name: Package
         # Signed and notarized when the secrets exist, unsigned otherwise
         # (desktop/README.md, "Signing").
-        run: pnpm dist --arch ${{ inputs.arch }}
+        run: pnpm dist --arch "$ARCH"
         working-directory: desktop
         env:
+          ARCH: ${{ inputs.arch }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
