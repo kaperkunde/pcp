@@ -43,6 +43,7 @@ import { handleOf, type BytesKeeper, type ResultOpener } from "../tool-results"
 import {
   argumentsResult,
   familyError,
+  familyNotInEdition,
   refusalOf,
   withNotes,
 } from "../tools/family"
@@ -72,7 +73,12 @@ import {
 } from "./paths"
 import { storeRoom } from "./quota"
 import { FileTooLargeError, type RemoteFs } from "./sftp"
-import { isStorageWrite, storageTool, storageTools } from "./tools"
+import {
+  isStorageWrite,
+  storageTool,
+  storageTools,
+  storeToolFeature,
+} from "./tools"
 import {
   findServer,
   openServer,
@@ -80,6 +86,7 @@ import {
   serverCreateData,
   writeServer,
 } from "../server-meta"
+import { featureOn } from "../edition"
 
 /**
  * Stores: servers of kind "storage", each a place assistants read and write
@@ -725,6 +732,12 @@ export async function callStorageTool(
       `${server.name} has no tool called ${toolName}.`,
       "not_found",
     )
+  }
+
+  const feature = storeToolFeature(toolName)
+
+  if (feature && !featureOn(feature)) {
+    return familyNotInEdition(feature)
   }
 
   if (server.readOnly && isStorageWrite(toolName)) {

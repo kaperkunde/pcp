@@ -47,6 +47,7 @@ import {
 import type { SecretPart } from "./placeholders"
 import { hasReference } from "./schema-check"
 import { secretLiterals } from "./secret-literals"
+import { requireFeature } from "../edition"
 
 /**
  * What a wrapper is: its tools, each a program over the vault's other tools
@@ -555,6 +556,11 @@ export async function resolveDefinition(
       throw invalid(
         `${what}: ${ref} is a wrapper's tool, and a wrapper calls other servers' tools, never a wrapper's.`,
       )
+    }
+
+    // No browser flows where there is no browser (lib/core/edition.ts).
+    if (server.kind === "browser") {
+      requireFeature("browser")
     }
 
     if (!schemas.has(toolKey(server.id, split.tool))) {

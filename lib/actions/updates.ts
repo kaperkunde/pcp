@@ -16,6 +16,7 @@ import { newerRelease, saveUpdateConfig } from "@/lib/core/updates/state"
 import { PCP_VERSION } from "@/lib/core/version"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { requireContext } from "@/lib/server/session"
+import { requireFeature } from "@/lib/core/edition"
 
 /**
  * The update check. A setting of the machine, not of the vault
@@ -36,6 +37,7 @@ export async function setUpdateCheckAction(
   await requireContext()
 
   const result = await guarded(async () => {
+    requireFeature("updates")
     const check = field(formData, "check") === "on"
     await saveUpdateConfig({ check })
     await reconcileUpdates()
@@ -63,6 +65,7 @@ export async function setUpdateChannelAction(
   await requireContext()
 
   const result = await guarded(async () => {
+    requireFeature("updates")
     const channel = field(formData, "channel")
 
     if (!isUpdateChannel(channel)) {
@@ -97,6 +100,8 @@ export async function checkForUpdatesAction(): Promise<UpdatesResult> {
   await requireContext()
 
   const result = await guarded(async () => {
+    requireFeature("updates")
+
     if (!checkRateLimit("updates:check-now", CHECK_NOW_LIMIT).allowed) {
       throw new PcpError(
         "forbidden",
@@ -138,9 +143,10 @@ export async function checkForUpdatesAction(): Promise<UpdatesResult> {
 export async function requestInstallAction(): Promise<UpdatesResult> {
   await requireContext()
 
-  const result = await guarded(async () => ({
-    message: (await installNewest(installHost())).message,
-  }))
+  const result = await guarded(async () => {
+    requireFeature("updates")
+    return { message: (await installNewest(installHost())).message }
+  })
 
   refresh()
   return result

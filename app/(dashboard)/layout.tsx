@@ -15,7 +15,7 @@ import { catchUpVault } from "@/lib/core/vault-upkeep"
 import { settleIdleBrowser } from "@/lib/core/browser/runtime"
 import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
 import { availableUpdate } from "@/lib/core/updates/state"
-import { features } from "@/lib/core/edition"
+import { featureOn, features } from "@/lib/core/edition"
 import { getVault } from "@/lib/core/vault"
 import { PCP_VERSION } from "@/lib/core/version"
 import { publicUrlFor } from "@/lib/server/public-url"
@@ -90,7 +90,7 @@ export default async function DashboardLayout({
             vaultName={vault.name}
             version={PCP_VERSION}
             update={update}
-            browser={browser?.enabled ?? false}
+            browser={featureOn("browser") && (browser?.enabled ?? false)}
           />
           <div className="flex min-w-0 flex-1 flex-col">
             <main className="flex w-full flex-1 flex-col px-4 py-8 text-sm sm:px-8 md:px-12 md:py-10">

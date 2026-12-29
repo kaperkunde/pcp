@@ -92,6 +92,7 @@ import type { TabRun } from "./sweep"
 import { newTraces, type PageTraces } from "./traces"
 import { noteTrail } from "./trail"
 import type { TabControl, TabView } from "./types"
+import { requireFeature } from "../edition"
 
 /**
  * The browser's running side: one Chromium per vault, started on first use
@@ -837,6 +838,8 @@ export async function ensureBrowser(
   ctx: VaultContext,
   { publicUrl }: { publicUrl?: string } = {},
 ): Promise<VaultBrowser> {
+  requireFeature("browser")
+
   // The idle close follows the owner's setting as last saved.
   await loadResourceLimits()
   const state = runtime()

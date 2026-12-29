@@ -32,6 +32,7 @@ import {
   MAX_PAGES,
 } from "./limits"
 import { readZip } from "./zip"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * Web pages an assistant publishes from a store (publish_page): an HTML
@@ -356,6 +357,8 @@ export async function publishPage(
   },
   now = new Date(),
 ): Promise<PublishedPage> {
+  requireFeature("publishedPages")
+
   await checkRoom(ctx, 0)
 
   const { fileBytes } = await loadResourceLimits()
@@ -508,6 +511,10 @@ export async function openPage(
   secret: string,
   now = new Date(),
 ): Promise<{ title: string; entry: string } | null> {
+  if (!featureOn("publishedPages")) {
+    return null
+  }
+
   const page = await findPage(secret, now)
   return page && { title: page.manifest.title, entry: page.manifest.entry }
 }
@@ -534,6 +541,10 @@ export async function openPageFile(
 ): Promise<
   ServedPageFile | { index: string } | { unsatisfiable: number } | null
 > {
+  if (!featureOn("publishedPages")) {
+    return null
+  }
+
   const page = await findPage(secret, now)
 
   if (!page) return null
@@ -600,6 +611,10 @@ export async function listPages(
   ctx: VaultContext,
   now = new Date(),
 ): Promise<PageView[]> {
+  if (!featureOn("publishedPages")) {
+    return []
+  }
+
   const rows = await db().hostedPage.findMany({
     where: {
       vaultId: ctx.vaultId,

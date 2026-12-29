@@ -35,6 +35,7 @@ import { isPcpError } from "@/lib/core/errors"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { featureOn, requireFeature } from "@/lib/core/edition"
 
 /**
  * What the owner does with the browser on its pages: add it, open and
@@ -51,6 +52,7 @@ function revalidateBrowser() {
 export async function enableBrowserAction(): Promise<ActionState> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
+    requireFeature("browser")
     await createBrowserServer(ctx)
     return {}
   })
@@ -64,6 +66,7 @@ export async function updateBrowserAction(
 ): Promise<ActionState<{ message: string }>> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
+    requireFeature("browser")
     await updateBrowserServer(ctx, {
       name: field(formData, "name"),
       description: field(formData, "description"),
@@ -82,6 +85,7 @@ export async function openTabAction(
   let opened: string | null = null
 
   const result = await guarded(async () => {
+    requireFeature("browser")
     const tab = await openOwnerTab(ctx, {
       url: field(formData, "url"),
       publicUrl: await publicUrlFor(ctx),
@@ -110,6 +114,7 @@ async function onTab(
   { revalidate = true }: { revalidate?: boolean } = {},
 ): Promise<ActionState> {
   const result = await guarded(async () => {
+    requireFeature("browser")
     await run()
     return {}
   })
@@ -180,6 +185,7 @@ export async function addPersistentSiteAction(
 ): Promise<ActionState> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
+    requireFeature("browser")
     await addPersistentSite(ctx, {
       host: field(formData, "host"),
       subdomains: formData.get("subdomains") === "on",
@@ -219,6 +225,7 @@ export async function saveBrowserRegionAction(
 ): Promise<ActionState<{ message: string }>> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
+    requireFeature("browser")
     await saveRegion(ctx, {
       timeZone: field(formData, "timeZone"),
       locale: field(formData, "locale"),
@@ -268,6 +275,10 @@ export async function installChromiumAction(): Promise<ActionState> {
 /** The Browser page's live part, polled while it is open. */
 export async function browserOverviewAction(): Promise<BrowserOverview | null> {
   const ctx = await requireContext()
+
+  if (!featureOn("browser")) {
+    return null
+  }
 
   try {
     return await browserOverview(ctx)

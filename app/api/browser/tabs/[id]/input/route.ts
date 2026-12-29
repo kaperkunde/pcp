@@ -10,6 +10,7 @@ import {
 import { checkRateLimit } from "@kaperkunde/security"
 import { isSameOrigin } from "@kaperkunde/security"
 import { currentSession } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -29,6 +30,10 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
+  if (!featureOn("browser")) {
+    return new Response("Not found", { status: 404 })
+  }
+
   if (!isSameOrigin(request)) {
     return problem(403, "That request did not come from PCP's own page.")
   }

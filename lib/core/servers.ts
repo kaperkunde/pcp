@@ -61,6 +61,7 @@ import {
 } from "./secrets"
 import { readSupportConfig } from "./support/config"
 import { readVoiceProviders } from "./voice/config"
+import { featureOn } from "./edition"
 
 /**
  * The registry of servers a vault can reach, and how each one is
@@ -1197,7 +1198,11 @@ export async function listServers(ctx: VaultContext): Promise<ServerSummary[]> {
     include: { _count: { select: { tools: true } } },
   })
 
-  return openServers(ctx, rows).sort(byServerName).map(summarize)
+  // A restored vault's browser stays in it, unshown, where there is none.
+  return openServers(ctx, rows)
+    .filter((row) => featureOn("browser") || row.kind !== "browser")
+    .sort(byServerName)
+    .map(summarize)
 }
 
 export async function getServer(ctx: VaultContext, id: string) {

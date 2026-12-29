@@ -13,6 +13,7 @@ import {
   MenuTrigger,
 } from "@kaperkunde/ui/menu"
 import type { ServerKind } from "@/lib/core/servers"
+import { useFeature } from "@/components/features-context"
 
 const CHOICES: Array<{
   kind: ServerKind
@@ -82,6 +83,8 @@ const CHOICES: Array<{
  * adding. The browser is offered only until it is added: there is one.
  */
 export function ServerAddMenu({ hasBrowser }: { hasBrowser: boolean }) {
+  const browser = useFeature("browser")
+
   return (
     <Menu>
       <MenuTrigger className={buttonVariants()}>
@@ -90,7 +93,7 @@ export function ServerAddMenu({ hasBrowser }: { hasBrowser: boolean }) {
       </MenuTrigger>
       <MenuContent>
         {CHOICES.filter(
-          (choice) => !(hasBrowser && choice.kind === "browser"),
+          (choice) => !((hasBrowser || !browser) && choice.kind === "browser"),
         ).map((choice) => (
           <MenuLinkItem key={choice.href} href={choice.href}>
             <IconTile kind={choice.kind} />

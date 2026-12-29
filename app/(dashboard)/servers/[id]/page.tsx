@@ -66,6 +66,7 @@ import { readDevice } from "@/lib/core/voice/device/server"
 import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const metadata: Metadata = { title: "Server" }
 
@@ -136,6 +137,11 @@ export default async function ServerPage({
   const endpoint = kind === "openapi"
   const mail = isMailKind(kind)
   const browser = kind === "browser"
+
+  // A restored vault's browser stays in it where there is none.
+  if (browser && !featureOn("browser")) {
+    notFound()
+  }
   const ssh = kind === "ssh" ? sshServerView(server) : null
   const exits = ssh ? await listExits(ctx, { serverId: server.id }) : []
   const folders = ssh ? await listStorageRoots(ctx, server.id) : []

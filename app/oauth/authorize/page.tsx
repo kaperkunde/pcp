@@ -3,8 +3,10 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 
 import { AuthShell } from "@/components/auth-shell"
+import { FeaturesProvider } from "@/components/features-context"
 import { SignInConsent } from "@/components/sign-in-consent"
 import { Card, CardContent } from "@kaperkunde/ui/card"
+import { features } from "@/lib/core/edition"
 import {
   checkAuthorizationRequest,
   consentQuery,
@@ -177,28 +179,30 @@ export default async function AuthorizePage({
         )
       }
     >
-      <SignInConsent
-        request={consentQuery(query, check.request)}
-        client={{
-          name: client.name,
-          host: client.host,
-          fromDocument: client.fromDocument,
-          returnHost: new URL(redirectUri).host || redirectUri,
-        }}
-        // A phone signs in again to a phone's token only, an assistant to
-        // an assistant's.
-        tokens={tokens
-          .filter((token) => token.voiceDevice === (phone !== null))
-          .map((token) => ({
-            id: token.id,
-            name: token.name,
-            createdAt: token.createdAt.toISOString(),
-            voiceKeys: voiceKeysStartTicked(check.request, token),
-          }))}
-        servers={servers.map(({ id, name, kind }) => ({ id, name, kind }))}
-        username={vault.name}
-        phone={phone}
-      />
+      <FeaturesProvider features={features()}>
+        <SignInConsent
+          request={consentQuery(query, check.request)}
+          client={{
+            name: client.name,
+            host: client.host,
+            fromDocument: client.fromDocument,
+            returnHost: new URL(redirectUri).host || redirectUri,
+          }}
+          // A phone signs in again to a phone's token only, an assistant to
+          // an assistant's.
+          tokens={tokens
+            .filter((token) => token.voiceDevice === (phone !== null))
+            .map((token) => ({
+              id: token.id,
+              name: token.name,
+              createdAt: token.createdAt.toISOString(),
+              voiceKeys: voiceKeysStartTicked(check.request, token),
+            }))}
+          servers={servers.map(({ id, name, kind }) => ({ id, name, kind }))}
+          username={vault.name}
+          phone={phone}
+        />
+      </FeaturesProvider>
     </AuthShell>
   )
 }
