@@ -20,16 +20,21 @@ import {
 } from "../services/signin"
 import { permissionLinkIn } from "../tools/serve"
 import { signinCaller } from "../upstream"
-import { type Channel, deviceChannel } from "./channel"
+import { readCallSkills } from "./call-skills"
+import { type Channel, channelsOf, deviceChannel, noteTurnOf } from "./channel"
+import { compactionIn, noticeCompaction } from "./compaction"
 import type { VoiceScope } from "./device-token"
 import { asVoiceError, fromOutcome, VoiceError } from "./errors"
 import {
+  COMPACTION_CHECK_EVERY_MS,
+  COMPACTION_CHECK_WAIT_MS,
   DELETE_SESSION_TIMEOUT_MS,
   DELETE_START_WAIT_MS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
+import type { TurnBody } from "./turns"
 
 /**
  * The sessions facade (contract 6): the phone starts, reads and answers
@@ -555,12 +560,17 @@ export async function startSession(
     })
   }
 
-  const pending = doStart(scope, input, before)
+  const pending = (async () => {
+    const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
+    channel.task = { ...input, skills }
+    return doStart(scope, { ...input, skills }, before)
+  })()
   channel.start = { pending } satisfies Start
 
   try {
     const done = await pending
     channel.start = { done } satisfies Start
+    channel.sessionId ??= done.session_id
 
     if (channel.deleted) {
       if (channel.removeLate) await removeStarted(scope, done)
@@ -830,12 +840,83 @@ const STATES = [
   "unknown",
 ]
 
-const statusOf = (scope: VoiceScope, sessionId: string, events: number) =>
-  read<Status>(scope, "session_status", {
+/** Its status, and to its call whether its context was compacted since. */
+async function statusOf(
+  scope: VoiceScope,
+  sessionId: string,
+  events: number,
+): Promise<Status> {
+  const calls = channelsOf(scope.vaultId).filter(
+    (channel) =>
+      channel.deviceTokenId === scope.tokenId &&
+      channel.sessionId === sessionId,
+  )
+  for (const channel of calls) channel.statusReadAt = Date.now()
+
+  const status = await read<Status>(scope, "session_status", {
     session_id: sessionId,
     events,
     messages: events > 1 ? 3 : 0,
   })
+  const last = compactionIn(status)
+
+  for (const channel of calls) {
+    if (last === undefined) {
+      // A service that does not say is not asked again for this call.
+      channel.statusReadAt = Number.POSITIVE_INFINITY
+    } else if (last) {
+      await noticeCompaction(scope.ctx, channel, sessionId, last)
+    }
+  }
+
+  return status
+}
+
+/**
+ * As a turn arrives: whether its session's context was compacted since, so
+ * that the rules go with this turn. Asked only where the phone's level
+ * allows it outright (never a request to the owner for it) and nothing read
+ * the status lately. A turn that a held call takes does not wait for it: the
+ * rules then go with the next answer. It never fails the turn.
+ */
+export async function checkCompaction(
+  scope: VoiceScope,
+  channel: Channel,
+  body: Pick<TurnBody, "session_id" | "lang" | "handled_locally">,
+): Promise<void> {
+  noteTurnOf(channel, body)
+  const { sessionId } = channel
+
+  if (!sessionId || body.handled_locally || channel.call === "ended") {
+    return
+  }
+
+  if (
+    !channel.statusCheck &&
+    Date.now() - channel.statusReadAt >= COMPACTION_CHECK_EVERY_MS
+  ) {
+    channel.statusReadAt = Date.now()
+    const look = lookForCompaction(scope, sessionId).catch(() => undefined)
+    const check = within(look, COMPACTION_CHECK_WAIT_MS, undefined).then(() => {
+      channel.statusCheck = null
+    })
+    channel.statusCheck = check
+  }
+
+  if (!channel.held) await channel.statusCheck
+}
+
+async function lookForCompaction(
+  scope: VoiceScope,
+  sessionId: string,
+): Promise<void> {
+  const { server } = await requireProvider(scope)
+  const tool = server.tools.find((one) => one.name === "session_status")
+
+  if (tool?.access === "allowed" && !tool.grouping) {
+    await statusOf(scope, sessionId, 1)
+  }
+}
 
 export async function sessionView(scope: VoiceScope, sessionId: string) {
   const status = await statusOf(scope, sessionId, 10)

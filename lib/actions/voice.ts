@@ -10,6 +10,7 @@ import {
   removeVoiceProvider,
   renewEndpointProvider,
 } from "@/lib/core/voice/config"
+import { writeCallSkills } from "@/lib/core/voice/call-skills"
 import { isKeyedKind, parseTypedVoices } from "@/lib/core/voice/providers"
 import { speechEndpoint, voiceServices } from "@/lib/core/voice/target"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
@@ -163,6 +164,22 @@ export async function removeVoiceProviderAction(
   const result = await guarded(async () => {
     await removeVoiceProvider(ctx, field(formData, "id"))
     return { message: "Removed." }
+  })
+
+  refresh()
+  return result
+}
+
+/** The skills a session loads for a voice call: the ones ticked. */
+export async function saveCallSkillsAction(
+  _previous: VoiceResult,
+  formData: FormData,
+): Promise<VoiceResult> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    await writeCallSkills(ctx, formData.getAll("skill").map(String))
+    return { message: "Saved." }
   })
 
   refresh()

@@ -206,7 +206,7 @@ describe("the owner's save", () => {
 })
 
 describe("delivery", () => {
-  it("puts the owner's instructions right after the memory lead", () => {
+  it("puts the owner's instructions right after what PCP must say first", () => {
     const text = buildInstructions([], {
       memories: { shared: [], always: [] },
       ownerInstructions: "- Answer in French.",
@@ -214,9 +214,16 @@ describe("delivery", () => {
     const lines = text.split("\n")
 
     expect(lines[0]).toContain("CALL THE search TOOL WITH NO ARGUMENTS")
-    expect(lines[1]).toBe(INSTRUCTIONS_LEAD)
-    expect(lines[2]).toBe("- Answer in French.")
-    expect(lines[3]).toContain("PCP is a gateway")
+    expect(lines[1]).toContain("After your context was compacted")
+    expect(lines[1]).not.toContain("skill")
+    expect(lines[2]).toBe(INSTRUCTIONS_LEAD)
+    expect(lines[3]).toBe("- Answer in French.")
+    expect(lines[4]).toContain("PCP is a gateway")
+    expect(
+      buildInstructions([], {
+        skills: [{ name: "tidy", description: "Tidies." }],
+      }).split("\n")[0],
+    ).toContain("the ref of each skill you were following")
     expect(buildInstructions([], { ownerInstructions: "  " })).not.toContain(
       INSTRUCTIONS_LEAD,
     )

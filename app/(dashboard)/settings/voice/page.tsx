@@ -7,9 +7,12 @@ import { PageColumn, PageHeader } from "@kaperkunde/ui/page"
 import { LocalDate } from "@/components/local-date"
 import {
   AddVoiceProvider,
+  CallSkills,
   UseEndpointForVoice,
   VoiceProviderCard,
 } from "@/components/voice-settings"
+import { skillsFor } from "@/lib/core/skills"
+import { readCallSkills } from "@/lib/core/voice/call-skills"
 import { orqModels } from "@/lib/core/voice/orq-models"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { voiceOverview } from "@/lib/core/voice/setup"
@@ -30,9 +33,11 @@ export default async function VoiceSettingsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
   const ctx = await requireContext()
-  const [{ use }, overview] = await Promise.all([
+  const [{ use }, overview, skills, callSkills] = await Promise.all([
     searchParams,
     voiceOverview(ctx),
+    skillsFor(ctx, null, null),
+    readCallSkills(ctx),
   ])
   const voiceServer = await ensureVoiceServer(ctx)
   const { providers, candidates, services, phones, secrets } = overview
@@ -113,6 +118,15 @@ export default async function VoiceSettingsPage({
         services={services}
         secrets={secrets}
         wantedService={wantedService}
+      />
+
+      <CallSkills
+        skills={skills.map(({ id, name, description }) => ({
+          id,
+          name,
+          description,
+        }))}
+        chosen={callSkills.map((skill) => skill.id)}
       />
 
       <ListSection

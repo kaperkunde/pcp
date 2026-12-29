@@ -157,13 +157,26 @@ export function fallbackNote(lines: FallbackLine[]): string {
 /**
  * The message a turn sends to a session that is not listening. It stays in
  * the session's context for good, so it is only the turn; `full` adds what
- * the first message said once, for a session that may not know it (any more).
+ * the first message said once, for a session that may not know it (any more),
+ * and `rules` all of it, for one whose context was compacted.
  */
 export function turnMessage(
   voiceId: string,
   turn: KeptTurn,
-  { note = null, full }: { note?: string | null; full: boolean },
+  {
+    note = null,
+    full,
+    rules = null,
+  }: { note?: string | null; full: boolean; rules?: string | null },
 ): string {
+  if (rules) {
+    return [
+      [...turnLines(turn), ...(note ? [note] : [])].join("\n"),
+      rules,
+      ...(wantsReply(turn) ? [REPLY_DUE] : []),
+    ].join("\n\n")
+  }
+
   return [
     ...turnLines(turn),
     ...(note ? [note] : []),

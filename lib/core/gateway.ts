@@ -871,6 +871,14 @@ function memoryLead(memories: InstructionMemories | null): string[] {
 }
 
 /**
+ * What a session does once its context was compacted: what it read of the
+ * owner's rules and skills is then a summary at best. Said early, as clients
+ * cut the instructions short.
+ */
+const compactionRule = (skills: boolean): string =>
+  `After your context was compacted, before you go on: call search with no arguments again${skills ? ", and with the ref of each skill you were following" : ""}. A summary does not hold them.`
+
+/**
  * read_memory's description. Clients that defer tools show only its first
  * words until the tool is loaded (Claude's apps: some 25 characters after
  * the connector's name, observed 2026-11-02). Since #113 it is reached
@@ -1025,12 +1033,13 @@ export function buildInstructions(
 ): string {
   // Clients cut instructions short: the owner's own come right after what
   // must be said first.
-  const lead = [
-    ...memoryLead(memories),
-    ...instructionsBlock(ownerInstructions),
-  ]
   const skillLines = skillInstructions(skills)
   const hasSkills = skillLines.length > 0
+  const lead = [
+    ...memoryLead(memories),
+    compactionRule(hasSkills),
+    ...instructionsBlock(ownerInstructions),
+  ]
 
   if (servers.length === 0) {
     return [
@@ -6520,7 +6529,7 @@ export function buildGatewayServer(
   register({
     name: "get_settings",
     title: "Read the owner's settings",
-    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, and this assistant's own instructions. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
+    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls, and this assistant's own instructions. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
     input: z.object({}),
     output: z.object({
       settings: z.array(
@@ -6624,7 +6633,7 @@ export function buildGatewayServer(
   register({
     name: "propose_settings_change",
     title: "Propose a settings change",
-    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, or this assistant's own instructions (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls, or this assistant's own instructions (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({
       changes: z
         .object({
@@ -6751,6 +6760,10 @@ export function buildGatewayServer(
           update_channel: settingArg(
             "update_channel",
             "Releases only (stable), or develop's builds as well.",
+          ),
+          voice_call_skills: settingArg(
+            "voice_call_skills",
+            "The names of the shared skills a session loads for a voice call with the owner, separated by commas: the whole new list. Null for none.",
           ),
           own_instructions: settingArg(
             "own_instructions",

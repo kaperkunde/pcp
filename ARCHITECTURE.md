@@ -5634,8 +5634,32 @@ that the words approve nothing and how to answer are in the session's first
 message. PCP adds them to a turn's message again (`channel.ts needsFull`) for
 the first one a session gets, after a short one it spoke nothing after, and
 after every `MAX_SHORT_TURN_MESSAGES` short ones: a session with an older first
-message, or whose context was compacted, still learns how to answer. The turns
-in a tool's answer are as short, and leave out what does not apply.
+message, or whose context was compacted unseen, still learns how to answer. The
+turns in a tool's answer are as short, and leave out what does not apply.
+
+A session whose context was compacted has only a summary of its first message.
+The sessions service names the last compaction in `session_status`
+(`last_compaction`), whatever started it, and PCP reads it (`voice/compaction.ts`)
+in every status the phone asks for and, where nothing read one in the last
+`COMPACTION_CHECK_EVERY_MS`, as a turn arrives: only where the phone's level
+for that tool is Allowed, so it never makes a request to the owner, and a turn
+waits at most `COMPACTION_CHECK_WAIT_MS` for it, one for a held call not at all.
+A compaction PCP did not know of makes the call's rules due once
+(`session-task.ts rulesAgain`: the first message without its start, framed as
+PCP's reminder, and the skills to load again). They go with whatever the
+session gets next: the turn's message, in place of the lines above, or
+`rules` in the answer of a voice tool. What failed to arrive stays due. For a
+call whose start PCP forgot as it restarted, the rules are the ones every app
+can follow. A service that does not name compactions is not asked again.
+
+The owner chooses which of their shared skills a call follows
+(`voice/call-skills.ts`, the vault's `voiceSkills` setting, at most
+`MAX_CALL_SKILLS`); the first message and the reminder name them by ref, never
+their text, as skills change and can be long. An assistant proposes the choice
+(`voice_call_skills` of `propose_settings_change`), of skills it sees. A session
+that is on no call has no channel for PCP to speak through: the gateway's
+instructions, which survive a compaction, say near their start to read the
+standing rules and the skills in use again after one.
 
 The service that carries the message puts words of its own around it, as from
 another session, which PCP cannot leave out. Only a held `listen` or `ask`
@@ -7360,7 +7384,7 @@ provider and key; search's embeddings model and what it embeds; the
 browser's time zone and language; the default time the duplicate guard
 remembers a call, and one tool's own; the cleanup's schedule and how many
 days of the log are kept; the machine's resources; the update check and its
-channel; and the asking token's own instructions. `get_settings` (Read) answers each with its value now in
+channel; the skills of voice calls; and the asking token's own instructions. `get_settings` (Read) answers each with its value now in
 words, its bounds or choices, and whether it can be proposed yet (the AI
 agent's and the embeddings' only once the owner set them up), with a key by
 the secret's name only for a token that may list secrets (else "set").

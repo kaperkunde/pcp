@@ -11,6 +11,7 @@ import { setupVault } from "../vault"
 import {
   deviceChannel,
   forgetChannels,
+  noteCompacted,
   noteFallback,
   openStream,
   postTurn,
@@ -55,6 +56,7 @@ type Structured = {
   shown: string | null
   reply_due: string | null
   phone_said?: string
+  rules?: string
   turns: Array<Record<string, unknown> & { heard: string }>
 }
 
@@ -678,6 +680,66 @@ describe("a line the phone said in its place", () => {
     noteFallback(channel, line(first.n))
 
     expect((await listen()).structuredContent.reply_due).not.toBeNull()
+  })
+})
+
+describe("the rules after a compaction", () => {
+  const listen = () => run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+  const RULES = "The rules of this call."
+  const compacted = (seq: number, sessionId = "s1") =>
+    noteCompacted(channel, { sessionId, seq, at: null, rules: RULES })
+  const toSession = (over: Partial<TurnBody> = {}) =>
+    turn({ session_id: "s1", session_attached: true, ...over })
+  const message = (body: TurnBody) =>
+    (postTurn(channel, body) as { message: string }).message
+
+  it("go once with the next answer, whichever tool's", async () => {
+    phoneOn()
+    channel.sessionId = "s1"
+    compacted(1)
+    const next = await run("speak", { voice_id: VOICE, text: "Done." })
+    expect(next.structuredContent.rules).toBe(RULES)
+    expect(next.content[0]!.text).toContain(RULES)
+    expect((await listen()).structuredContent.rules).toBeUndefined()
+
+    compacted(2)
+    expect((await listen()).structuredContent.rules).toBe(RULES)
+  })
+
+  it("go once with the next turn's message, after the words", () => {
+    message(toSession())
+    turnSent(channel, [...channel.inbox.keys()][0]!)
+    compacted(1)
+    const body = toSession({ heard: "What now?", local: [] })
+    const sent = message(body)
+    expect(sent.startsWith(`[voice ${body.n}] What now?\n\n${RULES}`)).toBe(
+      true,
+    )
+    expect(sent).toContain("Reply now")
+    turnSent(channel, body.turn_id)
+
+    expect(message(toSession())).not.toContain(RULES)
+  })
+
+  it("stay due when the message did not go, and in one on its way are not said twice", async () => {
+    phoneOn()
+    compacted(1)
+    const body = toSession()
+    expect(message(body)).toContain(RULES)
+    expect((await listen()).structuredContent.rules).toBeUndefined()
+    turnNotSent(channel, body.turn_id)
+
+    // The turn goes with this answer instead, and so do they.
+    expect((await listen()).structuredContent.rules).toBe(RULES)
+  })
+
+  it("are another session's no more, nor of a call that ended", async () => {
+    phoneOn()
+    compacted(1)
+    expect(message(toSession({ session_id: "s2" }))).not.toContain(RULES)
+    channel.sessionId = "s1"
+    setCallState(channel, "ended")
+    expect((await listen()).structuredContent.rules).toBeUndefined()
   })
 })
 
