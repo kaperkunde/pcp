@@ -76,7 +76,9 @@ import {
   loadGatewayServers,
   type GatewayScope,
 } from "../gateway"
-import { entryCall } from "../test-handles"
+import { catalogueHandle, entryCall } from "../test-handles"
+import { setToolAccess } from "../tool-access"
+import type { ToolLevel } from "../constants"
 import { prepareServiceSettings } from "./changes"
 import {
   fakeRepositoryTarball,
@@ -2754,8 +2756,13 @@ describe("an image update", { timeout: 30_000 }, () => {
       name: "Claude",
       allowAllServers: true,
     })
-    const tokenId = (await resolveApiToken(token))!.tokenId
-    return { ...result, service: await getServer(ctx, result.id), tokenId }
+    const resolved = (await resolveApiToken(token))!
+    return {
+      ...result,
+      service: await getServer(ctx, result.id),
+      tokenId: resolved.tokenId,
+      resolved,
+    }
   }
 
   function textOf(result: { content: unknown }): string {
@@ -2913,6 +2920,163 @@ describe("an image update", { timeout: 30_000 }, () => {
     expect(done.isError).toBe(true)
     expect(textOf(done)).toMatch(/changed since this was asked/)
     expect(docker.state().containers["pcp-docs"]!.image).toBe(NEWER)
+  })
+
+  describe("through the gateway, at the tool's level", () => {
+    /** The gateway as the token meets it with update at `level`. */
+    async function connected(
+      {
+        resolved,
+        service,
+      }: Pick<
+        Awaited<ReturnType<typeof launchedWithToken>>,
+        "resolved" | "service"
+      >,
+      level: ToolLevel,
+    ) {
+      await setToolAccess(ctx, resolved.tokenId, service.id, "update", level)
+      const scope: GatewayScope = { ...resolved, ...PUBLIC, runCode: true }
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+        serverSide,
+      )
+      const client = new Client({ name: "test", version: "1.0.0" })
+      await client.connect(clientSide)
+      const read = (answer: { content: unknown; isError?: boolean }) => ({
+        isError: answer.isError === true,
+        text: textOf(answer),
+      })
+
+      return {
+        update: async (args: Record<string, unknown> = {}) =>
+          read(
+            await client.callTool({
+              name: "execute_write",
+              arguments: {
+                call_handle: await catalogueHandle(
+                  scope,
+                  service.slug,
+                  "update",
+                ),
+                arguments: args,
+              },
+            }),
+          ),
+        program: async () =>
+          read(
+            await client.callTool({
+              name: "run_write",
+              arguments: {
+                code: `return await pcp.call("${service.slug}", "update", {})`,
+              },
+            }),
+          ),
+        check: async (id: string) =>
+          read(await client.callTool(entryCall("check_permission", { id }))),
+      }
+    }
+
+    const image = () => docker.state().containers["pcp-docs"]!.image
+    const requests = () =>
+      db().permissionRequest.findMany({ orderBy: { createdAt: "asc" } })
+
+    it.each(["ask", "agent", "allowed"] as const)(
+      "asks the owner once at %s, and their yes updates it once",
+      async (level) => {
+        const launched = await launchedWithToken()
+        const { update, check } = await connected(launched, level)
+
+        const asked = await update()
+        expect(asked.text).toMatch(/Not done yet/)
+        expect(asked.text).toContain(NEWER)
+        // Made again while it waits, the call names the request to check.
+        const again = (await update()).text
+        const rows = await requests()
+        expect(rows.map((row) => row.kind)).toEqual(["service_change"])
+        const id = rows[0]!.id
+        expect(asked.text).toContain(id)
+        expect(again).toContain(`waiting for their answer`)
+        expect(again).toContain(`check_permission with id "${id}"`)
+        expect(image()).toBe(`ghcr.io/example/docs@${DIGEST}`)
+
+        const done = await decidePermission(ctx, id, "allow_once", PUBLIC)
+        expect(done.isError).not.toBe(true)
+        expect(image()).toBe(NEWER)
+        expect((await check(id)).text).toMatch(/now runs .*sha256:b+/)
+
+        // The answer is used up: another yes does nothing, nor does the same
+        // call.
+        const runs = () =>
+          docker.state().calls.filter((call) => call[0] === "run").length
+        const before = runs()
+        await decidePermission(ctx, id, "allow_once", PUBLIC)
+        expect((await update()).text).toMatch(/The owner allowed it and it ran/)
+        expect(runs()).toBe(before)
+        expect(await requests()).toHaveLength(1)
+      },
+    )
+
+    it("asks once from a program too, which stops there", async () => {
+      const launched = await launchedWithToken()
+      const { program } = await connected(launched, "ask")
+
+      expect((await program()).text).toMatch(/permissions\//)
+      expect((await requests()).map((row) => row.kind)).toEqual([
+        "service_change",
+      ])
+    })
+
+    it("refuses a blocked one before anything reaches the SSH server or the owner", async () => {
+      const launched = await launchedWithToken()
+      const { update } = await connected(launched, "blocked")
+      const calls = docker.state().calls.length
+
+      const refused = await update()
+
+      expect(refused.isError).toBe(true)
+      expect(refused.text).toMatch(/blocked/)
+      expect(docker.state().calls).toHaveLength(calls)
+      expect(await requests()).toEqual([])
+    })
+
+    it("changes nothing when the owner declines", async () => {
+      const launched = await launchedWithToken()
+      const { update, check } = await connected(launched, "ask")
+      await update()
+      const { id } = (await requests())[0]!
+
+      await decidePermission(ctx, id, "decline", PUBLIC)
+
+      expect((await check(id)).text).toMatch(/declined|said no/i)
+      expect(image()).toBe(`ghcr.io/example/docs@${DIGEST}`)
+    })
+
+    it("updates only to the image shown, also when the tag moved on since", async () => {
+      const launched = await launchedWithToken()
+      const { update } = await connected(launched, "ask")
+      await update()
+      const { id } = (await requests())[0]!
+      docker.update((state) => {
+        state.digest = `sha256:${"c".repeat(64)}`
+      })
+
+      await decidePermission(ctx, id, "allow_once", PUBLIC)
+
+      expect(image()).toBe(NEWER)
+    })
+
+    it("still asks about the service's other tools first", async () => {
+      const { service, tokenId } = await launchedWithToken()
+      await setToolAccess(ctx, tokenId, service.id, "restart", "ask")
+      const served = (
+        await loadGatewayServers({ ctx, tokenId, serverIds: null })
+      ).find((entry) => entry.id === service.id)!
+      const level = (name: string) =>
+        served.tools.find((tool) => tool.name === name)!.access
+
+      expect(level("restart")).toBe("ask")
+      expect(level("update")).toBe("allowed")
+    })
   })
 })
 
