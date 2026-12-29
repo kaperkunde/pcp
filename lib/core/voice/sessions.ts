@@ -78,6 +78,13 @@ const ASKED_TOOLS = ["answer_permission"]
  */
 export const REMOVAL_TOOLS = ["delete_session", "archive_session"]
 
+/**
+ * Moves what a session waits on to the background, so that it reads the
+ * owner's words sooner (background.ts). As REMOVAL_TOOLS: asked for with the
+ * rest, and a phone without it works as before.
+ */
+export const BACKGROUND_TOOL = "background_work"
+
 /** What a session may be started with, asked for with the rest as well. */
 const CHOICE_TOOLS = ["list_models", "list_environments"]
 
@@ -309,7 +316,12 @@ export async function requestAccess(
 ) {
   const { server } = await requireProvider(scope, provider)
   const levels = [
-    ...[...ALLOWED_TOOLS, ...REMOVAL_TOOLS, ...CHOICE_TOOLS].map((tool) => ({
+    ...[
+      ...ALLOWED_TOOLS,
+      ...REMOVAL_TOOLS,
+      ...CHOICE_TOOLS,
+      BACKGROUND_TOOL,
+    ].map((tool) => ({
       tool,
       access: "allowed" as const,
     })),

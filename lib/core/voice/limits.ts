@@ -58,6 +58,16 @@ export const MAX_SAY_CHARS = 1_200
 export const FALLBACK_AFTER_MS = 2 * SECOND
 export const MAX_FALLBACK_CHARS = 500
 export const MAX_KEPT_FALLBACKS = 20
+/**
+ * How long after the owner's words went to a busy session its running work
+ * is moved to the background, while it says nothing (background.ts). The
+ * first is before the phone would speak in its place.
+ */
+export const BACKGROUND_AFTER_MS: readonly number[] = [
+  1.5 * SECOND,
+  6 * SECOND,
+  15 * SECOND,
+]
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
