@@ -141,6 +141,16 @@ export const VOICE_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /voice/providers: a key typed in the app. */
 export const TYPED_KEY_RATE: RateLimit = { max: 10, windowMs: HOUR }
 
+/** The skills the owner may choose for voice calls: each is read whole. */
+export const MAX_CALL_SKILLS = 5
+/**
+ * Whether the session's context was compacted is asked as a turn arrives,
+ * unless something read its status this lately; a turn that goes as a
+ * message waits at most this long for the answer.
+ */
+export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
+export const COMPACTION_CHECK_WAIT_MS = 1_500
+
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60
 /** A server's or tool's name in a request's details. */

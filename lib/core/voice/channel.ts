@@ -22,6 +22,7 @@ import {
   pendingDeviceCalls,
   type RequestOutcome,
 } from "./link"
+import type { SessionTaskInput } from "./session-task"
 import type { ShownContent } from "./show"
 import {
   cleanSpoken,
@@ -122,6 +123,19 @@ type Fallback = FallbackLine & {
 }
 
 /**
+ * The session's last compaction PCP knows of, and the call's rules, which it
+ * is given again once for it (compaction.ts).
+ */
+type Compacted = {
+  sessionId: string
+  seq: number | null
+  at: string | null
+  rules: string
+  /** As a fallback's: "sending" in a message on its way, with this turn. */
+  told: "no" | "yes" | { sending: string }
+}
+
+/**
  * What PCP knows of what the session does, for a phone that has to say
  * something in its place: whether it is at work, the last status it gave,
  * and the tools it called through PCP lately, newest first.
@@ -189,6 +203,17 @@ export type Channel = {
    * ones since one said how to answer, and whether it spoke after the last.
    */
   messaged: { sessionId: string; short: number; answered: boolean } | null
+  /** The session of the call, once PCP knows it. */
+  sessionId: string | null
+  /** The language the owner speaks, as their last turn had it. */
+  lang: "en" | "nl"
+  /** What its first message was written from; null when PCP forgot it. */
+  task: SessionTaskInput | null
+  compacted: Compacted | null
+  /** When its status was last read or asked for (sessions.ts). */
+  statusReadAt: number
+  /** The look a turn waits for: one that arrives meanwhile stays behind it. */
+  statusCheck: Promise<void> | null
   activity: Activity
   held: Held | null
   call: CallState
@@ -301,6 +326,12 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     coveredTurn: 0,
     fallbacks: [],
     messaged: null,
+    sessionId: null,
+    lang: "en",
+    task: null,
+    compacted: null,
+    statusReadAt: 0,
+    statusCheck: null,
     activity: idleActivity(),
     held: null,
     call: "live",
@@ -645,6 +676,44 @@ function settleFallbacks(
   }
 }
 
+// ---- The rules, after a compaction ------------------------------------------
+
+/** The session's context was compacted: its rules are due, once. */
+export function noteCompacted(
+  channel: Channel,
+  compacted: Omit<Compacted, "told">,
+): void {
+  channel.compacted = { ...compacted, told: "no" }
+}
+
+const rulesDue = ({ compacted }: Channel, sessionId: string | null) =>
+  compacted?.told === "no" && compacted.sessionId === sessionId
+    ? compacted
+    : null
+
+/** The call's rules where they are due, for an answer that is read. */
+export function takeRules(channel: Channel): string | null {
+  const due = rulesDue(channel, channel.sessionId)
+  if (!due) return null
+
+  due.told = "yes"
+  return due.rules
+}
+
+/** The rules a message carried reached the session with it, or did not. */
+function settleRules(
+  { compacted }: Channel,
+  turnId: string,
+  told: "yes" | "no",
+): void {
+  if (
+    typeof compacted?.told === "object" &&
+    compacted.told.sending === turnId
+  ) {
+    compacted.told = told
+  }
+}
+
 // ---- Says -----------------------------------------------------------------
 
 const isOver = (entry: SayEntry) =>
@@ -899,6 +968,7 @@ export function takeTurns(channel: Channel): TurnEntry[] {
 
   for (const [id, entry] of taken) {
     settleFallbacks(channel, id, "no")
+    settleRules(channel, id, "no")
     markDelivered(channel, id, entry.turn)
   }
   if (taken.length > 0) noteThrough(channel)
@@ -934,6 +1004,15 @@ function noteMessaged(channel: Channel, entry: TurnEntry): void {
   }
 }
 
+/** Which session a turn is for, and the language it is in. */
+export function noteTurnOf(
+  channel: Channel,
+  { session_id, lang }: Pick<TurnBody, "session_id" | "lang">,
+): void {
+  if (session_id !== null) channel.sessionId = session_id
+  channel.lang = lang.toLowerCase().startsWith("nl") ? "nl" : "en"
+}
+
 /**
  * One turn of the owner's, routed (contract 5.4): to a held call, else kept
  * (a turn the phone answered itself, or one before the session is there),
@@ -944,6 +1023,7 @@ function noteMessaged(channel: Channel, entry: TurnEntry): void {
 export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   channel.lastUsed = Date.now()
   const interrupted = body.interrupted
+  noteTurnOf(channel, body)
 
   if (channel.delivered.has(body.turn_id)) {
     return { route: "duplicate" }
@@ -1006,11 +1086,14 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     if (entry.message === undefined) {
       const lines = untold(channel)
       for (const line of lines) line.told = { sending: body.turn_id }
-      const full = needsFull(channel, body.session_id!)
+      const due = rulesDue(channel, body.session_id)
+      if (due) due.told = { sending: body.turn_id }
+      const full = due !== null || needsFull(channel, body.session_id!)
       entry.message = {
         text: turnMessage(channel.voiceId, entry.turn, {
           note: lines.length > 0 ? fallbackNote(lines) : null,
           full,
+          rules: due?.rules,
         }),
         full,
         sessionId: body.session_id!,
@@ -1033,6 +1116,7 @@ export function turnSent(channel: Channel, turnId: string): void {
 
   if (entry) {
     settleFallbacks(channel, turnId, "yes")
+    settleRules(channel, turnId, "yes")
     noteMessaged(channel, entry)
     markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
@@ -1228,6 +1312,8 @@ export function deleteChannel(
   channel.replyDue = false
   channel.fallbacks = []
   channel.messaged = null
+  channel.task = null
+  channel.compacted = null
   channel.activity = idleActivity()
 
   return { channel, shown }

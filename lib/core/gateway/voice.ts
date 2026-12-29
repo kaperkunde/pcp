@@ -14,6 +14,7 @@ import {
   speak,
   speakerChannel,
   takeFallbackNote,
+  takeRules,
   takeTurns,
   waitSpoken,
   type Channel,
@@ -111,6 +112,12 @@ const shared = {
     .describe(
       "Only when the phone said a line in your place since you last heard: what, and why.",
     ),
+  rules: z
+    .string()
+    .optional()
+    .describe(
+      "Only once after your context was compacted: the call's standing rules again, whole.",
+    ),
 }
 
 export function registerVoiceTools(
@@ -165,8 +172,9 @@ export function registerVoiceTools(
     /** False when nobody reads this answer, or a newer call took over. */
     read: boolean,
   ) => {
-    const phoneSaid =
-      read && channel.call !== "ended" ? takeFallbackNote(channel) : null
+    const heard = read && channel.call !== "ended"
+    const phoneSaid = heard ? takeFallbackNote(channel) : null
+    const rules = heard ? takeRules(channel) : null
     const replyDue =
       channel.replyDue && channel.call !== "ended" ? REPLY_DUE : null
 
@@ -178,12 +186,14 @@ export function registerVoiceTools(
         call: channel.call,
         reply_due: replyDue,
         ...(phoneSaid ? { phone_said: phoneSaid } : {}),
+        ...(rules ? { rules } : {}),
       },
       {
         text: [
           ...(said ? [said] : []),
           ...(turns.length > 0 ? [`${HEARD}\n${turnsText(turns)}`] : []),
           ...(phoneSaid ? [phoneSaid] : []),
+          ...(rules ? [rules] : []),
           ...(replyDue ? [replyDue] : []),
         ].join("\n\n"),
       },

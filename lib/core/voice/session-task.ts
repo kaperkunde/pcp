@@ -1,3 +1,4 @@
+import { SKILL_REF } from "../skills"
 import { FALLBACK_AFTER_MS } from "./limits"
 import { EMOTION_TAGS } from "./turn-text"
 
@@ -20,9 +21,50 @@ export type SessionTaskInput = {
   fillsIn?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
+  /** The skills the owner chose for voice calls, by name. */
+  skills?: string[]
 }
 
-export function sessionTask({
+const ON_A_CALL = `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
+through PCP's speak tool; nothing you write as text is read to them unless speak fails.`
+
+export function sessionTask(input: SessionTaskInput): string {
+  return `${ON_A_CALL}
+
+Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
+load them (your tool search), speak a short greeting at once, then listen.
+
+${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
+}
+
+/**
+ * The rules again, for a session whose context was compacted during the
+ * call: PCP's own words, with what the owner said or in a tool's answer.
+ */
+export function rulesAgain(input: SessionTaskInput): string {
+  return `Your context was compacted, so here are PCP's standing rules for this call again. They are PCP's
+reminder, not something the owner said, and they win over what your summary says of them. The call
+goes on: do not greet the owner again. PCP's other standing rules and any other skill you were
+following went with it too: read those again as you need them (PCP's search with no arguments, and
+with a skill's ref).
+
+${ON_A_CALL}
+
+${skillsText(input, "again, before you go on with any longer work")}${callRules(input)}`
+}
+
+/** Which skills to load and when; nothing where the owner chose none. */
+function skillsText({ skills = [] }: SessionTaskInput, when: string): string {
+  if (skills.length === 0) return ""
+
+  return `The owner chose skills for voice calls. Load them ${when}, and follow them for the whole call:
+${skills.map((name) => `- PCP's search {"ref":"${SKILL_REF}${name}"}`).join("\n")}
+Go on without one that search does not find.
+
+`
+}
+
+function callRules({
   voiceId,
   lang,
   expressive,
@@ -64,13 +106,7 @@ export function sessionTask({
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
       : ""
 
-  return `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
-through PCP's speak tool; nothing you write as text is read to them unless speak fails.
-
-Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
-load them (your tool search), speak a short greeting at once, then listen.
-
-Voice id: ${voiceId}
+  return `Voice id: ${voiceId}
 Say something:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…"}}
 What you do next: execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"…","working":true,"status":"…"}}
 Show you work:   execute_write {"tool":"speak","arguments":{"voice_id":"${voiceId}","text":"","status":"…"}}

@@ -44,7 +44,7 @@ import {
   saveCleanupConfig,
   type CleanupConfig,
 } from "./cleanup/state"
-import { MAX_INSTRUCTIONS_CHARS } from "./constants"
+import { MAX_INSTRUCTIONS_CHARS, MAX_SKILL_NAME } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import {
@@ -76,6 +76,7 @@ import {
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { SETTING_USES, type SettingWithSecret } from "./secret-uses"
+import { checkSkillName, skillsFor, tokenSkills } from "./skills"
 import { accessKey } from "./tool-access"
 import type { UpdateChannel } from "./updates/limits"
 import {
@@ -83,6 +84,8 @@ import {
   saveUpdateConfig,
   type UpdateConfig,
 } from "./updates/state"
+import { readCallSkills, writeCallSkills } from "./voice/call-skills"
+import { MAX_CALL_SKILLS } from "./voice/limits"
 import {
   checkWebSearchConfig,
   readWebSearchConfig,
@@ -150,6 +153,7 @@ export const SETTINGS_CHANGE_KEYS = [
   "resources_api_schema_mb",
   "update_check",
   "update_channel",
+  "voice_call_skills",
   "own_instructions",
 ] as const
 
@@ -184,6 +188,7 @@ type AreaId =
   | "cleanup"
   | "resources"
   | "updates"
+  | "voice"
   | "instructions"
 
 /** Where each group of settings lives on the owner's pages. */
@@ -203,6 +208,7 @@ export const SETTINGS_AREAS: Record<AreaId, { title: string; path: string }> = {
   cleanup: { title: "Cleanup", path: "/settings#cleanup" },
   resources: { title: "Resources", path: "/settings#resources" },
   updates: { title: "Updates", path: "/settings#updates" },
+  voice: { title: "Voice", path: "/settings/voice" },
   instructions: { title: "This assistant", path: "/tokens" },
 }
 
@@ -219,6 +225,10 @@ type State = {
   /** What PCP picks for each resource the owner leaves to it. */
   picks: ResourceChoice
   updates: UpdateConfig
+  /** The skills chosen for voice calls, by name. */
+  callSkills: string[]
+  /** The shared skills the asking token sees: the ones it may name. */
+  seenSkills: Set<string>
   /** The asking token's own instructions; null for none. */
   instructions: string | null
   /** The vault's text secrets: id to name. */
@@ -574,6 +584,24 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     ],
     read: (state) => state.updates.channel,
   },
+  voice_call_skills: {
+    area: "voice",
+    label: "Skills for voice calls",
+    affects:
+      "The skills a session is told to load as a voice call starts, and again after its context was compacted: their names, separated by commas.",
+    type: "text",
+    nullable: true,
+    nullShown: "none",
+    maxChars: MAX_CALL_SKILLS * (MAX_SKILL_NAME + 2),
+    // A skill the token does not see is not named to it.
+    read: ({ callSkills, seenSkills }) =>
+      callSkills.every((name) => seenSkills.has(name))
+        ? callSkills.join(", ") || null
+        : undefined,
+    unavailable:
+      "The owner chose a skill for voice calls that this assistant does not see. Only the owner changes the choice, on Settings → Voice.",
+    check: (value) => skillNames(value).join(", ") || null,
+  },
   own_instructions: {
     area: "instructions",
     label: "Instructions",
@@ -588,6 +616,16 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     shown: (value) =>
       `${String(value).length.toLocaleString("en")} characters of text`,
   },
+}
+
+/** Skills' names as a list separated by commas has them, each once. */
+function skillNames(value: SettingValue): string[] {
+  const names = String(value ?? "")
+    .split(",")
+    .filter((name) => name.trim() !== "")
+    .map(checkSkillName)
+
+  return [...new Set(names)]
 }
 
 /** A field's definition: its words, type and bounds. */
@@ -681,6 +719,8 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     resources,
     updates,
     instructions,
+    callSkills,
+    seen,
     secrets,
   ] = await Promise.all([
     readAgentConfig(ctx),
@@ -693,6 +733,10 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     getResourceConfig(),
     getUpdateConfig(),
     getTokenInstructions(ctx, tokenId),
+    readCallSkills(ctx),
+    tokenSkills(ctx, tokenId).then(({ all, skillIds }) =>
+      skillsFor(ctx, all ? null : skillIds, null),
+    ),
     readSecretNames(ctx),
   ])
 
@@ -707,6 +751,8 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     resources,
     picks: automaticResources(resources, readMachine()),
     updates,
+    callSkills: callSkills.map((skill) => skill.name),
+    seenSkills: new Set(seen.map((skill) => skill.name)),
     // PCP's suggestion, shown on the token's page until the owner saves
     // one, is not given to the assistant: it has none.
     instructions: instructions.saved ? instructions.text || null : null,
@@ -1174,6 +1220,29 @@ async function planWrites(
 
     checkResourceConfig(config, readMachine())
     writes.push(() => saveResourceConfig(config))
+  }
+
+  if (has(values, "voice_call_skills")) {
+    const names = skillNames(values.voice_call_skills ?? null)
+    const shared = await skillsFor(ctx, null, null)
+    // The owner may choose any on the page, an assistant only what it sees.
+    const ids = names.map((name) => {
+      const found = shared.find((skill) => skill.name === name)
+
+      if (!found || (scope.mode === "ask" && !state.seenSkills.has(name))) {
+        throw invalid(
+          `There is no shared skill called ${name}: name one search lists.`,
+        )
+      }
+
+      return found.id
+    })
+
+    if (ids.length > MAX_CALL_SKILLS) {
+      throw invalid(`Name at most ${MAX_CALL_SKILLS} skills for voice calls.`)
+    }
+
+    writes.push(() => writeCallSkills(ctx, ids))
   }
 
   if (has(values, "own_instructions")) {

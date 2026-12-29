@@ -530,7 +530,8 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   provider and key, search's embeddings model and what it embeds, the
   browser's time zone and language, the repeated-calls default and one tool's
   own time, the cleanup's schedule and the log's days, resources, the update
-  check and its channel, the asking token's own instructions), read with
+  check and its channel, the skills of voice calls (only ones the token
+  sees), the asking token's own instructions), read with
   `get_settings` and proposed with `propose_settings_change`: a
   `settings_change` request that always asks (never the AI agent's), shows
   each before and after, is editable beside the approval
@@ -1629,6 +1630,14 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A session whose context was compacted (`voice/compaction.ts`, from
+  `session_status`'s `last_compaction`; read only where the phone's level
+  allows it outright, never failing or long holding a turn) gets the call's
+  rules again (`session-task.ts rulesAgain`) and the refs of the owner's
+  skills for voice calls (`voice/call-skills.ts`), once per compaction, with
+  its next turn message or voice answer (`rules`), never by a message of its
+  own and never on ordinary turns. A new rule of a call goes in
+  `callRules`, so that both the first message and the reminder have it.
   A line the phone says itself while the session is silent
   (`channel.ts noteFallback`) is told to the session once, with the next voice
   answer or turn message (`phone_said`), never by a message or a released call

@@ -41,10 +41,12 @@ import {
   settingsField,
 } from "./settings-changes"
 import { createServer } from "./servers"
+import { createSkill, deleteSkill, setTokenSkills } from "./skills"
 import { entryCall } from "./test-handles"
 import { setToolAccess, setToolAccessShared } from "./tool-access"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
+import { readCallSkills, writeCallSkills } from "./voice/call-skills"
 import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig, writeWebSearchConfig } from "./websearch/config"
 
@@ -815,7 +817,9 @@ describe("PCP Voice, the owner's alone", () => {
       owner_only: string[]
     }
     expect(value.owner_only.join(" ")).toContain("PCP Voice's providers")
-    expect(value.settings.some(({ key }) => /voice/.test(key))).toBe(false)
+    expect(value.settings.filter(({ key }) => /voice/.test(key))).toMatchObject(
+      [{ key: "voice_call_skills" }],
+    )
 
     for (const change of [
       { voice: "elevenlabs" },
@@ -825,6 +829,74 @@ describe("PCP Voice, the owner's alone", () => {
       expect((await propose(change)).isError, JSON.stringify(change)).toBe(true)
     }
     expect(await readVoiceProviders(ctx)).toEqual([])
+  })
+})
+
+describe("the skills of voice calls", () => {
+  const skill = (name: string) =>
+    createSkill(ctx, {
+      name,
+      description: `How to ${name}.`,
+      body: "Step one.",
+      tools: [],
+    })
+  const read = async () =>
+    (await client.callTool(entryCall("get_settings", {})))
+      .structuredContent as {
+      settings: Array<{ key: string; value: unknown; proposable: boolean }>
+    }
+  const field = async () =>
+    (await read()).settings.find(({ key }) => key === "voice_call_skills")
+
+  it("are proposed by name and saved by the owner", async () => {
+    await skill("voice-manners")
+    const { id } = await skill("agenda")
+    await connect()
+
+    expect((await propose({ voice_call_skills: "no-such" })).text).toContain(
+      "no shared skill called no-such",
+    )
+    expect((await propose({ voice_call_skills: "Not A Name" })).isError).toBe(
+      true,
+    )
+    await propose({ voice_call_skills: " voice-manners,agenda, agenda" })
+    expect(await readCallSkills(ctx)).toEqual([])
+    await decidePermission(ctx, (await newest()).row.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+
+    expect((await readCallSkills(ctx)).map(({ name }) => name)).toEqual([
+      "voice-manners",
+      "agenda",
+    ])
+    expect(await field()).toMatchObject({ value: "voice-manners, agenda" })
+
+    // A deleted skill is no longer among them.
+    await deleteSkill(ctx, id)
+    expect(await field()).toMatchObject({ value: "voice-manners" })
+  })
+
+  it("hide one the assistant does not see, and take no more than a few", async () => {
+    const { id } = await skill("private-matters")
+    await connect()
+    const token = await db().apiToken.findFirstOrThrow()
+    await setTokenSkills(ctx, token.id, { all: false, skillIds: [] })
+
+    expect(
+      (await propose({ voice_call_skills: "private-matters" })).text,
+    ).toContain("no shared skill called private-matters")
+    await writeCallSkills(ctx, [id])
+    expect(await field()).toMatchObject({ value: null, proposable: false })
+    expect(JSON.stringify(await read())).not.toContain("private-matters")
+    expect((await propose({ voice_call_skills: null })).isError).toBe(true)
+
+    const many = await Promise.all(
+      ["a", "b", "c", "d", "e"].map((name) => skill(name)),
+    )
+    await expect(
+      writeCallSkills(ctx, [id, ...many.map((one) => one.id)]),
+    ).rejects.toThrow(/at most 5/)
+    await expect(writeCallSkills(ctx, ["gone"])).rejects.toThrow(/any more/)
   })
 })
 

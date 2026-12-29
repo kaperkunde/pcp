@@ -333,8 +333,9 @@ and time limit; the image model; the web search provider; search's embeddings
 model and what it embeds; the browser's time zone and language; how long
 repeated calls are held back, by default and for one tool; the cleanup's
 schedule and the days of log kept; the machine's resources; the update check
-and its channel; and that assistant's own instructions, which you read whole,
-now and as proposed. Text for every assistant is a shared memory instead.
+and its channel; the skills for voice calls; and that assistant's own
+instructions, which you read whole, now and as proposed. Text for every
+assistant is a shared memory instead.
 
 What an assistant can propose of each of PCP's pages, what stays yours alone
 and why, and what has no tool yet is in [mcp-parity.md](mcp-parity.md).
@@ -674,6 +675,14 @@ turned on in your Orq workspace come first. Orq may refuse the others until you
 turn them on in its Model Garden. A model that acts out tone tags, such as a
 sigh, says so. If Orq does not answer, the page offers the models PCP knows,
 and under **Other…** you can always type one.
+
+**Skills for voice calls** on the same page are the skills an assistant is
+told to load as a call starts, up to five of yours. A long call can fill up a
+session's memory, which Claude then sums up, and rules get lost in that. PCP
+notices it where your Claude sessions service says so and your phone may read
+a session's status without asking you. It then gives the session the rules of
+the call once more, and names these skills again. An assistant can propose
+other skills for this, which you save.
 
 During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
