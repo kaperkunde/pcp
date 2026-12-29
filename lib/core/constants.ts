@@ -239,6 +239,7 @@ export type PermissionKind =
   | "settings_change"
   | "tool_groups_change"
   | "token_group_change"
+  | "token_change"
   | "pcp_update"
   | "met_sites_clear"
   | "run"

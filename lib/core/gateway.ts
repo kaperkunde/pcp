@@ -330,6 +330,7 @@ import {
 import { checkPasswordRecipe } from "./generate-password"
 import {
   isStorageKind,
+  isLogKind,
   isSupportKind,
   isVoiceKind,
   normalizeNameAndDescription,
@@ -555,6 +556,11 @@ import {
 import { parsePointer } from "./openapi/patch"
 import { scriptRunner } from "./tool-groups/run"
 import { proposeToolGroups } from "./tool-groups/admin"
+import {
+  prepareTokenRename,
+  prepareTokenRevoke,
+  type TokenChangeAsk,
+} from "./token-changes"
 import {
   MAX_GROUP_CHANGE_NOTE,
   MAX_GROUP_CHANGE_TOKENS,
@@ -6298,7 +6304,7 @@ export function buildGatewayServer(
     return gateClass
       ? { server, gateClass }
       : {
-          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : isSupportKind(server.kind) ? "its tools only handle PCP's own reports" : "a wrapper's calls go by the limits of the servers it calls"}.`,
+          problem: `${server.name} has no limits of its own: ${server.kind === "browser" ? "the browser is paced per site" : isVoiceKind(server.kind) ? "its tools only read and change a setting of PCP's" : isSupportKind(server.kind) ? "its tools only handle PCP's own reports" : isLogKind(server.kind) ? "its tools only read PCP's own log" : "a wrapper's calls go by the limits of the servers it calls"}.`,
         }
   }
 
@@ -7220,7 +7226,7 @@ export function buildGatewayServer(
   register({
     name: "change_server",
     title: "Propose a change to a server",
-    description: `Change a server's name, short name, description, its tools' descriptions, or turn it on or off, as the owner can on its page. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. An API endpoint's name and descriptions go through update_endpoint and a wrapper's through update_wrapper; short_name and enabled are here for those too. Not its address, sign-in (change_sign_in), levels (propose_tool_access) or limits (propose_server_limits). ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a server's name, short name, description, its tools' descriptions, turn it on or off, turn read-only on or off (read_only says for which), disconnect (sign out) its OAuth sign-in or clear its alert, as the owner can on its page. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. An API endpoint's name and descriptions go through update_endpoint and a wrapper's through update_wrapper; short_name, enabled, disconnect and clear_alert are here for those too. Not its address, another sign-in (change_sign_in), levels (propose_tool_access) or limits (propose_server_limits). ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7259,6 +7265,24 @@ export function buildGatewayServer(
         .optional()
         .describe(
           "true turns it on, false off: off hides its tools from every assistant and keeps its settings and levels.",
+        ),
+      read_only: z
+        .boolean()
+        .optional()
+        .describe(
+          "Only a mail or calendar account or a storage folder: true takes away its tools that change things, false gives them back.",
+        ),
+      disconnect: z
+        .literal(true)
+        .optional()
+        .describe(
+          "Deletes the tokens of its OAuth sign-in; its tools stop working until the owner connects it again.",
+        ),
+      clear_alert: z
+        .literal(true)
+        .optional()
+        .describe(
+          "Clears the alert it shows (check_server has it), once it was dealt with; it comes back if it fails again.",
         ),
       reason: serverReasonArg,
     }),
@@ -9689,6 +9713,75 @@ export function buildGatewayServer(
             { kind: "unchanged" },
             { text: "Nothing to propose: the group is already so." },
           )
+    },
+  })
+
+  // One token by its name (token-changes.ts): its name, or its end.
+  const proposeForToken = async (
+    prepare: () => Promise<TokenChangeAsk | null>,
+  ) => {
+    if (
+      !checkRateLimit(`token-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
+        .allowed
+    ) {
+      return tooManyCalls(
+        "That is a lot of proposals in a short time. Wait a few minutes.",
+      )
+    }
+
+    const ask = await prepare()
+
+    return ask
+      ? asked({ kind: "token_change", input: ask })
+      : ok(
+          { kind: "unchanged" },
+          { text: "Nothing to propose: the token has that name." },
+        )
+  }
+
+  register({
+    name: "rename_token",
+    title: "Propose a token's new name",
+    description: `Rename an access token (an assistant) of the owner's, this one or another, so they can tell them apart. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. What it may do stays. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      token: TOKEN_NAME.describe(
+        "The token's name now, as list_token_groups has it.",
+      ),
+      name: z
+        .string()
+        .max(200)
+        .describe("Its new name: at most 80 characters."),
+      reason: serverReasonArg,
+    }),
+    output: z.discriminatedUnion("kind", [
+      NEEDS_OWNER,
+      // It has that name, so nothing was asked.
+      z.object({ kind: z.literal("unchanged") }),
+    ]),
+    annotations: PROPOSES,
+    async run(args: { token: string; name: string; reason: string }) {
+      return proposeForToken(() =>
+        prepareTokenRename(scope.ctx, scope.tokenId, args),
+      )
+    },
+  })
+
+  register({
+    name: "revoke_token",
+    title: "Propose revoking a token",
+    description: `Revoke an access token (an assistant) of the owner's for good, one they no longer use or that may have leaked: the assistant with it is signed out of PCP at once. Always asks the owner, whatever this token may do: answers "Not done yet" with a link, and nothing changes until they agree. It cannot be undone. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    input: z.object({
+      token: TOKEN_NAME.describe(
+        "The token's name, as list_token_groups has it.",
+      ),
+      reason: serverReasonArg,
+    }),
+    output: NEEDS_OWNER,
+    annotations: { ...PROPOSES, destructiveHint: true },
+    async run(args: { token: string; reason: string }) {
+      return proposeForToken(() =>
+        prepareTokenRevoke(scope.ctx, scope.tokenId, args),
+      )
     },
   })
 

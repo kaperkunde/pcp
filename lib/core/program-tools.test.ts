@@ -33,6 +33,8 @@ describe("PCP's own tools a program may call", () => {
       "propose_tool_access",
       "list_token_groups",
       "propose_token_group",
+      "rename_token",
+      "revoke_token",
       "propose_server_limits",
       "change_sign_in",
       "get_service",

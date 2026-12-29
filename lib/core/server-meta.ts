@@ -541,6 +541,20 @@ export async function clearAlertAfterSuccess(
 }
 
 /**
+ * Whether the owner can clear a server's alert: not one that only their
+ * signing in, or giving it a client, takes away.
+ */
+export function alertClearable(server: {
+  status: string
+  authType: string
+}): boolean {
+  return (
+    STALE_AFTER_SUCCESS.includes(server.status) &&
+    !(server.status === "auth_required" && signsInWithOAuth(server))
+  )
+}
+
+/**
  * Clears the alerts of these servers (every one of the vault's without
  * `ids`): the owner has read them, or the secret they name was changed.
  * Answers how many it cleared. A server that needs the owner to connect it
@@ -560,13 +574,7 @@ export async function clearAlerts(
     },
     select: { id: true, status: true, authType: true },
   })
-  const clearable = rows.filter(
-    (row) =>
-      !(
-        row.status === "auth_required" &&
-        (row.authType === "oauth" || row.authType === "google")
-      ),
-  )
+  const clearable = rows.filter(alertClearable)
 
   for (const row of clearable) {
     await clearStatus(ctx, row.id)
