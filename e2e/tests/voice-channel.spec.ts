@@ -242,10 +242,15 @@ test("what the session says reaches the phone, and its turn releases listen", as
     arguments: { voice_id: VOICE_ID, text: "Hello there." },
   })
   expect(spoke.body.result?.isError).toBeFalsy()
-  expect(await stream.next("say")).toMatchObject({
-    kind: "speak",
-    text: "Hello there.",
-  })
+  const say = await stream.next("say")
+  expect(say).toMatchObject({ kind: "speak", text: "Hello there." })
+  const played = await voice(
+    baseURL!,
+    `/conversations/${VOICE_ID}/says/${say.say_id as string}`,
+    "POST",
+    { state: "finished", spoken_chars: 12, at: new Date().toISOString() },
+  )
+  expect(played.status).toBe(204)
 
   const listening = session(baseURL!, "execute_read", {
     tool: "listen",
@@ -260,6 +265,35 @@ test("what the session says reaches the phone, and its turn releases listen", as
   )
   expect(await posted.json()).toMatchObject({ route: "listen" })
   expect(text(await listening)).toContain("What time is it?")
+})
+
+test("a line that knows nothing of their newest words is not said", async ({
+  baseURL,
+}) => {
+  await voice(
+    baseURL!,
+    `/conversations/${VOICE_ID}/turns`,
+    "POST",
+    turn({ n: 2, heard: "And in New York?", session_attached: true }),
+  )
+  const back = await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: { voice_id: VOICE_ID, text: "It is noon.", turn: 1 },
+  })
+  expect(text(back)).toContain("Not said")
+  expect(text(back)).toContain("And in New York?")
+
+  await session(baseURL!, "execute_write", {
+    tool: "speak",
+    arguments: {
+      voice_id: VOICE_ID,
+      text: "Noon here, six in the morning there.",
+      turn: 2,
+    },
+  })
+  expect(await stream.next("say")).toMatchObject({
+    text: "Noon here, six in the morning there.",
+  })
 })
 
 test("a line the phone said itself is told with the session's next answer", async ({

@@ -29,6 +29,22 @@ export const MAX_SHORT_TURN_MESSAGES = 20
  */
 export const MESSAGE_READ_AFTER_MS = SECOND
 
+/**
+ * A line spoken sooner than this after an answer handed the session a turn
+ * was called together with it: no session reads and writes that fast.
+ */
+export const CALLED_TOGETHER_MS = 300
+/**
+ * A line that was not said, since the owner had said more, is said after all
+ * when the session comes back with nothing for this long.
+ */
+export const KEPT_LINE_AFTER_MS = 10 * SECOND
+/**
+ * A line sent to the phone at most this long before a turn arrived, and not
+ * begun, crossed it on the way.
+ */
+export const CROSSED_LINE_MS = 5 * SECOND
+
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
 /** Calls waiting for one phone at a time. */

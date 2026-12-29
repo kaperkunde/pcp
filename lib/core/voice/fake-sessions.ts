@@ -25,8 +25,9 @@ export type FakeSessions = {
   failArchive: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
-  /** How long list_sessions takes, and send_message. */
+  /** How long list_sessions takes, session_status and send_message. */
   listDelayMs: number
+  statusDelayMs: number
   sendDelayMs: number
   /** send_message fails after the message arrived. */
   failSend: boolean
@@ -63,6 +64,7 @@ export async function startFakeSessions({
     failArchive: false,
     onStart: null,
     listDelayMs: 0,
+    statusDelayMs: 0,
     sendDelayMs: 0,
     failSend: false,
     canBackground: false,
@@ -100,7 +102,9 @@ export async function startFakeSessions({
               ? fake.listDelayMs
               : name === "send_message"
                 ? fake.sendDelayMs
-                : 0
+                : name === "session_status"
+                  ? fake.statusDelayMs
+                  : 0
           if (delay > 0) {
             await new Promise((resolve) => {
               setTimeout(resolve, delay).unref()

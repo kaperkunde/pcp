@@ -2,7 +2,10 @@ import type { ApprovalDetails } from "./approval-details"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
+  CALLED_TOGETHER_MS,
   CHANNEL_IDLE_MS,
+  CROSSED_LINE_MS,
+  KEPT_LINE_AFTER_MS,
   MAX_ACTIVITY_TOOLS,
   MAX_CHANNELS_PER_VAULT,
   MAX_HANDOVER_CHARS,
@@ -28,10 +31,14 @@ import {
 import type { SessionTaskInput } from "./session-task"
 import type { ShownContent } from "./show"
 import {
+  changesAnswer,
   cleanSpoken,
   fallbackNote,
+  firstWords,
   type FallbackLine,
   type SaidLine,
+  saidLateNote,
+  tellsOfLine,
   turnMessage,
   wantsReply,
 } from "./turn-text"
@@ -50,7 +57,8 @@ import {
  * In memory only, by vault and voice id, as notifications are: nothing here
  * is stored, logged or exported, and a restart forgets it (the phone then
  * sends again what was not delivered, since the epoch is new). It knows no
- * route and no database. No timer: what is over is swept inside calls.
+ * route and no database. What is over is swept inside calls; the only timers
+ * are those of a held call and of a line that is kept (`Kept`).
  */
 
 export type CallState = "live" | "muted" | "ended"
@@ -90,8 +98,11 @@ type SayEntry = {
   say: Say
   /** waiting to be spoken, started, or over (with how). */
   state: "waiting" | "started" | SayResult
+  sentAt: number
   expiresAt: number
   waiters: Set<() => void>
+  /** Taken back unheard, since a turn of the owner's crossed it. */
+  crossed?: boolean
 }
 
 export type Approval = {
@@ -139,6 +150,24 @@ type Compacted = {
   rules: string
   /** As a fallback's: "sending" in a message on its way, with this turn. */
   told: "no" | "yes" | { sending: string }
+}
+
+/** A line that was not said, and what was to be shown with it. */
+type KeptLine = { input: SayInput; content: ShownContent | null }
+
+/**
+ * What the session wrote without having read the owner's newest words. It was
+ * told so and is to make one answer of both; should it say nothing, these are
+ * said after all (KEPT_LINE_AFTER_MS). Its next line takes their place.
+ */
+type Kept = {
+  lines: KeptLine[]
+  at: number
+  /** The newest turn it was handed with them. */
+  through: number
+  /** A listen told it, so it knows even if the two calls went out together. */
+  told: boolean
+  timer: ReturnType<typeof setTimeout>
 }
 
 /** A session of the owner's, at the server (its id in PCP) that runs it. */
@@ -233,6 +262,16 @@ export type Channel = {
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
   deliveredThrough: number
+  /** Turns on their way in, before they are in the inbox (noteComing). */
+  coming: Set<Promise<void>>
+  /**
+   * Turns that went to the session since its last line and that change what
+   * it would say, when, and whether it went as a message.
+   */
+  fresh: Map<string, { turn: KeptTurn; asMessage: boolean; at: number }>
+  kept: Kept | null
+  /** Kept lines that were said after all, which it was not told yet. */
+  saidLate: Array<{ entry: SayEntry; text: string }>
   /** How many lines the session has said (speak, ask). */
   lines: number
   /** The last words sent to it as a message (background.ts). */
@@ -392,6 +431,10 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     inbox: new Map(),
     delivered: new Map(),
     deliveredThrough: 0,
+    coming: new Set(),
+    fresh: new Map(),
+    kept: null,
+    saidLate: [],
     lines: 0,
     unheard: null,
     unreadSince: null,
@@ -555,6 +598,7 @@ export function moveCall(channel: Channel, leg: Leg): void {
     leaveSession(channel)
     channel.held?.release("moved")
     interruptSays(channel)
+    forgetLines(channel)
     left.ids.add(channel.speakerId)
     left.ids.delete(leg.speakerId)
     if (channel.sessionId) left.sessions.add(channel.sessionId)
@@ -875,13 +919,20 @@ function takeFallbacks(channel: Channel, body: TurnBody): TurnBody["local"] {
 const untold = (channel: Channel): Fallback[] =>
   channel.fallbacks.filter((each) => each.told === "no")
 
-/** What the session has not heard of the phone's own lines, once. */
+/**
+ * What the session has not heard of the phone's own lines, and of its own
+ * that were said late, once.
+ */
 export function takeFallbackNote(channel: Channel): string | null {
   const lines = untold(channel)
-  if (lines.length === 0) return null
+  const late = channel.saidLate.splice(0)
 
   for (const line of lines) line.told = "yes"
-  return fallbackNote(lines)
+  const notes = [
+    ...(late.length > 0 ? [saidLateNote(late.map(({ text }) => text))] : []),
+    ...(lines.length > 0 ? [fallbackNote(lines)] : []),
+  ]
+  return notes.length > 0 ? notes.join(" ") : null
 }
 
 /** The note a message carried reached the session with it, or did not. */
@@ -993,6 +1044,38 @@ export function interruptSays(channel: Channel): void {
   for (const entry of dropped) endSay(entry, "interrupted")
 }
 
+/** Makes a line of it, which then only has to be sent. */
+function lineUp(
+  channel: Channel,
+  say: Say,
+): { entry: SayEntry | null; queued: number } {
+  const ahead = waitingSays(channel)
+
+  if (say.text !== "" && ahead.length >= MAX_WAITING_SAYS) {
+    throw new VoiceError(
+      "paced",
+      `${MAX_WAITING_SAYS} lines wait to be said already.`,
+      { retry_after_ms: 10_000 },
+    )
+  }
+
+  let entry: SayEntry | null = null
+
+  if (say.text !== "") {
+    entry = {
+      say,
+      state: "waiting",
+      sentAt: Date.now(),
+      expiresAt: Date.now() + SAY_TTL_MS,
+      waiters: new Set(),
+    }
+    keepSay(channel, entry)
+    noteSaid(channel, "session", say.text)
+  }
+
+  return { entry, queued: ahead.length }
+}
+
 /**
  * Something to say, or a status: kept for a phone that is away (SAY_TTL_MS). A
  * line with no text only shows, and waits for nothing.
@@ -1010,27 +1093,9 @@ export function speak(channel: Channel, input: SayInput): Spoken {
 
   if (input.interrupt) interruptSays(channel)
 
-  const ahead = waitingSays(channel)
+  const { entry, queued } = lineUp(channel, say)
 
-  if (say.text !== "" && ahead.length >= MAX_WAITING_SAYS) {
-    throw new VoiceError(
-      "paced",
-      `${MAX_WAITING_SAYS} lines wait to be said already.`,
-      { retry_after_ms: 10_000 },
-    )
-  }
-
-  let entry: SayEntry | null = null
-
-  if (say.text !== "") {
-    entry = {
-      say,
-      state: "waiting",
-      expiresAt: Date.now() + SAY_TTL_MS,
-      waiters: new Set(),
-    }
-    keepSay(channel, entry)
-    noteSaid(channel, "session", say.text)
+  if (entry) {
     channel.lines++
     // A status is only shown: the owner still heard nothing.
     channel.replyDue = false
@@ -1054,9 +1119,264 @@ export function speak(channel: Channel, input: SayInput): Spoken {
   return {
     sayId: say.say_id,
     delivered: channel.stream !== null,
-    queued: ahead.length,
+    queued,
     entry,
   }
+}
+
+// ---- Lines written before the owner's newest words --------------------------
+
+/**
+ * A turn is on its way in: a line of the session's waits to see it, since
+ * what PCP asks first (checkCompaction) can take a moment. Returns what to
+ * call once it was posted.
+ */
+export function noteComing(channel: Channel, body: TurnBody): () => void {
+  if (!changesAnswer(keptTurn(body, () => null))) return () => {}
+
+  let arrived = () => {}
+  const coming = new Promise<void>((resolve) => {
+    arrived = resolve
+  })
+  channel.coming.add(coming)
+
+  return () => {
+    channel.coming.delete(coming)
+    arrived()
+  }
+}
+
+/** Until the turns that are on their way in are here. */
+export async function turnsArrived(channel: Channel): Promise<void> {
+  await Promise.all(channel.coming)
+}
+
+/**
+ * The turns the session cannot have read when it wrote a line. `seen` is the
+ * newest it says it read. Without that, one in the inbox is unread, and so is
+ * one that only just went, as a message (MESSAGE_READ_AFTER_MS) or in the
+ * answer of a call made together with this one (CALLED_TOGETHER_MS).
+ */
+function unreadTurns(channel: Channel, seen: number | null): KeptTurn[] {
+  const inbox = [...channel.inbox.values()].filter(
+    ({ turn, message }) =>
+      changesAnswer(turn) && !(message && seen !== null && seen >= turn.n),
+  )
+  const now = Date.now()
+  const justSent =
+    channel.unreadSince !== null &&
+    now - channel.unreadSince < MESSAGE_READ_AFTER_MS
+  const fresh = [...channel.fresh.values()].filter(({ turn, asMessage, at }) =>
+    seen !== null
+      ? turn.n > seen
+      : asMessage
+        ? justSent
+        : now - at < CALLED_TOGETHER_MS,
+  )
+
+  return [...inbox, ...fresh].map(({ turn }) => turn)
+}
+
+export type HeldBack = {
+  /** What the owner said that the session had not read, now handed to it. */
+  turns: KeptTurn[]
+  through: number
+  /** Some of it went, or is going, to the session as a message as well. */
+  asMessage: boolean
+}
+
+/**
+ * Whether a line is not to be said, since the owner said more than the
+ * session had read when it wrote it. It then gets those words, and the line
+ * is kept for when it says nothing. Null: the line may go, and takes the
+ * place of one that was kept. Each turn holds back only what was written
+ * before the session got it, so a session is never held up twice by one.
+ */
+export function holdBack(
+  channel: Channel,
+  line: KeptLine,
+  seen: number | null = null,
+): HeldBack | null {
+  if (channel.call === "ended") return null
+
+  const { kept } = channel
+  const unread = unreadTurns(channel, seen)
+  // Written together with the one that was just held back.
+  const together =
+    kept !== null &&
+    Date.now() - kept.at < MESSAGE_READ_AFTER_MS &&
+    !(seen !== null && seen >= kept.through)
+
+  if (unread.length === 0 && !together) {
+    dropKept(channel)
+    channel.fresh.clear()
+
+    // Said late but not begun: this one takes its place too.
+    const late = channel.saidLate.filter(
+      ({ entry }) => entry.state === "waiting",
+    )
+    if (late.length > 0) {
+      takeBack(
+        channel,
+        late.map(({ entry }) => entry),
+      )
+    }
+
+    return null
+  }
+
+  const asMessage =
+    [...channel.inbox.values()].some((entry) => entry.sending) ||
+    [...channel.fresh.values()].some((each) => each.asMessage)
+  const taken = takeTurns(channel, { sending: true }).map((each) => each.turn)
+  const turns = [
+    ...taken,
+    ...unread.filter((turn) => !taken.includes(turn)),
+  ].sort((a, b) => a.n - b.n)
+  const through = Math.max(kept?.through ?? 0, ...turns.map((turn) => turn.n))
+
+  channel.fresh.clear()
+  channel.unreadSince = null
+  channel.unheard = null
+  keep(channel, [line], { through, together })
+  // Called together with this one: its answer would keep the session from it.
+  if (channel.held?.kind === "listen") channel.held.release("turn")
+
+  return { turns, through, asMessage }
+}
+
+/** Keeps lines for when the session says nothing (sayKept). */
+function keep(
+  channel: Channel,
+  lines: KeptLine[],
+  { through, together }: { through: number; together: boolean },
+): void {
+  const { kept } = channel
+  // What it is about to do is of the moment; an answer is not lost to it.
+  const answers = lines.filter(({ input }) => !input.working)
+
+  if (kept) clearTimeout(kept.timer)
+  const timer = setTimeout(() => sayKept(channel), KEPT_LINE_AFTER_MS)
+  timer.unref()
+
+  channel.kept = {
+    lines:
+      together || answers.length === 0
+        ? [...(kept?.lines ?? []), ...answers].slice(-MAX_WAITING_SAYS)
+        : answers,
+    at: together && kept ? kept.at : Date.now(),
+    through,
+    told: false,
+    timer,
+  }
+}
+
+function dropKept(channel: Channel): void {
+  if (!channel.kept) return
+  clearTimeout(channel.kept.timer)
+  channel.kept = null
+}
+
+/** The session, or the call, is another: nothing of its lines goes on. */
+function forgetLines(channel: Channel): void {
+  dropKept(channel)
+  channel.fresh.clear()
+  channel.saidLate = []
+}
+
+/**
+ * Nothing came in their place, so the owner hears them as they were. It is
+ * no line of the session's: that still owes them a reply.
+ */
+export function sayKept(channel: Channel): void {
+  const { kept } = channel
+  if (!kept) return
+
+  dropKept(channel)
+  if (channel.call === "ended") return
+
+  for (const { input, content } of kept.lines) {
+    if (waitingSays(channel).length >= MAX_WAITING_SAYS) return
+    const say: Say = {
+      say_id: newSayId(),
+      at: new Date().toISOString(),
+      ...input,
+      status: null,
+      interrupt: false,
+    }
+    const { entry } = lineUp(channel, say)
+    emit(channel, "say", say)
+    if (content) show(channel, content, say.say_id)
+    channel.saidLate.push({ entry: entry!, text: say.text })
+  }
+}
+
+/** Lines that were sent and are not to be begun any more. */
+function takeBack(channel: Channel, entries: SayEntry[]): void {
+  emit(channel, "say_cancel", {
+    say_ids: entries.map((entry) => entry.say.say_id),
+    reason: "interrupt",
+  })
+  for (const entry of entries) endSay(entry, "interrupted")
+  channel.saidLate = channel.saidLate.filter(
+    ({ entry }) => !entries.includes(entry),
+  )
+}
+
+/**
+ * Lines on their way to the phone as the owner's turn was on its way here:
+ * it says them, since it had none to hold when they spoke. They are taken
+ * back and the turn tells of them. One that began, or that the phone tells of
+ * itself, is left to it.
+ */
+function takeBackCrossed(channel: Channel, turn: KeptTurn): void {
+  if (!changesAnswer(turn)) return
+
+  const now = Date.now()
+  const crossed = waitingSays(channel).filter(
+    ({ state: at, sentAt, say }) =>
+      at === "waiting" &&
+      now - sentAt < CROSSED_LINE_MS &&
+      turn.answer_to !== say.say_id &&
+      !tellsOfLine(turn, say.text),
+  )
+  if (crossed.length === 0) return
+
+  for (const entry of crossed) entry.crossed = true
+  takeBack(channel, crossed)
+  turn.not_said = crossed.map(({ say }) => firstWords(say.text))
+  keep(
+    channel,
+    // What came with them is on the screen already.
+    crossed.map(({ say }) => ({ input: withoutId(say), content: null })),
+    { through: turn.n, together: true },
+  )
+}
+
+function withoutId(say: Say): SayInput {
+  const { say_id: _id, at: _at, ...input } = say
+  return input
+}
+
+/**
+ * A listen of a session whose line was held back, before it said another:
+ * "tell" where it may have been called together with that line, so that it
+ * answers at once. When it knows and listens all the same, it leaves the line
+ * as it is, which is said now. While a message of the owner's is on its way
+ * to it, the listen waits for that as ever.
+ */
+export function listensAfterHeld(channel: Channel): "tell" | null {
+  const { kept, inbox } = channel
+  if (!kept || [...inbox.values()].some((entry) => entry.sending)) return null
+
+  if (!kept.told) return "tell"
+  if (unreadTurns(channel, null).length === 0) sayKept(channel)
+  return null
+}
+
+/** An answer that is read told the session that its line was not said. */
+export function noteKeptTold(channel: Channel): void {
+  if (channel.kept) channel.kept.told = true
 }
 
 /**
@@ -1173,9 +1493,23 @@ function noteThrough(channel: Channel): void {
   }
 }
 
-function markDelivered(channel: Channel, turnId: string, turn: KeptTurn): void {
+function markDelivered(
+  channel: Channel,
+  turnId: string,
+  turn: KeptTurn,
+  asMessage = false,
+): void {
   channel.inbox.delete(turnId)
   channel.delivered.set(turnId, turn.n)
+  if (changesAnswer(turn)) {
+    channel.fresh.set(turnId, { turn, asMessage, at: Date.now() })
+  }
+
+  for (const id of channel.fresh.keys()) {
+    if (channel.fresh.size <= MAX_INBOX_TURNS) break
+    channel.fresh.delete(id)
+  }
+
   noteSaid(channel, "owner", turn.heard || (turn.option?.label ?? ""))
 
   if (wantsReply(turn)) {
@@ -1190,10 +1524,16 @@ function markDelivered(channel: Channel, turnId: string, turn: KeptTurn): void {
   }
 }
 
-/** The turns that wait, oldest first, now the session's. */
-export function takeTurns(channel: Channel): TurnEntry[] {
+/**
+ * The turns that wait, oldest first, now the session's. With `sending` also
+ * the ones on their way to it as a message, which it then has twice.
+ */
+export function takeTurns(
+  channel: Channel,
+  { sending = false }: { sending?: boolean } = {},
+): TurnEntry[] {
   const taken = [...channel.inbox.entries()]
-    .filter(([, entry]) => !entry.sending)
+    .filter(([, entry]) => sending || !entry.sending)
     .sort(([, a], [, b]) => a.turn.n - b.turn.n)
 
   for (const [id, entry] of taken) {
@@ -1330,6 +1670,7 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     arrived: ++channel.arrivals,
   }
   channel.inbox.set(body.turn_id, entry)
+  if (!known) takeBackCrossed(channel, turn)
 
   if (channel.held) {
     channel.held.release("turn")
@@ -1369,9 +1710,10 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
 
 /**
  * The message with the turn went to the session, which reads it once it is
- * in no call: a listen that opened meanwhile answers now.
+ * in no call: a listen that opened meanwhile answers now. False when it got
+ * the turn already, with a line of its own that was held back.
  */
-export function turnSent(channel: Channel, turnId: string): void {
+export function turnSent(channel: Channel, turnId: string): boolean {
   const entry = channel.inbox.get(turnId)
 
   if (entry) {
@@ -1381,7 +1723,7 @@ export function turnSent(channel: Channel, turnId: string): void {
     noteMessaged(channel, entry)
     const here = entry.message?.sessionId === channel.sessionId
     if (here) channel.joined = true
-    markDelivered(channel, turnId, entry.turn)
+    markDelivered(channel, turnId, entry.turn, true)
     noteThrough(channel)
 
     if (here) {
@@ -1389,6 +1731,8 @@ export function turnSent(channel: Channel, turnId: string): void {
       if (channel.held?.kind === "listen") channel.held.release("turn")
     }
   }
+
+  return entry !== undefined
 }
 
 /**
@@ -1523,6 +1867,7 @@ export function setCallState(channel: Channel, next: CallState): void {
   if (next !== "ended") return
 
   leaveSession(channel)
+  forgetLines(channel)
   for (const entry of waitingSays(channel)) endSay(entry, "interrupted")
   channel.held?.release("ended")
 

@@ -167,6 +167,10 @@ How to talk
   a few words on what you are doing, at most 80 characters, in their language ("Checking your
   calendar"). It can go in the same speak call as your short line. While a subagent works, pass
   it as "status" to listen too, and send a new one when the work moves on.
+- They may say more while you write. Pass "turn" with speak and ask: the newest N you have read of
+  what they said ([voice N], or n in "turns"). When they said more, your line is not said and
+  "not_spoken" in the answer tells you so: make one line that answers all of it, with what still
+  matters of the one before. A turn with "not_said" means the same.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
   your turn: their next words arrive as a message, [voice N] and what they said, where N counts
   their turns. It says no more than that: answer it as you answer them here, with speak and the

@@ -1672,6 +1672,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A line the session wrote before it read the owner's newest words is not said
+  (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
+  per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
+  nothing takes its place; a nod holds nothing back (`turn-text.ts
+changesAnswer`), and a new way to speak goes through it, with a test.
   A session whose context was compacted (`voice/compaction.ts`, from
   `session_status`'s `last_compaction`; read only where the phone's level
   allows it outright, never failing or long holding a turn) gets the call's
