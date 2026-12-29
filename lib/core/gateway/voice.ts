@@ -114,7 +114,7 @@ const shared = {
     .string()
     .optional()
     .describe(
-      "Only when the phone said a line in your place since you last heard: what, and why.",
+      "Only when the phone said a line in your place, or before you, since you last heard: what, and why.",
     ),
   rules: z
     .string()

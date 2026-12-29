@@ -1141,6 +1141,7 @@ export async function statusOf(
       channel.sessionId === sessionId,
   )
   for (const channel of calls) channel.statusReadAt = Date.now()
+  const turnsBefore = calls.map((channel) => channel.arrivals)
 
   const status = await read<Status>(scope, provider, "session_status", {
     session_id: sessionId,
@@ -1149,13 +1150,19 @@ export async function statusOf(
   })
   const last = compactionIn(status)
 
-  for (const channel of calls) {
+  for (const [index, channel] of calls.entries()) {
     if (last === undefined) {
       // A service that does not say is not asked again for this call.
       channel.statusReadAt = Number.POSITIVE_INFINITY
     } else if (last) {
       await noticeCompaction(scope.ctx, channel, sessionId, last)
     }
+
+    // Not where the owner spoke meanwhile: it may be at work by now.
+    channel.settled =
+      channel.sessionId === sessionId &&
+      channel.arrivals === turnsBefore[index] &&
+      (status.state === "waiting" || status.state === "done")
   }
 
   return status
@@ -1165,8 +1172,9 @@ export async function statusOf(
  * As a turn arrives: whether its session's context was compacted since, so
  * that the rules go with this turn. Asked only where the phone's level
  * allows it outright (never a request to the owner for it) and nothing read
- * the status lately. A turn that a held call takes does not wait for it: the
- * rules then go with the next answer. It never fails the turn.
+ * the status lately. A turn does not wait for it where a held call takes it,
+ * or where the session was idle and did nothing since (`settled`): should there
+ * be rules after all, they go with the next answer. It never fails the turn.
  */
 export async function checkCompaction(
   scope: VoiceScope,
@@ -1194,7 +1202,7 @@ export async function checkCompaction(
     channel.statusCheck = check
   }
 
-  if (!channel.held) await channel.statusCheck
+  if (!channel.held && !channel.settled) await channel.statusCheck
 }
 
 async function lookForCompaction(

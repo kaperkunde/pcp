@@ -25,7 +25,7 @@ import {
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
 import { sessionTask } from "./session-task"
-import type { TurnBody } from "./turns"
+import { TURN_BODY, type TurnBody } from "./turns"
 
 vi.mock("../request-log", async (original) => ({
   ...(await original<typeof import("../request-log")>()),
@@ -835,6 +835,109 @@ describe("a line the phone said in its place", () => {
     expect(said).toContain("still on their way")
     expect(said).not.toContain("next time")
     expect(due).toBeNull()
+  })
+
+  /** As the app reports it: a turn without words, only for the line. */
+  const report = (reason: "assistant_silent" | "first_line") =>
+    turn({
+      heard: "",
+      handled_locally: true,
+      local: [
+        {
+          kind: "filler",
+          text: "Ah, tomorrow's diary",
+          at: new Date().toISOString(),
+          fallback: { reason, waited_ms: 2_100 },
+        },
+      ],
+    })
+
+  it("is taken from a turn that only reports it, which ends no call", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "What is on tomorrow?" }))
+    await listen()
+    const waiting = run("listen", { voice_id: VOICE, timeout_seconds: 1 })
+    await eventually(() => channel.held !== null)
+    const said = report("assistant_silent")
+    expect(postTurn(channel, said).route).toBe("inbox")
+    expect(postTurn(channel, said).route).toBe("duplicate")
+    expect(channel.held).not.toBeNull()
+    expect(channel.deliveredThrough).toBe(said.n)
+
+    const { state, turns, phone_said, reply_due } = (await waiting)
+      .structuredContent
+    expect({ state, turns, reply_due }).toEqual({
+      state: "silence",
+      turns: [],
+      reply_due: null,
+    })
+    expect(phone_said).toContain("did not speak within 2 seconds")
+  })
+
+  it.each([
+    [{ reason: "later_one", waited_ms: 9_000_000 }, "assistant_silent"],
+    [{ reason: "first_line" }, "first_line"],
+    ["odd", undefined],
+  ])("never costs the turn it is reported in (%o)", (fallback, reason) => {
+    const said = report("first_line")
+    const parsed = TURN_BODY.parse({
+      ...said,
+      local: [{ ...said.local[0], fallback }],
+    })
+    expect(parsed.local[0]!.fallback?.reason).toBe(reason)
+  })
+
+  it("does not count as delivered before the words it followed", async () => {
+    phoneOn()
+    const words = turn({ session_id: "s1", session_attached: true })
+    postTurn(channel, words)
+    postTurn(channel, report("assistant_silent"))
+    expect(channel.deliveredThrough).toBe(0)
+    turnSent(channel, words.turn_id)
+    expect(channel.deliveredThrough).toBe(words.n + 1)
+
+    const { phone_said: said, reply_due: due } = (await listen())
+      .structuredContent
+    expect(said).toContain("still on their way")
+    expect(due).toBeNull()
+  })
+
+  it("blames nobody for a line it says after every turn", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "What is on tomorrow?" }))
+    await listen()
+    postTurn(channel, report("first_line"))
+
+    const said = (
+      await run("speak", { voice_id: VOICE, text: "Only the dentist." })
+    ).structuredContent.phone_said
+    expect(said).toContain('at once, before you: "Ah, tomorrow\'s diary"')
+    expect(said).toContain("No need to repeat it.")
+    expect(said).not.toMatch(/did not speak|next time/)
+  })
+
+  it("keeps the other lines and the words of a turn that has it too", async () => {
+    phoneOn()
+    const first = turn({ heard: "What is on tomorrow?" })
+    postTurn(channel, first)
+    const both = report("assistant_silent")
+    postTurn(channel, {
+      ...both,
+      heard: "And Friday?",
+      handled_locally: false,
+      local: [
+        ...both.local,
+        { kind: "sound", text: "uh-huh", at: new Date().toISOString() },
+      ],
+    })
+
+    const heard = (await listen()).structuredContent
+    expect(heard.turns[1]).toMatchObject({
+      heard: "And Friday?",
+      local: [{ kind: "sound", text: "uh-huh" }],
+    })
+    // Said before these words, so they still want a reply.
+    expect(heard.reply_due).not.toBeNull()
   })
 
   it("keeps a line due for what they said after it", async () => {

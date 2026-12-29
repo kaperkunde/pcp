@@ -1,4 +1,4 @@
-import type { KeptTurn } from "./turns"
+import type { FallbackReason, KeptTurn } from "./turns"
 
 /**
  * The words that cross between the owner's phone and a session: what is
@@ -126,6 +126,7 @@ export function wantsReply(turn: KeptTurn): boolean {
 /** A line the phone said in the session's place (channel.ts noteFallback). */
 export type FallbackLine = {
   text: string
+  reason: FallbackReason
   waitedMs: number
   /** The session had the owner's words by then, so it could have spoken. */
   reached: boolean
@@ -136,7 +137,11 @@ export type FallbackLine = {
  * so that it says none of them twice and speaks first the next time.
  */
 export function fallbackNote(lines: FallbackLine[]): string {
-  const said = lines.map(({ text, waitedMs, reached }) => {
+  const said = lines.map(({ text, reason, waitedMs, reached }) => {
+    if (reason === "first_line") {
+      return `The phone said at once, before you: ${quoted(text)}. It knows little of the call, so put right what is wrong in it.`
+    }
+
     const seconds = Math.max(1, Math.round(waitedMs / 1_000))
 
     return `The phone said for you: ${quoted(text)}, ${
@@ -148,7 +153,7 @@ export function fallbackNote(lines: FallbackLine[]): string {
 
   return [
     ...said,
-    lines.some((line) => line.reached)
+    lines.some((line) => line.reached && line.reason === "assistant_silent")
       ? "No need to repeat it. Say a short line yourself first next time."
       : "No need to repeat it.",
   ].join(" ")
