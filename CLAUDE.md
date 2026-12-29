@@ -1678,7 +1678,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
   hash of it, written before the session is told, the one thing of a call that
   is stored for that.
-  A line the phone says itself while the session is silent
+  A line the phone says itself while the session is silent, or at once after
+  each turn (`first_line`; it never answers for the session)
   (`channel.ts noteFallback`) is told to the session once, with the next voice
   answer or turn message (`phone_said`), never by a message or a released call
   of its own; `activity` tells the phone the session's status and its tools by

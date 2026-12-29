@@ -312,6 +312,18 @@ describe("the first message of a session the phone starts", () => {
     expect(task).not.toContain("they hear nothing.")
   })
 
+  it("says that the phone speaks first only for an app that does", async () => {
+    expect(await firstMessage({})).not.toContain("speaks first")
+  })
+
+  it("tells the session to answer, not acknowledge, after the phone's first line", async () => {
+    const task = await firstMessage({ first_line: true, fills_in: true })
+
+    expect(task).toContain("phone speaks first")
+    expect(task).toContain("do not acknowledge")
+    expect(task).toContain("about 2 seconds")
+  })
+
   it("explains what can be shown only to an app that shows it", async () => {
     expect(await firstMessage({ show: false })).not.toMatch(/"show"/)
     expect(channelOf().canShow).toBe(false)

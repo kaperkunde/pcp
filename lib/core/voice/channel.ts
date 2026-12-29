@@ -274,6 +274,11 @@ export type Channel = {
   /** What its first message was written from; null when PCP forgot it. */
   task: SessionTaskInput | null
   compacted: Compacted | null
+  /**
+   * Its status said that it was idle, and it got and did nothing since that
+   * PCP knows of: its context cannot have been compacted unseen.
+   */
+  settled: boolean
   /** When its status was last read or asked for (sessions.ts). */
   statusReadAt: number
   /** The look a turn waits for: one that arrives meanwhile stays behind it. */
@@ -408,6 +413,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     lang: "en",
     task: null,
     compacted: null,
+    settled: false,
     statusReadAt: 0,
     statusCheck: null,
     activity: idleActivity(),
@@ -503,6 +509,7 @@ export function speakerChannel(
   channel.speakerTokenId = tokenId
   channel.speakerSession = session
   channel.attached = true
+  channel.settled = false
   channel.lastUsed = Date.now()
 
   return channel
@@ -562,6 +569,7 @@ export function moveCall(channel: Channel, leg: Leg): void {
     channel.messaged = null
     channel.unreadSince = null
     channel.replyDue = false
+    channel.settled = false
     channel.statusReadAt = 0
     channel.statusCheck = null
     channel.task = leg.task
@@ -787,6 +795,7 @@ export function noteToolCall(
       continue
     }
 
+    channel.settled = false
     const named = {
       server: server === null ? null : cleanSpoken(server),
       tool: cleanSpoken(tool),
@@ -825,9 +834,10 @@ export function noteFallback(channel: Channel, body: FallbackBody): void {
     {
       text,
       at: body.at,
+      reason: body.reason ?? "assistant_silent",
       waitedMs: body.waited_ms,
       reached: ![...channel.inbox.values()].some(
-        (each) => each.turn.n === body.turn,
+        ({ turn }) => turn.n <= body.turn && wantsReply(turn),
       ),
       told: "no" as const,
     },
@@ -838,6 +848,29 @@ export function noteFallback(channel: Channel, body: FallbackBody): void {
 
 const saidBefore = (channel: Channel, text: string, at: string): boolean =>
   channel.fallbacks.some((each) => each.text === text && each.at === at)
+
+/**
+ * The same, as the app reports it: in a turn's `local`, most often of a turn
+ * without words that is there only for that. Its words are told apart, with
+ * why, so what is returned is the turn's other lines.
+ */
+function takeFallbacks(channel: Channel, body: TurnBody): TurnBody["local"] {
+  for (const { text, at, fallback } of body.local) {
+    if (!fallback) continue
+    noteFallback(channel, {
+      text,
+      at,
+      // With words of the owner's, it was said before them.
+      turn: body.heard === "" ? body.n : body.n - 1,
+      waited_ms: fallback.waited_ms,
+      reason: fallback.reason,
+    })
+  }
+
+  return body.local.filter(
+    ({ text, at }) => !saidBefore(channel, cleanSpoken(text), at),
+  )
+}
 
 const untold = (channel: Channel): Fallback[] =>
   channel.fallbacks.filter((each) => each.told === "no")
@@ -1229,7 +1262,8 @@ export function noteTurnOf(
  * (a turn the phone answered itself, or one before the session is there),
  * else to be sent to the session, which the caller does and then says how
  * it went (turnSent, turnNotSent). A turn id seen before changes nothing,
- * except one that could not be sent and is posted again.
+ * except one that could not be sent and is posted again. A turn that only
+ * reports what the phone said in the session's place ends no held call.
  */
 export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   channel.lastUsed = Date.now()
@@ -1246,6 +1280,25 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
 
   if (known?.sending) {
     return { route: "duplicate" }
+  }
+
+  const local = takeFallbacks(channel, body)
+  const turn = keptTurn({ ...body, local }, (say, option) =>
+    optionLabel(channel, say, option),
+  )
+
+  if (
+    !known &&
+    local.length < body.local.length &&
+    local.length === 0 &&
+    body.handled_locally &&
+    !turn.heard &&
+    !turn.interrupted &&
+    !turn.option
+  ) {
+    markDelivered(channel, body.turn_id, turn)
+    noteThrough(channel)
+    return { route: "inbox" }
   }
 
   const asMessage =
@@ -1272,16 +1325,7 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   }
 
   const entry: TurnEntry = known ?? {
-    turn: keptTurn(
-      {
-        ...body,
-        // Told apart, with why (noteFallback): not a second time here.
-        local: body.local.filter(
-          ({ text, at }) => !saidBefore(channel, cleanSpoken(text), at),
-        ),
-      },
-      (say, option) => optionLabel(channel, say, option),
-    ),
+    turn,
     sending: false,
     arrived: ++channel.arrivals,
   }
@@ -1331,6 +1375,7 @@ export function turnSent(channel: Channel, turnId: string): void {
   const entry = channel.inbox.get(turnId)
 
   if (entry) {
+    channel.settled = false
     settleFallbacks(channel, turnId, "yes")
     settleRules(channel, turnId, "yes")
     noteMessaged(channel, entry)

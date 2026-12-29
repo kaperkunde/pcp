@@ -43,6 +43,8 @@ const START = z.object({
   show: z.boolean().optional(),
   // Left out by an app that says no line itself when the session is silent.
   fills_in: z.boolean().optional(),
+  // Left out by an app that does not answer each turn at once by itself.
+  first_line: z.boolean().optional(),
   device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
   // The rest is left out by an app that knows of one sessions service.
   provider: PROVIDER_ID.nullish(),
@@ -90,6 +92,7 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
     voiceTags: body.voice_tags,
     canShow: body.show,
     fillsIn: body.fills_in,
+    firstLine: body.first_line,
     deviceTools: body.device_tools,
     provider: body.provider,
     model: body.model,
