@@ -339,6 +339,15 @@ connection; all of them to public hosts only.
 | Network   | no private, link-local, metadata or host addresses, no other tenant, no port 25                                                | the host's firewall, one network per tenant |
 | App       | caps on the Resources settings, web fetch's pace and daily budget, all kept results together, how long the request log is kept | PCP, from `PCP_LIMITS`                      |
 
+Of the app's layer: web fetch waits at least `webFetch.minIntervalMs` between
+two requests to one site (the owner may set a slower pace, never a faster one)
+and stops for the day at `requestsPerDay` or `mbPerDay`, answering `paced`
+with `retryAfterMs` until the next UTC day (`fetch/budget.ts`; the counter is
+one host setting, so a restart keeps it). Kept results stay under `keptTotalMb`
+across every token: what would pass it is not kept (a long answer says so),
+and the cleanup removes the oldest down to 80%. The log's days are clamped to
+`logDays`.
+
 The firewall is the guarantee for addresses; PCP's own public-only checks are
 the second wall. Money is the fifth thing that stops a PCP, and pcp.gg's alone:
 unpaid or cancelled, it is stopped and later erased.
@@ -351,12 +360,20 @@ is that the certificate's key is on the operator's machine
 
 **Backups.** pcp.gg's hosts take an encrypted backup of each hosted PCP's data
 every 6 hours, keep 7 daily and 4 weekly, and delete them within a day of the
-PCP being erased. The vault in them is as encrypted as on disk.
+PCP being erased. The database is copied first with
+`node /app/scripts/snapshot.mjs <out>` (SQLite's `VACUUM INTO`), which is in
+every image. The vault in them is as encrypted as on disk.
 
 **Moving.** An export of a self-hosted PCP restores into a hosted one and back.
 A restore into a hosted PCP never takes the file's host settings or pinned
 address, and keeps what belongs to features that are off, inert. An export
-carries no stored files; the owner downloads those from PCP.
+carries no stored files; the owner downloads those from PCP: all of PCP's own
+store as one zip from its page under Files, decrypted as it is read, in every
+edition.
+
+**The disk**, in every edition: at 80% of the data folder's disk the owner's
+bell says so, and at 95% PCP's own store takes no new file
+(`storage/disk.ts`).
 
 ## API endpoints
 
