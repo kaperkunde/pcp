@@ -159,19 +159,11 @@ describe("an image's name", () => {
       ids([
         `ghcr.io/kaperkunde/pdf-mcp-server@${DIGEST}`,
         `ghcr.io/docling-project/docling-serve-cpu@${DIGEST}`,
-        "ghcr.io/kaperkunde/claude-sessions-mcp:latest",
         `docker.io/qmcgaw/gluetun@${DIGEST}`,
         `ghcr.io/kaperkunde/bunq-mcp@${DIGEST}`,
         "docker.io/onerahmet/openai-whisper-asr-webservice:latest",
       ]),
-    ).toEqual([
-      "pdf",
-      "documents",
-      "claude_sessions",
-      "vpn_exit",
-      "bunq",
-      "whisper",
-    ])
+    ).toEqual(["pdf", "documents", "vpn_exit", "bunq", "whisper"])
 
     // Neighbours with a name of their own are not those items.
     expect(
@@ -253,7 +245,7 @@ async function serviceOf(image: string): Promise<string> {
 }
 
 /**
- * The Claude Code sessions service, launched: its definition declares a
+ * A catalogue item's service (bunq's image), launched with a definition that declares a
  * sign-in (services/signin.ts) and registers an MCP server with one tool.
  * Ids of the service and of the server it registered.
  */
@@ -286,7 +278,7 @@ async function signingService({
     },
   })
   const definition = {
-    image: `ghcr.io/kaperkunde/claude-sessions-mcp@${DIGEST}`,
+    image: `ghcr.io/kaperkunde/bunq-mcp@${DIGEST}`,
     ports: [{ container: 8080 }],
     registers: { kind: "mcp", port: 8080, path: "/mcp" },
     ...(signin
@@ -389,7 +381,7 @@ describe("what a token has", () => {
     const has = await tokenHas(async () => true)
     expect(has.has("pdf")).toBe(true)
     expect(has.has("documents")).toBe(true)
-    expect(has.has("claude_sessions")).toBe(false)
+    expect(has.has("bunq")).toBe(false)
   })
 
   it("offers Voyage 4 nano for search by meaning, and Text Embeddings Inference after it", () => {
@@ -482,7 +474,7 @@ describe("what a token has", () => {
 
 describe("an entry's page", () => {
   it("links the sign-in page of a service it runs that signs in", async () => {
-    const item = pluginEntry("claude_sessions")!.item!
+    const item = pluginEntry("bunq")!.item!
     const { serviceId, serverId } = await signingService()
 
     expect((await itemOffers(ctx, [item])).running).toEqual([
@@ -491,7 +483,7 @@ describe("an entry's page", () => {
   })
 
   it("links none for a service that declares no sign-in", async () => {
-    const item = pluginEntry("claude_sessions")!.item!
+    const item = pluginEntry("bunq")!.item!
     const { serviceId } = await signingService({ signin: false })
 
     expect((await itemOffers(ctx, [item])).running).toEqual([
@@ -648,12 +640,12 @@ describe("search", () => {
   })
 
   it("names a common item with its own page, launched there", async () => {
-    const text = await search({ query: "my claude code sessions" })
+    const text = await search({ query: "my bunq" })
 
-    expect(text).toContain("can set up: Claude Code sessions")
+    expect(text).toContain("can set up: bunq")
     expect(text).toContain("launch it on their SSH server in one click")
     expect(text).not.toContain("register_server")
-    expect(text).toContain(`(${PUBLIC_URL}/plugins/claude_sessions)`)
+    expect(text).toContain(`(${PUBLIC_URL}/plugins/bunq)`)
   })
 
   it("points to connect_account for a service that signs in, set up or hit", async () => {
@@ -661,8 +653,8 @@ describe("search", () => {
     const line = `Sign-in on ${slug}: connect_account says whether it is signed in, and hands the owner the sign-in page when not.`
 
     // Set up is not signed in: the entry the owner named says so.
-    const named = await search({ query: "my claude code sessions" })
-    expect(named).not.toContain("can set up: Claude Code sessions")
+    const named = await search({ query: "my bunq" })
+    expect(named).not.toContain("can set up: bunq")
     expect(named).toContain(line)
 
     // A hit on one of its tools, whatever the words.
@@ -679,8 +671,8 @@ describe("search", () => {
   it("says nothing of a sign-in for a service that declares none", async () => {
     await signingService({ signin: false })
 
-    const text = await search({ query: "my claude code sessions" })
-    expect(text).not.toContain("can set up: Claude Code sessions")
+    const text = await search({ query: "my bunq" })
+    expect(text).not.toContain("can set up: bunq")
     expect(text).not.toContain("connect_account")
   })
 
@@ -689,8 +681,8 @@ describe("search", () => {
     const ssh = await serverOfKind("ssh")
     const limited = await tokenScope({ serverIds: [ssh] })
 
-    const text = await search({ query: "my claude code sessions" }, limited)
-    expect(text).toContain("can set up: Claude Code sessions")
+    const text = await search({ query: "my bunq" }, limited)
+    expect(text).toContain("can set up: bunq")
     expect(text).not.toContain("connect_account")
   })
 

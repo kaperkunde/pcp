@@ -6812,7 +6812,7 @@ asked by link as always.
 lists it beside `CAPABILITIES`: per entry an id, a title, what it does, what
 it takes (one sentence, the owner's words), query words, its kind (`builtin`:
 the browser, mail and calendar accounts, SSH servers; `common_item`: PDF
-tools, Docling, Claude Code sessions, Text Embeddings Inference, Gluetun,
+tools, Docling, Text Embeddings Inference, Gluetun,
 bunq, and Whisper transcription, which has no common item yet), how an
 assistant goes about it and the owner's page. Search never reads PCP's common
 items from GitHub to find one. Whether a token has an entry is read inside the

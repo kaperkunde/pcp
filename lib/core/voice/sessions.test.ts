@@ -140,7 +140,7 @@ describe("what is set up for sessions", () => {
       steps: {
         service: {
           done: false,
-          url: "https://alice.pcp.gg/plugins/claude_sessions",
+          url: "https://alice.pcp.gg/servers",
         },
       },
     })

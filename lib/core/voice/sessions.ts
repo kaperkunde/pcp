@@ -129,7 +129,9 @@ async function setupFor(
   scope: VoiceScope,
   server: GatewayServer | null,
 ): Promise<SessionsSetup> {
-  const service = `${base(scope)}/plugins/claude_sessions`
+  const service = server
+    ? `${base(scope)}/servers/${server.id}`
+    : `${base(scope)}/servers`
 
   if (!server) {
     return {
