@@ -10,6 +10,7 @@ import {
   useState,
 } from "react"
 
+import { useFeature } from "@/components/features-context"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { PublicUrlConfirm } from "@/components/settings-forms"
@@ -140,7 +141,12 @@ export function PcpggCard({
     }
   }
   const panel = pcpggPanel(pcpgg, sending)
-  const controls = pcpggControls(panel)
+  // On a PCP pcp.gg hosts, pcp.gg keeps the key (lib/core/edition.ts): the
+  // card shows the connection, and offers nothing that changes it.
+  const managed = !useFeature("hostSettings")
+  const controls = managed
+    ? { ...pcpggControls(panel), form: false, disconnect: false }
+    : pcpggControls(panel)
 
   // PCP keeps trying while it connects or is offline: follow along, so no
   // state stays on screen after it has changed.
@@ -163,7 +169,11 @@ export function PcpggCard({
       title="pcp.gg"
       icon={Cable}
       state={pcpggSummary(panel)}
-      about="pcp.gg gives PCP a name of its own, such as you.pcp.gg, and carries connections to that name to this computer over a connection PCP opens itself. Assistants reach PCP from anywhere, with nothing to change on your router and nothing else to run. PCP gets its own certificate for the name from Let's Encrypt, so what passes through pcp.gg stays encrypted to PCP."
+      about={
+        managed
+          ? "Managed by pcp.gg. pcp.gg hosts this PCP and keeps its name and its connection for you. PCP gets its own certificate for the name from Let's Encrypt."
+          : "pcp.gg gives PCP a name of its own, such as you.pcp.gg, and carries connections to that name to this computer over a connection PCP opens itself. Assistants reach PCP from anywhere, with nothing to change on your router and nothing else to run. PCP gets its own certificate for the name from Let's Encrypt, so what passes through pcp.gg stays encrypted to PCP."
+      }
       defaultOpen={failed}
     >
       {panel.kind === "not_connected" ? null : (
@@ -276,6 +286,7 @@ function PcpggStatus({
   username: string
 }) {
   const name = pcpgg?.name ?? null
+  const managed = !useFeature("hostSettings")
 
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="pcpgg-status">
@@ -307,7 +318,9 @@ function PcpggStatus({
             </p>
             {panel.keyRefused ? (
               <p className="text-muted-foreground">
-                Paste a new key below to try again.
+                {managed
+                  ? "Open your pcp.gg dashboard to see why."
+                  : "Paste a new key below to try again."}
               </p>
             ) : panel.retryAt ? (
               <p className="text-muted-foreground">
@@ -1039,6 +1052,7 @@ function HttpsStatus({
   username: string
 }) {
   const router = useRouter()
+  const managed = !useFeature("hostSettings")
   const { status, edge, domain } = https
   const issuing = status.state === "issuing" || !status.state
   const address = domain ? `https://${domain}` : null
@@ -1095,7 +1109,10 @@ function HttpsStatus({
           Docker should send ports 80 and 443 there.
         </p>
       ) : null}
-      {status.state === "active" && address && pinnedPublicUrl !== address ? (
+      {status.state === "active" &&
+      address &&
+      pinnedPublicUrl !== address &&
+      !managed ? (
         <UsePublicAddress address={address} username={username} />
       ) : null}
     </div>

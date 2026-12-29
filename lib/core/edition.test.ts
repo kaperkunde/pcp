@@ -188,7 +188,10 @@ describe("refusing a feature that is off", () => {
 
   it("says so in a plain sentence", () => {
     expect(notInEditionMessage("browser")).toBe(message)
-    for (const feature of FEATURES) {
+    expect(notInEditionMessage("hostSettings")).toBe(
+      "This PCP is hosted by pcp.gg, which manages this setting for you.",
+    )
+    for (const feature of FEATURES.filter((f) => f !== "hostSettings")) {
       expect(notInEditionMessage(feature)).toMatch(
         /^This PCP is hosted by pcp\.gg, which does not offer .+ yet\.$/,
       )

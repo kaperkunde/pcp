@@ -54,6 +54,7 @@ import { TLS_CONFIG_KEY, TLS_STATUS_KEY } from "./network/tls"
 import { endInterruptedRuns } from "./permission-close"
 import { UPDATE_CONFIG_KEY } from "./updates/state"
 import { SETTING_PUBLIC_URL } from "./settings"
+import { hostSettingsManaged } from "./edition"
 import { validatePassword } from "./vault"
 import { PCP_VERSION } from "./version"
 
@@ -466,9 +467,12 @@ export async function readExport(
     ? await fileVaultKey(parsed.data, vaultPassword)
     : null
 
+  const preview = previewOf(parsed.data, carried, dek)
+
   return {
     payload: parsed.data,
-    preview: previewOf(parsed.data, carried, dek),
+    // Where pcp.gg keeps the machine's settings, the file's are not offered.
+    preview: hostSettingsManaged() ? { ...preview, host: null } : preview,
   }
 }
 
@@ -570,9 +574,24 @@ export async function restoreExport(
 async function writeExport(
   payload: ExportPayload,
   target: RestoreTarget,
-  { restoreHostSettings }: { restoreHostSettings: boolean },
+  options: { restoreHostSettings: boolean },
 ): Promise<void> {
-  const { vault, tables, host } = payload
+  const { vault, host } = payload
+  const managed = hostSettingsManaged()
+  // Where pcp.gg keeps the machine's settings (lib/core/edition.ts), the
+  // file's dynamic DNS, HTTPS and update settings never come in, and
+  // neither does the public address it pinned: pcp.gg's is the one. The
+  // rows of features this edition does not have come in as they are,
+  // inert here, so a later export takes them back whole.
+  const restoreHostSettings = options.restoreHostSettings && !managed
+  const tables = managed
+    ? {
+        ...payload.tables,
+        settings: payload.tables.settings.filter(
+          (row) => row.key !== SETTING_PUBLIC_URL,
+        ),
+      }
+    : payload.tables
 
   try {
     await db().$transaction(

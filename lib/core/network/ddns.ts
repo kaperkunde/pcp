@@ -6,6 +6,7 @@ import {
   type DdnsProvider,
   readDuckDnsPaste,
 } from "../constants"
+import { hostSettingsManaged } from "../edition"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import { PCP_VERSION } from "../version"
@@ -876,7 +877,15 @@ export async function runDdnsRound({
 // ---------------------------------------------------------------------------
 // Stored settings
 
+/**
+ * The owner's dynamic DNS; none where pcp.gg keeps the machine's settings
+ * (lib/core/edition.ts), whatever an older setting says.
+ */
 export async function getDdnsConfig(): Promise<DdnsConfig | null> {
+  if (hostSettingsManaged()) {
+    return null
+  }
+
   return getHostJson<DdnsConfig>(DDNS_CONFIG_KEY)
 }
 

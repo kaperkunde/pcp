@@ -9,6 +9,12 @@ import {
   unlockWithDeviceKey,
 } from "@/lib/core/device-keys"
 import { invalid } from "@/lib/core/errors"
+import {
+  claimAllows,
+  requireSetupClaim,
+  setupClaimState,
+  spendSetupClaim,
+} from "@/lib/core/setup-claim"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
 import { destroySession } from "@/lib/core/sessions"
 import {
@@ -25,6 +31,11 @@ import {
 } from "@/lib/server/password-attempts"
 import { returnPath } from "@/lib/server/return-path"
 import {
+  claimCookie,
+  clearClaimCookie,
+  writeClaimCookie,
+} from "@/lib/server/setup-claim"
+import {
   clearSessionCookie,
   currentSession,
   signIn,
@@ -37,11 +48,30 @@ import {
 
 export type SetupResult = ActionState<{ recoveryKey: string }>
 
+/**
+ * A hosted PCP's setup link (lib/core/setup-claim.ts): the claim from its
+ * `?claim=` goes into a short-lived cookie, and the page opens without it
+ * in the address.
+ */
+export async function claimSetupAction(formData: FormData): Promise<void> {
+  const token = field(formData, "claim")
+
+  if (!(await isSetUp()) && claimAllows(await setupClaimState(token))) {
+    await writeClaimCookie(token)
+    redirect("/setup")
+  }
+
+  redirect(`/setup?claim=${encodeURIComponent(token)}`)
+}
+
 export async function setupAction(
   _previous: SetupResult,
   formData: FormData,
 ): Promise<SetupResult> {
   return guarded(async () => {
+    // A hosted PCP is set up only by whoever holds pcp.gg's setup link.
+    await requireSetupClaim(await claimCookie())
+
     const password = field(formData, "password")
 
     if (password !== field(formData, "confirm")) {
@@ -52,9 +82,11 @@ export async function setupAction(
       name: field(formData, "name"),
       password,
     })
+    await spendSetupClaim()
     // PCP's own store, there from the start.
     await ensureOwnStore({ vaultId, dek })
     await signIn({ vaultId, dek })
+    await clearClaimCookie()
 
     return { recoveryKey }
   })

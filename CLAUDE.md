@@ -1724,7 +1724,17 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `not_in_edition`; a Server Action calls `requireFeature` inside `guarded`
   (or answers `refuseNotInEdition`); pages read `useFeature` from the
   `features` context the dashboard layout hands down, never `NEXT_PUBLIC_`.
-  A feature's rows a restore brings stay inert, never deleted.
+  A feature's rows a restore brings stay inert, never deleted. With
+  `hostSettings` off (`hostSettingsManaged()`), the machine's settings are
+  pcp.gg's: the connector's key is `PCP_PCPGG_KEY` and the public address
+  `PCP_PUBLIC_URL` (`hostedEnv()`, never a setting), dynamic DNS and an
+  owner's own HTTPS read as off, the edge listens on 127.0.0.1 only, their
+  actions refuse, a restore never brings host settings or a pinned address
+  in, and the resource settings are held to `hostedCaps()`
+  (`resources/state.ts resourceBounds`: the owner may only lower them). A
+  hosted PCP is set up (or restored at setup) only with pcp.gg's claim
+  (`lib/core/setup-claim.ts`, `PCP_SETUP_CLAIM_SHA256`): one vault per
+  claim, its hash kept once used, so Delete vault needs a new link.
 - The single-user assumption lives in two places: `ownerVault()` and the
   setup page (its restore step included). Do not add a third.
 - An export (`lib/core/backup.ts`) is the vault's rows as they are, under the
