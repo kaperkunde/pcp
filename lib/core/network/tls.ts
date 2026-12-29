@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { dataDir } from "../data-dir"
+import { hostSettingsManaged } from "../edition"
 import { invalid } from "../errors"
 import { getHostJson, setHostJson } from "../host-settings"
 import { ddnsHostname, type DdnsConfig, normalizeHostname } from "./ddns"
@@ -633,8 +634,15 @@ function notListening(domain: string, edge: EdgeStatus): string {
 // ---------------------------------------------------------------------------
 // Stored settings
 
+/**
+ * HTTPS as set. Where pcp.gg keeps the machine's settings
+ * (lib/core/edition.ts), only the certificate for the pcp.gg name counts:
+ * an owner's own domain from before is left alone, never served.
+ */
 export async function getTlsConfig(): Promise<TlsConfig | null> {
-  return getHostJson<TlsConfig>(TLS_CONFIG_KEY)
+  const config = await getHostJson<TlsConfig>(TLS_CONFIG_KEY)
+
+  return hostSettingsManaged() && config?.via !== "pcpgg" ? null : config
 }
 
 export async function getTlsStatus(): Promise<TlsStatus> {

@@ -18,6 +18,8 @@ import { RESOURCE_BOUNDS } from "./resources/limits"
  * - `PCP_LIMITS` (hosted only): JSON, the operator's caps (HostedCaps),
  *   each field over the hosted default; the owner may set a lower value,
  *   never a higher one.
+ * - `PCP_PCPGG_KEY`, `PCP_PUBLIC_URL`, `PCP_SETUP_CLAIM_SHA256` (hosted
+ *   only): what pcp.gg hands the PCP it runs (HostedEnv).
  *
  * A feature that is off is refused where it would run, in words that say
  * so (`notInEditionMessage`): a tool answers a `not_in_edition` tool error
@@ -94,8 +96,7 @@ export const FEATURE_LABELS: Readonly<Record<Feature, string>> = {
   fileSharing: "sharing files with others",
   privateAddresses: "private addresses",
   updates: "updates from inside PCP (pcp.gg updates it for you)",
-  hostSettings:
-    "changing the network and cleanup settings (pcp.gg manages them)",
+  hostSettings: "changing the network and cleanup settings",
   sandbox: "the sandbox container",
   ssh: "SSH servers",
   services: "services",
@@ -285,19 +286,101 @@ export function parseLimits(raw: string | undefined): HostedCaps {
   }
 
   const given = parsed.data
+  const resources = { ...HOSTED_CAPS.resources, ...given.resources }
+
+  // What PCP keeps has to hold the largest file (resources/state.ts).
+  for (const holder of ["keptMb", "storeMb"] as const) {
+    if (resources[holder] < resources.fileMb) {
+      throw new EditionConfigError(
+        `PCP_LIMITS: resources.${holder} (${resources[holder]}) is less than resources.fileMb (${resources.fileMb}).`,
+      )
+    }
+  }
 
   return Object.freeze({
-    resources: Object.freeze({ ...HOSTED_CAPS.resources, ...given.resources }),
+    resources: Object.freeze(resources),
     webFetch: Object.freeze({ ...HOSTED_CAPS.webFetch, ...given.webFetch }),
     keptTotalMb: given.keptTotalMb ?? HOSTED_CAPS.keptTotalMb,
     logDays: given.logDays ?? HOSTED_CAPS.logDays,
   })
 }
 
+/**
+ * What pcp.gg hands a hosted PCP besides its limits:
+ *
+ * - `PCP_PCPGG_KEY`: the account's connection key. PCP connects to pcp.gg
+ *   with it (network/pcpgg.ts) and the owner never pastes one.
+ * - `PCP_PUBLIC_URL`: the address assistants are told (https://<name>.pcp.gg),
+ *   in place of one the owner pins (lib/server/public-url.ts).
+ * - `PCP_SETUP_CLAIM_SHA256`: the SHA-256, in hex, of the claim token on the
+ *   setup link pcp.gg shows the buyer; setup and its restore step refuse
+ *   anyone without it (setup-claim.ts).
+ *
+ * Each may be missing (a hosted PCP without a key is not reachable, one
+ * without a claim cannot be set up); one that is there but malformed stops
+ * PCP at boot.
+ */
+export type HostedEnv = {
+  pcpggKey: string | null
+  publicUrl: string | null
+  setupClaimSha256: string | null
+}
+
+const PCPGG_KEY = /^pcpgg_[A-Za-z0-9_-]{16,250}$/
+const SHA256_HEX = /^[0-9a-f]{64}$/
+
+export function parseHostedEnv(env: Env): HostedEnv {
+  const key = env.PCP_PCPGG_KEY?.trim() || null
+  const url = env.PCP_PUBLIC_URL?.trim() || null
+  const claim = env.PCP_SETUP_CLAIM_SHA256?.trim().toLowerCase() || null
+
+  if (key && !PCPGG_KEY.test(key)) {
+    throw new EditionConfigError(
+      "PCP_PCPGG_KEY is not a pcp.gg connection key.",
+    )
+  }
+
+  let publicUrl: string | null = null
+
+  if (url) {
+    let parsed: URL
+
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new EditionConfigError("PCP_PUBLIC_URL is not an address.")
+    }
+
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      (parsed.pathname !== "/" && parsed.pathname !== "") ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new EditionConfigError(
+        "PCP_PUBLIC_URL is an https:// origin, with no path, query or login.",
+      )
+    }
+
+    publicUrl = parsed.origin
+  }
+
+  if (claim && !SHA256_HEX.test(claim)) {
+    throw new EditionConfigError(
+      "PCP_SETUP_CLAIM_SHA256 is a SHA-256 in hex (64 characters).",
+    )
+  }
+
+  return { pcpggKey: key, publicUrl, setupClaimSha256: claim }
+}
+
 type Config = {
   edition: Edition
   features: FeatureTable
   caps: HostedCaps | null
+  env: HostedEnv | null
 }
 
 /** What the environment says, read once per distinct value. */
@@ -308,6 +391,9 @@ function config(env: Env = process.env): Config {
     env.PCP_EDITION,
     env.PCP_FEATURES,
     env.PCP_LIMITS,
+    env.PCP_PCPGG_KEY,
+    env.PCP_PUBLIC_URL,
+    env.PCP_SETUP_CLAIM_SHA256,
   ])
 
   if (cached?.key === key) {
@@ -321,8 +407,9 @@ function config(env: Env = process.env): Config {
           edition: which,
           features: parseFeatures(env.PCP_FEATURES),
           caps: parseLimits(env.PCP_LIMITS),
+          env: parseHostedEnv(env),
         }
-      : { edition: which, features: SELF_FEATURES, caps: null }
+      : { edition: which, features: SELF_FEATURES, caps: null, env: null }
 
   cached = { key, config: result }
   return result
@@ -358,10 +445,38 @@ export function hostedCaps(): HostedCaps | null {
   return config().caps
 }
 
+/**
+ * What pcp.gg hands a hosted PCP (HostedEnv); null for a self-hosted one,
+ * which ignores those variables.
+ */
+export function hostedEnv(): HostedEnv | null {
+  return config().env
+}
+
+/**
+ * Whether the machine's settings (dynamic DNS, HTTPS, pcp.gg, the public
+ * address, the cleanup's schedule) are pcp.gg's rather than the owner's:
+ * the `hostSettings` feature off. Then the network follows HostedEnv
+ * alone (network/, lib/server/public-url.ts) and the owner's forms show
+ * what pcp.gg set, read only.
+ */
+export function hostSettingsManaged(): boolean {
+  return !featureOn("hostSettings")
+}
+
 /** What a refusal of an off feature says, for an assistant or the owner. */
 export function notInEditionMessage(feature: Feature): string {
+  // Not a feature still to come: pcp.gg keeps these settings itself.
+  if (feature === "hostSettings") {
+    return MANAGED_MESSAGE
+  }
+
   return `This PCP is hosted by pcp.gg, which does not offer ${FEATURE_LABELS[feature]} yet.`
 }
+
+/** What a refused change of a setting pcp.gg keeps says. */
+export const MANAGED_MESSAGE =
+  "This PCP is hosted by pcp.gg, which manages this setting for you."
 
 /**
  * A feature this PCP does not have, asked for anyway. A PcpError

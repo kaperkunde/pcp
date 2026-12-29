@@ -169,6 +169,7 @@ import {
   AddressBlockedError,
   isOwnAddress,
   isPublicAddress,
+  privateAddressesAllowed,
 } from "./openapi/address"
 import { makeRedactor } from "./openapi/redact"
 import { gateServerCall } from "./gate"
@@ -1014,11 +1015,18 @@ function publicServerAddress(address: string, port: number): boolean {
  * SDK transport's rule and applies with or without a fetch from here; its
  * OAuth lookups follow them as fetch does, each hop checked again.
  * Undefined means the SDK's own fetch.
+ *
+ * On a hosted PCP (no private addresses, lib/core/edition.ts) every server
+ * is public-only, whatever its switch says: one the owner added, one from
+ * before, one a restore brought. Any other kind that asks gets the checked
+ * fetch too, following redirects as fetch would, each hop checked again.
  */
 export function serverFetch(
   server: Pick<OpenServer, "kind" | "publicOnly">,
 ): FetchLike | undefined {
-  if (!server.publicOnly) {
+  const hosted = !privateAddressesAllowed()
+
+  if (!server.publicOnly && !hosted) {
     return undefined
   }
 
@@ -1026,7 +1034,7 @@ export function serverFetch(
     return checkedFetch({ publicOnly: true })
   }
 
-  if (server.kind !== "mcp") {
+  if (server.kind !== "mcp" && !hosted) {
     return undefined
   }
 
@@ -1055,7 +1063,7 @@ export function serverFetch(
 export function unredirectedServerFetch(
   server: Pick<OpenServer, "publicOnly">,
 ): FetchLike {
-  if (server.publicOnly) {
+  if (server.publicOnly || !privateAddressesAllowed()) {
     const checked = checkedFetch({
       publicOnly: true,
       addressCheck: publicServerAddress,

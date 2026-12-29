@@ -5,6 +5,7 @@ import {
   type FetchSiteLevel,
   type ToolAccess,
 } from "../constants"
+import { featureOn } from "../edition"
 import { invalid } from "../errors"
 import { MAX_SITE_LENGTH } from "./limits"
 
@@ -198,8 +199,13 @@ export function knowsSite(rules: FetchRuleSet, host: string): boolean {
  * Whether requests may reach private addresses: the token's own line, else
  * the one for all tokens, else no. Only "allowed" allows; there is no
  * asking, because the address is known only once the name is looked up,
- * after the owner would have been asked about the site.
+ * after the owner would have been asked about the site. On a hosted PCP
+ * (lib/core/edition.ts) never: the line has no effect there, whatever it
+ * says, also one a restore brought.
  */
 export function resolvePrivateAccess(rules: FetchRuleSet): boolean {
-  return (rules.ownPrivate ?? rules.sharedPrivate) === "allowed"
+  return (
+    featureOn("privateAddresses") &&
+    (rules.ownPrivate ?? rules.sharedPrivate) === "allowed"
+  )
 }

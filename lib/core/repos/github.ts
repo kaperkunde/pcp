@@ -3,8 +3,14 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 
 import { invalid, PcpError } from "../errors"
-import { isPublicAddress, lookupAll, type HostLookup } from "../openapi/address"
+import {
+  isPublicAddress,
+  lookupAll,
+  privateAddressesAllowed,
+  type HostLookup,
+} from "../openapi/address"
 import { describeFetchError, discard, readCapped } from "../openapi/http"
+import { checkedFetch } from "../openapi/transport"
 import { PCP_VERSION } from "../version"
 
 import {
@@ -197,7 +203,7 @@ function scrub(text: string, credential: GitHubCredential | null): string {
 }
 
 async function checkHost(gh: GitHub, url: URL): Promise<void> {
-  if (!gh.endpoints.publicOnly) {
+  if (!gh.endpoints.publicOnly && privateAddressesAllowed()) {
     return
   }
 
@@ -257,7 +263,14 @@ async function request(
   let response: Response
 
   try {
-    response = await (gh.fetchFn ?? fetch)(url, {
+    // A hosted PCP reaches public addresses only, checked as the socket
+    // connects (openapi/transport.ts); a self-hosted one uses fetch, which
+    // an outbound proxy may stand behind.
+    const fetchFn =
+      gh.fetchFn ??
+      (privateAddressesAllowed() ? fetch : checkedFetch({ publicOnly: true }))
+
+    response = await fetchFn(url, {
       method,
       headers,
       body: payload,

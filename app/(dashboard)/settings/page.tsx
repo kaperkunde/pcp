@@ -29,6 +29,7 @@ import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { duplicateCallsOverview } from "@/lib/core/calls/config"
 import { cleanupOverview } from "@/lib/core/cleanup/runtime"
 import { deviceKeyInfo } from "@/lib/core/device-keys"
+import { hostSettingsManaged } from "@/lib/core/edition"
 import { embeddingsOverview } from "@/lib/core/embeddings/config"
 import { isLocalAddress } from "@/lib/core/local-address"
 import { networkNotices, networkOverview } from "@/lib/core/network/runtime"
@@ -183,6 +184,7 @@ export default async function SettingsPage({
         desktop={isDesktopApp()}
         notice={notices.length > 0}
         username={vault.name}
+        managed={hostSettingsManaged()}
       />
 
       <ListSection title="Sharing">

@@ -4,6 +4,7 @@ import { Eraser } from "lucide-react"
 import Link from "next/link"
 import { useActionState, useState } from "react"
 
+import { useFeature } from "@/components/features-context"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { SettingsItem } from "@/components/settings-item"
@@ -144,6 +145,9 @@ function CleanupForm({ overview }: { overview: CleanupOverview }) {
     { status: "idle" },
   )
   const [schedule, setSchedule] = useState(overview.scheduleId)
+  // On a PCP pcp.gg hosts the schedule is pcp.gg's (lib/core/edition.ts);
+  // the days of log stay yours.
+  const managed = !useFeature("hostSettings")
 
   return (
     <form
@@ -155,11 +159,16 @@ function CleanupForm({ overview }: { overview: CleanupOverview }) {
         <Field
           label="When"
           htmlFor="cleanup-schedule"
-          hint={`In this machine's time zone, ${overview.timeZone}.`}
+          hint={
+            managed
+              ? "Managed by pcp.gg."
+              : `In this machine's time zone, ${overview.timeZone}.`
+          }
         >
           <Select
             id="cleanup-schedule"
             name="schedule"
+            disabled={managed}
             value={schedule}
             onChange={(event) => setSchedule(event.target.value)}
           >
@@ -188,7 +197,7 @@ function CleanupForm({ overview }: { overview: CleanupOverview }) {
           />
         </Field>
       </div>
-      {schedule === "custom" ? (
+      {schedule === "custom" && !managed ? (
         <Field
           label="Custom schedule"
           htmlFor="cleanup-cron"

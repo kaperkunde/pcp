@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 
+import { featureOn, requireFeature } from "@/lib/core/edition"
 import { invalid } from "@/lib/core/errors"
 import {
   clearDdnsConfig,
@@ -26,13 +27,19 @@ import {
   saveTlsConfig,
   tlsDomain,
 } from "@/lib/core/network/tls"
-import { type ActionState, field, guarded } from "@/lib/server/action-state"
+import {
+  type ActionState,
+  field,
+  guarded,
+  refuseNotInEdition,
+} from "@/lib/server/action-state"
 import { requireContext } from "@/lib/server/session"
 
 /**
  * Dynamic DNS, HTTPS and pcp.gg. These are settings of the machine, not of the
  * vault (lib/core/host-settings.ts), but only the signed-in owner changes
- * them.
+ * them; on a PCP pcp.gg hosts, nobody here does (lib/core/edition.ts): each
+ * action refuses, and the network follows what pcp.gg set.
  */
 
 export type NetworkResult = ActionState<{ message?: string }>
@@ -60,6 +67,10 @@ export async function saveDdnsAction(
   formData: FormData,
 ): Promise<NetworkResult> {
   await requireContext()
+
+  if (!featureOn("hostSettings")) {
+    return refuseNotInEdition("hostSettings")
+  }
 
   const result = await guarded(async () => {
     const config = await saveDdnsConfig({
@@ -89,6 +100,10 @@ export async function saveDdnsAction(
 export async function updateDdnsNowAction(): Promise<NetworkResult> {
   await requireContext()
 
+  if (!featureOn("hostSettings")) {
+    return refuseNotInEdition("hostSettings")
+  }
+
   const result = await guarded(async () => {
     const config = await getDdnsConfig()
 
@@ -106,6 +121,7 @@ export async function updateDdnsNowAction(): Promise<NetworkResult> {
 
 export async function disableDdnsAction(): Promise<void> {
   await requireContext()
+  requireFeature("hostSettings")
   await clearDdnsConfig()
   await reconcileNetwork()
   refresh()
@@ -116,6 +132,10 @@ export async function saveHttpsAction(
   formData: FormData,
 ): Promise<NetworkResult> {
   await requireContext()
+
+  if (!featureOn("hostSettings")) {
+    return refuseNotInEdition("hostSettings")
+  }
 
   const result = await guarded(async () => {
     if (await getPcpggConfig()) {
@@ -148,6 +168,10 @@ export async function saveHttpsAction(
 export async function retryHttpsAction(): Promise<NetworkResult> {
   await requireContext()
 
+  if (!featureOn("hostSettings")) {
+    return refuseNotInEdition("hostSettings")
+  }
+
   const result = await guarded(async () => {
     await reconcileNetwork({ tlsNow: true })
     return { message: "Asking Let's Encrypt again." }
@@ -159,6 +183,7 @@ export async function retryHttpsAction(): Promise<NetworkResult> {
 
 export async function disableHttpsAction(): Promise<void> {
   await requireContext()
+  requireFeature("hostSettings")
   await clearTlsConfig()
   await reconcileNetwork()
   refresh()
@@ -169,6 +194,10 @@ export async function savePcpggAction(
   formData: FormData,
 ): Promise<NetworkResult> {
   await requireContext()
+
+  if (!featureOn("hostSettings")) {
+    return refuseNotInEdition("hostSettings")
+  }
 
   const result = await guarded(async () => {
     await savePcpggConfig({
@@ -199,7 +228,11 @@ export async function savePcpggAction(
   return result
 }
 
-/** After Let's Encrypt refused the first certificate for the pcp.gg name. */
+/**
+ * After Let's Encrypt refused the first certificate for the pcp.gg name.
+ * It changes no setting, so a PCP pcp.gg hosts offers it too: its HTTPS
+ * would otherwise stay off until a restart.
+ */
 export async function retryPcpggHttpsAction(): Promise<NetworkResult> {
   await requireContext()
 
@@ -215,6 +248,7 @@ export async function retryPcpggHttpsAction(): Promise<NetworkResult> {
 
 export async function disablePcpggAction(): Promise<void> {
   await requireContext()
+  requireFeature("hostSettings")
   await clearPcpggConfig()
   // Also turns HTTPS for the pcp.gg name off.
   await reconcileNetwork()
