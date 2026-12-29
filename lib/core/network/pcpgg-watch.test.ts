@@ -8,13 +8,15 @@ import {
 } from "./pcpgg"
 import {
   networkIdle,
+  networkNotices,
   networkOverview,
   reconcileNetwork,
   setNetworkRestart,
 } from "./runtime"
 
-// The restart when pcp.gg stays out of reach: the real connector, over a
-// WebSocket the test closes or answers, with the clock in the test's hands.
+// A connection to pcp.gg that dies, and the restart when pcp.gg stays out of
+// reach: the real connector, over a WebSocket the test closes, answers or
+// leaves dead, with the clock in the test's hands.
 
 const MINUTE = 60_000
 
@@ -120,6 +122,56 @@ async function failFor(ms: number, code = 1006) {
     await vi.advanceTimersByTimeAsync(1_000)
   }
 }
+
+describe("a connection to pcp.gg that dies without closing", () => {
+  it("is online again within a minute, and stays so when the old one closes late", async () => {
+    await connect()
+    const lost = socket()
+    lost.online()
+    expect(await shownState()).toBe("online")
+
+    // A cable pulled, or another network and address: new connections work.
+    lost.dead = true
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(FakeSocket.all.length).toBe(2)
+    socket().online()
+    expect(await shownState()).toBe("online")
+
+    // pcp.gg let the old connection go for the new one, heard late.
+    lost.closed(4002)
+    await vi.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(await shownState()).toBe("online")
+    expect(FakeSocket.all.length).toBe(2)
+    expect(restart).not.toHaveBeenCalled()
+  })
+
+  it("keeps trying past attempts nothing answers, and tells the owner", async () => {
+    await connect()
+    socket().online()
+    FakeSocket.deadLine = true
+    socket().dead = true
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+
+    expect(FakeSocket.all.length).toBeGreaterThan(3)
+    expect(await networkNotices()).toContainEqual({
+      id: "pcpgg",
+      title: "PCP is not connected to pcp.gg. It keeps trying.",
+      href: "/settings#pcpgg",
+    })
+
+    // The network is back: so is PCP, with the next attempt.
+    FakeSocket.deadLine = false
+    const tried = FakeSocket.all.length
+
+    while (FakeSocket.all.length === tried) {
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+
+    socket().online()
+    expect(await shownState()).toBe("online")
+    expect(await networkNotices()).toEqual([])
+  })
+})
 
 describe("restarting when pcp.gg stays out of reach", () => {
   it("restarts once after ten minutes of failures", async () => {
