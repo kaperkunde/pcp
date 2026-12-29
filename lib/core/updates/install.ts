@@ -9,6 +9,7 @@ import { PcpError } from "../errors"
 import { isDevBuild } from "./semver"
 import { releaseDownloadsUrl, type UpdateChannel } from "./limits"
 import { getUpdateConfig, requestInstall } from "./state"
+import { requireFeature } from "../edition"
 
 /**
  * Whether this PCP can install an update itself, and how: one answer for the
@@ -180,6 +181,8 @@ export async function installNewest(
   host: InstallHost,
   { now = new Date(), version }: { now?: Date; version?: string } = {},
 ): Promise<{ version: string; via: "desktop" | "installer"; message: string }> {
+  requireFeature("updates")
+
   const { channel } = await getUpdateConfig()
   const way = installWay(host, channel)
 

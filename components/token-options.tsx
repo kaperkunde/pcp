@@ -2,6 +2,8 @@ import type { ReactNode } from "react"
 
 import { Switch, SwitchRow } from "@kaperkunde/ui/switch"
 
+import { ShareFilesWords } from "@/components/share-files-words"
+
 /**
  * What a token may do besides running its tools: each is a form field of
  * the same name (`on` when ticked), read by createTokenAction,
@@ -169,7 +171,15 @@ export function TokenOptionRow({
       id={id}
       name={option}
       label={label ?? words.label}
-      description={caption === undefined ? words.caption : caption}
+      description={
+        caption !== undefined ? (
+          caption
+        ) : option === "shareFiles" ? (
+          <ShareFilesWords part="caption" text={words.caption} />
+        ) : (
+          words.caption
+        )
+      }
       defaultChecked={defaultChecked}
       trailing={trailing}
       disabled={disabled}
@@ -197,7 +207,11 @@ export function TokenOptionField({
       <label htmlFor={id} className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-sm text-foreground">{words.ask}</span>
         <span className="text-xs leading-relaxed text-muted-foreground">
-          {words.detail}
+          {option === "shareFiles" ? (
+            <ShareFilesWords part="detail" text={words.detail} />
+          ) : (
+            words.detail
+          )}
         </span>
       </label>
       <Switch id={id} name={option} defaultChecked={defaultChecked} />

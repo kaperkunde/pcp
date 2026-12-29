@@ -98,6 +98,8 @@ import { askArguments, groupAskOf } from "../tool-groups/ask"
 import { decideLevel } from "../tool-groups/decide"
 import { scriptRunner } from "../tool-groups/run"
 import { groupingFor } from "../tool-groups/token"
+import { featureOn } from "../edition"
+import { familyNotInEdition } from "../tools/family"
 
 /**
  * A call to a wrapper's tool: its program, run as run_code's are (one
@@ -274,6 +276,11 @@ async function callWrapperTool(
       : (env.servers ?? (await loadGatewayServers(env)))
   const label = `${server.slug}/${toolName}`
   const flow = isFlowTool(tool, await browserServerIds(env.ctx))
+
+  if (flow && !featureOn("browser")) {
+    return familyNotInEdition("browser")
+  }
+
   // Its own run, in a QuickJS instance of its own; a run_code program that
   // called it is told its id for its trace, and this run's answer names
   // that one back.

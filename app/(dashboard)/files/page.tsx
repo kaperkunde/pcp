@@ -88,10 +88,10 @@ export default async function FilesPage() {
         title="Stores"
         footer={
           <>
-            Exports carry each store&apos;s keys and index, not its files: back
-            up PCP&apos;s data folder, and your SSH servers&apos; folders, to
-            keep them. A storage folder is added on its SSH server&apos;s page
-            under{" "}
+            Exports carry each store&apos;s keys and index, not its files:
+            download PCP&apos;s own files as a zip from its page, or back up
+            PCP&apos;s data folder, and your SSH servers&apos; folders, to keep
+            them. A storage folder is added on its SSH server&apos;s page under{" "}
             <Link href="/servers" className="text-primary hover:underline">
               Servers
             </Link>

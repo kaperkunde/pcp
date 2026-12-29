@@ -19,7 +19,7 @@ asking you first on PCP's page.
    - "I'd like to set up an SSH connection to my server so I can host things"
 
 How it knows: PCP keeps a short list of what it can set up (the browser, PDF
-tools, document conversion, Claude Code sessions, search by meaning, a VPN
+tools, document conversion, search by meaning, a VPN
 exit, bunq, mail accounts, calendar accounts and SSH servers; Whisper
 transcription is not a ready-made item yet). When the assistant searches with
 your words and it has not got one of them, the answer says what it does, what
@@ -203,7 +203,7 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    (`status`, `logs`, `start`, `stop`, `restart`) follow your levels; a tool
    of the server it serves, called while it is stopped, says so.
    A service that works under an account of yours (its definition declares
-   a sign-in, as Claude Code sessions does) has a sign-in page of its
+   a sign-in) has a sign-in page of its
    own in PCP, reached from the service's page (**Account**), from the plugin page that
    launched it, or by the link `connect_account` hands an assistant: it
    shows the provider's address, you sign in there and paste the code it
@@ -324,8 +324,11 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `sync_repository`         | Proposes syncing one now; you see which items it pushes, and the assistant hears only how many went which way.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `change_server`           | Proposes a change to a server: its name, short name, description or tools' descriptions, or turning it on or off. You see each value now and after; its address, sign-in, levels and your note stay as they are. An API endpoint's or a wrapper's own words go through `update_endpoint` and `update_wrapper`.                                                                                                                                                                                                                                        |
+| `rename_token`            | Proposes another name for an assistant's access token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `revoke_token`            | Proposes revoking an assistant's access token, its own too. It stops working at once when you agree, for good.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `change_server`           | Proposes a change to a server: its name, short name, description or tools' descriptions, turning it on or off, read-only for a mail or calendar account or a storage folder, disconnecting its OAuth sign-in, or clearing its alert. You see each value now and after; its address, levels and your note stay as they are. An API endpoint's or a wrapper's own words go through `update_endpoint` and `update_wrapper`.                                                                                                                              |
 | `remove_server`           | Proposes taking an MCP server, API endpoint, mail or calendar account out of PCP (a Destructive tool); you see what goes with it and what still uses it. Your secrets stay. A service, SSH server, store or the browser only you remove, on its page.                                                                                                                                                                                                                                                                                                 |
+| `clear_sites`             | Proposes clearing the sites assistants reached for and you gave no level, its own token's or every token's; no level changes, and nothing goes until you agree.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `delete_secret`           | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The settings an assistant may read and propose are the AI agent's model, steps
@@ -333,8 +336,9 @@ and time limit; the image model; the web search provider; search's embeddings
 model and what it embeds; the browser's time zone and language; how long
 repeated calls are held back, by default and for one tool; the cleanup's
 schedule and the days of log kept; the machine's resources; the update check
-and its channel; and that assistant's own instructions, which you read whole,
-now and as proposed. Text for every assistant is a shared memory instead.
+and its channel; the skills for voice calls; and that assistant's own
+instructions, which you read whole, now and as proposed. Text for every
+assistant is a shared memory instead.
 
 What an assistant can propose of each of PCP's pages, what stays yours alone
 and why, and what has no tool yet is in [mcp-parity.md](mcp-parity.md).
@@ -616,7 +620,11 @@ requests too. What it may do is on the token's page:
   the first time it tries, set to **Use the method settings**, and asks you
   then unless that method is allowed. Give a site a level of its own and it
   decides every request there, whatever the method. You can add a site before
-  any assistant asks for it, and remove one.
+  any assistant asks for it, and remove one. **Clear sites without a level**
+  takes out all those an assistant only tried, for this token or for every
+  one; no level changes. PCP keeps the last 5,000 of them and makes room by
+  itself, so a full list never stops an assistant; sites you gave a level or
+  added stay, however many.
 
 A request that asks you offers **Allow once**, **Allow this site for** a
 while, **Always allow this site**, **Block this site** and **Not now**. A site is its host: `example.com` and
@@ -633,8 +641,8 @@ page, not in the request log.
 
 ## Your phone (PCP Voice)
 
-PCP Voice is an app for the iPhone with which you talk to Claude through your
-PCP. In the app you type your PCP's address and sign in on PCP's own page,
+PCP Voice is an app for the iPhone with which you talk to Claude, or to another
+coding assistant whose sessions PCP reaches, through your PCP. In the app you type your PCP's address and sign in on PCP's own page,
 which says **This is your phone**. A phone gets a token of its own, listed
 under **Assistants** with the badge **Your phone**. It works only with the
 app: it cannot be used as an assistant's.
@@ -664,9 +672,9 @@ An assistant can try out voices for you: say "try Aoede" or "use another speech
 model". Once you have a voice provider, **PCP Voice** is among your
 **Servers**, with two tools: one lists your providers with the models and
 voices to choose from, the other sets the model or the voice of one. Both ask
-you first until you give them another level, as any tool does. A change counts
-from the next call, and a phone in a call is told at once. What you chose in
-the app itself may win over it.
+you first until you give them another level, as any tool does. If you
+are in a call, you hear a change from the next thing said; you need not hang
+up. What you chose in the app itself wins over it.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those
@@ -674,6 +682,31 @@ turned on in your Orq workspace come first. Orq may refuse the others until you
 turn them on in its Model Garden. A model that acts out tone tags, such as a
 sigh, says so. If Orq does not answer, the page offers the models PCP knows,
 and under **Other…** you can always type one.
+
+If your version of the app can do it, you choose which session you talk to. A
+call can start a new one at any sessions service your phone reaches, with the
+model you want where that service lets you choose, or join one that is open
+already, also one you did not start for a call. A session you join is told that
+you are on a call and goes on with its work; when you leave, it is told that
+too. You can go to another session during a call. The one you leave keeps
+running, and what it asks you still shows on your phone. The new one learns
+what was said before only if the app is told to pass on the last few lines.
+Each service has its own levels for your phone, like any server.
+
+When you say something while the session is in the middle of a long command, PCP
+moves that command to the background, so that you get an answer sooner. The
+command keeps running, and nothing is stopped for it. Your sessions service has
+to support it, and your phone needs `background_work` of that server set to
+Allowed (on your phone's page, under its tools). Without it, the session answers
+once the command is done.
+
+**Skills for voice calls** on the same page are the skills an assistant is
+told to load as a call starts, up to five of yours. A long call can fill up a
+session's memory, which Claude then sums up, and rules get lost in that. PCP
+notices it where your Claude sessions service says so and your phone may read
+a session's status without asking you. It then gives the session the rules of
+the call once more, and names these skills again. An assistant can propose
+other skills for this, which you save.
 
 During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
@@ -706,7 +739,8 @@ When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait
 for you are taken back. The Claude session behind it is archived, since Claude
 sessions cannot be deleted from PCP; delete it on claude.ai if you want it gone.
-The first time PCP may ask you whether the phone may archive sessions.
+The first time PCP may ask you whether the phone may archive sessions. A session
+that was there before the call and that you only joined stays as it is.
 
 If you lose the phone, revoke its token. A call that is on ends, and the
 phone's tools go with it. If it had a voice key, replace that key at the
@@ -754,6 +788,15 @@ your AI agent's. Fill in your email address there too if the support page needs
 one: it goes along with what an assistant sends, and the assistant never sees
 it. PCP forgets a report after 90 days, and an
 export does not carry them.
+
+## What assistants may read of the log
+
+The server **PCP Log** lets an assistant look back at the calls on PCP's Log
+page. `read_own_log` shows it its own calls, with why one failed, and is
+allowed from the start. `read_other_logs` shows what your other assistants
+called, when and how it went, never why a call failed or which secret, site or
+exit it used; it asks you first. Set another level per assistant, for a group
+or for all of them, as for any server.
 
 ## Web search, and PCP's own tools in programs
 

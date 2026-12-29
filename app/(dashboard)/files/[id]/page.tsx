@@ -7,7 +7,7 @@ import { PageHeader } from "@kaperkunde/ui/page"
 import { StoreFolderLevels } from "@/components/folder-levels"
 import { StorageBrowser } from "@/components/storage-browser"
 import { StorageCard } from "@/components/storage-card"
-import { ButtonLink } from "@kaperkunde/ui/button"
+import { ButtonLink, buttonVariants } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
 import { IconTile } from "@/components/ui/icon-tile"
 import { listApiTokens } from "@/lib/core/api-tokens"
@@ -138,9 +138,21 @@ export default async function StoreFilesPage({
           </>
         }
         action={
-          <ButtonLink href={`/servers/${id}`} variant="secondary" size="sm">
-            Settings
-          </ButtonLink>
+          <span className="flex flex-wrap items-center gap-2">
+            {local ? (
+              // A plain link: Next's would prefetch, and make, the zip.
+              <a
+                href={`/api/storage/${encodeURIComponent(id)}/zip`}
+                download={`${loaded.server.name}.zip`}
+                className={buttonVariants({ variant: "secondary", size: "sm" })}
+              >
+                Download all files
+              </a>
+            ) : null}
+            <ButtonLink href={`/servers/${id}`} variant="secondary" size="sm">
+              Settings
+            </ButtonLink>
+          </span>
         }
       />
       <nav

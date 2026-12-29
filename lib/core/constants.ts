@@ -239,7 +239,9 @@ export type PermissionKind =
   | "settings_change"
   | "tool_groups_change"
   | "token_group_change"
+  | "token_change"
   | "pcp_update"
+  | "met_sites_clear"
   | "run"
   | "wrapper_change"
   | "skill_change"
@@ -631,3 +633,12 @@ export const PROGRAM_TOOLS: readonly ProgramTool[] = [
     group: "files",
   },
 ]
+
+/**
+ * What a page says where the owner would allow private addresses on a hosted
+ * PCP: the words of lib/core/edition.ts notInEditionMessage("privateAddresses"),
+ * here so client components can show them (edition.test.ts keeps the two the
+ * same).
+ */
+export const PRIVATE_ADDRESSES_NOT_IN_EDITION =
+  "This PCP is hosted by pcp.gg, which does not offer private addresses yet."

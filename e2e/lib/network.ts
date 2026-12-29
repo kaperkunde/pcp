@@ -39,3 +39,9 @@ export const E2E_GITHUB_URL = `http://127.0.0.1:${E2E_GITHUB_PORT}`
  */
 export const E2E_ORQ_PORT = 18096
 export const E2E_ORQ_URL = `http://127.0.0.1:${E2E_ORQ_PORT}`
+
+/**
+ * Where hosted.spec.ts serves its own PCP (PCP_EDITION=hosted), apart from
+ * the suite's self-hosted one.
+ */
+export const E2E_HOSTED_PORT = 18098

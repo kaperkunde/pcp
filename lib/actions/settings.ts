@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 
 import { createDeviceKey, removeDeviceKeys } from "@/lib/core/device-keys"
+import { requireFeature } from "@/lib/core/edition"
 import { invalid } from "@/lib/core/errors"
 import {
   normalizePublicUrl,
@@ -49,6 +50,8 @@ export async function setPublicUrlAction(
   const session = await requireSession()
 
   const result = await guarded(async () => {
+    // pcp.gg sets a hosted PCP's address (lib/core/edition.ts).
+    requireFeature("hostSettings")
     // A mistyped address is no guess at the password: refused before a
     // try is spent on it.
     const url = normalizePublicUrl(field(formData, "publicUrl"))

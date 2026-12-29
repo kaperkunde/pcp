@@ -1,7 +1,16 @@
 import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
-import { VOICE_ID } from "@/lib/core/voice/ids"
+import { deviceChannel } from "@/lib/core/voice/channel"
+import { VoiceError } from "@/lib/core/voice/errors"
+import { PROVIDER_ID, SWITCH_ID, VOICE_ID } from "@/lib/core/voice/ids"
+import {
+  DEFAULT_LISTED_SESSIONS,
+  MAX_LISTED_SESSIONS,
+} from "@/lib/core/voice/limits"
+import { providerIn } from "@/lib/core/voice/route-params"
+import { tellGuests } from "@/lib/core/voice/session-join"
+import { openSessions } from "@/lib/core/voice/session-providers"
 import { startSession } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -35,13 +44,44 @@ const START = z.object({
   // Left out by an app that says no line itself when the session is silent.
   fills_in: z.boolean().optional(),
   device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
+  // The rest is left out by an app that knows of one sessions service.
+  provider: PROVIDER_ID.nullish(),
+  model: line(200).nullish(),
+  environment_id: line(200).nullish(),
+  // The app's id for this switch to a new session, on a call that has one.
+  switch_id: SWITCH_ID.nullish(),
+  handover: z.boolean().optional(),
 })
 
-/** Starts the call's session (contract 6.4), once per voice_id. */
+/** The open sessions, at `?provider=` or at every sessions service. */
+export const GET = voiceRoute(
+  { limit: { max: 30, windowMs: 60_000 } },
+  (scope, _body, request) => {
+    const asked = new URL(request.url).searchParams.get("limit")
+    const limit = asked === null ? DEFAULT_LISTED_SESSIONS : Number(asked)
+
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LISTED_SESSIONS) {
+      throw new VoiceError(
+        "validation",
+        `limit is a number from 1 to ${MAX_LISTED_SESSIONS}.`,
+        { field: "limit" },
+      )
+    }
+
+    return openSessions(scope, { provider: providerIn(request), limit })
+  },
+)
+
+/**
+ * Starts the call's session (contract 6.4), once per voice_id, and one more
+ * per switch_id, which the call then goes to.
+ */
 export const POST = voiceRoute({ body: START }, async (scope, body) => {
   watchApprovals()
-  const answer = await startSession(scope, {
-    voiceId: body.voice_id,
+  const { voice_id: voiceId } = body
+  const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
+  const start = startSession(scope, {
+    voiceId,
     repo: body.repo,
     branch: body.branch,
     title: body.title,
@@ -51,7 +91,17 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
     canShow: body.show,
     fillsIn: body.fills_in,
     deviceTools: body.device_tools,
+    provider: body.provider,
+    model: body.model,
+    environmentId: body.environment_id,
+    switchId: body.switch_id,
+    wantsHandover: body.handover,
   })
 
-  return Response.json(answer, { status: 201 })
+  try {
+    return Response.json(await start, { status: 201 })
+  } finally {
+    // The new session may have the call even where its start says it failed.
+    await tellGuests(scope, channel)
+  }
 })

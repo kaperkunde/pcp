@@ -2,11 +2,11 @@
 
 ## Setup
 
-Node 24 (`nvm use` reads `.nvmrc`) and pnpm 10. The desktop app runs the
+Node 24 (`nvm use` reads `.nvmrc`) and pnpm 12. The desktop app runs the
 server on the Node inside Electron (24 in Electron 45), so `.nvmrc`, the
 Docker image and `engines` follow Electron's Node major: what CI tests is
-what both ship. `.npmrc` has `engine-strict`, so an older Node stops the
-install rather than half-working.
+what both ship. `pnpm-workspace.yaml` has `engineStrict`, so an older Node
+stops the install rather than half-working.
 
 ```bash
 pnpm install
@@ -103,7 +103,12 @@ is re-run. The package's visibility is set on GitHub, not here: a package
 takes the repository's visibility when it is first pushed, and anonymous
 pulls need it public.
 
-Both images are signed by the job that pushed them (`build-images.yml`):
+The same build also pushes the hosted image pcp.gg runs (the Dockerfile's
+`runner-hosted` target, without Chromium) as `<version>-hosted`,
+`latest-hosted` and, from develop, `develop-hosted`, signed and attested like
+the others; the release run tells pcp.gg its digest.
+
+The images are signed by the job that pushed them (`build-images.yml`):
 cosign, keyless, with the run's GitHub OIDC token, over each image's digest
 and each platform's (`--recursive`), and GitHub's build provenance is
 attested and pushed beside them (`id-token: write` and `attestations: write`,

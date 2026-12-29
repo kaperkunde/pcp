@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import { TURN_ID, SAY_ID } from "./ids"
+import { PROVIDER_ID, SAY_ID, SESSION_ID, TURN_ID } from "./ids"
 import { MAX_FALLBACK_CHARS, MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
 import { cleanSpoken, lastWords } from "./turn-text"
 
@@ -42,11 +42,10 @@ export const TURN_BODY = z.object({
     .nullable(),
   answer_to: z.string().regex(SAY_ID).nullable(),
   option_id: z.string().max(20).nullable(),
-  session_id: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,200}$/)
-    .nullable(),
+  session_id: SESSION_ID.nullable(),
   session_attached: z.boolean(),
+  // Which server runs that session; left out by an app that knows of one.
+  provider: PROVIDER_ID.nullish(),
 })
 
 export type TurnBody = z.infer<typeof TURN_BODY>

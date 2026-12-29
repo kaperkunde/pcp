@@ -15,6 +15,8 @@ import {
   shareDescription,
   shareToolDescription,
 } from "./definition-rows"
+import { offServers } from "./off-servers"
+import { featureOn, requireFeature } from "./edition"
 import { invalid, notFound, PcpError } from "./errors"
 import { newId } from "./ids"
 import { dropMailSession } from "./mail/imap-pool"
@@ -34,7 +36,11 @@ import {
   writeServer,
 } from "./server-meta"
 
-export { clearAlertAfterSuccess, clearAlerts } from "./server-meta"
+export {
+  alertClearable,
+  clearAlertAfterSuccess,
+  clearAlerts,
+} from "./server-meta"
 import { readFields, sealFields } from "./sealed-fields"
 import {
   checkSigning,
@@ -71,7 +77,8 @@ import { readVoiceProviders } from "./voice/config"
  * root, a folder on an SSH server (kind "storage", lib/core/storage/), or
  * the owner's phone (kind "device", lib/core/voice/device/), or what PCP
  * Voice speaks with (kind "voice", lib/core/voice/settings-server.ts), or
- * the reports about PCP (kind "support", lib/core/support/server.ts).
+ * the reports about PCP (kind "support", lib/core/support/server.ts), or
+ * the request log (kind "log", lib/core/log-server/server.ts).
  * Talking to them is lib/core/upstream.ts.
  */
 
@@ -98,6 +105,7 @@ export type ServerKind =
   | "device"
   | "voice"
   | "support"
+  | "log"
 
 export type MailKind = Extract<ServerKind, "jmap" | "imap">
 
@@ -115,6 +123,7 @@ const SERVER_KINDS: readonly ServerKind[] = [
   "device",
   "voice",
   "support",
+  "log",
 ]
 
 /**
@@ -183,6 +192,17 @@ export function isSupportKind(kind: string): kind is "support" {
   return kind === "support"
 }
 
+/**
+ * PCP Log's url: its tools read the request log PCP keeps
+ * (lib/core/log-server/server.ts), so nothing is reached at an address.
+ */
+export const LOG_URL = "pcp:log"
+
+/** The request log, as a server of PCP's own. */
+export function isLogKind(kind: string): kind is "log" {
+  return kind === "log"
+}
+
 /** A mail account rather than an MCP server or an API endpoint. */
 export function isMailKind(kind: string): kind is MailKind {
   return kind === "jmap" || kind === "imap"
@@ -225,6 +245,8 @@ export function kindNoun(kind: string): string {
       return "PCP Voice"
     case "support":
       return "PCP Support"
+    case "log":
+      return "PCP Log"
     case "service":
       return "a service"
     case "storage":
@@ -1060,7 +1082,8 @@ async function normalizeInput(
     oauthClientSecretId: null as string | null,
     oauthScope: null as string | null,
     oauthAuthorizeParams: null as string | null,
-    publicOnly: input.publicOnly === true,
+    // A hosted PCP reaches public addresses only (lib/core/edition.ts).
+    publicOnly: input.publicOnly === true || !featureOn("privateAddresses"),
   }
   let authExtraHeaders: ExtraAuthHeader[] = []
   let newSecret: NewSecret | null = null
@@ -1197,7 +1220,14 @@ export async function listServers(ctx: VaultContext): Promise<ServerSummary[]> {
     include: { _count: { select: { tools: true } } },
   })
 
-  return openServers(ctx, rows).sort(byServerName).map(summarize)
+  // A restored vault's browser, SSH servers and services stay in it,
+  // unshown, where this PCP has none.
+  const off = await offServers(ctx, rows)
+
+  return openServers(ctx, rows)
+    .filter((row) => !off.has(row.id))
+    .sort(byServerName)
+    .map(summarize)
 }
 
 export async function getServer(ctx: VaultContext, id: string) {
@@ -1308,6 +1338,10 @@ export async function updateServer(
   )
   const extrasBefore = await extraAuthHeaders(ctx, id)
   // The page's switch sets it (setServerPublicOnly); the form leaves it out.
+  if (input.publicOnly === false) {
+    requireFeature("privateAddresses")
+  }
+
   data.publicOnly = input.publicOnly ?? existing.publicOnly
 
   // Switching away from OAuth, or to a different client, drops the tokens
@@ -1578,6 +1612,11 @@ export async function setServerPublicOnly(
     )
   }
 
+  // A hosted PCP reaches public addresses only: the switch stays on.
+  if (!publicOnly) {
+    requireFeature("privateAddresses")
+  }
+
   return updateServerRow(ctx, id, { publicOnly })
 }
 
@@ -1638,6 +1677,13 @@ export async function deleteServer(ctx: VaultContext, id: string) {
     throw new PcpError(
       "state",
       "This stays while reporting is on: turn it off or block its tools instead, or switch reporting off on the Support page first.",
+    )
+  }
+
+  if (isLogKind(existing.kind)) {
+    throw new PcpError(
+      "state",
+      "PCP Log is always there: turn it off or block its tools instead.",
     )
   }
 

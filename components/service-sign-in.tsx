@@ -22,6 +22,7 @@ type Started = {
   host: string
   expiresAt: string | null
   msLeft: number | null
+  instructions: string | null
 }
 
 /**
@@ -63,6 +64,7 @@ export function ServiceSignIn({ id, name }: { id: string; name: string }) {
         host: result.host,
         expiresAt: result.expiresAt,
         msLeft: result.msLeft,
+        instructions: result.instructions,
       })
       setError(null)
       setNote(why)
@@ -152,7 +154,11 @@ export function ServiceSignIn({ id, name }: { id: string; name: string }) {
   return (
     <ListSection
       title="Sign in"
-      description="Open the provider's page, sign in there, and copy the code it shows you."
+      description={
+        started?.instructions
+          ? `${name} says: ${started.instructions}`
+          : "Open the provider's page, sign in there, and copy the code it shows you."
+      }
       data-testid="service-sign-in"
     >
       {started ? (

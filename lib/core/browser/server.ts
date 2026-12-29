@@ -18,6 +18,7 @@ import {
   serverCreateData,
   writeServer,
 } from "../server-meta"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * The browser's row in the registry: a server of kind "browser", one per
@@ -35,6 +36,11 @@ export const BROWSER_DESCRIPTION =
 export async function findBrowserServer(
   ctx: VaultContext,
 ): Promise<OpenServer | null> {
+  // A restored vault's browser is as none where there is no browser.
+  if (!featureOn("browser")) {
+    return null
+  }
+
   return findServer(ctx, { vaultId: ctx.vaultId, kind: "browser" })
 }
 
@@ -105,6 +111,11 @@ export async function syncBrowserTools(
  * request.
  */
 export async function syncVaultBrowserTools(ctx: VaultContext): Promise<void> {
+  // A restored vault's browser row stays as it is where there is none.
+  if (!featureOn("browser")) {
+    return
+  }
+
   const server = await findBrowserServer(ctx)
 
   if (server) {
@@ -116,6 +127,8 @@ export async function syncVaultBrowserTools(ctx: VaultContext): Promise<void> {
 export async function createBrowserServer(
   ctx: VaultContext,
 ): Promise<{ id: string }> {
+  requireFeature("browser")
+
   if (await findBrowserServer(ctx)) {
     throw new PcpError("conflict", "The browser is already added.")
   }
@@ -144,6 +157,8 @@ export async function updateBrowserServer(
   ctx: VaultContext,
   input: { name: string; description: string },
 ): Promise<void> {
+  requireFeature("browser")
+
   const server = await findBrowserServer(ctx)
 
   if (!server) {

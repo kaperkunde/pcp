@@ -15,6 +15,7 @@ import {
 import { resolveSession } from "@/lib/core/sessions"
 import { isSameOrigin } from "@kaperkunde/security"
 import { currentSession, SESSION_COOKIE } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -44,6 +45,10 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
+  if (!featureOn("browser")) {
+    return new Response("Not found", { status: 404 })
+  }
+
   if (!isSameOrigin(request)) {
     return problem(403, "That request did not come from PCP's own page.")
   }

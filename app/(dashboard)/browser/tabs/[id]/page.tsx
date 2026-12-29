@@ -1,6 +1,7 @@
-import { redirect } from "next/navigation"
+import { notFound, redirect } from "next/navigation"
 
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const dynamic = "force-dynamic"
 
@@ -13,6 +14,10 @@ export default async function BrowserTabPage({
 }: {
   params: Promise<{ id: string }>
 }) {
+  if (!featureOn("browser")) {
+    notFound()
+  }
+
   await requireContext()
   const { id } = await params
 

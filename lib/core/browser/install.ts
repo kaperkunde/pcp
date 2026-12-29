@@ -10,6 +10,7 @@ import {
   CHROMIUM_DOWNLOAD_TIMEOUT_MS,
   MAX_CHROMIUM_DOWNLOAD_BYTES,
 } from "./limits"
+import { requireFeature } from "../edition"
 
 /**
  * Chromium for a machine that has none, the desktop app's above all:
@@ -167,6 +168,8 @@ export function chromiumInstalling(): boolean {
 export function installChromium(
   options: InstallOptions,
 ): Promise<InstallState> {
+  requireFeature("browser")
+
   const self = installer()
 
   if (self.running) {

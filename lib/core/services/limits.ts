@@ -91,6 +91,8 @@ export const MAX_GENERATED_VALUE_LENGTH = 128
 export const MAX_SIGNIN_URL_CHARS = 4000
 /** The longest code the owner pastes on a service's sign-in page. */
 export const MAX_SIGNIN_CODE_CHARS = 2000
+/** The most of a start tool's own instructions shown on the sign-in page. */
+export const MAX_SIGNIN_INSTRUCTIONS_CHARS = 500
 /** How long one sign-in call (status, start, finish) may take, at most. */
 export const SIGNIN_CALL_TIMEOUT_MS = 60_000
 /** How often check_server reads a service's sign-in while the owner is on it. */

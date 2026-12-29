@@ -1,14 +1,17 @@
 import type { Metadata } from "next"
+import { redirect } from "next/navigation"
 
 import { AuthShell } from "@/components/auth-shell"
 import { DdnsCard, HttpsCard, PcpggCard } from "@/components/network-forms"
 import { UpdateCheckCard } from "@/components/updates-card"
 import { ButtonLink } from "@kaperkunde/ui/button"
+import { hostSettingsManaged } from "@/lib/core/edition"
 import { networkOverview } from "@/lib/core/network/runtime"
 import { getSetting, SETTING_PUBLIC_URL } from "@/lib/core/settings"
 import { getUpdateConfig } from "@/lib/core/updates/state"
 import { getVault } from "@/lib/core/vault"
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const metadata: Metadata = { title: "Reach PCP from anywhere" }
 export const dynamic = "force-dynamic"
@@ -19,6 +22,12 @@ export const dynamic = "force-dynamic"
  */
 export default async function SetupNetworkPage() {
   const ctx = await requireContext()
+
+  // pcp.gg keeps a hosted PCP reachable (lib/core/edition.ts): nothing here
+  // is the owner's to set.
+  if (hostSettingsManaged()) {
+    redirect("/home")
+  }
   const [network, pinned, updates, vault] = await Promise.all([
     networkOverview(),
     getSetting(ctx, SETTING_PUBLIC_URL),
@@ -58,7 +67,7 @@ export default async function SetupNetworkPage() {
         username={vault.name}
         pcpggName={network.pcpgg ? network.pcpgg.name : undefined}
       />
-      <UpdateCheckCard check={updates.check} />
+      {featureOn("updates") ? <UpdateCheckCard check={updates.check} /> : null}
       <ButtonLink href="/home" size="lg">
         Done — open PCP
       </ButtonLink>

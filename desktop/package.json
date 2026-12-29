@@ -10,7 +10,7 @@
   "engines": {
     "node": ">=24.24.0"
   },
-  "packageManager": "pnpm@10.34.10",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "stage": "node scripts/stage.mjs",
     "start": "node scripts/stage.mjs && node scripts/keychain.mjs && electron .",

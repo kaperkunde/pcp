@@ -1,3 +1,5 @@
+import { offKind } from "../off-servers"
+import { requireFeature } from "../edition"
 import type { Prisma } from "@/lib/generated/prisma/client"
 
 import { requireLiveToken } from "../api-tokens"
@@ -159,6 +161,7 @@ export async function listExits(
   })
 
   return rows
+    .filter((row) => !offKind(row.kind))
     .map((row) => view(ctx, row))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
@@ -173,7 +176,7 @@ export async function findExitByName(
     include: INCLUDE,
   })
 
-  return row ? view(ctx, row) : null
+  return row && !offKind(row.kind) ? view(ctx, row) : null
 }
 
 export async function getExit(
@@ -265,6 +268,8 @@ export async function createSshExit(
   ctx: VaultContext,
   input: { serverId: string; name: string; label?: string },
 ): Promise<{ id: string }> {
+  requireFeature("ssh")
+
   const name = parseExitName(input.name)
   const label = parseExitLabel(input.label)
   const server = await db().mcpServer.findFirst({
@@ -314,6 +319,8 @@ export async function updateExit(
   id: string,
   input: { name: string; label?: string },
 ): Promise<void> {
+  requireFeature("ssh")
+
   await getExit(ctx, id)
   const name = parseExitName(input.name)
   const label = parseExitLabel(input.label)
@@ -508,6 +515,8 @@ export async function setExitLevel(
   exitId: string,
   rawAccess: string,
 ): Promise<void> {
+  requireFeature("ssh")
+
   const { groupId } = await requireLiveToken(ctx, tokenId)
   await getExit(ctx, exitId)
   const access = asAccess(rawAccess)
@@ -543,6 +552,8 @@ export async function setExitLevelShared(
   exitId: string,
   shared: boolean,
 ): Promise<void> {
+  requireFeature("ssh")
+
   await requireLiveToken(ctx, tokenId)
   await getExit(ctx, exitId)
   const groupId = await groupIdOf(tokenId)

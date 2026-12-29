@@ -3,6 +3,7 @@
 import { useActionState, useOptimistic, useState, useTransition } from "react"
 
 import { AllTokensCheckbox } from "@/components/all-tokens-checkbox"
+import { useFeature } from "@/components/features-context"
 import { GroupLevelNote, useGroupScope } from "@/components/token-group-scope"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
@@ -22,6 +23,7 @@ import {
 } from "@/lib/actions/exits"
 import {
   addFetchSiteAction,
+  clearMetSitesAction,
   removeFetchSiteAction,
   setFetchMethodAction,
   setFetchPrivateAction,
@@ -29,22 +31,28 @@ import {
   setFetchSiteAction,
   type AddFetchSiteResult,
 } from "@/lib/actions/web-fetch"
+import type { ActionState } from "@/lib/server/action-state"
 import {
   FETCH_METHOD_LABELS,
   FETCH_PRIVATE_LABELS,
   FETCH_SITE_LABELS,
   FETCH_SITE_LEVELS,
+  PRIVATE_ADDRESSES_NOT_IN_EDITION,
   TOOL_ACCESS_LABELS,
   type FetchSiteLevel,
   type ToolAccess,
 } from "@/lib/core/constants"
 import type { ExitLevelView } from "@/lib/core/exits/exits"
+import type { MetSitesUse } from "@/lib/core/met-sites"
 import type {
   FetchMethodView,
   FetchPrivateView,
   FetchSiteView,
   TokenFetchRules,
 } from "@/lib/core/web-fetch"
+
+/** Sites without a level listed before "Show all". */
+const SITES_SHOWN = 100
 
 /** A site's level: by its method, or one of the tool levels. */
 const SITE_OPTIONS: ReadonlyArray<SegmentedOption<FetchSiteLevel>> = [
@@ -62,18 +70,28 @@ const SITE_OPTIONS: ReadonlyArray<SegmentedOption<FetchSiteLevel>> = [
 export function WebFetchCard({
   tokenId,
   rules,
+  metSites,
   locked,
   webFetch = true,
   browser = false,
 }: {
   tokenId: string
   rules: TokenFetchRules
+  /** The sites clearing would remove; left out on a group's page. */
+  metSites?: MetSitesUse
   locked: boolean
   /** The token fetches web pages (web_fetch). */
   webFetch?: boolean
   /** The token reaches the browser, which follows these sites too. */
   browser?: boolean
 }) {
+  const [showAll, setShowAll] = useState(false)
+  // A site with a level always shows, however long ago it was used.
+  const shownSites = showAll
+    ? rules.sites
+    : rules.sites.filter(
+        (site, index) => index < SITES_SHOWN || site.level !== "default",
+      )
   const who =
     useGroupScope() === "group"
       ? "The assistants in this group"
@@ -131,7 +149,7 @@ export function WebFetchCard({
                 shows up here; you can also add one.
               </li>
             ) : (
-              rules.sites.map((site) => (
+              shownSites.map((site) => (
                 <SiteRow
                   key={site.host}
                   tokenId={tokenId}
@@ -140,12 +158,25 @@ export function WebFetchCard({
                 />
               ))
             )}
+            {shownSites.length < rules.sites.length ? (
+              <li className={rowClassName}>
+                <Button
+                  type="button"
+                  variant="plain"
+                  size="sm"
+                  onClick={() => setShowAll(true)}
+                >
+                  Show all {rules.sites.length.toLocaleString("en")} sites
+                </Button>
+              </li>
+            ) : null}
             {locked ? null : (
               <li>
                 <AddSiteForm tokenId={tokenId} />
               </li>
             )}
           </List>
+          {metSites ? <ClearSites tokenId={tokenId} use={metSites} /> : null}
         </Group>
 
         <Group title="Your own network">
@@ -356,6 +387,8 @@ function PrivateRow({
   locked: boolean
 }) {
   const [pending, startTransition] = useTransition()
+  // A hosted PCP reaches no private address: the line shows off, locked.
+  const privateAllowed = useFeature("privateAddresses")
   const [shown, setShown] = useOptimistic({
     access: rule.access,
     shared: rule.own === null && rule.inGroup === null && rule.shared !== null,
@@ -391,9 +424,13 @@ function PrivateRow({
         id={`fetch-private-${tokenId}`}
         className="flex-wrap"
         label="Private addresses"
-        description="Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
-        checked={shown.access === "allowed"}
-        disabled={locked || pending}
+        description={
+          privateAllowed
+            ? "Loopback, private and link-local addresses: a device at home, a service on this machine. Off unless you turn it on; an assistant cannot ask for it. PCP's own address is never reached."
+            : `Loopback, private and link-local addresses. ${PRIVATE_ADDRESSES_NOT_IN_EDITION}`
+        }
+        checked={privateAllowed && shown.access === "allowed"}
+        disabled={locked || pending || !privateAllowed}
         onChange={(event) => change(event.target.checked)}
         trailing={
           <>
@@ -406,7 +443,9 @@ function PrivateRow({
             />
             <AllTokensCheckbox
               checked={shown.shared}
-              disabled={locked || pending || rule.inGroup !== null}
+              disabled={
+                locked || pending || rule.inGroup !== null || !privateAllowed
+              }
               label="All tokens for private addresses"
               sharedLevel={
                 rule.shared ? FETCH_PRIVATE_LABELS[rule.shared] : null
@@ -528,6 +567,71 @@ function SiteRow({
       )}
       <FormError error={error} className="basis-full" />
     </li>
+  )
+}
+
+/**
+ * How many sites assistants met PCP keeps, said once that is nearly full,
+ * and clearing them: this token's, or every token's (a revoked one's too).
+ */
+function ClearSites({ tokenId, use }: { tokenId: string; use: MetSitesUse }) {
+  const [pending, startTransition] = useTransition()
+  const [result, setResult] = useState<ActionState<{ message: string }>>({
+    status: "idle",
+  })
+  const number = (count: number) => count.toLocaleString("en")
+
+  function clear(everyToken: boolean) {
+    const count = everyToken ? use.all : use.own
+
+    if (
+      !window.confirm(
+        `Clear ${number(count)} ${count === 1 ? "site" : "sites"} without a level${everyToken ? ", for every token" : ""}? Levels you set and sites you added stay. A site an assistant reaches for again is listed again.`,
+      )
+    ) {
+      return
+    }
+
+    startTransition(async () => {
+      setResult(await clearMetSitesAction(everyToken ? null : tokenId))
+    })
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-1">
+      {use.all >= use.limit * 0.9 ? (
+        <p className="basis-full text-xs text-warning">
+          PCP keeps the last {number(use.limit)} sites assistants reached for
+          and you gave no level, for all tokens together, and has{" "}
+          {number(use.all)}. Past that the ones used longest ago make room by
+          themselves; a site you want to keep needs a level.
+        </p>
+      ) : null}
+      {use.own > 0 ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={pending}
+          onClick={() => clear(false)}
+        >
+          Clear sites without a level ({number(use.own)})
+        </Button>
+      ) : null}
+      {use.all > use.own ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={pending}
+          onClick={() => clear(true)}
+        >
+          Clear them for every token ({number(use.all)})
+        </Button>
+      ) : null}
+      <FormError error={result.status === "error" ? result.error : null} />
+      <FormNote message={result.status === "ok" ? result.message : null} />
+    </div>
   )
 }
 

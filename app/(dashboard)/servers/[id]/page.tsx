@@ -1,3 +1,4 @@
+import { offServers } from "@/lib/core/off-servers"
 import type { Metadata } from "next"
 import { loadResourceLimits } from "@/lib/core/resources/state"
 import Link from "next/link"
@@ -136,6 +137,12 @@ export default async function ServerPage({
   const endpoint = kind === "openapi"
   const mail = isMailKind(kind)
   const browser = kind === "browser"
+
+  // A restored vault's browser, SSH servers and services stay in it, with no
+  // page, where this PCP has none.
+  if ((await offServers(ctx, [server])).size > 0) {
+    notFound()
+  }
   const ssh = kind === "ssh" ? sshServerView(server) : null
   const exits = ssh ? await listExits(ctx, { serverId: server.id }) : []
   const folders = ssh ? await listStorageRoots(ctx, server.id) : []
@@ -212,6 +219,18 @@ export default async function ServerPage({
         is set on the{" "}
         <Link href="/support" className="text-primary hover:underline">
           Support page
+        </Link>
+        , not here.
+      </p>
+    ) : kind === "log" ? (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        The log itself is on the{" "}
+        <Link href="/log" className="text-primary hover:underline">
+          Log page
+        </Link>
+        , and how long it is kept under{" "}
+        <Link href="/settings#cleanup" className="text-primary hover:underline">
+          Settings → Cleanup
         </Link>
         , not here.
       </p>
@@ -464,7 +483,10 @@ export default async function ServerPage({
   // and PCP Support's reach no place to pace.
   const pace = await serverPacing(ctx, server.id)
   const pacing =
-    kind === "wrapper" || kind === "voice" || kind === "support" ? null : (
+    kind === "wrapper" ||
+    kind === "voice" ||
+    kind === "support" ||
+    kind === "log" ? null : (
       <ServerPacingForm
         key={JSON.stringify(pace)}
         serverId={server.id}

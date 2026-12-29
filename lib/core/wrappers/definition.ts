@@ -47,6 +47,8 @@ import {
 import type { SecretPart } from "./placeholders"
 import { hasReference } from "./schema-check"
 import { secretLiterals } from "./secret-literals"
+import { requireFeature } from "../edition"
+import { offServers } from "../off-servers"
 
 /**
  * What a wrapper is: its tools, each a program over the vault's other tools
@@ -503,6 +505,7 @@ export async function resolveDefinition(
       select: { ...TOOL_SCHEMA_SELECT, ...TOOL_NAME_SELECT },
     }),
   )
+  const offHere = await offServers(ctx, servers)
   const toolKey = (serverId: string, tool: string) => `${serverId}\n${tool}`
   const schemas = new Map(
     tools.map((tool) => [toolKey(tool.serverId, tool.name), tool.inputSchema]),
@@ -555,6 +558,14 @@ export async function resolveDefinition(
       throw invalid(
         `${what}: ${ref} is a wrapper's tool, and a wrapper calls other servers' tools, never a wrapper's.`,
       )
+    }
+
+    // No browser flows where there is no browser, and no wrapper over an
+    // SSH server or a service where there is none (lib/core/edition.ts).
+    const off = offHere.get(server.id)
+
+    if (off) {
+      requireFeature(off)
     }
 
     if (!schemas.has(toolKey(server.id, split.tool))) {

@@ -8,6 +8,7 @@ import {
   Layers,
   LifeBuoy,
   Mail,
+  ScrollText,
   Server,
   Smartphone,
   SquareTerminal,
@@ -83,6 +84,11 @@ const KINDS: Record<
   },
   support: {
     icon: LifeBuoy,
+    className: "bg-tile-calendar text-tile-calendar-foreground",
+    label: "PCP's own",
+  },
+  log: {
+    icon: ScrollText,
     className: "bg-tile-calendar text-tile-calendar-foreground",
     label: "PCP's own",
   },

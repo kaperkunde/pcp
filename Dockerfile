@@ -15,7 +15,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NEXT_TELEMETRY_DISABLED=1
 
 RUN corepack disable \
-  && npm install -g --no-update-notifier pnpm@10.34.10
+  && npm install -g --no-update-notifier pnpm@12.31.0
 
 FROM base AS deps
 
@@ -48,7 +48,8 @@ ARG PCP_COMMIT=
 ARG PCP_BUILT_AT=
 RUN PCP_COMMIT="${PCP_COMMIT}" PCP_BUILT_AT="${PCP_BUILT_AT}" pnpm build
 
-FROM base AS runner
+# What both images share: the user, the folders, and how PCP is run.
+FROM base AS runtime
 
 WORKDIR /app
 
@@ -73,6 +74,56 @@ RUN groupadd --system --gid 1001 nodejs \
   && mkdir -p /data /run/pcp-sandbox \
   && chown pcp:nodejs /data /run/pcp-sandbox \
   && chmod 0770 /run/pcp-sandbox
+
+VOLUME ["/data"]
+EXPOSE 3000 8080 8443
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["node", "start.cjs"]
+
+# The app itself, the same in both images.
+FROM scratch AS app
+
+WORKDIR /app
+
+# The app is root's, and PCP's user only reads it: what PCP keeps goes to
+# /data and /tmp. Next.js writes nothing beside its code either
+# (isrFlushToDisk in next.config.ts), so no folder here is opened up for it.
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+# Applied at boot by instrumentation.ts (lib/core/migrate.ts).
+COPY --from=builder /app/prisma/migrations ./prisma/migrations
+COPY docker/start.cjs ./start.cjs
+COPY docker/peer-stamp.cjs ./peer-stamp.cjs
+# A consistent copy of the database while PCP runs, for a host's backups
+# (`docker exec <container> node /app/scripts/snapshot.mjs <out>`).
+COPY --chmod=0644 scripts/snapshot.mjs ./scripts/snapshot.mjs
+# The Linux installer (install.sh), for the installer on the host: when it
+# updates PCP, it reads this file out of the image it has just pulled, in a
+# container of its own with no network, and runs it in place of the copy it
+# saved at install time, so the unit is written as this version's installer
+# writes it (kaperkunde/pcp#38: the graphics card). Root's and read-only, and
+# never read out of a running PCP. Nothing in the image runs it.
+COPY --chmod=0644 install.sh ./install.sh
+
+# The image pcp.gg runs for hosted PCPs (published as <version>-hosted): the
+# same app without Chromium, Xvfb or Mesa (hosted PCP has no browser,
+# lib/core/edition.ts), so there is nothing of them to exploit and about
+# 600 MB less to pull. It is hosted unless told otherwise: a browser could
+# not start in it.
+FROM runtime AS runner-hosted
+
+ENV PCP_EDITION=hosted
+
+COPY --from=app /app/ ./
+
+USER pcp
+
+# The image self-hosted PCPs run, and the default (the last stage).
+FROM runtime AS runner
 
 # The browser (lib/core/browser/): Playwright's build of Chromium and the
 # libraries it needs, the version the app's patchright-core drives
@@ -114,30 +165,6 @@ RUN npx -y --no-update-notifier patchright-core@${PLAYWRIGHT_VERSION} install --
   && chmod -R a+rX /ms-playwright \
   && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache
 
-# The app is root's, and PCP's user only reads it: what PCP keeps goes to
-# /data and /tmp. Next.js writes nothing beside its code either
-# (isrFlushToDisk in next.config.ts), so no folder here is opened up for it.
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-# Applied at boot by instrumentation.ts (lib/core/migrate.ts).
-COPY --from=builder /app/prisma/migrations ./prisma/migrations
-COPY docker/start.cjs ./start.cjs
-COPY docker/peer-stamp.cjs ./peer-stamp.cjs
-# The Linux installer (install.sh), for the installer on the host: when it
-# updates PCP, it reads this file out of the image it has just pulled, in a
-# container of its own with no network, and runs it in place of the copy it
-# saved at install time, so the unit is written as this version's installer
-# writes it (kaperkunde/pcp#38: the graphics card). Root's and read-only, and
-# never read out of a running PCP. Nothing in the image runs it.
-COPY --chmod=0644 install.sh ./install.sh
+COPY --from=app /app/ ./
 
 USER pcp
-
-VOLUME ["/data"]
-EXPOSE 3000 8080 8443
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-
-CMD ["node", "start.cjs"]

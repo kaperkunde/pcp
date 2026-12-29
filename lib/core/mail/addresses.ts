@@ -1,5 +1,6 @@
 import { isIP } from "node:net"
 
+import { featureOn, notInEditionMessage, NotInEditionError } from "../edition"
 import { invalid } from "../errors"
 import {
   bareHostname,
@@ -29,6 +30,26 @@ export type MailServerAddress = {
 /** Why a session URL over http:// was refused. */
 export const PLAIN_HTTP_REFUSED =
   "The session URL uses http://, which sends the sign-in unencrypted. PCP allows that only for a server on your own network (a private, loopback or link-local address, or a name that resolves only to those). Use an https:// session URL."
+
+/**
+ * Why http:// was refused on a hosted PCP: it is allowed only for a server
+ * on the owner's own network, which a hosted PCP never reaches.
+ */
+export function hostedPlainHttpRefused(): string {
+  return `The session URL uses http://, which is allowed only for a server on your own network. ${notInEditionMessage("privateAddresses")} Use an https:// address.`
+}
+
+/**
+ * Refuses http:// outright where private addresses are not allowed, as a
+ * feature this edition does not have (code `not_in_edition`).
+ */
+function refuseHostedPlainHttp(url: URL): void {
+  if (url.protocol === "http:" && !featureOn("privateAddresses")) {
+    const error = new NotInEditionError("privateAddresses")
+    error.message = hostedPlainHttpRefused()
+    throw error
+  }
+}
 
 /** A private, loopback or link-local IP address; false for a name. */
 function isPrivateAddress(address: string): boolean {
@@ -70,6 +91,8 @@ export function validateSessionUrl(raw: string): string {
 
   // An IP address needs no lookup. A name is looked up in
   // requireEncryptedOrPrivate, which every place that takes a URL calls.
+  refuseHostedPlainHttp(url)
+
   if (url.protocol === "http:") {
     const host = bareHostname(url)
 
@@ -107,6 +130,8 @@ export async function requireEncryptedOrPrivate(
   if (url.protocol !== "http:") {
     return
   }
+
+  refuseHostedPlainHttp(url)
 
   const host = bareHostname(url)
 

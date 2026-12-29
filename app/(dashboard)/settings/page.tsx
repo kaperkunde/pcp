@@ -1,4 +1,11 @@
-import { AudioLines, Bot, FolderGit2, Link2, Wrench } from "lucide-react"
+import {
+  AudioLines,
+  Bot,
+  FolderGit2,
+  Link2,
+  Wrench,
+  RefreshCw,
+} from "lucide-react"
 import type { Metadata } from "next"
 
 import { ExportCard, RestoreCard } from "@/components/backup-cards"
@@ -29,6 +36,7 @@ import { readAgentConfig, reviewsOn } from "@/lib/core/agent/config"
 import { duplicateCallsOverview } from "@/lib/core/calls/config"
 import { cleanupOverview } from "@/lib/core/cleanup/runtime"
 import { deviceKeyInfo } from "@/lib/core/device-keys"
+import { hostSettingsManaged } from "@/lib/core/edition"
 import { embeddingsOverview } from "@/lib/core/embeddings/config"
 import { isLocalAddress } from "@/lib/core/local-address"
 import { networkNotices, networkOverview } from "@/lib/core/network/runtime"
@@ -48,6 +56,7 @@ import {
 } from "@/lib/server/install-kind"
 import { publicUrlFor, requestOrigin } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
 
 export const metadata: Metadata = { title: "Settings" }
 
@@ -118,14 +127,22 @@ export default async function SettingsPage({
               <CopyableValue value={`${publicUrl}/mcp`} />
             </div>
           </ListRow>
-          <UpdatesCard
-            overview={updates}
-            host={installKind()}
-            desktopInstall={isDesktopApp() ? desktopUpdater() : null}
-            autoUpdated={autoUpdated()}
-            hostUpdater={hostUpdater()}
-            hostUpdaterChannels={hostUpdaterFollowsChannel()}
-          />
+          {featureOn("updates") ? (
+            <UpdatesCard
+              overview={updates}
+              host={installKind()}
+              desktopInstall={isDesktopApp() ? desktopUpdater() : null}
+              autoUpdated={autoUpdated()}
+              hostUpdater={hostUpdater()}
+              hostUpdaterChannels={hostUpdaterFollowsChannel()}
+            />
+          ) : (
+            <ListRow
+              icon={<IconTile icon={RefreshCw} size="sm" />}
+              title="Updates"
+              description={`PCP v${PCP_VERSION}. pcp.gg hosts this PCP and updates it for you.`}
+            />
+          )}
           <ListRow
             href="/settings/tools"
             icon={<IconTile icon={Wrench} size="sm" />}
@@ -183,6 +200,7 @@ export default async function SettingsPage({
         desktop={isDesktopApp()}
         notice={notices.length > 0}
         username={vault.name}
+        managed={hostSettingsManaged()}
       />
 
       <ListSection title="Sharing">

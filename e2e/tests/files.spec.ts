@@ -157,6 +157,19 @@ test("a file is downloaded and deleted", async ({ page }) => {
   await page.goto(`${storeUrl}?path=${encodeURIComponent(FOLDER)}`)
   const entries = page.getByTestId("storage-entries")
 
+  const zipping = page.waitForEvent("download")
+  await page.goto(storeUrl)
+  await page.getByRole("link", { name: "Download all files" }).click()
+  const zip = await zipping
+  expect(zip.suggestedFilename()).toBe("PCP files.zip")
+  expect(
+    fs
+      .readFileSync((await zip.path())!)
+      .subarray(0, 2)
+      .toString(),
+  ).toBe("PK")
+  await page.goto(`${storeUrl}?path=${encodeURIComponent(FOLDER)}`)
+
   const waiting = page.waitForEvent("download")
   await page.getByRole("link", { name: "Download notes.txt" }).click()
   const download = await waiting

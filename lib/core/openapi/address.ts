@@ -4,6 +4,8 @@ import os from "node:os"
 
 import { isPublicAddress } from "@kaperkunde/security/net"
 
+import { featureOn, notInEditionMessage } from "../edition"
+
 /**
  * Which addresses count as "public" is @kaperkunde/security's isPublicAddress:
  * an endpoint that only reaches public addresses (publicOnly) refuses
@@ -15,6 +17,45 @@ import { isPublicAddress } from "@kaperkunde/security/net"
  * on this machine, isOwnAddress) is decided here.
  */
 export { isPublicAddress }
+
+/**
+ * Whether this PCP may reach a private address at all. A self-hosted one
+ * may, where the owner allowed it (a server's or endpoint's "Public
+ * addresses only" switch, a token's private line, http:// mail and
+ * calendars on the owner's own network). A hosted one never does
+ * (lib/core/edition.ts, `privateAddresses`): it runs on pcp.gg's network,
+ * where a private address is Kaperkunde's, another tenant's or the cloud's
+ * metadata service. The host's firewall is the guarantee there; this is the
+ * second wall, and what makes the refusal say why. It is read where an
+ * address is connected to, never stored, so an allowance written before
+ * (or restored from a self-hosted PCP's export) stays inert.
+ */
+export function privateAddressesAllowed(): boolean {
+  return featureOn("privateAddresses")
+}
+
+/**
+ * An address check with the hosted wall on it: where private addresses are
+ * not allowed at all, an address passes only if it is public as well as
+ * passing `check`. Self-hosted, `check` as it is.
+ */
+export function withEditionWall(
+  check: (address: string, port: number) => boolean,
+): (address: string, port: number) => boolean {
+  return privateAddressesAllowed()
+    ? check
+    : (address, port) => isPublicAddress(address) && check(address, port)
+}
+
+/**
+ * What a refusal of a private address tells the owner to do about it:
+ * where to allow it, or, on a hosted PCP, that it cannot be allowed.
+ */
+export function privateAddressHint(where: string): string {
+  return privateAddressesAllowed()
+    ? where
+    : notInEditionMessage("privateAddresses")
+}
 
 const loopback = new BlockList()
 loopback.addSubnet("127.0.0.0", 8, "ipv4")
@@ -208,8 +249,81 @@ export class AddressBlockedError extends Error {
     // The address stays out of the message, which can reach an assistant:
     // for a name it would say what the owner's DNS holds.
     super(
-      `${host} is, or resolves to, a private or local address, and this ${noun} only reaches public ones. The owner can allow private addresses on its page in PCP.`,
+      `${host} is, or resolves to, a private or local address, and this ${noun} only reaches public ones. ${privateAddressHint("The owner can allow private addresses on its page in PCP.")}`,
     )
     this.name = "AddressBlockedError"
   }
+}
+
+/** How long a raw connection's name may take to resolve before it gives up. */
+const CONNECT_LOOKUP_TIMEOUT_MS = 10_000
+
+/**
+ * Where a raw socket (IMAP, SMTP, SSH) connects: `host` is what to hand the
+ * library, `servername` the name TLS checks the certificate against (and
+ * sends as SNI) when `host` became an address.
+ */
+export type ConnectTarget = { host: string; servername?: string }
+
+/**
+ * The address a raw connection to `host` goes to. Self-hosted, the host as
+ * it is: the library resolves it, as before. On a hosted PCP (no private
+ * addresses) the name is resolved here, every address it has must be
+ * public, and the connection goes to the address that was checked, so a
+ * name that answers with a public address to the check and a private one
+ * to the connection (DNS rebinding) cannot get through; TLS still checks the
+ * certificate against the name. An IP literal is checked as it is. Throws
+ * AddressBlockedError for a private one.
+ */
+export async function connectTarget(
+  host: string,
+  {
+    noun = "server",
+    lookup = lookupAll,
+  }: { noun?: "endpoint" | "server"; lookup?: HostLookup } = {},
+): Promise<ConnectTarget> {
+  if (privateAddressesAllowed()) {
+    return { host }
+  }
+
+  const bare = host.replace(/^\[|\]$/g, "").replace(/%.*$/, "")
+
+  if (isIP(bare) !== 0) {
+    if (!isPublicAddress(bare)) {
+      throw new AddressBlockedError(host, bare, noun)
+    }
+
+    return { host: bare }
+  }
+
+  let addresses: string[]
+  let timer: NodeJS.Timeout | undefined
+
+  try {
+    addresses = await Promise.race([
+      lookup(bare),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${host} did not resolve in time.`)),
+          CONNECT_LOOKUP_TIMEOUT_MS,
+        )
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+
+  const first = addresses[0]
+
+  if (first === undefined) {
+    throw new Error(`${host} did not resolve to any address.`)
+  }
+
+  // A name is refused whole when any of its addresses is private: which one
+  // a library would pick is not PCP's to guess.
+  if (addresses.some((address) => !isPublicAddress(address))) {
+    throw new AddressBlockedError(host, "", noun)
+  }
+
+  return { host: first, servername: bare }
 }

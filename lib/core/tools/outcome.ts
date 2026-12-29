@@ -12,7 +12,17 @@ import {
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { z } from "zod"
 
-import { isPcpError, PassOnlyError, type PcpErrorCode } from "../errors"
+import {
+  NotInEditionError,
+  notInEditionMessage,
+  type Feature,
+} from "../edition"
+import {
+  isPcpError,
+  PassOnlyError,
+  type PcpError,
+  type PcpErrorCode,
+} from "../errors"
 
 /**
  * What a tool's run comes to, before it is an MCP result: @kaperkunde/mcp's
@@ -89,6 +99,12 @@ export type ToolErrorCode =
    * (lib/core/voice/device/); nothing ran.
    */
   | "device_offline"
+  /**
+   * This PCP's edition does not have what the call needs (a hosted PCP
+   * without the browser, say; lib/core/edition.ts); nothing ran, and asking
+   * again will not change it.
+   */
+  | "not_in_edition"
   /** A fault in PCP itself. */
   | "internal"
 
@@ -218,6 +234,14 @@ export function toolError(
   return kitToolError(message, options)
 }
 
+/**
+ * A feature this PCP's edition does not have (lib/core/edition.ts): the
+ * tool error with the code `not_in_edition`.
+ */
+export function notInEdition(feature: Feature): Outcome {
+  return toolError(notInEditionMessage(feature), { code: "not_in_edition" })
+}
+
 /** It waits for the owner; `text` ends with the link to hand over. */
 export function needsOwner(owner: NeedsOwner, text: string): Outcome {
   return kitNeedsOwner(owner, text)
@@ -228,11 +252,24 @@ export function expectedPcpError(
   error: unknown,
 ): { message: string; code: ToolErrorCode } | undefined {
   return isPcpError(error)
-    ? {
-        message: error.message,
-        code: error instanceof PassOnlyError ? "pass_only" : error.code,
-      }
+    ? { message: error.message, code: pcpErrorCode(error) }
     : undefined
+}
+
+/**
+ * A PcpError's tool error code: its own, or the narrower one a subclass
+ * stands for (a pass-only result, a feature not in this edition).
+ */
+export function pcpErrorCode(error: PcpError): ToolErrorCode {
+  if (error instanceof PassOnlyError) {
+    return "pass_only"
+  }
+
+  if (error instanceof NotInEditionError) {
+    return "not_in_edition"
+  }
+
+  return error.code
 }
 
 /** What a thrown error comes to: a PcpError's own words, or PCP's fault. */

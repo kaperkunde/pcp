@@ -4,6 +4,7 @@ import type { ReactNode } from "react"
 import { OwnerQueueProvider } from "@/components/answer-queue"
 import { reviewWaiting } from "@/lib/core/agent/trigger"
 import { AppSidebar } from "@/components/app-sidebar"
+import { FeaturesProvider } from "@/components/features-context"
 import { SiteFooter } from "@/components/site-footer"
 import { findBrowserServer } from "@/lib/core/browser/server"
 import { listOwnerNotices } from "@/lib/core/owner-notices"
@@ -14,6 +15,7 @@ import { catchUpVault } from "@/lib/core/vault-upkeep"
 import { settleIdleBrowser } from "@/lib/core/browser/runtime"
 import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
 import { availableUpdate } from "@/lib/core/updates/state"
+import { featureOn, features } from "@/lib/core/edition"
 import { getVault } from "@/lib/core/vault"
 import { PCP_VERSION } from "@/lib/core/version"
 import { publicUrlFor } from "@/lib/server/public-url"
@@ -72,32 +74,34 @@ export default async function DashboardLayout({
   after(() => reviewWaiting(ctx, { publicUrl }))
 
   return (
-    <OwnerQueueProvider
-      initial={{
-        total: pending.total,
-        requests: pending.requests.map((request) => ({
-          ...request,
-          createdAt: request.createdAt.toISOString(),
-        })),
-        notices,
-      }}
-    >
-      <div className="flex min-h-dvh flex-col md:flex-row">
-        <AppSidebar
-          vaultName={vault.name}
-          version={PCP_VERSION}
-          update={update}
-          browser={browser?.enabled ?? false}
-        />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <main className="flex w-full flex-1 flex-col px-4 py-8 text-sm sm:px-8 md:px-12 md:py-10">
-            <div className="mx-auto flex w-full max-w-[960px] flex-col gap-8">
-              {children}
-            </div>
-          </main>
-          <SiteFooter />
+    <FeaturesProvider features={features()}>
+      <OwnerQueueProvider
+        initial={{
+          total: pending.total,
+          requests: pending.requests.map((request) => ({
+            ...request,
+            createdAt: request.createdAt.toISOString(),
+          })),
+          notices,
+        }}
+      >
+        <div className="flex min-h-dvh flex-col md:flex-row">
+          <AppSidebar
+            vaultName={vault.name}
+            version={PCP_VERSION}
+            update={update}
+            browser={featureOn("browser") && (browser?.enabled ?? false)}
+          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <main className="flex w-full flex-1 flex-col px-4 py-8 text-sm sm:px-8 md:px-12 md:py-10">
+              <div className="mx-auto flex w-full max-w-[960px] flex-col gap-8">
+                {children}
+              </div>
+            </main>
+            <SiteFooter />
+          </div>
         </div>
-      </div>
-    </OwnerQueueProvider>
+      </OwnerQueueProvider>
+    </FeaturesProvider>
   )
 }

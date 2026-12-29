@@ -43,6 +43,7 @@ import { handleOf, type BytesKeeper, type ResultOpener } from "../tool-results"
 import {
   argumentsResult,
   familyError,
+  familyNotInEdition,
   refusalOf,
   withNotes,
 } from "../tools/family"
@@ -72,7 +73,12 @@ import {
 } from "./paths"
 import { storeRoom } from "./quota"
 import { FileTooLargeError, type RemoteFs } from "./sftp"
-import { isStorageWrite, storageTool, storageTools } from "./tools"
+import {
+  isStorageWrite,
+  storageTool,
+  storageTools,
+  storeToolFeature,
+} from "./tools"
 import {
   findServer,
   openServer,
@@ -80,6 +86,7 @@ import {
   serverCreateData,
   writeServer,
 } from "../server-meta"
+import { featureOn, requireFeature } from "../edition"
 
 /**
  * Stores: servers of kind "storage", each a place assistants read and write
@@ -223,6 +230,8 @@ export async function createStorageRoot(
   hostId: string,
   input: StorageRootInput,
 ): Promise<{ id: string }> {
+  requireFeature("ssh")
+
   const host = await sshHost(ctx, hostId)
   const data = normalize(input)
   const mode = newStoreMode(input.mode)
@@ -266,6 +275,8 @@ export async function updateStorageRoot(
   id: string,
   input: StorageRootInput,
 ): Promise<void> {
+  requireFeature("ssh")
+
   const loaded = await loadStorageRoot(ctx, id)
 
   if (isLocalStore(loaded.root)) {
@@ -727,6 +738,12 @@ export async function callStorageTool(
     )
   }
 
+  const feature = storeToolFeature(toolName)
+
+  if (feature && !featureOn(feature)) {
+    return familyNotInEdition(feature)
+  }
+
   if (server.readOnly && isStorageWrite(toolName)) {
     return familyError(
       `${server.name} is read-only in PCP; ${toolName} would change files.`,
@@ -823,7 +840,14 @@ export async function callStorageTool(
   }
 
   if (upload) {
-    const room = await storeRoom(loaded)
+    let room: number | null
+
+    try {
+      room = await storeRoom(loaded)
+    } catch (error) {
+      if (!isPcpError(error)) throw error
+      return familyError(error.message, "state", { notes })
+    }
 
     if (room !== null && upload.length > room) {
       return familyError(
@@ -1235,7 +1259,11 @@ export async function listStores(
   client: Prisma.TransactionClient = db(),
 ): Promise<StorageRootView[]> {
   const rows = await client.storageRoot.findMany({
-    where: { server: { vaultId: ctx.vaultId } },
+    // Folders on an SSH server are not stores where there is none.
+    where: {
+      server: { vaultId: ctx.vaultId },
+      ...(featureOn("ssh") ? {} : { backend: "local" }),
+    },
     include: { server: true, host: true },
   })
 

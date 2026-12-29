@@ -5,6 +5,7 @@ import type { StorageRoot } from "@/lib/generated/prisma/client"
 
 import { db } from "../db"
 import { loadResourceLimits } from "../resources/state"
+import { refuseFullDisk } from "./disk"
 import { localStoreDir } from "./local"
 import { MAX_USAGE_ENTRIES } from "./limits"
 
@@ -63,7 +64,8 @@ export async function folderBytes(top: string): Promise<number> {
 
 /**
  * How many more bytes a store may take, or null for a store with no quota
- * (on an SSH server).
+ * (on an SSH server). Refuses outright once the disk is at DISK_STOP_SHARE
+ * (disk.ts).
  */
 export async function storeRoom(store: {
   server: { id: string }
@@ -73,6 +75,8 @@ export async function storeRoom(store: {
     return null
   }
 
+  // Throws at a disk too full to take anything (disk.ts).
+  refuseFullDisk()
   const { storeBytes } = await loadResourceLimits()
   return storeBytes - (await storeUsage(store))
 }

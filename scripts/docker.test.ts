@@ -162,7 +162,7 @@ describe("the compose file's /tmp", () => {
 describe("the image's files and the container's rights", () => {
   it("leaves the app root's, with nothing of it PCP's user can write", () => {
     const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
-    const runner = dockerfile.slice(dockerfile.indexOf("FROM base AS runner"))
+    const runner = dockerfile.slice(dockerfile.indexOf("FROM base AS runtime"))
     const instructions = runner.replace(/^#.*\n/gm, "")
 
     expect(instructions).toContain(
@@ -172,8 +172,10 @@ describe("the image's files and the container's rights", () => {
     expect(instructions.match(/chown .*/g)).toEqual([
       "chown pcp:nodejs /data /run/pcp-sandbox \\",
     ])
-    // Everything is copied before the image switches to PCP's user.
-    expect(instructions.split(/^USER pcp$/m)[1]).not.toMatch(/^(COPY|RUN)/m)
+    // Everything is copied before each image switches to PCP's user.
+    for (const stage of instructions.split(/^FROM /m)) {
+      expect(stage.split(/^USER pcp$/m)[1] ?? "").not.toMatch(/^(COPY|RUN)/m)
+    }
   })
 
   it("keeps Next.js from writing beside its code", () => {
@@ -200,7 +202,7 @@ describe("the build's commit and date", () => {
     const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
     const builder = dockerfile.slice(
       dockerfile.indexOf("FROM base AS builder"),
-      dockerfile.indexOf("FROM base AS runner"),
+      dockerfile.indexOf("FROM base AS runtime"),
     )
     const images = readFileSync(
       path.join(root, ".github/workflows/build-images.yml"),
@@ -237,7 +239,7 @@ describe("the build's commit and date", () => {
 describe("the Docker image's installer", () => {
   it("is install.sh, root's and read-only, where install.sh reads it", () => {
     const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
-    const runner = dockerfile.slice(dockerfile.indexOf("FROM base AS runner"))
+    const runner = dockerfile.slice(dockerfile.indexOf("FROM base AS runtime"))
     const installer = readFileSync(path.join(root, "install.sh"), "utf8")
 
     expect(runner).toMatch(/^WORKDIR \/app$/m)
@@ -300,6 +302,56 @@ describe("the pull request's build of the image", () => {
   })
 })
 
+// The hosted variant (lib/core/edition.ts): no browser, so no Chromium,
+// virtual display or GPU drivers, and otherwise the same app.
+describe("the hosted image", () => {
+  const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
+  const stage = (from: string) =>
+    dockerfile
+      .split(/^(?=FROM )/m)
+      .find((part) => part.startsWith(from))!
+      .replace(/^#.*\n/gm, "")
+
+  it("is the runner-hosted target, with no Chromium, Xvfb or Mesa", () => {
+    const hosted = stage("FROM runtime AS runner-hosted")
+
+    expect(hosted).not.toMatch(/chromium|patchright|xvfb|mesa|apt-get|^RUN/im)
+    expect(stage("FROM base AS runtime")).not.toMatch(/chromium|xvfb|mesa/i)
+    expect(hosted).toMatch(/^ENV PCP_EDITION=hosted$/m)
+    expect(hosted).toContain("COPY --from=app /app/ ./")
+    expect(hosted).toMatch(/^USER pcp$/m)
+  })
+
+  it("leaves the self-hosted image the default, with the same app", () => {
+    const stages = [...dockerfile.matchAll(/^FROM \S+ AS (\S+)$/gm)]
+    const runner = stage("FROM runtime AS runner\n")
+
+    expect(stages.at(-1)?.[1]).toBe("runner")
+    expect(runner).toContain("COPY --from=app /app/ ./")
+    expect(runner).not.toContain("PCP_EDITION")
+  })
+
+  it("is built by the pull request's check, and published as <version>-hosted", () => {
+    const check = readFileSync(
+      path.join(root, ".github/workflows/docker-build.yml"),
+      "utf8",
+    )
+    const images = readFileSync(
+      path.join(root, ".github/workflows/build-images.yml"),
+      "utf8",
+    )
+
+    expect(check).toContain("--target runner-hosted")
+    expect(images).toContain("target: runner-hosted")
+    expect(images).toContain(
+      "ghcr.io/${{ github.repository }}:${{ inputs.version }}-hosted",
+    )
+    expect(images).toContain(
+      "ghcr.io/${{ github.repository }}:${{ inputs.channel-tag }}-hosted",
+    )
+  })
+})
+
 // #98: the images are signed by the workflow that builds them, keyless with
 // GitHub's OIDC, and install.sh accepts only that workflow's signature. The
 // identity install.sh checks has to be the file that signs.
@@ -341,7 +393,11 @@ describe("the images' signatures", () => {
     expect(env).toMatchObject({
       DIGEST: "${{ steps.pcp.outputs.digest }}",
       SANDBOX_DIGEST: "${{ steps.sandbox.outputs.digest }}",
+      HOSTED_DIGEST: "${{ steps.hosted.outputs.digest }}",
     })
+    expect(steps.find((s) => s.id === "hosted")?.uses).toMatch(
+      /^docker\/build-push-action@[0-9a-f]{40}$/,
+    )
     expect(steps.find((s) => s.id === "pcp")?.uses).toMatch(
       /^docker\/build-push-action@[0-9a-f]{40}$/,
     )
@@ -357,6 +413,7 @@ describe("the images' signatures", () => {
     expect(attest.map((s) => s.with?.["subject-digest"])).toEqual([
       "${{ steps.pcp.outputs.digest }}",
       "${{ steps.sandbox.outputs.digest }}",
+      "${{ steps.hosted.outputs.digest }}",
     ])
     for (const step of attest) {
       expect(step.with?.["push-to-registry"]).toBe(true)
@@ -405,9 +462,35 @@ describe("the images' signatures", () => {
     expect(check).toBeGreaterThan(attest)
     const run = steps[check]!.run!
     expect(run).toContain('sh install.sh verify-image "$IMAGE@$DIGEST"')
+    expect(run).toContain('sh install.sh verify-image "$IMAGE@$HOSTED_DIGEST"')
     expect(run).toContain(
       'sh install.sh verify-image "$IMAGE-sandbox@$SANDBOX_DIGEST"',
     )
+  })
+
+  it("are announced to pcp.gg's hosting once built, never holding the release", () => {
+    const release = workflow("release.yml") as Workflow & {
+      jobs: Record<
+        string,
+        { needs?: string[]; if?: string; permissions?: object }
+      >
+    }
+    const hosting = release.jobs.hosting!
+    expect(hosting.needs).toEqual(["release", "image"])
+    expect(hosting.if).toBe("needs.image.result == 'success'")
+    expect(hosting.permissions).toEqual({})
+    expect(release.jobs.publish!.needs).not.toContain("hosting")
+    const step = hosting.steps![0] as Step & { env?: Record<string, string> }
+    expect(step.env?.SECRET).toBe("${{ secrets.PCP_HOSTING_RELEASE_SECRET }}")
+    // The secret goes in the header from the environment, never into the
+    // script's text, and a refusal only warns.
+    expect(step.run).toContain('--header "Authorization: Bearer $SECRET"')
+    expect(step.env?.HOSTED_DIGEST).toBe(
+      "${{ needs.image.outputs.hosted-digest }}",
+    )
+    expect(step.run).toContain('\\"hostedDigest\\":\\"$HOSTED_DIGEST\\"')
+    expect(step.run).not.toContain("secrets.")
+    expect(step.run).not.toMatch(/exit 1/)
   })
 
   it("are made only by a release run from main", () => {

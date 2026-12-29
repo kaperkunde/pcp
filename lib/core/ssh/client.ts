@@ -8,6 +8,7 @@ import {
   type SFTPWrapper,
 } from "ssh2"
 
+import { connectTarget } from "../openapi/address"
 import { PCP_VERSION } from "../version"
 import { hostKeyLine } from "./keys"
 import {
@@ -151,6 +152,11 @@ async function open(
   onSeen: (seen: HostSeen) => Promise<void>,
   extra: Partial<ConnectConfig> = {},
 ): Promise<Session> {
+  // On a hosted PCP, the address the name was checked to have, so a name
+  // that answers privately to the connection cannot get past the check
+  // (openapi/address.ts connectTarget); otherwise the name, as ssh2 looks
+  // it up. The host key is PCP's own pin either way.
+  const { host } = await connectTarget(target.host)
   const client = new Client()
   const seen: HostSeen = { hostKey: null }
   let shown: string | null = null
@@ -191,7 +197,7 @@ async function open(
       )
 
       client.connect({
-        host: target.host,
+        host,
         port: target.port,
         username: target.username,
         privateKey: identity.privateKey,

@@ -530,7 +530,8 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   provider and key, search's embeddings model and what it embeds, the
   browser's time zone and language, the repeated-calls default and one tool's
   own time, the cleanup's schedule and the log's days, resources, the update
-  check and its channel, the asking token's own instructions), read with
+  check and its channel, the skills of voice calls (only ones the token
+  sees), the asking token's own instructions), read with
   `get_settings` and proposed with `propose_settings_change`: a
   `settings_change` request that always asks (never the AI agent's), shows
   each before and after, is editable beside the approval
@@ -565,11 +566,27 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   `server_change` request that always asks, shows each value now and after,
   and is made through the owner's own functions only while its `basis`
   holds. That is all an assistant may propose of a mail or calendar account,
-  an SSH server or a storage folder beside its limits and levels: never an
-  address, a credential, public-only or read-only. It never removes a
+  an SSH server or a storage folder beside its limits and levels, with
+  read-only for a mail or calendar account or a storage folder (never PCP's
+  own store), `disconnect` for an OAuth sign-in (never Google's) and
+  `clear_alert` (only what `alertClearable` says clearing helps): never an
+  address, a credential or public-only. It never removes a
   service, an SSH server, a store, a Google server, one a service registered
   or PCP's own (a wrapper is `delete_wrapper`'s). Add a test for each new
   field or kind (`server-changes.test.ts`).
+- A token's name and its end (`lib/core/token-changes.ts`, `rename_token`,
+  `revoke_token`): a `token_change` request that always asks, by the token's
+  name, and changes nothing once the token was renamed, revoked or expired.
+  The phone's token is never named. Making one, its options and its reach stay
+  the owner's.
+- PCP Log (`lib/core/log-server/`, kind `log`, an ordinary server's tools at
+  the owner's levels, one per vault, always there): `read_own_log`, allowed for
+  all tokens when it is made, and `read_other_logs`, ask to start. Which lines
+  a token gets is decided by its own id, never by an argument. Another
+  assistant's line is its name, the tool, time, outcome and duration: never the
+  error, secret, site, exit or request, nor a filter that would tell of one.
+  The AI agent's lines (`ai_agent`), a phone's and a deleted token's are in
+  neither. A new field gets a test (`log-server/server.test.ts`).
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
   for a support system. On the owner's press a report goes without one to the
   app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts
@@ -896,7 +913,8 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the
   owner's press (and once more by itself when it runs out, by the time
   left PCP worked out), calls its start tool (an https address only, its
-  host shown), then its finish tool with the code the owner pastes, from
+  host shown; its `next` text shown as the service's words, one line,
+  bounded, nothing hidden), then its finish tool with the code the owner pastes, from
   `upstream.ts finishServiceSignin`: never stored, in no request-log line
   or answer, scrubbed from errors; no token's levels apply to the page's
   calls. An assistant gets `connect_account` (Write; who is signed in only
@@ -1115,6 +1133,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   or one that carries a credential, and never follows a redirect to another
   site: that site gets its own decision. A site the token has no line for
   gets one of its own on first sight, so the owner sees every site it tried.
+  Those lines (`met-sites.ts`) make room by themselves, the longest unused
+  first, and are cleared by the owner or a `met_sites_clear` request
+  (`clear_sites`); a line that decides anything never is, and no count of
+  lines ever refuses a site.
   Its limits go in `fetch/limits.ts`. Sites stay out of the request log.
   A site that answers `cf-mitigated: challenge` is read again through the
   vault's browser (`browser/solve.ts`): GET only, in a context of its own that
@@ -1629,6 +1651,26 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A session whose context was compacted (`voice/compaction.ts`, from
+  `session_status`'s `last_compaction`; read only where the phone's level
+  allows it outright, never failing or long holding a turn) gets the call's
+  rules again (`session-task.ts rulesAgain`) and the refs of the owner's
+  skills for voice calls (`voice/call-skills.ts`), once per compaction, with
+  its next turn message or voice answer (`rules`), never by a message of its
+  own and never on ordinary turns. A new rule of a call goes in
+  `callRules`, so that both the first message and the reminder have it.
+  A call can be at any sessions service the phone reaches (a server with
+  `start_session`, `send_message` and `session_status`, never a vendor's name;
+  what one can do is read off its tools and their schemas), start a session
+  there, join one that is open and switch (`voice/session-providers.ts`,
+  `voice/session-join.ts`). Each session it goes to after its first gets a
+  voice id of its own (`channel.ts moveCall`), so the one it left can say
+  nothing more; that one is never stopped, and its requests stay on the phone.
+  Nothing said moves along unless the phone asks (`handover`), and a list
+  never makes a request to the owner. A session that was only joined is never
+  deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
+  hash of it, written before the session is told, the one thing of a call that
+  is stored for that.
   A line the phone says itself while the session is silent
   (`channel.ts noteFallback`) is told to the session once, with the next voice
   answer or turn message (`phone_said`), never by a message or a released call
@@ -1705,6 +1747,32 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `check_permission` with no id lists the last hour's. The header's bell lists what is waiting. No client prompts (elicitation) and no MCP Apps
   panel: Claude's apps stalled on the one and rebuilt the other stale (see
   ARCHITECTURE.md). Anything new that needs the owner works the same way.
+- The edition (`lib/core/edition.ts`): `PCP_EDITION` "self" or "hosted"
+  (pcp.gg runs it), read only there. What a PCP has is `featureOn(<Feature>)`
+  (a closed list; self-hosted has all, hosted the round 1 table over
+  `PCP_FEATURES`), and a hosted one's caps are `hostedCaps()` (`PCP_LIMITS`);
+  never read those variables elsewhere. A feature that is off is refused
+  where it would run, not only hidden: a tool answers `notInEdition`
+  (`tools/outcome.ts`, a family's `familyNotInEdition`), code
+  `not_in_edition`; a Server Action calls `requireFeature` inside `guarded`
+  (or answers `refuseNotInEdition`); pages read `useFeature` from the
+  `features` context the dashboard layout hands down, never `NEXT_PUBLIC_`.
+  A feature's rows a restore brings stay inert, never deleted. With
+  `privateAddresses` off nothing reaches a non-public address: a new way out
+  of PCP goes through `openapi/transport.ts send` (HTTP) or
+  `openapi/address.ts connectTarget` (a raw socket), and reads
+  `privateAddressesAllowed()` where it connects, never a stored flag
+  (`openapi/hosted-wall.test.ts`, `hosted-network.test.ts`). With
+  `hostSettings` off (`hostSettingsManaged()`), the machine's settings are
+  pcp.gg's: the connector's key is `PCP_PCPGG_KEY` and the public address
+  `PCP_PUBLIC_URL` (`hostedEnv()`, never a setting), dynamic DNS and an
+  owner's own HTTPS read as off, the edge listens on 127.0.0.1 only, their
+  actions refuse, a restore never brings host settings or a pinned address
+  in, and the resource settings are held to `hostedCaps()`
+  (`resources/state.ts resourceBounds`: the owner may only lower them). A
+  hosted PCP is set up (or restored at setup) only with pcp.gg's claim
+  (`lib/core/setup-claim.ts`, `PCP_SETUP_CLAIM_SHA256`): one vault per
+  claim, its hash kept once used, so Delete vault needs a new link.
 - The single-user assumption lives in two places: `ownerVault()` and the
   setup page (its restore step included). Do not add a third.
 - An export (`lib/core/backup.ts`) is the vault's rows as they are, under the

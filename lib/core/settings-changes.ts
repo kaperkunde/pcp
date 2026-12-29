@@ -35,16 +35,16 @@ import {
 import {
   CLEANUP_SCHEDULES,
   MAX_CRON_CHARS,
-  MAX_LOG_DAYS,
   MIN_LOG_DAYS,
 } from "./cleanup/limits"
 import {
   checkCron,
+  maxLogDays,
   getCleanupConfig,
   saveCleanupConfig,
   type CleanupConfig,
 } from "./cleanup/state"
-import { MAX_INSTRUCTIONS_CHARS } from "./constants"
+import { MAX_INSTRUCTIONS_CHARS, MAX_SKILL_NAME } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import {
@@ -76,6 +76,7 @@ import {
 import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { SETTING_USES, type SettingWithSecret } from "./secret-uses"
+import { checkSkillName, skillsFor, tokenSkills } from "./skills"
 import { accessKey } from "./tool-access"
 import type { UpdateChannel } from "./updates/limits"
 import {
@@ -83,6 +84,8 @@ import {
   saveUpdateConfig,
   type UpdateConfig,
 } from "./updates/state"
+import { readCallSkills, writeCallSkills } from "./voice/call-skills"
+import { MAX_CALL_SKILLS } from "./voice/limits"
 import {
   checkWebSearchConfig,
   readWebSearchConfig,
@@ -90,6 +93,12 @@ import {
   type WebSearchConfig,
 } from "./websearch/config"
 import { PROVIDER_INFO, type WebSearchProvider } from "./websearch/providers"
+import {
+  featureOn,
+  notInEditionMessage,
+  requireFeature,
+  type Feature,
+} from "./edition"
 
 /**
  * An assistant's proposal of the owner's settings (#264): a
@@ -150,6 +159,7 @@ export const SETTINGS_CHANGE_KEYS = [
   "resources_api_schema_mb",
   "update_check",
   "update_channel",
+  "voice_call_skills",
   "own_instructions",
 ] as const
 
@@ -184,6 +194,7 @@ type AreaId =
   | "cleanup"
   | "resources"
   | "updates"
+  | "voice"
   | "instructions"
 
 /** Where each group of settings lives on the owner's pages. */
@@ -203,6 +214,7 @@ export const SETTINGS_AREAS: Record<AreaId, { title: string; path: string }> = {
   cleanup: { title: "Cleanup", path: "/settings#cleanup" },
   resources: { title: "Resources", path: "/settings#resources" },
   updates: { title: "Updates", path: "/settings#updates" },
+  voice: { title: "Voice", path: "/settings/voice" },
   instructions: { title: "This assistant", path: "/tokens" },
 }
 
@@ -219,6 +231,10 @@ type State = {
   /** What PCP picks for each resource the owner leaves to it. */
   picks: ResourceChoice
   updates: UpdateConfig
+  /** The skills chosen for voice calls, by name. */
+  callSkills: string[]
+  /** The shared skills the asking token sees: the ones it may name. */
+  seenSkills: Set<string>
   /** The asking token's own instructions; null for none. */
   instructions: string | null
   /** The vault's text secrets: id to name. */
@@ -228,6 +244,8 @@ type State = {
 type Choice = { value: string; label: string }
 
 type FieldDef = {
+  /** The feature it is a setting of, when a PCP may not have it. */
+  feature?: Feature
   area: AreaId
   label: string
   /** What it changes, in a line the owner reads. */
@@ -451,6 +469,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   browser_time_zone: {
     area: "browser",
+    feature: "browser",
     label: "Time zone",
     affects:
       "The time zone pages in PCP's browser see. Saving it closes the browser, with its sign-ins saved.",
@@ -462,6 +481,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   browser_language: {
     area: "browser",
+    feature: "browser",
     label: "Language",
     affects:
       "The language and region pages in PCP's browser see, like nl-NL. Saving it closes the browser, with its sign-ins saved.",
@@ -508,7 +528,10 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     nullable: false,
     unit: "days",
     min: MIN_LOG_DAYS,
-    max: MAX_LOG_DAYS,
+    // A hosted PCP's operator may cap it.
+    get max() {
+      return maxLogDays()
+    },
     read: (state) => state.cleanup.logDays,
   },
   resources_program_memory_mb: resource(
@@ -555,6 +578,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   ),
   update_check: {
     area: "updates",
+    feature: "updates",
     label: "Daily check",
     affects: "Whether PCP looks for a newer version by itself, once a day.",
     type: "boolean",
@@ -563,6 +587,7 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
   },
   update_channel: {
     area: "updates",
+    feature: "updates",
     label: "Channel",
     affects:
       "Which versions PCP tells you of and installs when you say so. Where the daily check is on, saving another channel checks it at once.",
@@ -573,6 +598,24 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
       { value: "develop", label: "develop (every build, before its release)" },
     ],
     read: (state) => state.updates.channel,
+  },
+  voice_call_skills: {
+    area: "voice",
+    label: "Skills for voice calls",
+    affects:
+      "The skills a session is told to load as a voice call starts, and again after its context was compacted: their names, separated by commas.",
+    type: "text",
+    nullable: true,
+    nullShown: "none",
+    maxChars: MAX_CALL_SKILLS * (MAX_SKILL_NAME + 2),
+    // A skill the token does not see is not named to it.
+    read: ({ callSkills, seenSkills }) =>
+      callSkills.every((name) => seenSkills.has(name))
+        ? callSkills.join(", ") || null
+        : undefined,
+    unavailable:
+      "The owner chose a skill for voice calls that this assistant does not see. Only the owner changes the choice, on Settings → Voice.",
+    check: (value) => skillNames(value).join(", ") || null,
   },
   own_instructions: {
     area: "instructions",
@@ -588,6 +631,16 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
     shown: (value) =>
       `${String(value).length.toLocaleString("en")} characters of text`,
   },
+}
+
+/** Skills' names as a list separated by commas has them, each once. */
+function skillNames(value: SettingValue): string[] {
+  const names = String(value ?? "")
+    .split(",")
+    .filter((name) => name.trim() !== "")
+    .map(checkSkillName)
+
+  return [...new Set(names)]
 }
 
 /** A field's definition: its words, type and bounds. */
@@ -681,6 +734,8 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     resources,
     updates,
     instructions,
+    callSkills,
+    seen,
     secrets,
   ] = await Promise.all([
     readAgentConfig(ctx),
@@ -693,6 +748,10 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     getResourceConfig(),
     getUpdateConfig(),
     getTokenInstructions(ctx, tokenId),
+    readCallSkills(ctx),
+    tokenSkills(ctx, tokenId).then(({ all, skillIds }) =>
+      skillsFor(ctx, all ? null : skillIds, null),
+    ),
     readSecretNames(ctx),
   ])
 
@@ -707,6 +766,8 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     resources,
     picks: automaticResources(resources, readMachine()),
     updates,
+    callSkills: callSkills.map((skill) => skill.name),
+    seenSkills: new Set(seen.map((skill) => skill.name)),
     // PCP's suggestion, shown on the token's page until the owner saves
     // one, is not given to the assistant: it has none.
     instructions: instructions.saved ? instructions.text || null : null,
@@ -1176,6 +1237,29 @@ async function planWrites(
     writes.push(() => saveResourceConfig(config))
   }
 
+  if (has(values, "voice_call_skills")) {
+    const names = skillNames(values.voice_call_skills ?? null)
+    const shared = await skillsFor(ctx, null, null)
+    // The owner may choose any on the page, an assistant only what it sees.
+    const ids = names.map((name) => {
+      const found = shared.find((skill) => skill.name === name)
+
+      if (!found || (scope.mode === "ask" && !state.seenSkills.has(name))) {
+        throw invalid(
+          `There is no shared skill called ${name}: name one search lists.`,
+        )
+      }
+
+      return found.id
+    })
+
+    if (ids.length > MAX_CALL_SKILLS) {
+      throw invalid(`Name at most ${MAX_CALL_SKILLS} skills for voice calls.`)
+    }
+
+    writes.push(() => writeCallSkills(ctx, ids))
+  }
+
   if (has(values, "own_instructions")) {
     const text = String(values.own_instructions ?? "")
     writes.push(() => saveTokenInstructions(ctx, tokenId, text))
@@ -1258,6 +1342,11 @@ export async function proposeSettingsChange(
     }
 
     const def = FIELDS[key]
+    // A setting of something this PCP does not have (lib/core/edition.ts).
+    if (def.feature) {
+      requireFeature(def.feature)
+    }
+
     const before = def.read(state)
 
     if (before === undefined) {
@@ -1688,12 +1777,15 @@ export async function readSettingsForAssistant(
 
   return SETTINGS_CHANGE_KEYS.map((key) => {
     const def = FIELDS[key]
-    const read = def.read(state)
+    const off = def.feature && !featureOn(def.feature)
+    const read = off ? undefined : def.read(state)
     const hidden = def.type === "secret" && !secretNames && read !== null
     const value = hidden ? "set" : (read ?? null)
     const whyNot =
       read === undefined
-        ? def.unavailable
+        ? off
+          ? notInEditionMessage(def.feature!)
+          : def.unavailable
         : def.type === "secret" && !secretNames
           ? "Only a token that may manage API endpoints names the owner's secrets."
           : undefined

@@ -20,8 +20,13 @@ export const DEFAULT_FETCH_LENGTH = 20_000
  * result, so the lines in front of the text are never what gets cut.
  */
 export const MAX_FETCH_LENGTH = 50_000
-/** Method and site levels kept per vault, for all tokens together. */
-export const MAX_FETCH_RULES = 1000
+/**
+ * Sites assistants met that the owner gave no level (met-sites.ts), kept per
+ * vault for all tokens together. The oldest make room for a new one; what the
+ * owner set or added is not counted and has no limit. Every decision reads a
+ * token's lines, so this keeps that quick.
+ */
+export const MAX_MET_SITES = 5000
 /** A site as the owner types it. */
 export const MAX_SITE_LENGTH = 300
 

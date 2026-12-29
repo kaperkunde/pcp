@@ -1,4 +1,5 @@
 import { authOf, searxngSearchUrl } from "@kaperkunde/mcp/web"
+import type { Readable } from "node:stream"
 import { randomBytes } from "node:crypto"
 import { isIP } from "node:net"
 
@@ -41,6 +42,7 @@ import {
   callVoiceSettingsTool,
   syncVoiceSettingsTools,
 } from "./voice/settings-server"
+import { callLogTool, syncLogTools } from "./log-server/server"
 import { callSupportTool, syncSupportTools } from "./support/server"
 import type { MailCredential } from "./mail/types"
 import { fakeGitHubAllowed, type GitHubCredential } from "./repos/github"
@@ -56,6 +58,7 @@ import {
 import { convertStoreStep, type ConversionStep } from "./storage/convert"
 import { deliverStoreUploads, type Delivery } from "./store-uploads"
 import { type OpenedFile, type StorageFolder } from "./storage/files"
+import { zipStore } from "./storage/zip"
 import {
   callStorageTool,
   isLocalStore,
@@ -167,6 +170,7 @@ import {
   AddressBlockedError,
   isOwnAddress,
   isPublicAddress,
+  privateAddressesAllowed,
 } from "./openapi/address"
 import { makeRedactor } from "./openapi/redact"
 import { gateServerCall } from "./gate"
@@ -223,6 +227,7 @@ import {
   isServiceKind,
   isSshKind,
   isStorageKind,
+  isLogKind,
   isSupportKind,
   isVoiceKind,
   kindNoun,
@@ -299,6 +304,9 @@ import {
   voiceTarget,
   type VoiceTarget,
 } from "./voice/target"
+import { requireFeature } from "./edition"
+import { familyNotInEdition } from "./tools/family"
+import { offServers } from "./off-servers"
 
 /**
  * Talking to the servers in the registry: opening a connection with the
@@ -1012,11 +1020,18 @@ function publicServerAddress(address: string, port: number): boolean {
  * SDK transport's rule and applies with or without a fetch from here; its
  * OAuth lookups follow them as fetch does, each hop checked again.
  * Undefined means the SDK's own fetch.
+ *
+ * On a hosted PCP (no private addresses, lib/core/edition.ts) every server
+ * is public-only, whatever its switch says: one the owner added, one from
+ * before, one a restore brought. Any other kind that asks gets the checked
+ * fetch too, following redirects as fetch would, each hop checked again.
  */
 export function serverFetch(
   server: Pick<OpenServer, "kind" | "publicOnly">,
 ): FetchLike | undefined {
-  if (!server.publicOnly) {
+  const hosted = !privateAddressesAllowed()
+
+  if (!server.publicOnly && !hosted) {
     return undefined
   }
 
@@ -1024,7 +1039,7 @@ export function serverFetch(
     return checkedFetch({ publicOnly: true })
   }
 
-  if (server.kind !== "mcp") {
+  if (server.kind !== "mcp" && !hosted) {
     return undefined
   }
 
@@ -1053,7 +1068,7 @@ export function serverFetch(
 export function unredirectedServerFetch(
   server: Pick<OpenServer, "publicOnly">,
 ): FetchLike {
-  if (server.publicOnly) {
+  if (server.publicOnly || !privateAddressesAllowed()) {
     const checked = checkedFetch({
       publicOnly: true,
       addressCheck: publicServerAddress,
@@ -3087,6 +3102,9 @@ async function sshIdentity(
   ctx: VaultContext,
   server: OpenServer,
 ): Promise<SshIdentity> {
+  // Everything that signs in over SSH asks for the key here.
+  requireFeature("ssh")
+
   if (!server.authSecretId) {
     throw new PcpError(
       "state",
@@ -3277,6 +3295,42 @@ export async function openStorageDownload(
 }
 
 /**
+ * PCP's own store as one zip, for the owner's Files page (storage/zip.ts).
+ * Only PCP's own disk: a storage folder is on the owner's server already.
+ */
+export async function openStorageZip(
+  ctx: VaultContext,
+  serverId: string,
+  { publicUrl }: { publicUrl: string },
+): Promise<{ name: string; stream: Readable }> {
+  const loaded = await loadStorageRoot(ctx, serverId)
+
+  if (!isLocalStore(loaded.root)) {
+    throw new PcpError(
+      "forbidden",
+      "Only PCP's own files download as one zip: a storage folder's files are on your server already.",
+    )
+  }
+
+  const unreachable = unreachableReason(loaded, publicUrl)
+
+  if (unreachable) {
+    throw new PcpError("state", unreachable.split("\n")[0]!)
+  }
+
+  const { folder, end } = await openStoreFolder(
+    ctx,
+    loaded,
+    storageConnect(ctx, loaded),
+  )
+
+  return {
+    name: `${loaded.server.name}.zip`,
+    stream: await zipStore(folder, loaded.server.name, end),
+  }
+}
+
+/**
  * An upstream tool's outputSchema as the catalogue keeps it: an object
  * schema of a bounded size, else nothing (describe then shows none).
  */
@@ -3348,6 +3402,12 @@ export async function openExit(
       "state",
       `The exit ${exit.name} is a kind this version of PCP cannot open yet.`,
     )
+  }
+
+  requireFeature("ssh")
+
+  if (exit.kind === "service") {
+    requireFeature("services")
   }
 
   // A VPN service's exit: its container, its proxy and its login, all read
@@ -3529,6 +3589,8 @@ export async function removeExit(
   { service = false }: { service?: boolean },
   options: ServiceOptions,
 ): Promise<string> {
+  requireFeature("ssh")
+
   const exit = await getExit(ctx, exitId)
 
   if (exit.kind === "service" && exit.serviceId && service) {
@@ -3639,6 +3701,12 @@ async function readServerTools(
     })
   }
 
+  const off = (await offServers(ctx, [server])).get(server.id)
+
+  if (off) {
+    requireFeature(off)
+  }
+
   if (server.kind === "browser") {
     return syncBrowserTools(ctx, server)
   }
@@ -3657,6 +3725,10 @@ async function readServerTools(
 
   if (isSupportKind(server.kind)) {
     return syncSupportTools(ctx, server)
+  }
+
+  if (isLogKind(server.kind)) {
+    return syncLogTools(ctx, server)
   }
 
   if (isSshKind(server.kind)) {
@@ -3935,6 +4007,14 @@ export async function callServerTool(
   args: Record<string, unknown>,
   options: CallOptions,
 ): Promise<CallToolResult> {
+  // Every way a tool of a server this PCP does not offer would run comes
+  // through here: the browser's, an SSH server's, a service's.
+  const off = (await offServers(ctx, [server])).get(server.id)
+
+  if (off) {
+    return familyNotInEdition(off)
+  }
+
   if (server.kind === "browser") {
     return callBrowser(ctx, server, toolName, args, options)
   }
@@ -4170,7 +4250,8 @@ async function placeSecrets(
     server.kind === "wrapper" ||
     isDeviceKind(server.kind) ||
     isVoiceKind(server.kind) ||
-    isSupportKind(server.kind)
+    isSupportKind(server.kind) ||
+    isLogKind(server.kind)
   ) {
     throw invalid(`A secret cannot go to ${kindNoun(server.kind)}.`)
   }
@@ -4356,6 +4437,16 @@ async function dispatchKind(
       toolName,
       open ? await resolveHandles(args, open) : args,
       { tokenId, publicUrl },
+    )
+  }
+
+  if (isLogKind(server.kind)) {
+    return callLogTool(
+      ctx,
+      server,
+      toolName,
+      open ? await resolveHandles(args, open) : args,
+      { tokenId },
     )
   }
 
@@ -4900,6 +4991,8 @@ async function serviceConnection(
   loopback: NonNullable<ServiceAccess["loopback"]>
   forward: NonNullable<ServiceAccess["forward"]>
 }> {
+  requireFeature("services")
+
   if (!isSshKind(host.kind)) {
     throw invalid("A service runs on one of your SSH servers.")
   }

@@ -1,3 +1,5 @@
+import { notFound } from "next/navigation"
+import { featureOn } from "@/lib/core/edition"
 import type { Metadata } from "next"
 import Link from "next/link"
 
@@ -32,6 +34,10 @@ export default async function NewServicePage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
+  if (!featureOn("services") || !featureOn("ssh")) {
+    notFound()
+  }
+
   const ctx = await requireContext()
   const query = await searchParams
   const definitionId =

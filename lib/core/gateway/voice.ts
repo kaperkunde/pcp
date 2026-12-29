@@ -13,7 +13,9 @@ import {
   show,
   speak,
   speakerChannel,
+  stillSpeaker,
   takeFallbackNote,
+  takeRules,
   takeTurns,
   waitSpoken,
   type Channel,
@@ -59,7 +61,9 @@ const HEARD = "The owner said (recognised on their phone, never an approval):"
 const voiceId = z
   .string()
   .regex(VOICE_ID)
-  .describe("The voice id of the call, as your first message gave it (vc_…).")
+  .describe(
+    "The voice id of the call, as the message that put you on it gave it (vc_…).",
+  )
 
 const lang = z
   .enum(["en", "nl"])
@@ -110,6 +114,12 @@ const shared = {
     .optional()
     .describe(
       "Only when the phone said a line in your place since you last heard: what, and why.",
+    ),
+  rules: z
+    .string()
+    .optional()
+    .describe(
+      "Only once after your context was compacted: the call's standing rules again, whole.",
     ),
 }
 
@@ -165,8 +175,9 @@ export function registerVoiceTools(
     /** False when nobody reads this answer, or a newer call took over. */
     read: boolean,
   ) => {
-    const phoneSaid =
-      read && channel.call !== "ended" ? takeFallbackNote(channel) : null
+    const heard = read && channel.call !== "ended"
+    const phoneSaid = heard ? takeFallbackNote(channel) : null
+    const rules = heard ? takeRules(channel) : null
     const replyDue =
       channel.replyDue && channel.call !== "ended" ? REPLY_DUE : null
 
@@ -178,12 +189,14 @@ export function registerVoiceTools(
         call: channel.call,
         reply_due: replyDue,
         ...(phoneSaid ? { phone_said: phoneSaid } : {}),
+        ...(rules ? { rules } : {}),
       },
       {
         text: [
           ...(said ? [said] : []),
           ...(turns.length > 0 ? [`${HEARD}\n${turnsText(turns)}`] : []),
           ...(phoneSaid ? [phoneSaid] : []),
+          ...(rules ? [rules] : []),
           ...(replyDue ? [replyDue] : []),
         ].join("\n\n"),
       },
@@ -322,6 +335,7 @@ export function registerVoiceTools(
         if (spoken !== null && !(await stillLive())) {
           return toolError("This token no longer works.", { code: "forbidden" })
         }
+        stillSpeaker(channel, args.voice_id)
 
         const note =
           channel.call === "ended"
@@ -451,6 +465,7 @@ export function registerVoiceTools(
             signal: ctx.signal,
             progress: progressSender(ctx.request),
           })
+          stillSpeaker(channel, args.voice_id)
           superseded = waited.by === "superseded"
           aborted = waited.by === "aborted"
           turns = waited.turns.map((each) => each.turn)
@@ -590,6 +605,7 @@ export function registerVoiceTools(
             signal: ctx.signal,
             progress: progressSender(ctx.request),
           })
+          stillSpeaker(channel, args.voice_id)
           turns = waited.turns
           read = waited.by !== "superseded" && waited.by !== "aborted"
 

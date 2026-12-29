@@ -58,6 +58,16 @@ export const MAX_SAY_CHARS = 1_200
 export const FALLBACK_AFTER_MS = 2 * SECOND
 export const MAX_FALLBACK_CHARS = 500
 export const MAX_KEPT_FALLBACKS = 20
+/**
+ * How long after the owner's words went to a busy session its running work
+ * is moved to the background, while it says nothing (background.ts). The
+ * first is before the phone would speak in its place.
+ */
+export const BACKGROUND_AFTER_MS: readonly number[] = [
+  1.5 * SECOND,
+  6 * SECOND,
+  15 * SECOND,
+]
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
@@ -66,6 +76,20 @@ export const MAX_SHOW_CHARS = 4_000
 export const MAX_SHOW_LINKS = 8
 export const MAX_SHOW_URL_CHARS = 2_000
 export const MAX_KEPT_SHOWS = 20
+
+/** What a session a call moves to may be told of what was said before. */
+export const MAX_HANDOVER_LINES = 12
+export const MAX_HANDOVER_CHARS = 300
+/** Open sessions listed per service, and how long one may take to say. */
+export const DEFAULT_LISTED_SESSIONS = 20
+export const MAX_LISTED_SESSIONS = 100
+export const LIST_SESSIONS_TIMEOUT_MS = 20 * SECOND
+/** What is offered to start a session with: models, environments. */
+export const MAX_SESSION_CHOICES = 200
+/** Sessions of one conversation, as a deletion names them. */
+export const MAX_CONVERSATION_SESSIONS = 20
+/** Joined sessions PCP remembers, never to delete them with a conversation. */
+export const MAX_REMEMBERED_JOINS = 2_000
 
 /** Conversations deleted in one request, and how many ids PCP remembers. */
 export const MAX_DELETE_CONVERSATIONS = 20
@@ -140,6 +164,16 @@ export const KEY_HANDOFF_RATE: RateLimit = {
 export const VOICE_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /voice/providers: a key typed in the app. */
 export const TYPED_KEY_RATE: RateLimit = { max: 10, windowMs: HOUR }
+
+/** The skills the owner may choose for voice calls: each is read whole. */
+export const MAX_CALL_SKILLS = 5
+/**
+ * Whether the session's context was compacted is asked as a turn arrives,
+ * unless something read its status this lately; a turn that goes as a
+ * message waits at most this long for the answer.
+ */
+export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
+export const COMPACTION_CHECK_WAIT_MS = 1_500
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60

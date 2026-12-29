@@ -491,10 +491,22 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Apply to the group",
     decline: "Not now",
   },
+  // One of your tokens an assistant proposed to rename or revoke
+  // (token-changes.ts); a revoke names its yes on the page.
+  token_change: {
+    allow_once: "Rename it",
+    decline: "Not now",
+  },
   // A newer PCP an assistant asked to install (update_pcp): this install
   // only, never a standing yes, whatever the levels.
   pcp_update: {
     allow_once: "Install and restart",
+    decline: "Not now",
+  },
+  // The sites assistants met and you gave no level (met-sites.ts), cleared
+  // this once.
+  met_sites_clear: {
+    allow_once: "Clear the sites",
     decline: "Not now",
   },
   // One run of a program whose declaration names calls that ask (#226):

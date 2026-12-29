@@ -18,6 +18,7 @@ import {
   type StorageState,
 } from "./profile"
 import { runningBrowser, withBrowserClosed } from "./runtime"
+import { requireFeature } from "../edition"
 
 /**
  * The owner's import of a sign-in made in another browser into the vault's
@@ -578,6 +579,8 @@ export async function previewSignInImport(
   text: string,
   { publicUrl }: { publicUrl?: string | null } = {},
 ): Promise<ImportPreview> {
+  requireFeature("browser")
+
   const imported = parseSignIns(text, { publicUrl })
   const bySite = new Map<string, { cookies: number; storage: number }>()
   const entry = (site: string) => {
@@ -622,6 +625,8 @@ export async function importSignIns(
   basis: string,
   { publicUrl }: { publicUrl?: string | null } = {},
 ): Promise<{ sites: number; cookies: number }> {
+  requireFeature("browser")
+
   if (basisOf(text) !== basis) {
     throw invalid("The import is not the one previewed. Preview it again.")
   }

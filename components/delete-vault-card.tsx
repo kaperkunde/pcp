@@ -9,6 +9,7 @@ import {
 } from "react"
 
 import { touchIdForget } from "@/components/desktop-bridge"
+import { useFeature } from "@/components/features-context"
 import { FormError } from "@kaperkunde/ui/form-status"
 import { OwnerConfirmFields } from "@/components/owner-confirm-fields"
 import { Button } from "@kaperkunde/ui/button"
@@ -26,6 +27,9 @@ import type { ActionState } from "@/lib/server/action-state"
  */
 export function DeleteVaultCard({ username }: { username: string }) {
   const [open, setOpen] = useState(false)
+  // A hosted PCP is set up again only from a new pcp.gg setup link
+  // (lib/core/setup-claim.ts).
+  const managed = !useFeature("hostSettings")
   const [state, dispatch, pending] = useActionState<ActionState, FormData>(
     deleteVaultAction,
     { status: "idle" },
@@ -101,15 +105,25 @@ export function DeleteVaultCard({ username }: { username: string }) {
             Assistants using an API token stop working at once, and every
             browser is signed out.
           </li>
-          <li>
-            This machine&apos;s settings stay: pcp.gg, Dynamic DNS, HTTPS,
-            updates, cleanup and resources. Turn them off above first if you
-            want them gone too.
-          </li>
-          <li>
-            Until PCP is set up again, the first person to open it becomes its
-            owner.
-          </li>
+          {managed ? (
+            <li>
+              pcp.gg keeps hosting this PCP. To set it up again, open your
+              pcp.gg dashboard for a new setup link: the one you used before no
+              longer works.
+            </li>
+          ) : (
+            <>
+              <li>
+                This machine&apos;s settings stay: pcp.gg, Dynamic DNS, HTTPS,
+                updates, cleanup and resources. Turn them off above first if you
+                want them gone too.
+              </li>
+              <li>
+                Until PCP is set up again, the first person to open it becomes
+                its owner.
+              </li>
+            </>
+          )}
         </ul>
         <Label className="font-normal">
           <Checkbox name="deleteVault" required />
