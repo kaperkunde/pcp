@@ -19,6 +19,8 @@ export type SessionTaskInput = {
   canShow?: boolean
   /** The app says a line itself when the session stays silent. */
   fillsIn?: boolean
+  /** The app says a short line of its own at once after every turn. */
+  firstLine?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
   /** The skills the owner chose for voice calls, by name. */
@@ -98,6 +100,7 @@ function callRules({
   voiceTags = false,
   canShow = false,
   fillsIn = false,
+  firstLine = false,
   deviceTools,
 }: SessionTaskInput): string {
   const tags = expressive
@@ -128,6 +131,13 @@ function callRules({
   "phone_said" in your next answer tells you what it said: do not say that again.`
     : `While
   you work in silence they hear nothing.`
+  const first = firstLine
+    ? `Their
+  phone speaks first: about a second after their last word it says one short line of its own, from
+  a small model that knows only the last few lines of the call and answers nothing for you.
+  "phone_said" tells you what it was. So do not acknowledge what they said or say it back: your
+  first line is the answer, or what you do next. After the phone's line it is quiet again. `
+    : ""
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -147,7 +157,7 @@ How to talk
   moment, your very first call, before any other tool, is speak with "working": true: one short,
   natural line about what you do next, in words of what they asked ("I'll look for Anna's mail
   about Friday."). Never a stock phrase such as "one moment", "let me check" or "I'm on it".
-  ${silence} "reply_due" in an answer means you still owe them a line; a status
+  ${first}${silence} "reply_due" in an answer means you still owe them a line; a status
   does not count.
 - After that line, hand anything that takes more than a couple of seconds to a subagent in the
   background and call listen so you stay reachable. Speak the result in a sentence or two when

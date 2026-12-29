@@ -18,6 +18,7 @@ const JOIN = z.object({
   voice_tags: z.boolean().optional(),
   show: z.boolean().optional(),
   fills_in: z.boolean().optional(),
+  first_line: z.boolean().optional(),
   device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
   handover: z.boolean().optional(),
 })
@@ -37,6 +38,7 @@ export const POST = voiceRoute(
       voiceTags: body.voice_tags,
       canShow: body.show,
       fillsIn: body.fills_in,
+      firstLine: body.first_line,
       deviceTools: body.device_tools,
       wantsHandover: body.handover ?? false,
     })

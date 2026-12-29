@@ -9,7 +9,7 @@
 # also listens on 8080 (plain HTTP, for Let's Encrypt and the redirect) and
 # 8443 (HTTPS): docker-compose.https.yaml maps them to 80 and 443.
 
-FROM node:24-bookworm-slim AS base
+FROM node:24.24.0-bookworm-slim AS base
 
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NEXT_TELEMETRY_DISABLED=1
@@ -153,7 +153,7 @@ FROM runtime AS runner
 #   About 50 MB; Mesa's LLVM is already there for Xvfb. Mesa wants a
 #   python3 for a script PCP never runs: naming python3-minimal settles
 #   that with it, not the whole of Python (20 MB less).
-ARG PLAYWRIGHT_VERSION=1.63.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PCP_BROWSER_SANDBOX=off
 RUN npx -y --no-update-notifier patchright-core@${PLAYWRIGHT_VERSION} install --with-deps --no-shell chromium \

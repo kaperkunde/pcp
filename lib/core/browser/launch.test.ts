@@ -1,6 +1,4 @@
 import { EventEmitter } from "node:events"
-import { readFileSync } from "node:fs"
-import { createRequire } from "node:module"
 
 import type { BrowserContext, CDPSession, Page } from "patchright-core"
 import { describe, expect, it, vi } from "vitest"
@@ -181,26 +179,18 @@ describe("what Chromium is started with", () => {
     }
   })
 
-  it("keeps an unseen window painting through patchright-core's own switches", () => {
-    const bundle = readFileSync(
-      createRequire(import.meta.url).resolve("patchright-core/lib/coreBundle"),
-      "utf8",
-    )
-    const switches = bundle.match(
-      /chromiumSwitches = \(options\) => \[([\s\S]*?)\]\.filter/,
-    )?.[1]
-    expect(switches).toBeDefined()
-
+  // patchright-core had these among its own until 1.66 left them out.
+  it("keeps an unseen window painting, in any mode", () => {
     // An off-screen window counts as covered; without these its page would
     // be hidden to its scripts and stop drawing, and the live view with it.
-    for (const flag of [
-      "--disable-backgrounding-occluded-windows",
-      "--disable-renderer-backgrounding",
-      "--disable-background-timer-throttling",
-    ]) {
-      expect(switches).toContain(`"${flag}"`)
-      // Not repeated: patchright-core's are enough.
-      expect(launchArgs("window")).not.toContain(flag)
+    for (const mode of ["window", "virtual", "headless"] as const) {
+      expect(launchArgs(mode), mode).toEqual(
+        expect.arrayContaining([
+          "--disable-backgrounding-occluded-windows",
+          "--disable-renderer-backgrounding",
+          "--disable-background-timer-throttling",
+        ]),
+      )
     }
   })
 })

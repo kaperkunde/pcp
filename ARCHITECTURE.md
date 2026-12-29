@@ -5801,7 +5801,9 @@ The sessions service names the last compaction in `session_status`
 in every status the phone asks for and, where nothing read one in the last
 `COMPACTION_CHECK_EVERY_MS`, as a turn arrives: only where the phone's level
 for that tool is Allowed, so it never makes a request to the owner, and a turn
-waits at most `COMPACTION_CHECK_WAIT_MS` for it, one for a held call not at all.
+waits at most `COMPACTION_CHECK_WAIT_MS` for it. One for a held call does not wait,
+nor one for a session that was idle when its status was last read and that PCP gave
+nothing and heard nothing of since: it cannot have been compacted by the call.
 A compaction PCP did not know of makes the call's rules due once
 (`session-task.ts rulesAgain`: the first message without its start, framed as
 PCP's reminder, and the skills to load again). They go with whatever the
@@ -5838,6 +5840,21 @@ of its own; no line is due any more for the turn it covered. A line reported
 this way and listed again in a turn's `local` (the same `text` and `at`) is left
 out there. If the turn had not reached the session yet, the note says that
 instead.
+
+The app may also report such a line in a turn's `local`, as `fallback: {reason,
+waited_ms}` on it, in a turn of its own without words and with `handled_locally`.
+PCP takes it for the same thing: the turn counts as delivered at once, ends no held
+call, and its line covers every turn up to its number.
+
+An app can also answer every turn at once with a short line of its own, from a
+model on the phone, so that the owner need not wait for the way to the session and
+back. It says `first_line: true` as it starts or joins a session, whose rules then
+say that the phone speaks first and that the session's first line is the answer or
+what it does next, never an acknowledgement. The line is reported as above with the
+reason `first_line` (`assistant_silent` is the other one, and what is meant without
+a reason), and `phone_said` words it as said before the session, not in its place.
+The line answers nothing for the session, which still gets the turn as it always
+did.
 
 What the phone can make such a line from, PCP sends as `activity {working,
 status: {text, at}, tools: [{server, tool, at}], background, at}`: whether the session is at
@@ -5902,7 +5919,7 @@ under `/api/voice/v1`:
 | `GET /sessions/providers/<id>/options`   | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                                                                                                   |
 | `GET /sessions?provider=&limit=`         | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
 | `POST /sessions`                         | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                                                                      |
-| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                                    |
+| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
 | `POST /conversations/<voice_id>/turns`   | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                                                                                       |
 | `POST /conversations/delete`             | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
 
