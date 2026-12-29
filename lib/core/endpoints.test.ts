@@ -1562,24 +1562,32 @@ describe("a schema with many operations", () => {
       ),
     })
 
-  it("is stored past SQLite's limit on variables, and re-read down again", async () => {
-    // 1,200 tools: "name NOT IN (every current name)" is one variable each,
-    // and SQLite allows 999.
-    const { id, sync } = await createEndpoint(
-      ctx,
-      input({ name: "Big", specText: many(1200) }),
-    )
-    expect(sync.toolCount).toBe(1200)
-    expect((await getServer(ctx, id)).tools).toHaveLength(1200)
+  // Storing 1,200 tools twice takes 4 to 6 seconds on a busy machine, past
+  // the default 5 s.
+  it(
+    "is stored past SQLite's limit on variables, and re-read down again",
+    {
+      timeout: 30_000,
+    },
+    async () => {
+      // 1,200 tools: "name NOT IN (every current name)" is one variable each,
+      // and SQLite allows 999.
+      const { id, sync } = await createEndpoint(
+        ctx,
+        input({ name: "Big", specText: many(1200) }),
+      )
+      expect(sync.toolCount).toBe(1200)
+      expect((await getServer(ctx, id)).tools).toHaveLength(1200)
 
-    await updateEndpoint(
-      ctx,
-      id,
-      input({ name: "Big", specText: many(1100, "other") }),
-    )
-    const tools = (await getServer(ctx, id)).tools
-    expect(tools).toHaveLength(1100)
-    // None of the old names survive: all 1,200 were removed in chunks.
-    expect(tools.every((tool) => tool.name.startsWith("other"))).toBe(true)
-  })
+      await updateEndpoint(
+        ctx,
+        id,
+        input({ name: "Big", specText: many(1100, "other") }),
+      )
+      const tools = (await getServer(ctx, id)).tools
+      expect(tools).toHaveLength(1100)
+      // None of the old names survive: all 1,200 were removed in chunks.
+      expect(tools.every((tool) => tool.name.startsWith("other"))).toBe(true)
+    },
+  )
 })

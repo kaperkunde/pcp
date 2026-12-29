@@ -1,5 +1,6 @@
 "use server"
 
+import { clearMetSites } from "@/lib/core/met-sites"
 import {
   addFetchSite,
   removeFetchSite,
@@ -119,6 +120,28 @@ export async function removeFetchSiteAction(
   const result = await guarded(async () => {
     await removeFetchSite(ctx, tokenId, site)
     return {}
+  })
+
+  revalidateTokenPages()
+
+  return result
+}
+
+/** Clears the sites assistants met: this token's, or every token's. */
+export async function clearMetSitesAction(
+  tokenId: string | null,
+): Promise<ActionState<{ message: string }>> {
+  const ctx = await requireContext()
+
+  const result = await guarded(async () => {
+    const count = await clearMetSites(
+      ctx,
+      tokenId === null ? null : String(tokenId),
+    )
+
+    return {
+      message: `Cleared ${count.toLocaleString("en")} ${count === 1 ? "site" : "sites"}.`,
+    }
   })
 
   revalidateTokenPages()

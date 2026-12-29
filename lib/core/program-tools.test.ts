@@ -43,6 +43,7 @@ describe("PCP's own tools a program may call", () => {
       "sync_repository",
       "change_server",
       "remove_server",
+      "clear_sites",
       "get_settings",
       "propose_settings_change",
       "update_endpoint",

@@ -2720,7 +2720,15 @@ its own and all tokens' in both.
 A site the token has no line for, its own or all tokens', gets one of its
 own the first time an assistant reaches for it, at the method settings and
 marked as the assistant's: that is how every site an assistant tried shows
-on the token's page. Ask goes through `permission_request` like a tool call
+on the token's page. Such a line decides nothing, so it never stands in the
+way of a new site (`met-sites.ts`): PCP keeps the last 5,000 of them per
+vault, and past that the ones used longest ago go, a revoked token's first.
+Never one with a level, one the owner added, a group's, or one at a site all
+tokens have a line for (the token's own is what overrides it there); those
+have no limit. The owner clears met sites on a token's Advanced page, for it
+or for every token, and an assistant proposes that with `clear_sites` (a
+`met_sites_clear` request, always asked, which clears only what was there
+when it was made). Ask goes through `permission_request` like a tool call
 (kind `fetch`, the checked request as its encrypted arguments). The owner's
 **Always allow this site** and **Block this site** write the token's own
 line for the site, as a tool's answer writes the token's own level, and
@@ -2809,8 +2817,8 @@ container image and the desktop app run it as they run any page, with no
 second container.
 
 **Bounded** (`fetch/limits.ts`). Thirty seconds per request with its
-redirects, 2 MB of an answer read, a thousand method and site lines per
-vault, and 120 requests per token per ten minutes, asked about or not. The
+redirects, 2 MB of an answer read, and 120 requests per token per ten
+minutes, asked about or not. The
 second read of a page behind a check has limits of its own (see Browser).
 
 The sites a token reached are on its page and in `web_fetch_rule`, in the

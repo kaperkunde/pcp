@@ -33,6 +33,8 @@ export type SigninStartResult = ActionState<{
   expiresAt: string | null
   /** Its time left as PCP's machine worked it out; null: unknown. */
   msLeft: number | null
+  /** The service's own words on what to do; null: PCP's wording. */
+  instructions: string | null
 }>
 
 export async function signinStatusAction(

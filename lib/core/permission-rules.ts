@@ -497,6 +497,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Install and restart",
     decline: "Not now",
   },
+  // The sites assistants met and you gave no level (met-sites.ts), cleared
+  // this once.
+  met_sites_clear: {
+    allow_once: "Clear the sites",
+    decline: "Not now",
+  },
   // One run of a program whose declaration names calls that ask (#226):
   // that run only, never a level or a standing yes.
   run: {

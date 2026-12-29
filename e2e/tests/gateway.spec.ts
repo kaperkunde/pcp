@@ -155,6 +155,7 @@ test("issues an API token and describes the servers behind it", async ({
       // A server's name, words and On switch, and taking it out, proposed.
       "change_server",
       "remove_server",
+      "clear_sites",
       // The owner's settings, read and proposed (#264).
       "get_settings",
       "propose_settings_change",

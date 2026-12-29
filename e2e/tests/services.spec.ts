@@ -88,6 +88,7 @@ function answerSessions(request: IncomingMessage, response: ServerResponse) {
           return text({
             url: `https://claude.ai/oauth/authorize?state=${RUN}`,
             expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+            next: "Sign in there, then paste the code it gives you.",
           })
         case "login_finish":
           if (message.params.arguments?.code !== CODE) {
@@ -314,6 +315,9 @@ test("a service that signs in to an account: PCP's own sign-in page takes the co
   await expect(signIn.getByTestId("sign-in-link")).toHaveCount(0)
   await clickHydrated(signIn.getByRole("button", { name: "Start signing in" }))
   await expect(signIn).toContainText("Open claude.ai")
+  await expect(signIn).toContainText(
+    `Sessions ${RUN} says: Sign in there, then paste the code it gives you.`,
+  )
   await expect(signIn.getByTestId("sign-in-link")).toHaveAttribute(
     "href",
     `https://claude.ai/oauth/authorize?state=${RUN}`,

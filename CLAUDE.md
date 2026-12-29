@@ -897,7 +897,8 @@ storageConnect`), never in the background, and SFTP for nothing else;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the
   owner's press (and once more by itself when it runs out, by the time
   left PCP worked out), calls its start tool (an https address only, its
-  host shown), then its finish tool with the code the owner pastes, from
+  host shown; its `next` text shown as the service's words, one line,
+  bounded, nothing hidden), then its finish tool with the code the owner pastes, from
   `upstream.ts finishServiceSignin`: never stored, in no request-log line
   or answer, scrubbed from errors; no token's levels apply to the page's
   calls. An assistant gets `connect_account` (Write; who is signed in only
@@ -1116,6 +1117,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   or one that carries a credential, and never follows a redirect to another
   site: that site gets its own decision. A site the token has no line for
   gets one of its own on first sight, so the owner sees every site it tried.
+  Those lines (`met-sites.ts`) make room by themselves, the longest unused
+  first, and are cleared by the owner or a `met_sites_clear` request
+  (`clear_sites`); a line that decides anything never is, and no count of
+  lines ever refuses a site.
   Its limits go in `fetch/limits.ts`. Sites stay out of the request log.
   A site that answers `cf-mitigated: challenge` is read again through the
   vault's browser (`browser/solve.ts`): GET only, in a context of its own that
