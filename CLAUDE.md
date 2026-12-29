@@ -1714,6 +1714,17 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   `check_permission` with no id lists the last hour's. The header's bell lists what is waiting. No client prompts (elicitation) and no MCP Apps
   panel: Claude's apps stalled on the one and rebuilt the other stale (see
   ARCHITECTURE.md). Anything new that needs the owner works the same way.
+- The edition (`lib/core/edition.ts`): `PCP_EDITION` "self" or "hosted"
+  (pcp.gg runs it), read only there. What a PCP has is `featureOn(<Feature>)`
+  (a closed list; self-hosted has all, hosted the round 1 table over
+  `PCP_FEATURES`), and a hosted one's caps are `hostedCaps()` (`PCP_LIMITS`);
+  never read those variables elsewhere. A feature that is off is refused
+  where it would run, not only hidden: a tool answers `notInEdition`
+  (`tools/outcome.ts`, a family's `familyNotInEdition`), code
+  `not_in_edition`; a Server Action calls `requireFeature` inside `guarded`
+  (or answers `refuseNotInEdition`); pages read `useFeature` from the
+  `features` context the dashboard layout hands down, never `NEXT_PUBLIC_`.
+  A feature's rows a restore brings stay inert, never deleted.
 - The single-user assumption lives in two places: `ownerVault()` and the
   setup page (its restore step included). Do not add a third.
 - An export (`lib/core/backup.ts`) is the vault's rows as they are, under the
