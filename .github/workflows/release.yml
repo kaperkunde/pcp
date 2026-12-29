@@ -222,6 +222,42 @@ jobs:
       id-token: write
       attestations: write
 
+  hosting:
+    name: tell pcp.gg
+    # pcp.gg's hosted PCPs move to the release's hosted image once it is
+    # built: pcp.gg rolls it out, its operator's PCP first, then in batches
+    # (pcp-gg's lib/hosting/rollout.ts). The secret is pcp.gg's
+    # HOSTING_RELEASE_SECRET; without it, or with pcp.gg not answering, the
+    # release goes on and the job warns. Nothing but the version is sent.
+    needs: [release, image]
+    if: needs.image.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Announce the release to pcp.gg
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SECRET: ${{ secrets.PCP_HOSTING_RELEASE_SECRET }}
+          URL: ${{ vars.PCPGG_HOSTING_RELEASE_URL || 'https://pcp.gg/api/hosting/release' }}
+        run: |
+          if [ -z "$SECRET" ]; then
+            echo "::warning::PCP_HOSTING_RELEASE_SECRET is not set; pcp.gg's hosted PCPs were not told about v$VERSION."
+            exit 0
+          fi
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/answer" \
+            --write-out '%{http_code}' --max-time 30 \
+            --retry 3 --retry-delay 10 --retry-all-errors \
+            --header "Authorization: Bearer $SECRET" \
+            --header 'Content-Type: application/json' \
+            --data "{\"version\":\"$VERSION\"}" \
+            "$URL")" || status=0
+          if [ "$status" != "202" ]; then
+            echo "::warning::pcp.gg answered $status to v$VERSION; its hosted PCPs stay on the previous release until the job is re-run."
+            exit 0
+          fi
+          echo "pcp.gg is rolling out v$VERSION to its hosted PCPs."
+
   publish:
     name: publish
     needs: [release, desktop, image]

@@ -410,6 +410,27 @@ describe("the images' signatures", () => {
     )
   })
 
+  it("are announced to pcp.gg's hosting once built, never holding the release", () => {
+    const release = workflow("release.yml") as Workflow & {
+      jobs: Record<
+        string,
+        { needs?: string[]; if?: string; permissions?: object }
+      >
+    }
+    const hosting = release.jobs.hosting!
+    expect(hosting.needs).toEqual(["release", "image"])
+    expect(hosting.if).toBe("needs.image.result == 'success'")
+    expect(hosting.permissions).toEqual({})
+    expect(release.jobs.publish!.needs).not.toContain("hosting")
+    const step = hosting.steps![0] as Step & { env?: Record<string, string> }
+    expect(step.env?.SECRET).toBe("${{ secrets.PCP_HOSTING_RELEASE_SECRET }}")
+    // The secret goes in the header from the environment, never into the
+    // script's text, and a refusal only warns.
+    expect(step.run).toContain('--header "Authorization: Bearer $SECRET"')
+    expect(step.run).not.toContain("secrets.")
+    expect(step.run).not.toMatch(/exit 1/)
+  })
+
   it("are made only by a release run from main", () => {
     const release = workflow("release.yml") as Workflow & {
       jobs: Record<string, { if?: string }>
