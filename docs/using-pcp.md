@@ -19,7 +19,7 @@ asking you first on PCP's page.
    - "I'd like to set up an SSH connection to my server so I can host things"
 
 How it knows: PCP keeps a short list of what it can set up (the browser, PDF
-tools, document conversion, Claude Code sessions, search by meaning, a VPN
+tools, document conversion, search by meaning, a VPN
 exit, bunq, mail accounts, calendar accounts and SSH servers; Whisper
 transcription is not a ready-made item yet). When the assistant searches with
 your words and it has not got one of them, the answer says what it does, what
@@ -203,7 +203,7 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    (`status`, `logs`, `start`, `stop`, `restart`) follow your levels; a tool
    of the server it serves, called while it is stopped, says so.
    A service that works under an account of yours (its definition declares
-   a sign-in, as Claude Code sessions does) has a sign-in page of its
+   a sign-in) has a sign-in page of its
    own in PCP, reached from the service's page (**Account**), from the plugin page that
    launched it, or by the link `connect_account` hands an assistant: it
    shows the provider's address, you sign in there and paste the code it

@@ -28,7 +28,6 @@ export const CATALOGUE_IDS = [
   "pdf",
   "documents",
   "images",
-  "claude_sessions",
   "embeddings",
   "web_search",
   "vpn_exit",
@@ -92,14 +91,6 @@ export type CatalogueEntry = {
   ownerOnly?: boolean
   /** The capability it provides, whose own search line says it first. */
   capability?: CapabilityId
-}
-
-const CLAUDE_SESSIONS: CommonItem = {
-  name: "claude-sessions",
-  title: "Claude Code sessions",
-  about:
-    "Your Claude Code cloud sessions on your own claude.ai login: list them, see what one is doing, send it a message, answer its permission prompts, archive it or start a new one on a repository. It uses Claude Code's unofficial sessions API, for your own use only.",
-  sources: ["claude-sessions-mcp"],
 }
 
 const VOYAGE_NANO: CommonItem = {
@@ -246,26 +237,6 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     how: 'Hand the owner the link to its page in PCP, where they read the API endpoint and add it with their own key ("I\'d add OpenAI Images; approve it here").',
     item: OPENAI_IMAGES,
     capability: "generate_image",
-  },
-  {
-    id: "claude_sessions",
-    title: "Claude Code sessions",
-    does: "Lists your Claude Code cloud sessions, shows what one is doing, sends it a message, answers its permission prompts, and starts a new one on a repository.",
-    takes:
-      "An SSH server you added to PCP with Docker or Podman on it, where you launch PCP's common item Claude Code sessions, then sign in with your own claude.ai account.",
-    queryWords: [
-      "claude code",
-      "claude session",
-      "cloud session",
-      "coding session",
-      "coding agent",
-    ],
-    kind: "common_item",
-    page: "/plugins/claude_sessions",
-    label: "Set up Claude Code sessions in PCP",
-    how: LAUNCH_ITEM,
-    images: ["claude-sessions-mcp"],
-    item: CLAUDE_SESSIONS,
   },
   {
     id: "embeddings",

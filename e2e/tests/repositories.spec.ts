@@ -233,15 +233,13 @@ test("a common item that is no capability has a page of its own (#163)", async (
   page,
 }) => {
   // PCP's common items are not linked here: the page offers them first.
-  await page.goto("/plugins/claude_sessions")
+  await page.goto("/plugins/bunq")
   await expect(
-    page.getByRole("heading", { name: "Claude Code sessions", level: 1 }),
+    page.getByRole("heading", { name: "bunq", level: 1 }),
   ).toBeVisible()
   await expect(page.getByText("What it takes:")).toBeVisible()
   await expect(page.getByText("Start from PCP's common items")).toBeVisible()
-  await expect(page.getByTestId("plugin-offer")).toContainText(
-    "Claude Code sessions",
-  )
+  await expect(page.getByTestId("plugin-offer")).toContainText("bunq")
 
   // One with no common item yet says so, and offers a service of your own.
   await page.goto("/plugins/whisper")
