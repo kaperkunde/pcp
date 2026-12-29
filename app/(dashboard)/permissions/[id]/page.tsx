@@ -806,6 +806,17 @@ function PendingNote({ view }: { view: PermissionView }) {
           level there. A site met after the assistant asked stays.
         </p>
       )
+    case "token_change":
+      return (
+        <p className={note}>
+          Your yes makes only this, and only if the token is still as shown. You
+          can do the same yourself under{" "}
+          <Link href="/tokens" className="underline">
+            Assistants
+          </Link>
+          .
+        </p>
+      )
     case "token_group_change":
       return (
         <p className={note}>

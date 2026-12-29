@@ -56,6 +56,10 @@ Consequences worth knowing:
   gave it for that tool of PCP Support, which starts at asking you with the
   whole text. If you allow sending, its reports go out without you reading
   them, with what looks private taken out as above, at most ten a day.
+- An assistant reads its own calls in the request log without asking, and
+  other assistants' only at the level you gave it for that tool of PCP Log,
+  which starts at asking you. Of those it gets the assistant's name, the tool,
+  the time and the outcome, never an error, a secret's name, a site or an exit.
 - An AI agent of your own (Settings → AI agent) sees what a request shows
   you and what the Read tools you picked for it answer, and sends it to the
   model's provider; its key is one of your secrets, sent to that address

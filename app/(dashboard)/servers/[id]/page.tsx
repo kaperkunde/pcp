@@ -215,6 +215,18 @@ export default async function ServerPage({
         </Link>
         , not here.
       </p>
+    ) : kind === "log" ? (
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        The log itself is on the{" "}
+        <Link href="/log" className="text-primary hover:underline">
+          Log page
+        </Link>
+        , and how long it is kept under{" "}
+        <Link href="/settings#cleanup" className="text-primary hover:underline">
+          Settings → Cleanup
+        </Link>
+        , not here.
+      </p>
     ) : storage?.backend === "local" ? null : storage ? (
       <StorageFolderForm
         initial={{
@@ -464,7 +476,10 @@ export default async function ServerPage({
   // and PCP Support's reach no place to pace.
   const pace = await serverPacing(ctx, server.id)
   const pacing =
-    kind === "wrapper" || kind === "voice" || kind === "support" ? null : (
+    kind === "wrapper" ||
+    kind === "voice" ||
+    kind === "support" ||
+    kind === "log" ? null : (
       <ServerPacingForm
         key={JSON.stringify(pace)}
         serverId={server.id}

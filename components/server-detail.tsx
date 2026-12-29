@@ -482,6 +482,8 @@ function advancedSummary(kind: ServerKind): string {
       return "Where its providers are set"
     case "support":
       return "Where reports go"
+    case "log":
+      return "Where the log is"
     default:
       return "Address, sign-in, headers, sign-in app, short name"
   }
@@ -528,7 +530,8 @@ function SignInRow({
     server.kind === "storage" ||
     server.kind === "device" ||
     server.kind === "voice" ||
-    server.kind === "support"
+    server.kind === "support" ||
+    server.kind === "log"
   ) {
     return null
   }
@@ -688,9 +691,11 @@ function RemoveServer({ server }: { server: ServerDetailProps["server"] }) {
                     ? "Takes these tools away from assistants. They stay while Settings → Voice has a provider: turn them off above instead."
                     : server.kind === "support"
                       ? "Takes these tools away from assistants. They stay while reporting is on, on the Support page: turn them off above instead."
-                      : server.kind === "wrapper"
-                        ? "Deletes the wrapper and its tools. The tools it stands in for show in search again; secrets you added stay."
-                        : "Deletes the server, its tool list and any OAuth tokens PCP holds for it. Secrets you added stay."
+                      : server.kind === "log"
+                        ? "PCP Log is always there: turn it off above, or block its tools, instead."
+                        : server.kind === "wrapper"
+                          ? "Deletes the wrapper and its tools. The tools it stands in for show in search again; secrets you added stay."
+                          : "Deletes the server, its tool list and any OAuth tokens PCP holds for it. Secrets you added stay."
 
   return (
     <div className="flex flex-col items-center gap-1.5 pt-2 text-center">

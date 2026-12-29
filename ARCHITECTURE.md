@@ -4380,7 +4380,11 @@ with `remove_server` (Destructive), for a server its token reaches, one that is
 off included. Both are a `server_change` request that always asks and shows each
 value now and after, the servers that share a description, and for a removal
 what goes with it and what still uses it (wrappers, search's embeddings, PCP
-Voice). `basis` (`serverBasis`: its words, address, sign-in, switches and every
+Voice). `change_server` also proposes read-only for a mail or calendar account
+or a storage folder (never PCP's own store), disconnecting an OAuth sign-in
+(never Google's, which is the account's) and clearing an alert that clearing
+helps (`alertClearable`); the last two put the sign-in or the alert they showed
+into the `basis`. `basis` (`serverBasis`: its words, address, sign-in, switches and every
 tool's schema and descriptions) is in its target, and the yes
 (`applyServerChange`) refuses once it differs; otherwise it goes through the
 functions the owner's page uses (`renameServerSlug`, `shareDescription`,
@@ -5334,6 +5338,16 @@ upstream's), or asked the owner. Code under a call notes an ask in async
 context (`noteOwnerAsked`, from `withPermission` and `connectResult`), so the
 line is right however the result is rewritten on its way out. A write that
 fails pauses the log for five minutes rather than failing the call.
+
+Assistants read it through **PCP Log** (`lib/core/log-server/`), a server of
+PCP's own (kind `log`) as PCP Support is, made with the first `/mcp` request or
+visit to the Servers page; the tokens and groups that had only some servers get
+it then. `read_own_log` gives a token its own calls and is made allowed for all
+tokens; `read_other_logs` gives other assistants' calls, revoked tokens
+included, and has no level to start, so it asks. The owner changes either as
+for any server. Another assistant's line leaves out the error, the secret and
+its site, the exit and the request, and the text filter does not look at them.
+The AI agent's lines, a phone's and a deleted token's are in neither.
 
 A line's names (the tool, the server and its tool, the error, a typed
 secret's name and site, the exit) are sealed under the vault's key (#96):
@@ -6999,6 +7013,11 @@ holds what each token would gain and lose, worked out from what applies to it
 and to the group; the owner's page shows it, the assistant is told none of it
 (`ownerOnly`), and the yes works it out again and changes nothing if it came
 out differently. `list_token_groups` answers names and who is in which group.
+
+It may also propose a token's name and its end (`rename_token`, `revoke_token`,
+`token-changes.ts`): a `token_change` request that always asks and changes
+nothing if the token was renamed, revoked or expired since. A token may be the
+one that asks, which the page says. The owner's phone is not among them.
 
 An answer that leaves a standing rule ("Always allow", "Allow for", or the
 same for a site, an exit, scripts at a site or a secret at a site) also
