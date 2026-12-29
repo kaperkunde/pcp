@@ -67,6 +67,20 @@ export const MAX_SHOW_LINKS = 8
 export const MAX_SHOW_URL_CHARS = 2_000
 export const MAX_KEPT_SHOWS = 20
 
+/** What a session a call moves to may be told of what was said before. */
+export const MAX_HANDOVER_LINES = 12
+export const MAX_HANDOVER_CHARS = 300
+/** Open sessions listed per service, and how long one may take to say. */
+export const DEFAULT_LISTED_SESSIONS = 20
+export const MAX_LISTED_SESSIONS = 100
+export const LIST_SESSIONS_TIMEOUT_MS = 20 * SECOND
+/** What is offered to start a session with: models, environments. */
+export const MAX_SESSION_CHOICES = 200
+/** Sessions of one conversation, as a deletion names them. */
+export const MAX_CONVERSATION_SESSIONS = 20
+/** Joined sessions PCP remembers, never to delete them with a conversation. */
+export const MAX_REMEMBERED_JOINS = 2_000
+
 /** Conversations deleted in one request, and how many ids PCP remembers. */
 export const MAX_DELETE_CONVERSATIONS = 20
 export const MAX_REMEMBERED_DELETED = 1_000

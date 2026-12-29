@@ -25,7 +25,12 @@ export const POST = voiceRoute(
 
     if (posted.route === "message") {
       try {
-        await sendTurn(scope, posted.sessionId, posted.message)
+        await sendTurn(
+          scope,
+          posted.sessionId,
+          posted.message,
+          channel.provider,
+        )
       } catch (error) {
         // It stays in the inbox; the phone posts it again.
         turnNotSent(channel, body.turn_id)

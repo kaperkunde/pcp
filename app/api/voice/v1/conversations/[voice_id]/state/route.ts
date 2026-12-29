@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { deviceChannel, setCallState } from "@/lib/core/voice/channel"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
+import { tellGuests } from "@/lib/core/voice/session-join"
 import { voiceRoute } from "@/lib/server/voice-route"
 
 export const runtime = "nodejs"
@@ -22,5 +23,6 @@ export const POST = voiceRoute(
       voiceIdOf(params.voice_id),
     )
     setCallState(channel, body.state)
+    await tellGuests(scope, channel)
   },
 )

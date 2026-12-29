@@ -1659,6 +1659,18 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   its next turn message or voice answer (`rules`), never by a message of its
   own and never on ordinary turns. A new rule of a call goes in
   `callRules`, so that both the first message and the reminder have it.
+  A call can be at any sessions service the phone reaches (a server with
+  `start_session`, `send_message` and `session_status`, never a vendor's name;
+  what one can do is read off its tools and their schemas), start a session
+  there, join one that is open and switch (`voice/session-providers.ts`,
+  `voice/session-join.ts`). Each session it goes to after its first gets a
+  voice id of its own (`channel.ts moveCall`), so the one it left can say
+  nothing more; that one is never stopped, and its requests stay on the phone.
+  Nothing said moves along unless the phone asks (`handover`), and a list
+  never makes a request to the owner. A session that was only joined is never
+  deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
+  hash of it, written before the session is told, the one thing of a call that
+  is stored for that.
   A line the phone says itself while the session is silent
   (`channel.ts noteFallback`) is told to the session once, with the next voice
   answer or turn message (`phone_said`), never by a message or a released call

@@ -5,6 +5,8 @@ import {
   CHANNEL_IDLE_MS,
   MAX_ACTIVITY_TOOLS,
   MAX_CHANNELS_PER_VAULT,
+  MAX_HANDOVER_CHARS,
+  MAX_HANDOVER_LINES,
   MAX_INBOX_TURNS,
   MAX_KEPT_FALLBACKS,
   MAX_KEPT_SHOWS,
@@ -28,6 +30,7 @@ import {
   cleanSpoken,
   fallbackNote,
   type FallbackLine,
+  type SaidLine,
   turnMessage,
   wantsReply,
 } from "./turn-text"
@@ -104,6 +107,8 @@ type ApprovalEntry = {
   expiresAt: number
   /** The phone's own: it is told only that it ended. */
   own: boolean
+  /** Whose request it is. */
+  tokenId: string
 }
 
 type TurnEntry = {
@@ -133,6 +138,35 @@ type Compacted = {
   rules: string
   /** As a fallback's: "sending" in a message on its way, with this turn. */
   told: "no" | "yes" | { sending: string }
+}
+
+/** A session of the owner's, at the server (its id in PCP) that runs it. */
+export type SessionRef = { sessionId: string; provider: string | null }
+
+/**
+ * A session the call is about to go to (session-join.ts, sessions.ts). It is
+ * told `speakerId`, a voice id of its own, so that the one before it cannot
+ * go on speaking, whatever tokens the two have. Kept until it is there: a
+ * request made again after the owner's yes is the same to the letter.
+ */
+export type Leg = {
+  /** What was asked for: the same again is the same leg. */
+  key: string
+  speakerId: string
+  provider: string
+  /** Null for one that is only starting. */
+  sessionId: string | null
+  /** The session was there before the call: it is not the call's to delete. */
+  guest: boolean
+  /** The last words of the call so far, where the phone asked for that. */
+  handover: SaidLine[]
+  task: SessionTaskInput | null
+  /** The last compaction from before the call, which needs no rules. */
+  compacted?: { seq: number | null; at: string | null } | null
+  /** On its way now: another cannot take its place. */
+  busy: boolean
+  /** The permission request it waits on. */
+  asked: string | null
 }
 
 /**
@@ -167,6 +201,8 @@ type ReleasedBy =
   | "ended"
   | "superseded"
   | "timeout"
+  /** The owner took the call to another session. */
+  | "moved"
   /** The client went away: nobody would read what it is handed. */
   | "aborted"
   /** The session's token no longer works. */
@@ -177,6 +213,8 @@ export type Channel = {
   voiceId: string
   epoch: string
   deviceTokenId: string
+  /** The voice id its session speaks with: the phone's own, or a leg's. */
+  speakerId: string
   speakerTokenId: string | null
   /** The client conversation it last came from, where PCP can tell. */
   speakerSession: string | null
@@ -203,8 +241,21 @@ export type Channel = {
    * ones since one said how to answer, and whether it spoke after the last.
    */
   messaged: { sessionId: string; short: number; answered: boolean } | null
-  /** The session of the call, once PCP knows it. */
+  /** The session of the call, once PCP knows it, and which server runs it. */
   sessionId: string | null
+  provider: string | null
+  /** It was there before the call (Leg), and whether it knows it is on it. */
+  guest: boolean
+  joined: boolean
+  next: Leg | null
+  /** What the call moved away from: voice ids, sessions, their tokens. */
+  left: { ids: Set<string>; sessions: Set<string>; tokens: Set<string> }
+  /** Every session of the call that was there before it. */
+  guests: Set<string>
+  /** Guests the call left that did not hear of it (session-join.ts). */
+  farewells: Array<SessionRef & { speakerId: string }>
+  /** The last things said, by either: only for a handover. */
+  said: SaidLine[]
   /** The language the owner speaks, as their last turn had it. */
   lang: "en" | "nl"
   /** What its first message was written from; null when PCP forgot it. */
@@ -219,8 +270,8 @@ export type Channel = {
   call: CallState
   stream: StreamSink | null
   approvals: Map<string, ApprovalEntry>
-  /** What the sessions facade keeps of a start (sessions.ts). */
-  start?: unknown
+  /** What the sessions facade keeps of each start (sessions.ts). */
+  starts: Map<string, unknown>
   /** The owner deleted it: a start still under way ends with nothing. */
   deleted?: boolean
   /** Nobody waits for that start any more: it puts its session away itself. */
@@ -310,6 +361,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     voiceId,
     epoch: newEpoch(),
     deviceTokenId,
+    speakerId: voiceId,
     speakerTokenId: null,
     speakerSession: null,
     attached: false,
@@ -327,6 +379,15 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     fallbacks: [],
     messaged: null,
     sessionId: null,
+    provider: null,
+    guest: false,
+    joined: false,
+    next: null,
+    left: { ids: new Set(), sessions: new Set(), tokens: new Set() },
+    guests: new Set(),
+    farewells: [],
+    said: [],
+    starts: new Map(),
     lang: "en",
     task: null,
     compacted: null,
@@ -377,9 +438,22 @@ export function deviceChannel(
   return channel
 }
 
+/** The refusal of a session that the call went away from. */
+const moved = () =>
+  new VoiceError(
+    "conflict",
+    "The owner took this call to another session, so nothing more was said or heard here. Go on with your work and write as text again; do not call speak, listen or ask with this voice id any more.",
+  )
+
+/** After a wait: whether the call is still the one that session speaks in. */
+export function stillSpeaker(channel: Channel, speakerId: string): void {
+  if (channel.speakerId !== speakerId) throw moved()
+}
+
 /**
- * The session's side: any token of the vault that names a voice id the
- * phone opened, pinned to the first one that does.
+ * The session's side: any token of the vault that names the voice id its
+ * session was given, pinned to the first one that does. A session that
+ * speaks before PCP heard that its message arrived is on the call then.
  */
 export function speakerChannel(
   vaultId: string,
@@ -387,9 +461,15 @@ export function speakerChannel(
   voiceId: string,
   session: string | null = null,
 ): Channel {
-  const channel = find(vaultId, voiceId)
+  sweep()
+  const all = channelsOf(vaultId)
+  const coming = all.find(({ next }) => next?.speakerId === voiceId)
+  if (coming) moveCall(coming, coming.next!)
+  const channel = all.find((each) => each.speakerId === voiceId)
 
   if (!channel) {
+    if (all.some(({ left }) => left.ids.has(voiceId))) throw moved()
+
     throw new VoiceError(
       "not_found",
       "No call with that voice id is open on the owner's phone (the call may be over, or PCP restarted).",
@@ -410,6 +490,90 @@ export function speakerChannel(
 
   return channel
 }
+
+// ---- From one session to another ---------------------------------------------
+
+/** What was said last, for a handover: memory only, bounded. */
+function noteSaid(channel: Channel, by: SaidLine["by"], text: string): void {
+  if (!text) return
+  channel.said = [
+    ...channel.said,
+    { by, text: [...text].slice(0, MAX_HANDOVER_CHARS).join("") },
+  ].slice(-MAX_HANDOVER_LINES)
+}
+
+/** The call ends for its session: a guest that waits on nothing is told. */
+function leaveSession(channel: Channel): void {
+  if (!channel.guest) return
+
+  if (channel.joined && channel.sessionId && !channel.held) {
+    channel.farewells.push({
+      sessionId: channel.sessionId,
+      provider: channel.provider,
+      speakerId: channel.speakerId,
+    })
+  }
+
+  // Should the owner go on with it, their words say how to answer again.
+  channel.joined = false
+  channel.messaged = null
+}
+
+/**
+ * The call goes to this session: at its first word, or once its message
+ * arrived, whichever is first. The session before it keeps running, off the
+ * call, and its requests to the owner stay on the phone. Words the owner said
+ * that no session has yet go to the new one.
+ */
+export function moveCall(channel: Channel, leg: Leg): void {
+  if (channel.speakerId !== leg.speakerId) {
+    const { left } = channel
+    leaveSession(channel)
+    channel.held?.release("moved")
+    interruptSays(channel)
+    left.ids.add(channel.speakerId)
+    left.ids.delete(leg.speakerId)
+    if (channel.sessionId) left.sessions.add(channel.sessionId)
+    if (channel.speakerTokenId) left.tokens.add(channel.speakerTokenId)
+
+    channel.speakerId = leg.speakerId
+    channel.speakerTokenId = null
+    channel.speakerSession = null
+    // A session that is there takes messages; a new one says when it is.
+    channel.attached = leg.guest
+    channel.sessionId = null
+    channel.messaged = null
+    channel.replyDue = false
+    channel.statusReadAt = 0
+    channel.statusCheck = null
+    channel.task = leg.task
+    channel.compacted =
+      leg.compacted && leg.sessionId
+        ? {
+            ...leg.compacted,
+            sessionId: leg.sessionId,
+            rules: "",
+            told: "yes",
+          }
+        : null
+    channel.activity = idleActivity()
+    channel.stream?.send("activity", channel.activity)
+  }
+
+  channel.provider = leg.provider
+  channel.guest = leg.guest
+  channel.joined = true
+
+  if (leg.sessionId) {
+    channel.sessionId = leg.sessionId
+    channel.left.sessions.delete(leg.sessionId)
+    if (leg.guest) channel.guests.add(leg.sessionId)
+  }
+}
+
+/** The guests to tell that the call left them, each once. */
+export const takeFarewells = (channel: Channel): Channel["farewells"] =>
+  channel.farewells.splice(0)
 
 // ---- Events ---------------------------------------------------------------
 
@@ -809,6 +973,7 @@ export function speak(channel: Channel, input: SayInput): Spoken {
       waiters: new Set(),
     }
     keepSay(channel, entry)
+    noteSaid(channel, "session", say.text)
     // A status is only shown: the owner still heard nothing.
     channel.replyDue = false
     if (channel.messaged) channel.messaged.answered = true
@@ -947,6 +1112,7 @@ function noteThrough(channel: Channel): void {
 function markDelivered(channel: Channel, turnId: string, turn: KeptTurn): void {
   channel.inbox.delete(turnId)
   channel.delivered.set(turnId, turn.n)
+  noteSaid(channel, "owner", turn.heard || (turn.option?.label ?? ""))
 
   if (wantsReply(turn)) {
     channel.replyDueTurn = Math.max(channel.replyDueTurn, turn.n)
@@ -1004,12 +1170,26 @@ function noteMessaged(channel: Channel, entry: TurnEntry): void {
   }
 }
 
+/** A turn posted for a session the call left since is for the one it is at. */
+const isLate = (channel: Channel, sessionId: string | null): boolean =>
+  sessionId !== null && channel.left.sessions.has(sessionId)
+
 /** Which session a turn is for, and the language it is in. */
 export function noteTurnOf(
   channel: Channel,
-  { session_id, lang }: Pick<TurnBody, "session_id" | "lang">,
+  {
+    session_id,
+    provider,
+    lang,
+  }: Pick<TurnBody, "session_id" | "provider" | "lang">,
 ): void {
-  if (session_id !== null) channel.sessionId = session_id
+  if (session_id !== null && !isLate(channel, session_id)) {
+    // Another session than PCP knew, at a server the phone does not name:
+    // the default one, as for an app that knows of one.
+    const other = channel.sessionId !== null && channel.sessionId !== session_id
+    if (provider || other) channel.provider = provider ?? null
+    channel.sessionId = session_id
+  }
   channel.lang = lang.toLowerCase().startsWith("nl") ? "nl" : "en"
 }
 
@@ -1024,6 +1204,8 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   channel.lastUsed = Date.now()
   const interrupted = body.interrupted
   noteTurnOf(channel, body)
+  const late = isLate(channel, body.session_id)
+  const sessionId = late ? channel.sessionId : body.session_id
 
   if (channel.delivered.has(body.turn_id)) {
     return { route: "duplicate" }
@@ -1037,8 +1219,8 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
 
   const asMessage =
     !body.handled_locally &&
-    body.session_id !== null &&
-    (body.session_attached || channel.attached)
+    sessionId !== null &&
+    ((body.session_attached && !late) || channel.attached)
 
   // A turn that goes to the session now is what makes it empty a full
   // inbox (small talk the phone answered itself): it has room of its own.
@@ -1083,26 +1265,26 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     entry.sending = true
 
     // Kept, since a retry with other words would count as another message.
-    if (entry.message === undefined) {
+    if (entry.message?.sessionId !== sessionId) {
       const lines = untold(channel)
       for (const line of lines) line.told = { sending: body.turn_id }
-      const due = rulesDue(channel, body.session_id)
+      const due = rulesDue(channel, sessionId)
       if (due) due.told = { sending: body.turn_id }
-      const full = due !== null || needsFull(channel, body.session_id!)
+      const full = due !== null || needsFull(channel, sessionId)
       entry.message = {
-        text: turnMessage(channel.voiceId, entry.turn, {
+        text: turnMessage(channel.speakerId, entry.turn, {
           note: lines.length > 0 ? fallbackNote(lines) : null,
           full,
           rules: due?.rules,
         }),
         full,
-        sessionId: body.session_id!,
+        sessionId,
       }
     }
 
     return {
       route: "message",
-      sessionId: body.session_id!,
+      sessionId,
       message: entry.message.text,
     }
   }
@@ -1118,6 +1300,7 @@ export function turnSent(channel: Channel, turnId: string): void {
     settleFallbacks(channel, turnId, "yes")
     settleRules(channel, turnId, "yes")
     noteMessaged(channel, entry)
+    if (entry.message?.sessionId === channel.sessionId) channel.joined = true
     markDelivered(channel, turnId, entry.turn)
     noteThrough(channel)
   }
@@ -1181,7 +1364,12 @@ export function hold(
       release(by) {
         if (channel.held !== held) return
 
-        if (by === "superseded" || by === "aborted" || by === "revoked") {
+        if (
+          by === "superseded" ||
+          by === "moved" ||
+          by === "aborted" ||
+          by === "revoked"
+        ) {
           settle(by, false)
         } else if (!live) {
           settle(by, true)
@@ -1231,6 +1419,7 @@ export function setCallState(channel: Channel, next: CallState): void {
 
   if (next !== "ended") return
 
+  leaveSession(channel)
   for (const entry of waitingSays(channel)) endSay(entry, "interrupted")
   channel.held?.release("ended")
 
@@ -1282,7 +1471,10 @@ export function endVaultChannels(vaultId: string): void {
 export function deleteChannel(
   vaultId: string,
   voiceId: string,
-): { channel: Channel; shown: string[] } | null {
+): {
+  channel: Channel
+  shown: Array<{ id: string; tokenId: string }>
+} | null {
   const key = keyOf(vaultId, voiceId)
   const channel = find(vaultId, voiceId)
   const { deleted } = state()
@@ -1298,7 +1490,7 @@ export function deleteChannel(
 
   const shown = [...channel.approvals.values()]
     .filter((each) => !each.own)
-    .map((each) => each.approval.request_id)
+    .map(({ approval, tokenId }) => ({ id: approval.request_id, tokenId }))
 
   // Before the held call answers: it is handed no words of a deleted call.
   channel.deleted = true
@@ -1314,6 +1506,7 @@ export function deleteChannel(
   channel.messaged = null
   channel.task = null
   channel.compacted = null
+  channel.said = []
   channel.activity = idleActivity()
 
   return { channel, shown }
@@ -1356,7 +1549,8 @@ export function noteConfigChanged(vaultId: string, what: "voice"): void {
 
 /**
  * A request waits for the owner: shown on the phone when it is the pinned
- * session's; the phone's own is only remembered, to say when it ends.
+ * session's, or one's the call left, which works on; the phone's own is only
+ * remembered, to say when it ends.
  */
 export function noteApproval(
   vaultId: string,
@@ -1365,7 +1559,8 @@ export function noteApproval(
   expiresAt: number,
 ): void {
   for (const channel of channelsOf(vaultId)) {
-    const speaker = channel.speakerTokenId === tokenId
+    const speaker =
+      channel.speakerTokenId === tokenId || channel.left.tokens.has(tokenId)
 
     if (!speaker && channel.deviceTokenId !== tokenId) continue
     const known = channel.approvals.get(approval.request_id)
@@ -1388,6 +1583,7 @@ export function noteApproval(
       approval,
       expiresAt,
       own: !speaker,
+      tokenId,
     })
     if (speaker) emit(channel, "approval", approval)
   }

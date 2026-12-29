@@ -5589,15 +5589,15 @@ checks the token on every request, so a revoked one stops at once.
 
 ## Voice
 
-PCP Voice is an iPhone app that lets the owner talk with a Claude Code cloud
-session. PCP is what stands between the two: the app never signs in to
+PCP Voice is an iPhone app that lets the owner talk with a coding session, of
+Claude Code or of any other service with the same tools. PCP is what stands between the two: the app never signs in to
 Claude, and the session never reaches the phone.
 
 ```
 iPhone app ── OAuth, scope "voice" ──► PCP /oauth/*        consent page: "This is your phone"
 iPhone app ── /api/voice/v1/* ───────► PCP                 one stream (SSE) out, small posts in
 iPhone app ── text to speech ────────► the voice provider  with the key PCP handed it, or through PCP
-PCP ── the sessions service ─────────► Claude              starts a session, sends it messages
+PCP ── a sessions service ───────────► Claude, or another  starts a session, sends it messages
 the session ── its PCP connector ────► PCP /mcp            speak, ask, listen; the phone's own tools
 ```
 
@@ -5851,6 +5851,59 @@ or a folder asks). A waiting request that comes to ask something else, because
 a change was folded into it, is sent as an `approval` again with the same
 `request_id`, in place of the one before.
 
+**Which session a call is at.** A sessions service is any server the phone's
+token reaches that has `start_session`, `send_message` and `session_status`:
+the tools of the Agent Sessions protocol (`@kaperkunde/agent-sessions`), where a
+tool or an argument that is there is what the service can do. All of it runs as
+the phone's token at the owner's levels for each server. The app's side, all
+under `/api/voice/v1`:
+
+| Request                                  | What it does                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /sessions/providers`                | `{providers: [{id, name, default, state, server, steps, offers}]}`. `state` and `steps` are as in `/sessions/setup`; `offers` is `{models, environments, connectors}`, `connectors` false where a session there does not get the owner's, PCP among them, by itself                                                                  |
+| `GET /sessions/providers/<id>/options`   | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                               |
+| `GET /sessions?provider=&limit=`         | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`) |
+| `POST /sessions`                         | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                  |
+| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                |
+| `POST /conversations/<voice_id>/turns`   | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                   |
+| `POST /conversations/delete`             | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                          |
+
+`?provider=` also goes on `/sessions/setup`, `/sessions/setup/access`,
+`/sessions/repos`, `/sessions/lookup` and `/sessions/<id>` with its `answer` and
+`permission`. Everywhere a provider is a server's id, and left out or null it is
+the default one, so an app that knows of one service works as it did. The lists
+never make a request to the owner: a service whose level asks is in `left` as
+`setup_required`, and `/sessions/setup/access` asks for what it needs.
+`start_session` gets only the arguments its schema has (`sessions.ts
+startTakes`); a model or environment where there is no choice is refused.
+
+_Joining_ (`voice/session-join.ts`) sends the session one message, never an
+interruption: it is on a call, its voice id and how to speak and listen, and its
+work stays as it is. A session that is over is refused. Each session a call goes
+to after its first has a voice id of its own, which PCP makes and only the
+session is told; the phone keeps the one it made for all of the conversation.
+That is what makes a switch certain, since two sessions may share one token: the
+id of the session that was left is refused from then on, and its waiting
+`listen` or `ask` answers that the call went to another session. Where nothing
+of its waits, a joined session is told in a message, as it is when the call
+ends; only where the phone may send one without asking.
+
+_Switching_ is a join, or a start with a new `switch_id`, during a call. The same
+one posted again is the same switch, also after the owner's yes to it. The
+session before stays on the call until the new one has the message or speaks,
+whichever is first, so a switch that fails changes nothing. It then keeps
+running, and requests its token makes of the owner still reach the phone. What
+the owner said and no session has read goes to the new one, also a turn the
+phone still posts for the session before. No other context moves by itself,
+since the new session may be another company's: with `handover: true` its first
+message has the last `MAX_HANDOVER_LINES` things said, by either, cut to
+`MAX_HANDOVER_CHARS` each, marked as a record that asks for nothing. They are
+kept in memory with the channel. PCP writes no summary; a session can be asked
+for one before the switch.
+
+A restart forgets which voice id a session was given. Its next turn's message
+says how to answer, with the phone's own id.
+
 **Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
 `voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
 session_id}]}`, the session null where the phone does not know it), from any
@@ -5862,14 +5915,23 @@ and their rows deleted, answered ones too; the requests its session made and
 the phone was shown are withdrawn, unless another open conversation shows them
 too: the owner's chats share one token, so PCP cannot tell whose they are. For
 the same reason one that another chat made while the call was on is taken back
-as well. Then the session itself: `delete_session` where the sessions service
+as well. Then the sessions it started: `delete_session` where the sessions service
 has it, else `archive_session` (all that the common one offers), as the
 phone's token at its own levels. Each answer says which it was
-(`session.result`: `deleted`, `archived`, `none`, `left`) and names what did
+(`session.result`: `deleted`, `archived`, `kept`, `none`, `left`) and names what did
 not go in `left` with why, a link to the owner's yes included; that never
 keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
 of conversations: the app's is its own, and an archived session is not in the
 service's.
+
+A session that was there before the call is never deleted or archived with it
+(`kept`), nor are requests withdrawn that may be its. The app may delete a
+conversation long after PCP forgot the call, so this does not depend on the app
+or on memory: before a session is told of a call it joins, PCP writes a mark
+(`voice/joined.ts`), a keyed hash of the conversation and the session in the
+vault's sealed `voiceJoined` setting, the newest `MAX_REMEMBERED_JOINS` of them.
+It errs on keeping: a session the conversation started, left, and joined again
+after PCP restarted is kept too.
 
 **What remains.** All of the owner's claude.ai chats reach PCP with one
 connector, so one token: a phone's tool set to Allowed for it can be called

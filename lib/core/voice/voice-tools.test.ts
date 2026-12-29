@@ -11,6 +11,7 @@ import { setupVault } from "../vault"
 import {
   deviceChannel,
   forgetChannels,
+  moveCall,
   noteCompacted,
   noteFallback,
   openStream,
@@ -457,6 +458,34 @@ describe("listen", () => {
       state: "ended",
       call: "ended",
     })
+  })
+
+  it("tells a session that the owner took the call elsewhere", async () => {
+    const held = run("listen", { voice_id: VOICE })
+    await vi.waitFor(() => expect(channel.held).not.toBeNull())
+    const next = `vc_${"d".repeat(26)}`
+    moveCall(channel, {
+      key: "join",
+      speakerId: next,
+      provider: "server",
+      sessionId: "session_2",
+      guest: true,
+      handover: [],
+      task: null,
+      busy: false,
+      asked: null,
+    })
+
+    for (const answer of [
+      await held,
+      await run("speak", { voice_id: VOICE, text: "Still here" }),
+    ]) {
+      expect(answer.isError).toBe(true)
+      expect(answer.content[0]!.text).toContain("another session")
+    }
+    expect((await run("speak", { voice_id: next, text: "Hi" })).isError).toBe(
+      undefined,
+    )
   })
 
   it("hands over at once what waited", async () => {

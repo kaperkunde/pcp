@@ -1,0 +1,44 @@
+import { z } from "zod"
+
+import { watchApprovals } from "@/lib/core/voice/approvals"
+import { PROVIDER_ID, SESSION_ID } from "@/lib/core/voice/ids"
+import { voiceIdOf } from "@/lib/core/voice/route-params"
+import { joinSession } from "@/lib/core/voice/session-join"
+import { voiceRoute } from "@/lib/server/voice-route"
+
+export const runtime = "nodejs"
+export const dynamic = "force-dynamic"
+
+const JOIN = z.object({
+  session_id: SESSION_ID,
+  // Null for the default sessions service.
+  provider: PROVIDER_ID.nullable(),
+  lang: z.enum(["en", "nl"]),
+  expressive: z.boolean(),
+  voice_tags: z.boolean().optional(),
+  show: z.boolean().optional(),
+  fills_in: z.boolean().optional(),
+  device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
+  handover: z.boolean().optional(),
+})
+
+/** Takes the call to a session that is there already; a repeat is the same. */
+export const POST = voiceRoute(
+  { body: JOIN, limit: { max: 30, windowMs: 60_000 } },
+  (scope, body, _request, params) => {
+    watchApprovals()
+
+    return joinSession(scope, {
+      voiceId: voiceIdOf(params.voice_id),
+      sessionId: body.session_id,
+      provider: body.provider,
+      lang: body.lang,
+      expressive: body.expressive,
+      voiceTags: body.voice_tags,
+      canShow: body.show,
+      fillsIn: body.fills_in,
+      deviceTools: body.device_tools,
+      wantsHandover: body.handover ?? false,
+    })
+  },
+)
