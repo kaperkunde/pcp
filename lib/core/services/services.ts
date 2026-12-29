@@ -82,6 +82,7 @@ import {
   isLoopback,
   parsePublish,
   parseServiceDefinition,
+  pcpEnv,
   readEnvBindings,
   readPlainValues,
   readPublish,
@@ -151,6 +152,16 @@ import {
   type OpenServiceOwn,
   type ServiceOwn,
 } from "./own-values"
+import {
+  checkPcpAccess,
+  checkPcpBindings,
+  pcpAccessState,
+  readPcpAccess,
+  sealedPcpAccess,
+  type PcpAccess,
+  type PcpAccessChoice,
+  type PcpAccessState,
+} from "./pcp-access"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
 import {
@@ -269,6 +280,8 @@ export type LoadedService = {
   env: ServiceEnvBindings
   /** What the owner typed for its plain variables. */
   values: ServicePlainValues
+  /** The API token PCP made for it, for what runs in it to use PCP. */
+  access: PcpAccess | null
   engine: ServiceEngine
   /** How PCP reaches what it publishes. */
   reach: ServiceReach
@@ -288,6 +301,7 @@ export function ownPart(
     publish: JSON.stringify(loaded.ask),
     values: JSON.stringify(loaded.values),
     failure: sealedFailure(loaded.failure, loaded.carry),
+    access: sealedPcpAccess(loaded.access),
     ...over,
   }
 }
@@ -328,6 +342,7 @@ export async function loadService(
     carry: readCarry((own as { failure?: string }).failure),
     env: readEnvBindings(spec.env),
     values: readPlainValues(own.values),
+    access: readPcpAccess((own as { access?: string }).access),
     engine: engineOf(spec.engine),
     reach: readReach(spec.reach),
     intent: spec.intendedState === "stopped" ? "stopped" : "running",
@@ -429,6 +444,12 @@ export type ServiceLaunchInput = {
   generatedEnv?: string[]
   /** What the owner typed for the definition's plain variables. */
   values?: ServicePlainValues
+  /**
+   * The owner gives it access to PCP (pcp-access.ts): what its own token
+   * reaches. Makes an API token, so whoever passes it confirmed the owner
+   * (their password or Touch ID) first.
+   */
+  pcpAccess?: unknown
   /** An exit's service: the exit PCP adds for it, named by the owner. */
   exit?: { name: string; label?: string } | null
   note?: string | null
@@ -446,6 +467,10 @@ export type PreparedLaunch = {
   publish: ServicePublishAsk
   env: ServiceEnvBindings
   values: ServicePlainValues
+  /** What the token of its own is to reach, checked; null: it gets none. */
+  pcpAccess: PcpAccessChoice | null
+  /** That token, once upstream.ts made it. */
+  access: PcpAccess | null
   /** The exit PCP adds for an exit's service, checked free. */
   exit: { name: string; label: string } | null
   containerName: string
@@ -503,6 +528,15 @@ export async function prepareLaunch(
   const publish = parsePublish(input.publish, definition)
   const values = checkPlainValues(input.values ?? {}, definition)
   const env = checkEnvBindings(input.env, definition, values)
+  checkPcpBindings(definition, env)
+  const pcpAccess = input.pcpAccess ? checkPcpAccess(input.pcpAccess) : null
+
+  if (pcpAccess && !pcpEnv(definition)) {
+    throw invalid(
+      "The service's definition does not say which variables take PCP's address and token (pcp).",
+    )
+  }
+
   const ids = [...new Set(Object.values(env))]
   const secrets = await db().secret.findMany({
     where: { vaultId: ctx.vaultId, id: { in: ids } },
@@ -554,6 +588,8 @@ export async function prepareLaunch(
     publish,
     env,
     values,
+    pcpAccess,
+    access: null,
     exit,
     containerName: await containerNameFor(ctx, host.id, name),
   }
@@ -754,6 +790,7 @@ async function makeServiceRows(
           publish: JSON.stringify(publish),
           values: JSON.stringify(prepared.values),
           failure: sealedFailure(options.failure),
+          access: sealedPcpAccess(prepared.access),
         }),
         env: JSON.stringify(prepared.env),
         reach: "tunnel",
@@ -946,6 +983,7 @@ export async function launchServiceOn(
               publish: JSON.stringify(live.publish),
               values: JSON.stringify(live.values),
               failure: "",
+              access: sealedPcpAccess(live.access),
             }),
             env: JSON.stringify(live.env),
             reach: "tunnel",
@@ -1097,6 +1135,7 @@ export async function launchServiceOn(
               publish: JSON.stringify(asked.publish),
               values: JSON.stringify(prepared.values),
               failure: sealedFailure(failure.trim(), existing?.carry ?? null),
+              access: sealedPcpAccess(prepared.access),
             }),
           },
         })
@@ -2330,13 +2369,18 @@ export async function saveServiceSettings(
   // A variable PCP made a value for keeps it unless a secret is chosen.
   const given = { ...input.env }
 
-  for (const { name: variable } of generatedEnv(loaded.definition)) {
+  for (const variable of [
+    ...generatedEnv(loaded.definition).map((entry) => entry.name),
+    // The token of its own is not chosen here either.
+    ...(pcpEnv(loaded.definition) ? [pcpEnv(loaded.definition)!.token] : []),
+  ]) {
     if (!given[variable] && loaded.env[variable]) {
       given[variable] = loaded.env[variable]
     }
   }
 
   const env = checkEnvBindings(given, loaded.definition, values)
+  checkPcpBindings(loaded.definition, env, loaded.env)
   await checkServiceSecrets(ctx, env, loaded.env)
 
   const envChanged =
@@ -2413,6 +2457,7 @@ export async function saveFailedService(
     : loaded.values
   const given = { ...loaded.env, ...input.env }
   const env = checkEnvBindings(given, loaded.definition, values)
+  checkPcpBindings(loaded.definition, env, loaded.env)
   await checkServiceSecrets(ctx, env, loaded.env)
 
   await db().serviceSpec.update({
@@ -2481,6 +2526,8 @@ export async function relaunchFailedOn(
     publish: loaded.ask,
     env: loaded.env,
     values: loaded.values,
+    pcpAccess: null,
+    access: loaded.access,
     exit: null,
     containerName: loaded.spec.containerName,
   }
@@ -3187,6 +3234,8 @@ export type ServiceView = {
     secretId: string | null
     secretName: string | null
   }>
+  /** Whether what runs in it can use PCP, and as which token. */
+  pcp: PcpAccessState
   /** The exit it added, for an exit's service. */
   exit: { id: string; name: string; label: string } | null
   registered: { id: string; name: string; slug: string; kind: string } | null
@@ -3225,6 +3274,7 @@ export async function serviceView(
   return {
     id,
     exit,
+    pcp: await pcpAccessState(loaded),
     definitionId: loaded.server.definitionId,
     name: loaded.server.name,
     containerName: loaded.spec.containerName,

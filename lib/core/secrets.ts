@@ -949,7 +949,13 @@ export function generatedSecretName(thing: string, use: string): string {
  */
 export async function createGeneratedSecret(
   ctx: VaultContext,
-  input: { name: string; recipe?: PasswordRecipe; description?: string },
+  input: {
+    name: string
+    recipe?: PasswordRecipe
+    /** A value PCP made already (a service's own API token), as it is. */
+    value?: string
+    description?: string
+  },
 ): Promise<{ id: string; name: string; created: boolean }> {
   const name = input.name.trim()
   const problem = validateSecretName(name)
@@ -976,7 +982,9 @@ export async function createGeneratedSecret(
     return existing
   }
 
-  const recipe = checkPasswordRecipe(input.recipe ?? DEFAULT_TOKEN_RECIPE)
+  const value =
+    input.value ??
+    generatePassword(checkPasswordRecipe(input.recipe ?? DEFAULT_TOKEN_RECIPE))
   const id = newId()
 
   try {
@@ -995,9 +1003,7 @@ export async function createGeneratedSecret(
         // Its scope is what it was made for, its service, never anywhere
         // (#162, secret-scope.ts); nothing names it by name.
         scopeAnywhere: false,
-        ciphertext: asBytes(
-          encryptString(ctx.dek, generatePassword(recipe), aad(id)),
-        ),
+        ciphertext: asBytes(encryptString(ctx.dek, value, aad(id))),
       },
     })
   } catch (error) {

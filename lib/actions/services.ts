@@ -11,6 +11,7 @@ import type { ServiceStatus } from "@/lib/core/services/services"
 import type { NewerImage } from "@/lib/core/services/updates"
 import {
   checkServiceImage,
+  giveServiceAccess,
   launchService,
   readServiceLogs,
   relaunchService,
@@ -18,6 +19,7 @@ import {
   recreateService,
   removeService,
   runServiceAction,
+  takeServiceAccess,
   updateService,
 } from "@/lib/core/upstream"
 import {
@@ -26,15 +28,17 @@ import {
   fields,
   guarded,
 } from "@/lib/server/action-state"
+import { confirmOwner } from "@/lib/server/password-attempts"
 import { publicUrlFor } from "@/lib/server/public-url"
 import {
   envFrom,
+  pcpAccessFrom,
   publishFrom,
   serviceInputFrom,
   valuesFrom,
   withNewSecrets,
 } from "@/lib/server/service-input"
-import { requireContext } from "@/lib/server/session"
+import { requireContext, requireSession } from "@/lib/server/session"
 
 import type { ServerActionResult } from "./servers"
 
@@ -60,12 +64,20 @@ export async function launchServiceAction(
   _previous: ServerActionResult,
   formData: FormData,
 ): Promise<ServerActionResult> {
-  const ctx = await requireContext()
+  const session = await requireSession()
+  const { ctx } = session
   const publicUrl = await publicUrlFor(ctx)
   // A launch that failed and PCP kept: the page of the service it kept.
   let kept: string | null = null
   const result = await guarded(async () => {
     const input = serviceInputFrom(formData)
+    const pcpAccess = pcpAccessFrom(formData)
+
+    if (pcpAccess) {
+      // It gets an API token: the session alone is not enough to make one.
+      await confirmOwner(session, formData)
+    }
+
     try {
       const launched = await withNewSecrets(ctx, formData, input.env, (env) =>
         launchService(
@@ -73,6 +85,7 @@ export async function launchServiceAction(
           {
             ...input,
             env,
+            ...(pcpAccess ? { pcpAccess } : {}),
             description: field(formData, "description"),
             // Another instance of a service takes its definition from there.
             ...(field(formData, "definitionId")
@@ -139,6 +152,59 @@ export async function relaunchServiceAction(
   })
 
   revalidate(id)
+  return result
+}
+
+/**
+ * Gives a service access to PCP, or a new token in place of the one it has
+ * (services/pcp-access.ts): an API token, so the owner is confirmed.
+ */
+export async function giveServiceAccessAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const session = await requireSession()
+  const id = field(formData, "id")
+  const publicUrl = await publicUrlFor(session.ctx)
+
+  const result = await guarded(async () => {
+    await confirmOwner(session, formData)
+    const { message } = await giveServiceAccess(
+      session.ctx,
+      id,
+      {
+        choice: pcpAccessFrom(formData),
+        variables: {
+          address: field(formData, "pcp.addressVariable"),
+          token: field(formData, "pcp.tokenVariable"),
+        },
+      },
+      { publicUrl },
+    )
+
+    return { message }
+  })
+
+  revalidate(id)
+  revalidatePath("/tokens")
+  return result
+}
+
+/** Takes a service's access to PCP away: its token is revoked at once. */
+export async function takeServiceAccessAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const id = field(formData, "id")
+  const publicUrl = await publicUrlFor(ctx)
+
+  const result = await guarded(async () => ({
+    message: await takeServiceAccess(ctx, id, { publicUrl }),
+  }))
+
+  revalidate(id)
+  revalidatePath("/tokens")
   return result
 }
 

@@ -231,7 +231,7 @@ export default defineConfig(
         // A service on an SSH server: launched from its page with a secret
         // for its variable, its API endpoint registered in the same step,
         // stopped and started again. The engine is a fake docker run by a
-        // real sh on the test SSH server.
+        // real sh on the test SSH server. Also a service's own access to PCP.
         name: "services",
         testMatch: /services\.spec\.ts/,
         dependencies: ["setup"],

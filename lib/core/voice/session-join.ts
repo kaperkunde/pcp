@@ -13,6 +13,7 @@ import type { VoiceScope } from "./device-token"
 import { VoiceError } from "./errors"
 import { newVoiceId } from "./ids"
 import { noteJoined } from "./joined"
+import { pcpReach, requirePcpReach } from "./pcp-reach"
 import { joinTask, leftTask, type SessionTaskInput } from "./session-task"
 import {
   answerCall,
@@ -21,6 +22,7 @@ import {
   legFor,
   requireProvider,
   runsFreely,
+  startTakes,
   statusOf,
   text,
 } from "./sessions"
@@ -86,6 +88,8 @@ export async function joinSession(
     throw new VoiceError("conflict", "That session is archived or over.")
   }
 
+  const { connectors } = await startTakes(scope, server)
+  requirePcpReach(server.name, await pcpReach(scope, server, connectors))
   const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
   const leg = await legFor(
     scope,

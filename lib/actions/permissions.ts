@@ -18,9 +18,11 @@ import {
 } from "@/lib/core/permissions"
 import type { AlsoAllowed } from "@/lib/also-allowed"
 import { type ActionState, guarded } from "@/lib/server/action-state"
+import { confirmOwner } from "@/lib/server/password-attempts"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
-import { requireContext } from "@/lib/server/session"
+import { pcpAccessFrom } from "@/lib/server/service-input"
+import { requireContext, requireSession } from "@/lib/server/session"
 
 /**
  * Where the owner goes once they answered (components/answer-queue.tsx):
@@ -115,8 +117,14 @@ export async function decidePermissionAction(
    * checked in core before anything is written.
    */
   settings?: Record<string, unknown>,
+  /**
+   * The access to PCP the owner gives a service (PermissionView
+   * `pcpAccess`): the page's form, with their password or Touch ID's key.
+   */
+  pcpForm?: FormData,
 ): Promise<DecidePermissionResult> {
-  const ctx = await requireContext()
+  const session = await requireSession()
+  const { ctx } = session
   const publicUrl = await publicUrlFor(ctx)
   // What the call hands on to do once it has answered (an IMAP send's look
   // for its copy in Sent) runs once this answer is sent.
@@ -129,6 +137,14 @@ export async function decidePermissionAction(
 
       if (!view) {
         throw notFound("That request")
+      }
+
+      const pcpAccess =
+        pcpForm instanceof FormData ? pcpAccessFrom(pcpForm) : undefined
+
+      if (pcpAccess) {
+        // It makes an API token: the session alone is not enough.
+        await confirmOwner(session, pcpForm!)
       }
 
       const settled: SettledWith = { requests: [], left: 0 }
@@ -157,6 +173,7 @@ export async function decidePermissionAction(
             settings && typeof settings === "object" && !Array.isArray(settings)
               ? settings
               : undefined,
+          pcpAccess,
           loginName:
             typeof browserSecret?.loginName === "string"
               ? browserSecret.loginName

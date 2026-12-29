@@ -1,9 +1,21 @@
+import { randomUUID } from "node:crypto"
+
 import { resetRateLimits } from "@kaperkunde/security"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { createApiToken, revokeApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
+import { db } from "../db"
+import { ensureDefinition } from "../definition-rows"
 import { decidePermission } from "../permissions"
 import { createServer } from "../servers"
+import { serverCreateData } from "../server-meta"
+import { writePcpAccess } from "../services/changes"
+import {
+  parseServiceDefinition,
+  serviceDefinitionHash,
+} from "../services/definition"
+import { loadService } from "../services/services"
 import { scratchDatabase } from "../test-db"
 import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
@@ -519,5 +531,112 @@ describe("deleting a conversation that joined a session", () => {
     })
     expect(sent(two, "archive_session")).toEqual([{ session_id: "session_7" }])
     expect(sent(one, "archive_session")).toEqual([])
+  })
+})
+
+describe("a service whose sessions have no access to PCP", () => {
+  /** Two's server as one a service of PCP's own registered. */
+  async function serviceOf(
+    env: Array<Record<string, unknown>>,
+    access: { tokenId: string } | null = null,
+  ): Promise<string> {
+    const id = randomUUID()
+    const definition = parseServiceDefinition({
+      image: `ghcr.io/example/agent@sha256:${"a".repeat(64)}`,
+      ports: [{ container: 5001 }],
+      env,
+      health: { kind: "http", port: 5001, path: "/health" },
+      registers: { kind: "mcp", port: 5001, path: "/mcp" },
+    })
+    await db().mcpServer.create({
+      data: serverCreateData(ctx, {
+        id,
+        vaultId: ctx.vaultId,
+        kind: "service",
+        name: "Two service",
+        slug: "two-service",
+        description: "",
+        url: "pcp:service",
+        serviceSpec: {
+          create: {
+            plainDefinition: JSON.stringify(definition),
+            hash: serviceDefinitionHash(ctx, definition),
+            engine: "docker",
+            plainContainerName: "pcp-two",
+            env: "{}",
+            registeredId: twoId,
+          },
+        },
+      }),
+    })
+    await ensureDefinition(ctx, id)
+
+    if (access) {
+      const loaded = await loadService(ctx, id)
+      await writePcpAccess(loaded, loaded.definition, {
+        ...access,
+        secretId: "none",
+        url: "https://pcp.example.com/mcp",
+      })
+    }
+
+    return id
+  }
+
+  const DECLARED = [
+    { name: "PCP_MCP_URL", pcp: "address" },
+    { name: "PCP_MCP_TOKEN", pcp: "token" },
+  ]
+
+  it("refuses to start or join a call there, with a link to set it up", async () => {
+    const id = await serviceOf(DECLARED)
+
+    for (const answer of [
+      await start({ provider: twoId }),
+      await join("session_1", twoId),
+    ]) {
+      expect(answer.body.error).toMatchObject({
+        code: "needs_owner",
+        message: expect.stringMatching(/cannot hear or speak/),
+        kind: "setup",
+        url: expect.stringMatching(`/servers/${id}#pcp-access$`),
+      })
+    }
+    expect(two.calls.some(({ tool }) => tool === "start_session")).toBe(false)
+
+    const { body } = await call("providers", "GET", "/sessions/providers")
+    expect(
+      Object.fromEntries(
+        body.providers.map((entry: { id: string; pcp: { state: string } }) => [
+          entry.id,
+          entry.pcp.state,
+        ]),
+      ),
+    ).toEqual({ [oneId]: "ready", [twoId]: "needs_access" })
+  })
+
+  it("starts one there once it has a token that works, and no more when that is revoked", async () => {
+    const { id: tokenId } = await createApiToken(ctx, {
+      name: "Two sessions",
+      allowAllServers: true,
+    })
+    await serviceOf(DECLARED, { tokenId })
+
+    expect((await start({ provider: twoId })).status).toBe(201)
+
+    await revokeApiToken(ctx, tokenId)
+    const { body } = await call("providers", "GET", "/sessions/providers")
+    expect(
+      body.providers.find((entry: { id: string }) => entry.id === twoId).pcp
+        .state,
+    ).toBe("needs_access")
+  })
+
+  it("starts one whose service does not say it uses PCP, with a word on where to set it up", async () => {
+    const id = await serviceOf([])
+    const answer = await start({ provider: twoId })
+
+    expect(answer.status).toBe(201)
+    expect(answer.body.note).toContain(`/servers/${id}#pcp-access`)
   })
 })

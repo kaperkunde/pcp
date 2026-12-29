@@ -33,6 +33,7 @@ import {
 } from "../skills"
 import {
   parseServiceDefinition,
+  pcpEnv,
   type ServiceDefinition,
   type ServiceSignin,
 } from "../services/definition"
@@ -156,10 +157,17 @@ import {
  * {scheme: jwt, jwt}`), without the key id, issuer and the like, which are
  * each instance's own. Only an endpoint document that signs so is written as
  * format 8, and a document of an older format that names it is refused.
+ *
+ * Format 9 adds the two variables of a service that take PCP's address and
+ * the token PCP makes for it (`pcp: address` and `pcp: token` on its `env`,
+ * services/pcp-access.ts). That a service has access, and its token, are the
+ * instance's own, never in a document. Only a service document that names
+ * them is written as format 9 (`serviceFormat`), and a document of an older
+ * format that does is refused.
  */
 
 /** The newest document format this PCP reads and writes. */
-export const PCP_FORMAT = 8
+export const PCP_FORMAT = 9
 
 /**
  * The format each kind is written in: the first that holds it. A kind
@@ -177,7 +185,8 @@ export const FORMAT_OF_KIND: Record<ItemKind, number> = {
 }
 
 /**
- * The format of a service's document: 6 when it holds a field format 6
+ * The format of a service's document: 9 when it names the variables that
+ * take PCP's address and token (`pcp`), 6 when it holds a field format 6
  * added (`signin`, or a `generated` variable), 4 when it holds one format
  * 4 added (`registers.auth` on kind mcp, or a files folder, `files`), else
  * 3. Only a document that holds a new field is written in the new format,
@@ -185,6 +194,10 @@ export const FORMAT_OF_KIND: Record<ItemKind, number> = {
  * by a newer PCP" rather than half-reading it.
  */
 export function serviceFormat(definition: ServiceDefinition): number {
+  if (pcpEnv(definition)) {
+    return 9
+  }
+
   if (
     definition.signin ||
     definition.env.some((entry) => entry.generated !== undefined)
@@ -493,6 +506,7 @@ function serviceYaml(definition: ServiceDefinition): Record<string, unknown> {
         ...(entry.generated !== undefined
           ? { generated: entry.generated }
           : {}),
+        ...(entry.pcp !== undefined ? { pcp: entry.pcp } : {}),
       })),
     ),
     ...listed(
@@ -1710,6 +1724,12 @@ function parseService(item: ItemFiles): ServiceDocument {
   if (format < 4 && definition.files) {
     throw invalid(
       `${what} is in format ${format}, which has no files folder: write it as format 4 to have files.`,
+    )
+  }
+
+  if (format < 9 && pcpEnv(definition)) {
+    throw invalid(
+      `${what} is in format ${format}, whose variables take nothing of PCP's: write it as format 9 to have pcp.`,
     )
   }
 

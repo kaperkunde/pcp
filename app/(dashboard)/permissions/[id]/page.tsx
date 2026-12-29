@@ -57,6 +57,7 @@ import type { PermissionView } from "@/lib/core/permissions"
 import type { ServerKind } from "@/lib/core/servers"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = {
@@ -413,6 +414,11 @@ export default async function PermissionPage({
               }
               alsoAllows={view.alsoAllows}
               scriptReach={view.scriptReach}
+              pcpAccess={
+                view.pcpAccess
+                  ? { offer: view.pcpAccess, setup: await pcpAccessSetup(ctx) }
+                  : null
+              }
             />
           </>
         ) : (
@@ -759,7 +765,8 @@ function PendingNote({ view }: { view: PermissionView }) {
         </p>
       )
     case "service_change":
-      return (
+      // Access to PCP alone runs nothing new: its lines say it all.
+      return view.pcpAccess?.required ? null : (
         <p className={note}>
           Agreeing runs it on that SSH server exactly as shown above: the image
           by its digest, with the secrets named there. Nothing changes until you

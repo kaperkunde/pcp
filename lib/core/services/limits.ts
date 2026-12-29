@@ -99,3 +99,6 @@ export const SIGNIN_CALL_TIMEOUT_MS = 60_000
 export const SIGNIN_POLL_MS = 3_000
 /** The furthest ahead a sign-in's end is believed; past it, it is unknown. */
 export const MAX_SIGNIN_EXPIRY_MS = 24 * 60 * 60_000
+
+/** PCP's own MCP address, as a service is handed it (pcp-access.ts). */
+export const MAX_PCP_ADDRESS_CHARS = 500

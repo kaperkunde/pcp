@@ -48,6 +48,9 @@ import {
  *   A variable marked `generated` takes a random value PCP makes at launch,
  *   kept as a secret of the vault and bound to it, with no step of the
  *   owner's: a token the service and the server it registers share.
+ *   Two more (`pcp`: one `address`, one `token`) say its sessions want PCP:
+ *   once the owner gives the service access (services/pcp-access.ts), one
+ *   takes PCP's MCP address and the other an API token of its own.
  * - `registers` is what PCP adds for it in the same step: an API endpoint
  *   from the schema it serves, an MCP server, an exit (a VPN container's
  *   proxy, lib/core/exits/), or nothing.
@@ -203,6 +206,13 @@ const EnvSchema = z.strictObject({
    * still choose a secret of their own for it.
    */
   generated: GeneratedSchema.optional(),
+  /**
+   * What runs in it wants to use PCP (format 9): this one takes PCP's MCP
+   * address, or the API token PCP makes for it. Saying so gives nothing:
+   * both stay unset until the owner gives the service access, with their
+   * password (services/pcp-access.ts), and nothing else may be bound here.
+   */
+  pcp: z.enum(["address", "token"]).optional(),
 })
 
 const VolumeSchema = z.strictObject({
@@ -598,6 +608,40 @@ export const ServiceDefinitionSchema = z
       }
     }
 
+    const wantsPcp = definition.env.filter((entry) => entry.pcp !== undefined)
+
+    for (const entry of wantsPcp) {
+      if (
+        entry.plain ||
+        entry.required ||
+        entry.value !== undefined ||
+        entry.generated !== undefined
+      ) {
+        issue.addIssue({
+          code: "custom",
+          message: `${entry.name} is filled in by PCP (pcp) once you give the service access: it is not required, plain or generated and has no fixed value.`,
+        })
+      }
+    }
+
+    if (
+      wantsPcp.length > 0 &&
+      (wantsPcp.length !== 2 || wantsPcp[0]!.pcp === wantsPcp[1]!.pcp)
+    ) {
+      issue.addIssue({
+        code: "custom",
+        message:
+          "A service that uses PCP has one variable for PCP's address (pcp: address) and one for its token (pcp: token).",
+      })
+    }
+
+    if (wantsPcp.length > 0 && definition.registers.kind === "exit") {
+      issue.addIssue({
+        code: "custom",
+        message: "An exit's container gets no access to PCP.",
+      })
+    }
+
     if (definition.signin) {
       const { status, start, finish } = definition.signin
 
@@ -629,6 +673,13 @@ export const ServiceDefinitionSchema = z
         message: `The ${registeredNoun(definition.registers)}'s secret comes from ${auth.env}, which is not one of the service's variables.`,
       })
     }
+
+    if (auth && wantsPcp.some((entry) => entry.name === auth.env)) {
+      issue.addIssue({
+        code: "custom",
+        message: `${auth.env} is how the service reaches PCP: it is not also the ${registeredNoun(definition.registers)}'s secret.`,
+      })
+    }
   })
 
 export type ServiceDefinition = z.output<typeof ServiceDefinitionSchema>
@@ -657,6 +708,18 @@ export function generatedEnv(
       ? [{ name: entry.name, generated: entry.generated }]
       : [],
   )
+}
+
+/** The two variables that say what runs in it wants to use PCP; else null. */
+export function pcpEnv(
+  definition: Pick<ServiceDefinition, "env">,
+): { address: string; token: string } | null {
+  const named = (use: "address" | "token") =>
+    definition.env.find((entry) => entry.pcp === use)?.name
+  const address = named("address")
+  const token = named("token")
+
+  return address && token ? { address, token } : null
 }
 
 /** What a service registers, in words: "endpoint" or "MCP server". */

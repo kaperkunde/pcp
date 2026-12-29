@@ -31,14 +31,25 @@ export type ServiceOwn = {
    * failed; "" otherwise. Never had a plain column.
    */
   failure?: string
+  /**
+   * JSON {"tokenId", "secretId", "url"} while the service has an API token
+   * of its own (services/pcp-access.ts); "" otherwise. Sealed only.
+   */
+  access?: string
 }
 
 export const SERVICE_OWN: SealedGroup<ServiceOwn, "sealedOwn", "serverId"> = {
   column: "sealedOwn",
   idKey: "serverId",
   aad: (id) => `service_spec:${id}:own`,
-  blank: { containerName: "", publish: "{}", values: "{}", failure: "" },
-  sealedOnly: ["failure"],
+  blank: {
+    containerName: "",
+    publish: "{}",
+    values: "{}",
+    failure: "",
+    access: "",
+  },
+  sealedOnly: ["failure", "access"],
 }
 
 /** The columns a reader selects to read a service's own values. */

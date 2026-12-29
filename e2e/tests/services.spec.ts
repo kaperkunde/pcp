@@ -18,7 +18,11 @@ import {
   addSecret,
   clickHydrated,
   openMoreOptions,
+  createToken,
+  permissionFrom,
 } from "../lib/ui"
+import { OWNER_PASSWORD } from "../lib/auth"
+import { callTool, toolText } from "../lib/mcp"
 
 // A service, launched by the owner on an SSH server PCP already holds: the
 // test SSH server runs each command in a real sh with a fake `docker` on its
@@ -392,4 +396,100 @@ test("a launch that fails is kept: change its port on its page and launch it aga
   expect(docker.state().containers[`pcp-kept-${RUN}`]?.publish).toEqual([
     `127.0.0.1:${sessionsPort}:8081`,
   ])
+})
+
+test("a service that runs an agent gets its own access to PCP as it launches", async ({
+  page,
+  baseURL,
+}) => {
+  const container = `pcp-agent-${RUN}`
+  const env = () => docker.state().containers[container]!.env
+  const token = () => /^AGENT_TOKEN=(.+)$/m.exec(env())?.[1]
+
+  await page.goto("/servers/services/new")
+  await page.getByLabel("Name", { exact: true }).fill(`Agent ${RUN}`)
+  await page
+    .getByLabel("SSH server", { exact: true })
+    .selectOption({ label: `${HOST} (127.0.0.1)` })
+  await page.getByLabel("Definition").fill(
+    JSON.stringify({
+      image: `ghcr.io/example/agent@sha256:${"e".repeat(64)}`,
+      ports: [],
+      env: [
+        { name: "AGENT_URL", pcp: "address" },
+        { name: "AGENT_TOKEN", pcp: "token" },
+      ],
+      health: { kind: "none" },
+      registers: { kind: "none" },
+    }),
+  )
+  const access = page.getByTestId("pcp-access")
+  await expect(access).toContainText("AGENT_TOKEN")
+  await expect(access.getByLabel("PCP's address", { exact: true })).toHaveValue(
+    /\/mcp$/,
+  )
+  await access.getByLabel("Reading tools run without asking").uncheck()
+
+  // A mistyped password makes nothing, and what was chosen stays chosen.
+  await access.getByLabel("Your password").fill("not the password")
+  await page.getByRole("button", { name: "Launch" }).click()
+  await expect(access.getByLabel("Your password")).toHaveValue("")
+  await expect(
+    access.getByLabel("Reading tools run without asking"),
+  ).not.toBeChecked()
+  expect(docker.state().containers[container]).toBeUndefined()
+
+  await access.getByLabel("Your password").fill(OWNER_PASSWORD)
+  await page.getByRole("button", { name: "Launch" }).click()
+  await expect(page).toHaveURL(/\/servers\/[0-9a-f-]+$/)
+  const card = page.getByTestId("service-pcp-access")
+  await expect(card).toContainText(`As Agent ${RUN} sessions`)
+
+  // The token it was handed works at PCP, and is shown nowhere.
+  const made = token()!
+  expect(await page.content()).not.toContain(made)
+  expect(
+    toolText(await callTool(baseURL!, made, "list_tools", {})),
+  ).toBeTruthy()
+
+  await clickHydrated(
+    card.getByRole("button", { name: "Take its access away" }),
+  )
+  await expect(card).toContainText("It has no access to PCP")
+  expect(token()).toBeUndefined()
+})
+
+test("an assistant proposes a running service's access to PCP, and the owner gives it with their password", async ({
+  page,
+  baseURL,
+}) => {
+  const assistant = await createToken(page, `Proposer ${RUN}`)
+  const asked = await callTool(baseURL!, assistant, "change_service", {
+    server: `agent-${RUN}-service`,
+    pcp_access: true,
+    reason: "Its sessions speak in your calls.",
+  })
+  const { path } = permissionFrom(toolText(asked))
+
+  await page.goto(path)
+  await expect(
+    page.getByText(`Give Agent ${RUN} service access to PCP?`).first(),
+  ).toBeVisible()
+  const give = page.getByRole("button", { name: "Give it access" })
+  const password = page.getByLabel("Your password")
+
+  await clickHydrated(give)
+  // Nothing is sent without the password.
+  await expect(password).toBeFocused()
+  await password.fill("not the password")
+  await give.click()
+  await expect(page.getByText(/password/i).last()).toBeVisible()
+  await password.fill(OWNER_PASSWORD)
+  await expect(give).toBeEnabled()
+  await give.click()
+
+  await expect
+    .poll(() => docker.state().containers[`pcp-agent-${RUN}`]?.env ?? "")
+    .toMatch(/^AGENT_TOKEN=.+$/m)
+  await expect(page.getByText(/can use PCP/).first()).toBeVisible()
 })

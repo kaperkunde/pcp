@@ -15,6 +15,11 @@ import { Field } from "@kaperkunde/ui/label"
 import { SecretPicker } from "@/components/secret-picker"
 import type { ServerActionResult } from "@/lib/actions/servers"
 import {
+  PcpAccessFields,
+  type PcpAccessSetup,
+} from "@/components/service-pcp-access"
+import type { PcpVariables } from "@/lib/core/services/pcp-access"
+import {
   launchServiceAction,
   relaunchServiceAction,
   saveServiceSettingsAction,
@@ -128,6 +133,8 @@ const EXAMPLE_EXIT_DEFINITION = JSON.stringify(
 function readShape(text: string): {
   ports: number[]
   env: Variable[]
+  /** The variables that take PCP's address and a token PCP makes. */
+  pcp: PcpVariables | null
   /** It registers an exit: a VPN's proxy, on the SSH server's loopback. */
   exit: boolean
   /** The tool its account's sign-in starts with, when it signs in to one. */
@@ -144,17 +151,29 @@ function readShape(text: string): {
         plain?: unknown
         value?: unknown
         generated?: unknown
+        pcp?: unknown
       }>
       registers?: { kind?: unknown }
       signin?: { start?: { tool?: unknown } }
     }
 
+    const pcpNamed = (use: string) =>
+      (value.env ?? []).find((entry) => entry.pcp === use)?.name
+    const address = pcpNamed("address")
+    const token = pcpNamed("token")
+
     return {
+      pcp:
+        typeof address === "string" && typeof token === "string"
+          ? { address, token }
+          : null,
       ports: (value.ports ?? [])
         .map((port) => port.container)
         .filter((port): port is number => typeof port === "number"),
       env: (value.env ?? [])
-        .filter((entry) => typeof entry.name === "string")
+        .filter(
+          (entry) => typeof entry.name === "string" && entry.pcp === undefined,
+        )
         .map((entry) => ({
           name: entry.name as string,
           required: entry.required === true,
@@ -175,6 +194,7 @@ function readShape(text: string): {
     return {
       ports: [],
       env: [],
+      pcp: null,
       exit: false,
       signin: null,
       problem: "The definition is not JSON yet.",
@@ -303,10 +323,13 @@ export function ServiceLaunchForm({
   submitLabel = "Launch",
   defaultHostId,
   startFromExit = false,
+  pcpAccess,
 }: {
   /** The SSH servers whose host key PCP has pinned. */
   hosts: Array<Option & { address: string }>
   secrets: Option[]
+  /** For a service whose definition says that what runs in it uses PCP. */
+  pcpAccess: PcpAccessSetup
   /**
    * A definition the owner does not type: another instance of a service
    * (`definitionId`), or an item from a linked repository (the action reads
@@ -615,6 +638,17 @@ export function ServiceLaunchForm({
         </FormSection>
       ) : null}
       <MadeByPcp variables={made} />
+      {shape.pcp ? (
+        <FormSection title="Access to PCP">
+          <PcpAccessFields
+            idPrefix="service-pcp"
+            setup={pcpAccess}
+            tokenName={`${name.trim() || "Service"} sessions`}
+            variables={shape.pcp}
+            error={state.status === "error" ? state.error : null}
+          />
+        </FormSection>
+      ) : null}
       {shape.signin ? (
         <FormSection title="Its account">
           <p
