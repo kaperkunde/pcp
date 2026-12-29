@@ -1,3 +1,5 @@
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { TOOL_ACCESS_LEVELS, type ToolAccess } from "../constants"
 import type { VaultContext } from "../context"
 import { keyedHash } from "../crypto"
@@ -176,12 +178,13 @@ export function groupingKey(serverId: string, tool: string): string {
 export async function loadGroupings(
   ctx: VaultContext,
   serverIds: readonly string[],
+  client: Prisma.TransactionClient = db(),
 ): Promise<Map<string, Grouping>> {
   if (serverIds.length === 0) {
     return new Map()
   }
 
-  const rows = await db().toolGrouping.findMany({
+  const rows = await client.toolGrouping.findMany({
     where: { vaultId: ctx.vaultId, serverId: { in: [...serverIds] } },
     include: { groups: true },
   })
@@ -786,20 +789,21 @@ function isLevel(value: string): value is ToolAccess {
 export async function loadGroupLevels(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<GroupLevels> {
-  const inGroup = await groupIdOf(tokenId)
+  const inGroup = await groupIdOf(tokenId, client)
   const [own, group, shared] = await Promise.all([
-    db().apiTokenToolGroupAccess.findMany({
+    client.apiTokenToolGroupAccess.findMany({
       where: { tokenId },
       select: { groupId: true, access: true },
     }),
     inGroup
-      ? db().apiTokenToolGroupAccess.findMany({
+      ? client.apiTokenToolGroupAccess.findMany({
           where: { tokenId: inGroup },
           select: { groupId: true, access: true },
         })
       : [],
-    db().vaultToolGroupAccess.findMany({
+    client.vaultToolGroupAccess.findMany({
       where: { vaultId: ctx.vaultId },
       select: { groupId: true, access: true },
     }),

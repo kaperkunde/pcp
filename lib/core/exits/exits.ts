@@ -151,8 +151,9 @@ function isUniqueViolation(error: unknown): boolean {
 export async function listExits(
   ctx: VaultContext,
   { serverId }: { serverId?: string } = {},
+  client: Prisma.TransactionClient = db(),
 ): Promise<ExitView[]> {
-  const rows = await db().exit.findMany({
+  const rows = await client.exit.findMany({
     where: { vaultId: ctx.vaultId, ...(serverId ? { serverId } : {}) },
     include: INCLUDE,
   })
@@ -420,11 +421,12 @@ export type ExitLevelView = ExitView & {
 export async function listExitLevels(
   ctx: VaultContext,
   tokenId: string,
+  client: Prisma.TransactionClient = db(),
 ): Promise<ExitLevelView[]> {
-  const groupId = await groupIdOf(tokenId)
+  const groupId = await groupIdOf(tokenId, client)
   const [exits, rows] = await Promise.all([
-    listExits(ctx),
-    db().webFetchRule.findMany({
+    listExits(ctx, {}, client),
+    client.webFetchRule.findMany({
       where: {
         vaultId: ctx.vaultId,
         kind: KIND,

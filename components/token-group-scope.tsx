@@ -45,6 +45,7 @@ export function GroupLevelNote({
   label,
   own,
   inGroup,
+  canShare = true,
 }: {
   tokenId: string
   target: LevelTarget
@@ -54,6 +55,8 @@ export function GroupLevelNote({
   own: boolean
   /** The group's level in words; null where the group has none. */
   inGroup: string | null
+  /** False where its own is no level to share: a site that goes by method. */
+  canShare?: boolean
 }) {
   const scope = useGroupScope()
   const [pending, startTransition] = useTransition()
@@ -89,16 +92,18 @@ export function GroupLevelNote({
       >
         Use the group&apos;s
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={pending}
-        onClick={() => run(shareWithGroupAction)}
-        aria-label={`Share the level for ${label} with the group`}
-      >
-        Share with the group
-      </Button>
+      {canShare ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={pending}
+          onClick={() => run(shareWithGroupAction)}
+          aria-label={`Share the level for ${label} with the group`}
+        >
+          Share with the group
+        </Button>
+      ) : null}
       <FormError error={error} className="basis-full" />
     </span>
   )
