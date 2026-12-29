@@ -257,6 +257,45 @@ they saw (see
 [docs/self-hosting.md](docs/self-hosting.md#i-already-have-a-proxy)). The counts
 are kept in memory, so a restart starts them again.
 
+## Hosted PCP
+
+Hosted PCP is a PCP that pcp.gg runs for its owner, on its own servers
+([ARCHITECTURE.md](ARCHITECTURE.md#hosted-edition)). It is not offered yet:
+this section says what it will and will not protect, and its parts land before
+it is sold. What is above holds, except for who runs the server process.
+
+**Its operator runs the server process.** Everything under "a compromised
+server process" below is in the operator's reach: whoever runs the machine can
+change the software, and what they change can read a request's key while it is
+served, and so the password at the next sign-in, a token on the next call to
+`/mcp` and a secret at its next use. A copy of the disk or a backup still
+shows only what it would of any PCP, and there is no operator or admin key, so
+a lost password and recovery key means a lost vault. Nothing technical stops
+an operator; pcp.gg's promise not to is a promise. An owner who does not want
+to rest on that runs PCP themselves.
+
+**The setup claim.** A new hosted PCP accepts no first owner without the claim
+link pcp.gg shows the buyer, so whoever reaches it first cannot take it: the
+setup race below does not apply.
+
+**No private addresses.** A hosted PCP reaches public addresses only. Nothing
+an owner or an assistant sets (a server or endpoint address, a mail, calendar
+or SSH host, web fetch, an exit) may point at a private, loopback or
+link-local address, the cloud metadata address included, and the host's
+firewall refuses them too, so an app-level miss is not enough. This is the
+address policy that "Addresses on your own network" below asks of a host that
+lets others set addresses.
+
+**Less that faces others.** The browser, published pages, sharing files with
+others, the sandbox container and updating from inside PCP are not there, and
+the network settings are pcp.gg's. SSH servers, storage folders, services and
+exits are the owner's own machines and work as above.
+
+**Limits.** Each hosted PCP has a container of its own on a network of its
+own, with limits on memory, processor, processes and disk, and caps inside PCP
+that its owner can lower but not raise. PCP publishes no port: it dials out to
+pcp.gg's relay and keeps its own TLS, so the relay reads nothing.
+
 Not defended against:
 
 - **A compromised server process.** Anything that runs inside PCP while a
