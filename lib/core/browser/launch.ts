@@ -63,13 +63,7 @@ export function wantedMode(
 }
 
 /**
- * Chromium's switches. Patchright-core adds its own (chromiumSwitches.ts),
- * among them the three that keep a window's page painting and its timers
- * running when no one can see it: --disable-backgrounding-occluded-windows
- * (an off-screen window counts as covered, and its page would otherwise be
- * hidden to its scripts and stop drawing, so the live view would freeze),
- * --disable-renderer-backgrounding and --disable-background-timer-throttling.
- * PCP adds none of those again; launch.test.ts checks they are there.
+ * Chromium's switches, beside patchright-core's own (chromiumSwitches.ts).
  */
 export function launchArgs(
   mode: BrowserMode,
@@ -84,6 +78,14 @@ export function launchArgs(
     // itself, and headless as Chromium decides.
     ...(mode === "virtual" ? displaySwitches(renderer) : []),
     ...(mode === "window" ? windowSwitches() : []),
+    // Three more of Playwright's own that patchright-core leaves out (since
+    // 1.66): they keep a page painting and its timers running when no one
+    // can see it. An off-screen window counts as covered, and its page would
+    // otherwise be hidden to its scripts and stop drawing, so the live view
+    // would freeze.
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
     // Two of Playwright's own switches that patchright-core leaves out and
     // PCP relies on: a page's script may open a window without a click
     // (the gate decides what loads in it), and a step back loads a
