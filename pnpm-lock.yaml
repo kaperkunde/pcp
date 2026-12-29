@@ -203,8 +203,8 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@kaperkunde/mcp':
-        specifier: 0.6.0
-        version: 0.6.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.4.0)(turndown@7.2.5)(zod@4.6.7)
+        specifier: 0.7.0
+        version: 0.7.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.4.0)(turndown@7.2.5)(zod@4.6.7)
       '@kaperkunde/next-kit':
         specifier: 0.2.1
         version: 0.2.1(react@19.3.1)
@@ -719,8 +719,8 @@ packages:
     resolution: {integrity: sha512-3zBEvDwMwDXmss11f0ij3tjzmw9vupI2USzLqQ0vHK/vOlmp6Vwx6ISRuoGHu6bTkfLxTAQekal//7jjKSq4xA==}
     engines: {node: '>=24'}
 
-  '@kaperkunde/mcp@0.6.0':
-    resolution: {integrity: sha512-QZ+eOX9SPP0oHob9zMX36ISLGE5pJ8yfNhKurHQSEnpvFuC+KYvNYNVcbimOfXUiIvq5OAkaPpdmSnpP5QhJjw==}
+  '@kaperkunde/mcp@0.7.0':
+    resolution: {integrity: sha512-m2QB/HY3TDSmTx82KceoMdEeLs8CE+bfnQYud54G9vPwLMxKZ21jNmISunyfLfySFszLcNewDhpY3J6tbHVXnA==}
     engines: {node: '>=24'}
     peerDependencies:
       '@kaperkunde/auth': '>=0.3.3'
@@ -4653,7 +4653,7 @@ snapshots:
     transitivePeerDependencies:
       - react
 
-  '@kaperkunde/mcp@0.6.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.4.0)(turndown@7.2.5)(zod@4.6.7)':
+  '@kaperkunde/mcp@0.7.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.4.0)(turndown@7.2.5)(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
     optionalDependencies:
