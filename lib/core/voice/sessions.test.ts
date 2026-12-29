@@ -17,7 +17,6 @@ import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { START_SESSION_TIMEOUT_MS } from "./limits"
 import { forgetVoiceLink, onOwnerAsked, onRequestEnded } from "./link"
 import {
-  ACCESS_LABEL,
   answerPermissionPrompt,
   answerQuestion,
   checkCompaction,
@@ -180,7 +179,7 @@ describe("what is set up for sessions", () => {
   it("asks for access, written only when the owner saves", async () => {
     await addService()
     const first = await requestAccess(phone.scope)
-    expect(first.label).toBe(ACCESS_LABEL)
+    expect(first.label).toBe("Let this phone use Claude sessions")
     expect(first.url).toContain(`/permissions/${first.request_id}`)
     expect((await requestAccess(phone.scope)).request_id).toBe(first.request_id)
     expect((await sessionsSetup(phone.scope)).steps.access.done).toBe(false)

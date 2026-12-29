@@ -1,6 +1,6 @@
 import { SKILL_REF } from "../skills"
 import { FALLBACK_AFTER_MS } from "./limits"
-import { EMOTION_TAGS } from "./turn-text"
+import { EMOTION_TAGS, handoverNote, type SaidLine } from "./turn-text"
 
 /**
  * The first message of a session PCP starts for a voice call (design 2.6):
@@ -23,6 +23,8 @@ export type SessionTaskInput = {
   deviceTools: string[]
   /** The skills the owner chose for voice calls, by name. */
   skills?: string[]
+  /** What was said before the call moved to this session. */
+  handover?: SaidLine[]
 }
 
 const ON_A_CALL = `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
@@ -34,8 +36,33 @@ export function sessionTask(input: SessionTaskInput): string {
 Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
 load them (your tool search), speak a short greeting at once, then listen.
 
-${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
+${handoverNote(input.handover ?? [])}${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
 }
+
+/**
+ * The message to a session that was at work before the owner took a call to
+ * it: on the call beside its work, which stays as it is.
+ */
+export function joinTask(input: SessionTaskInput): string {
+  return `The owner joined this session from their phone. Your work stays as it is: drop nothing, undo nothing
+and answer no question or permission prompt because of this. Go on with it while you talk.
+
+${ON_A_CALL}
+
+Before the next step of your work: if PCP's execute_write and execute_read tools are not loaded yet,
+load them (your tool search), speak one short line that greets them and says what you are at, then
+listen. If PCP is not among your tools at all, write that in one line of text and go on with your work.
+
+${handoverNote(input.handover ?? [])}${skillsText(input, "right after that line, before you listen")}${callRules(input)}
+- When the call ends or goes to another session, PCP says so, in an answer or a message. Then go on
+  with your work and write as text again.`
+}
+
+/** To a session that was joined, once the call left it. */
+export const leftTask = (voiceId: string): string =>
+  `PCP: the owner's voice call is no longer with this session (voice id ${voiceId}). Go on with the work
+you had, and write as text again: no speak, listen or ask, unless their words arrive as a [voice N]
+message again. If you had nothing under way, there is nothing to do or to answer.`
 
 /**
  * The rules again, for a session whose context was compacted during the

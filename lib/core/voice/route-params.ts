@@ -1,10 +1,20 @@
+import type { ZodType } from "zod"
+
 import { VoiceError } from "./errors"
-import { SAY_ID, VOICE_ID } from "./ids"
+import { PROVIDER_ID, SAY_ID, SESSION_ID, VOICE_ID } from "./ids"
 
 /** The ids in a voice route's address, checked before anything else. */
 
 function check(value: string | undefined, shape: RegExp, field: string) {
   if (!value || !shape.test(value)) {
+    throw new VoiceError("validation", `${field} is not a valid id.`, { field })
+  }
+
+  return value
+}
+
+function parsed(value: string | undefined, shape: ZodType, field: string) {
+  if (!value || !shape.safeParse(value).success) {
     throw new VoiceError("validation", `${field} is not a valid id.`, { field })
   }
 
@@ -18,4 +28,13 @@ export const sayIdOf = (value: string | undefined) =>
   check(value, SAY_ID, "say_id")
 
 export const sessionIdOf = (value: string | undefined) =>
-  check(value, /^[A-Za-z0-9_-]{1,200}$/, "session_id")
+  parsed(value, SESSION_ID, "session_id")
+
+export const providerIdOf = (value: string | undefined) =>
+  parsed(value, PROVIDER_ID, "provider")
+
+/** The sessions service a request names (`?provider=`), or null. */
+export function providerIn(request: Request): string | null {
+  const named = new URL(request.url).searchParams.get("provider")
+  return named === null ? null : providerIdOf(named)
+}

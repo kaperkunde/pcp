@@ -3,32 +3,46 @@ import { db } from "../db"
 import { openRequestTool } from "../level-names"
 import { closePendingRequests } from "../permission-close"
 import { readArgsOf, withdrawPermission } from "../permissions"
-import { deleteChannel, shownElsewhere } from "./channel"
+import { deleteChannel, type SessionRef, shownElsewhere } from "./channel"
 import type { VoiceScope } from "./device-token"
-import type { VoiceError } from "./errors"
+import { VoiceError } from "./errors"
+import { wasJoined } from "./joined"
+import { sayFarewells } from "./session-join"
 import {
+  asLeft,
   forgetAnswers,
   type Removal,
-  removeBehind,
+  removeSession,
   REMOVAL_TOOLS,
-  settledStart,
+  startedSessions,
 } from "./sessions"
 
 /**
  * Deleting voice conversations for good, for the owner's phone alone
  * (POST /conversations/delete; no tool does it). First what PCP keeps: the
  * channel with its turns, lines, status and waiting words (channel.ts), and
- * the phone's requests that carry them. Then the session behind it, which
- * its service deletes or, where it cannot, archives; what does not go is
- * named in `left` and never keeps the rest from going. Any phone of the
- * owner's may delete a conversation of another one. All of it can be asked
- * again.
+ * the phone's requests that carry them. Then the sessions it started, which
+ * their service deletes or, where it cannot, archives; what does not go is
+ * named in `left` and never keeps the rest from going. A session that was
+ * there before the call and was only joined stays as it is (`kept`). Any
+ * phone of the owner's may delete a conversation of another one. All of it
+ * can be asked again.
  */
 
 export type DeleteInput = {
   voice_id: string
   /** The session, where the phone knows it: PCP may have forgotten. */
   session_id: string | null
+  provider?: string | null
+  /**
+   * Every session it was at, for an app that can switch: `joined` for one
+   * that it did not start, which PCP keeps whether it is said or not.
+   */
+  sessions?: Array<{
+    session_id: string
+    provider: string | null
+    joined: boolean
+  }>
 }
 
 type Left = {
@@ -38,15 +52,19 @@ type Left = {
   message: string
 } & Record<string, unknown>
 
+type SessionResult = {
+  session_id: string | null
+  result: Removal["result"]
+}
+
 export type Deleted = {
   voice_id: string
   deleted: true
   /** Open permission requests taken back. */
   withdrawn: number
-  session: {
-    session_id: string | null
-    result: Removal["result"]
-  }
+  /** The first of `sessions`, for an app that knows of one. */
+  session: SessionResult
+  sessions: SessionResult[]
   left: Left[]
 }
 
@@ -71,50 +89,107 @@ export async function deleteConversations(
 
 async function finish(
   scope: VoiceScope,
-  { voice_id: voiceId, session_id: named }: DeleteInput,
+  input: DeleteInput,
   open: ReturnType<typeof deleteChannel>,
 ): Promise<Deleted> {
-  const start = open && (await settledStart(scope, open.channel))
-  const sessionId =
-    named ?? (start && "session_id" in start ? start.session_id : null)
+  const { voice_id: voiceId } = input
+  const started = open ? await startedSessions(scope, open.channel) : []
+  const sessions = new Map<string, SessionRef & { keep: boolean }>()
+  const add = (sessionId: string, provider: string | null, keep: boolean) => {
+    const known = sessions.get(sessionId)
+    sessions.set(sessionId, {
+      sessionId,
+      provider: provider ?? known?.provider ?? null,
+      keep: keep || (known?.keep ?? false),
+    })
+  }
+
+  if (input.session_id) add(input.session_id, input.provider ?? null, false)
+  for (const each of input.sessions ?? []) {
+    add(each.session_id, each.provider, each.joined)
+  }
+  for (const each of started) {
+    if (!(each instanceof VoiceError)) add(each.sessionId, each.provider, false)
+  }
+  for (const id of open?.channel.guests ?? []) add(id, null, true)
+  for (const each of sessions.values()) {
+    each.keep ||= await wasJoined(scope.ctx, voiceId, each.sessionId)
+  }
+
   const left: Left[] = []
+  for (const id of sessions.keys()) forgetAnswers(scope.vaultId, id)
+  let withdrawn = await forgetRequests(
+    scope.ctx,
+    [voiceId, ...(open ? [open.channel.speakerId] : [])].concat(
+      open ? [...open.channel.left.ids] : [],
+      open?.channel.next?.speakerId ?? [],
+    ),
+    [...sessions.keys()],
+    left,
+  )
 
-  if (sessionId) forgetAnswers(scope.vaultId, sessionId)
-  let withdrawn = await forgetRequests(scope.ctx, voiceId, sessionId, left)
-  const speaker = open?.channel.speakerTokenId
-
-  for (const id of speaker ? open.shown : []) {
+  for (const { id, tokenId } of open?.shown ?? []) {
     // The owner's chats share one token: a request on a call that goes on
-    // may be that call's.
-    if (shownElsewhere(scope.vaultId, id)) {
+    // may be that call's, and a session that is kept works on.
+    const why = shownElsewhere(scope.vaultId, id)
+      ? "Another open conversation shows this request too."
+      : open!.channel.guests.size > 0
+        ? "It may be of a session that works on."
+        : null
+
+    if (why) {
       left.push({
         what: "request",
         code: "conflict",
-        message: "Another open conversation shows this request too.",
+        message: why,
         request_id: id,
       })
       continue
     }
 
     const taken = await withdrawPermission(
-      { ctx: scope.ctx, tokenId: speaker!, publicUrl: scope.publicUrl },
+      { ctx: scope.ctx, tokenId, publicUrl: scope.publicUrl },
       id,
     )
     if (!taken.isError) withdrawn++
   }
 
-  const session = await removeBehind(scope, named, start)
+  if (open) await sayFarewells(scope, open.channel)
 
-  if (session.result === "left") {
-    const { code, message, extra } = session.error
-    left.push({ ...extra, what: "session", code, message })
+  const removals = await Promise.all([
+    ...[...sessions.values()].map((each): Removal | Promise<Removal> =>
+      each.keep
+        ? { result: "kept", session_id: each.sessionId }
+        : removeSession(scope, each),
+    ),
+    ...started.flatMap((each) =>
+      each instanceof VoiceError ? [asLeft(each, null)] : [],
+    ),
+  ])
+
+  for (const each of removals) {
+    if (each.result !== "left") continue
+    const { code, message, extra } = each.error
+    left.push({
+      ...extra,
+      what: "session",
+      code,
+      message,
+      session_id: each.session_id,
+    })
   }
+
+  const results = removals.map(({ session_id, result }) => ({
+    session_id,
+    result,
+  }))
 
   return {
     voice_id: voiceId,
     deleted: true,
     withdrawn,
-    session: { session_id: session.session_id, result: session.result },
+    session: results[0] ?? { session_id: null, result: "none" },
+    sessions: results,
     left,
   }
 }
@@ -127,8 +202,8 @@ async function finish(
  */
 async function forgetRequests(
   ctx: VaultContext,
-  voiceId: string,
-  sessionId: string | null,
+  voiceIds: string[],
+  sessionIds: string[],
   left: Left[],
 ): Promise<number> {
   const rows = await db().permissionRequest.findMany({
@@ -144,10 +219,11 @@ async function forgetRequests(
   for (const row of rows) {
     if (REMOVAL_TOOLS.includes(openRequestTool(ctx, row))) continue
     const args = (await readArgsOf(ctx, row.id)) as { session_id?: unknown }
+    const written = JSON.stringify(args)
 
     if (
-      !(sessionId && args.session_id === sessionId) &&
-      !JSON.stringify(args).includes(voiceId)
+      !sessionIds.some((id) => args.session_id === id) &&
+      !voiceIds.some((id) => written.includes(id))
     ) {
       continue
     }

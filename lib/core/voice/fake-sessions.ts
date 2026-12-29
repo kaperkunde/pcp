@@ -6,7 +6,9 @@ import { z } from "zod"
 
 /**
  * Tests: a stand-in for the Claude sessions service, over MCP on the
- * loopback. Every call is recorded; what session_status shows is set by the
+ * loopback; `choices` makes it another maker's, which publishes a closed
+ * start_session with a model and an environment and no connectors, as the
+ * Agent Sessions protocol lets a service without them. Every call is recorded; what session_status shows is set by the
  * test.
  */
 
@@ -26,12 +28,27 @@ export type FakeSessions = {
   /** How long list_sessions takes, and send_message. */
   listDelayMs: number
   sendDelayMs: number
+  /** send_message fails after the message arrived. */
+  failSend: boolean
   close(): Promise<void>
 }
 
 const loose = z.looseObject({})
 
-export async function startFakeSessions(): Promise<FakeSessions> {
+/** start_session as a service publishes that gives a session no connectors. */
+const chosen = z.strictObject({
+  repo: z.string(),
+  task: z.string(),
+  branch: z.string().optional(),
+  title: z.string().optional(),
+  model: z.string().optional(),
+  environment_id: z.string().optional(),
+  connectors: z.literal(false).optional(),
+})
+
+export async function startFakeSessions({
+  choices = false,
+}: { choices?: boolean } = {}): Promise<FakeSessions> {
   const fake: FakeSessions = {
     url: "",
     calls: [],
@@ -43,6 +60,7 @@ export async function startFakeSessions(): Promise<FakeSessions> {
     onStart: null,
     listDelayMs: 0,
     sendDelayMs: 0,
+    failSend: false,
     close: async () => {},
   }
   let started = 0
@@ -63,7 +81,9 @@ export async function startFakeSessions(): Promise<FakeSessions> {
         name,
         {
           description: `${name} of the fake sessions service.`,
-          inputSchema: loose,
+          inputSchema: (choices && name === "start_session"
+            ? chosen
+            : loose) as typeof loose,
           annotations: { readOnlyHint: readOnly, destructiveHint: false },
         },
         async (args) => {
@@ -112,14 +132,28 @@ export async function startFakeSessions(): Promise<FakeSessions> {
       fake.onStart?.()
       return {
         session_id: fake.seesId ? `session_${started}` : null,
-        routine_id: "routine_1",
+        [choices ? "launch_id" : "routine_id"]: "routine_1",
         url: null,
         title: "Call",
         connectors: ["PCP"],
         note: null,
       }
     })
-    tool("send_message", false, () => ({ sent: true, interrupted: false }))
+    tool("send_message", false, () => {
+      if (fake.failSend) throw new Error("The service did not answer.")
+      return { sent: true, interrupted: false }
+    })
+    if (choices) {
+      tool("list_models", true, () => ({
+        models: [
+          { id: "small", label: "Small", default: true },
+          { id: "large", label: "Large", default: false },
+        ],
+      }))
+      tool("list_environments", true, () => ({
+        environments: [{ id: "env_1", name: "Default", kind: "cloud" }],
+      }))
+    }
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))
     tool("archive_session", false, () => {

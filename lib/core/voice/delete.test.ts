@@ -179,6 +179,7 @@ it("ends a live call, forgets it and archives its session", async () => {
     deleted: true,
     withdrawn: 0,
     session: { session_id: "session_1", result: "archived" },
+    sessions: [{ session_id: "session_1", result: "archived" }],
     left: [],
   })
   expect(await held).toEqual({ by: "ended", turns: [] })

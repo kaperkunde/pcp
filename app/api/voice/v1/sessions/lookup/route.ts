@@ -1,4 +1,5 @@
 import { VoiceError } from "@/lib/core/voice/errors"
+import { providerIn } from "@/lib/core/voice/route-params"
 import { lookupSession } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -17,6 +18,6 @@ export const GET = voiceRoute(
       })
     }
 
-    return lookupSession(scope, routineId)
+    return lookupSession(scope, routineId, providerIn(request))
   },
 )

@@ -641,8 +641,8 @@ page, not in the request log.
 
 ## Your phone (PCP Voice)
 
-PCP Voice is an app for the iPhone with which you talk to Claude through your
-PCP. In the app you type your PCP's address and sign in on PCP's own page,
+PCP Voice is an app for the iPhone with which you talk to Claude, or to another
+coding assistant whose sessions PCP reaches, through your PCP. In the app you type your PCP's address and sign in on PCP's own page,
 which says **This is your phone**. A phone gets a token of its own, listed
 under **Assistants** with the badge **Your phone**. It works only with the
 app: it cannot be used as an assistant's.
@@ -683,6 +683,16 @@ turn them on in its Model Garden. A model that acts out tone tags, such as a
 sigh, says so. If Orq does not answer, the page offers the models PCP knows,
 and under **Other…** you can always type one.
 
+If your version of the app can do it, you choose which session you talk to. A
+call can start a new one at any sessions service your phone reaches, with the
+model you want where that service lets you choose, or join one that is open
+already, also one you did not start for a call. A session you join is told that
+you are on a call and goes on with its work; when you leave, it is told that
+too. You can go to another session during a call. The one you leave keeps
+running, and what it asks you still shows on your phone. The new one learns
+what was said before only if the app is told to pass on the last few lines.
+Each service has its own levels for your phone, like any server.
+
 **Skills for voice calls** on the same page are the skills an assistant is
 told to load as a call starts, up to five of yours. A long call can fill up a
 session's memory, which Claude then sums up, and rules get lost in that. PCP
@@ -722,7 +732,8 @@ When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait
 for you are taken back. The Claude session behind it is archived, since Claude
 sessions cannot be deleted from PCP; delete it on claude.ai if you want it gone.
-The first time PCP may ask you whether the phone may archive sessions.
+The first time PCP may ask you whether the phone may archive sessions. A session
+that was there before the call and that you only joined stays as it is.
 
 If you lose the phone, revoke its token. A call that is on ends, and the
 phone's tools go with it. If it had a voice key, replace that key at the

@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
-import { sessionIdOf } from "@/lib/core/voice/route-params"
+import { providerIn, sessionIdOf } from "@/lib/core/voice/route-params"
 import { answerPermissionPrompt } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -16,8 +16,13 @@ const DECISION = z.object({
 /** A session's permission prompt answered from a tap (contract 6.7). */
 export const POST = voiceRoute(
   { body: DECISION, limit: { max: 30, windowMs: 60_000 } },
-  async (scope, body, _request, params) => {
+  async (scope, body, request, params) => {
     watchApprovals()
-    await answerPermissionPrompt(scope, sessionIdOf(params.session_id), body)
+    await answerPermissionPrompt(
+      scope,
+      sessionIdOf(params.session_id),
+      body,
+      providerIn(request) ?? undefined,
+    )
   },
 )
