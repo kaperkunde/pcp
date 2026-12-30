@@ -460,7 +460,17 @@ describe("the owner's sign-in page", { timeout: 30_000 }, () => {
     // It went to the service, in that one call's arguments.
     expect(seen.some((each) => each.body.includes(GOOD_CODE))).toBe(true)
     // And nowhere in what PCP keeps: its database, the request log.
-    expect(readdirSync(path.join(dataDir(), "logs")).length).toBeGreaterThan(0)
+    // A line is written after its call is answered: both calls' are awaited.
+    await vi.waitFor(
+      () => {
+        const logs = path.join(dataDir(), "logs")
+        const lines = readdirSync(logs).flatMap((name) =>
+          readFileSync(path.join(logs, name), "utf8").trim().split("\n"),
+        )
+        expect(lines.length).toBeGreaterThanOrEqual(2)
+      },
+      { timeout: 5_000 },
+    )
     const kept = everythingKept()
     expect(kept).not.toContain(GOOD_CODE)
     expect(kept).not.toContain(BAD_CODE)
