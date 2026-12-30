@@ -219,23 +219,44 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    **Access to PCP** on its page; it can be taken away there too. Its levels
    are on its own page under **Assistants**, and removing the service revokes
    the token.
-   **Storage folders** are on them too: **Add a folder** on the SSH server's
-   page takes the folder's path (a Samba share, a scans folder), whose files
-   it should be, a umask (002 by default, so a group share sees ordinary
-   files) and **Read-only**. Assistants then list, find, get, save, move and
-   delete files there over SFTP, on the same SSH connection: `list_folder`,
-   `find_files`, `get_file` (the file comes back as a kept result's handle),
-   `save_file` (takes a handle, so a mail attachment, a scan or a converted
-   document goes into the folder in one call), `make_folder`, `move` and
-   `delete` (for good, Destructive). Every path stays inside the folder: PCP
-   refuses `..` and checks each path's real path on the server, so a link to
-   somewhere else is not followed. A file is written under a temporary
-   `.pcp-part` name and renamed into place when whole, and one already there
-   is replaced only when the call says `overwrite`. SFTP writes as PCP's
-   login: when you want the files to be another user's, the page says so
-   (sign PCP in as that user, or give the login the folder's group). The
-   folder's page has a file browser of its own: folders, sizes and dates,
-   download, upload, new folder, rename and delete.
+   An app that is not one of your assistants can reach a service too, also
+   when its machine is behind your router: under **Public address** on the
+   service's page, tick what that means and choose **Make it public**. PCP
+   then has an address for that service (`…/services/<random part>/…`) and
+   passes what comes to it on over SSH, so no port is opened anywhere. It is
+   off until you turn it on.
+   - The random part is the only thing PCP checks. Your levels do not apply
+     and PCP asks nobody: the service itself has to ask who is calling. The
+     address leads to everything on that one port, an admin page there
+     included, and to nothing else on the machine.
+   - Everything an app needs passes: MCP over HTTP, event streams, API keys,
+     OAuth (PCP also answers where apps look for a service's sign-in). A
+     service that writes its own address into its answers has to be told it:
+     turn the address on first, then set the variable the service has for it.
+     Cookies and WebSockets do not pass, so a web page you sign in to with a
+     form does not work through it.
+   - It works from wherever PCP itself is reached: on your own network only,
+     or from the internet with pcp.gg or your own HTTPS.
+   - **Turn off** ends it at once, open streams included. Turned on again it
+     is a new address. While the service is stopped, the address says it is
+     not available. A restore of an export starts without public addresses.
+     **Storage folders** are on them too: **Add a folder** on the SSH server's
+     page takes the folder's path (a Samba share, a scans folder), whose files
+     it should be, a umask (002 by default, so a group share sees ordinary
+     files) and **Read-only**. Assistants then list, find, get, save, move and
+     delete files there over SFTP, on the same SSH connection: `list_folder`,
+     `find_files`, `get_file` (the file comes back as a kept result's handle),
+     `save_file` (takes a handle, so a mail attachment, a scan or a converted
+     document goes into the folder in one call), `make_folder`, `move` and
+     `delete` (for good, Destructive). Every path stays inside the folder: PCP
+     refuses `..` and checks each path's real path on the server, so a link to
+     somewhere else is not followed. A file is written under a temporary
+     `.pcp-part` name and renamed into place when whole, and one already there
+     is replaced only when the call says `overwrite`. SFTP writes as PCP's
+     login: when you want the files to be another user's, the page says so
+     (sign PCP in as that user, or give the login the folder's group). The
+     folder's page has a file browser of its own: folders, sizes and dates,
+     download, upload, new folder, rename and delete.
 7. **API tokens.** Create a token per assistant or machine; PCP asks for your
    password (or Touch ID in the Mac app) to make one. A token can reach every
    server and endpoint or only the ones you pick, and can expire. Revoking it
@@ -328,8 +349,8 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `rotate_secret`           | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                                                                                                                                                                              |
 | `change_secret_scope`     | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `change_sign_in`          | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                                                                                                                                                                                 |
-| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, and whether what runs in it can use PCP.                                                                                                                                                                                                                                                                                                                                                             |
-| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password.                                                                                                                                                                               |
+| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, whether what runs in it can use PCP, and whether it has a public address (not the address).                                                                                                                                                                                                                                                                                                          |
+| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password. Or a public address for it, or turning that off; the assistant gets the address once you agree.                                                                               |
 | `list_repositories`       | Lists the GitHub repositories you linked, with what PCP may do in each and how many items are linked. Only for a token that may read and change API endpoints, as the next three.                                                                                                                                                                                                                                                                                                                                                                     |
 | `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |

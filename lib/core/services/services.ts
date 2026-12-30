@@ -162,6 +162,7 @@ import {
   type PcpAccessChoice,
   type PcpAccessState,
 } from "./pcp-access"
+import { publicationView, type PublicationView } from "./publication"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
 import {
@@ -3236,6 +3237,8 @@ export type ServiceView = {
   }>
   /** Whether what runs in it can use PCP, and as which token. */
   pcp: PcpAccessState
+  /** Its public address, for anyone who has it; null: it has none. */
+  publication: PublicationView | null
   /** The exit it added, for an exit's service. */
   exit: { id: string; name: string; label: string } | null
   registered: { id: string; name: string; slug: string; kind: string } | null
@@ -3275,6 +3278,7 @@ export async function serviceView(
     id,
     exit,
     pcp: await pcpAccessState(loaded),
+    publication: await publicationView(loaded),
     definitionId: loaded.server.definitionId,
     name: loaded.server.name,
     containerName: loaded.spec.containerName,

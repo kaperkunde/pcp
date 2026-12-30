@@ -46,7 +46,7 @@ model Vault {
   callRecords          CallRecord[]
   supportReports       SupportReport[]
   fileLinks            FileLink[]
-  hostedPages HostedPage[]
+  hostedPages          HostedPage[]
   uploadLinks          UploadLink[]
   browserProfile       BrowserProfile?
   browserPersistent    BrowserPersistentProfile?
@@ -233,7 +233,7 @@ model ApiToken {
   toolResults        ToolResult[]
   callRecords        CallRecord[]
   fileLinks          FileLink[]
-  hostedPages HostedPage[]
+  hostedPages        HostedPage[]
   uploadLinks        UploadLink[]
   oauthCredentials   OAuthCredential[]
   toolAllowances     ApiTokenToolAllowance[]
@@ -1115,6 +1115,7 @@ model McpServer {
   spec               OpenApiSpec?
   wrapperSpec        WrapperSpec?
   serviceSpec        ServiceSpec?            @relation("ServiceOwn")
+  servicePublication ServicePublication?
   servicesHosted     ServiceSpec[]           @relation("ServiceHost")
   registeredBy       ServiceSpec?            @relation("ServiceRegistered")
   storageRoot        StorageRoot?            @relation("StorageOwn")
@@ -1425,6 +1426,34 @@ model ServiceSpec {
 
   @@index([hostId])
   @@map("service_spec")
+}
+
+/// A service the owner made reachable from outside, at an address of its own
+/// on PCP (lib/core/services/publication.ts). No row: it is not. The random
+/// secret in the address is the credential: only its hash is here in the
+/// clear, and what PCP needs to reach that one service without the vault's
+/// key opens with a key derived from it, so the row alone opens nothing.
+/// Never exported; turning it off deletes the row, and with it the address.
+model ServicePublication {
+  id         String    @id
+  serverId   String    @unique @map("server_id")
+  server     McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// SHA-256 of the address's secret, which a request is looked up by.
+  secretHash String    @unique @map("secret_hash")
+  /// The address's secret, for the owner's page and to seal `target` again:
+  /// AES-256-GCM under the vault's data key with "service_publication:<id>".
+  secret     Bytes
+  /// The SSH server, PCP's key for it and the service's port there, as JSON:
+  /// AES-256-GCM under a key derived from the address's secret with
+  /// "service_publication_target:<id>". Null once the SSH server's address
+  /// or key changed, until a request with the vault's key seals it again.
+  target     Bytes?
+  /// What `target` was made from, as a hash of rows as they are stored
+  /// (publicationBasis): while they differ, the address answers nothing.
+  basis      String    @default("")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@map("service_publication")
 }
 
 /// storage: a store of files assistants read and write (lib/core/storage/):
@@ -1742,26 +1771,26 @@ model CallRecord {
 /// owner, an assistant or the owner's AI agent. It waits here until the
 /// owner sends it or discards it. Not exported; removed by the cleanup.
 model SupportReport {
-  id         String    @id
-  vaultId    String    @map("vault_id")
-  vault      Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  id         String   @id
+  vaultId    String   @map("vault_id")
+  vault      Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
   /// owner | assistant | agent
   source     String
   /// The assistant's token, for its limits; no relation, so a report
   /// outlives its token.
-  tokenId    String?   @map("token_id")
+  tokenId    String?  @map("token_id")
   /// waiting | sending | sent | carried (the owner took it to the support
   /// page) | discarded
   status     String
   /// What makes two reports the same one, as a keyed hash under the vault's
   /// key: the same trouble is kept once.
-  contentKey String    @map("content_key")
+  contentKey String   @map("content_key")
   /// The report as JSON, AES-256-GCM under the vault's data key with
   /// "support_report:<id>" as associated data.
   sealed     Bytes
-  createdAt  DateTime  @default(now()) @map("created_at")
+  createdAt  DateTime @default(now()) @map("created_at")
   /// When its status last changed.
-  changedAt  DateTime  @default(now()) @map("changed_at")
+  changedAt  DateTime @default(now()) @map("changed_at")
 
   @@unique([vaultId, contentKey])
   @@index([vaultId, status])

@@ -38,7 +38,9 @@ import {
   callServerTool,
   changeService,
   giveServiceAccess,
+  publishService,
   takeServiceAccess,
+  unpublishService,
   checkServiceImage,
   launchService,
   readServiceLogs,
@@ -80,6 +82,7 @@ import { catalogueHandle, entryCall } from "../test-handles"
 import { setToolAccess } from "../tool-access"
 import type { ToolLevel } from "../constants"
 import { prepareServiceSettings } from "./changes"
+import { forwardToPublished, publicPort } from "./publication"
 import {
   fakeRepositoryTarball,
   startFakeDocker,
@@ -4222,5 +4225,375 @@ describe("a service's own access to PCP", { timeout: 60_000 }, () => {
     await revokeApiToken(ctx, (await live())[0]!.id)
 
     expect((await serviceView(ctx, launched.id)).pcp.token?.live).toBe(false)
+  })
+})
+
+describe("a service's public address", { timeout: 30_000 }, () => {
+  const PCP = "https://pcp.example"
+  let hostId: string
+  let id: string
+  /** Every request the service got. */
+  let got: Array<{ method: string; url: string; headers: object; body: string }>
+
+  /** The service answers as `answer` says, from now on. */
+  function serve(
+    answer: (request: IncomingMessage, r: ServerResponse) => void,
+  ) {
+    http.removeAllListeners("request")
+    http.on("request", (request: IncomingMessage, response: ServerResponse) => {
+      let body = ""
+      request.on("data", (chunk: Buffer) => (body += chunk.toString()))
+      request.on("end", () => {
+        got.push({
+          method: request.method!,
+          url: request.url!,
+          headers: request.headers,
+          body,
+        })
+        answer(request, response)
+      })
+    })
+  }
+
+  beforeEach(async () => {
+    await setup()
+    hostId = await pinnedHost()
+    ;({ id } = await launchService(
+      ctx,
+      await launchInput(hostId, {
+        definition: definition({ registers: MCP_WITH_AUTH }),
+      }),
+      FAST,
+    ))
+    got = []
+    serve((_request, response) => response.end("hello"))
+  })
+  afterEach(teardown)
+
+  async function publish(): Promise<string> {
+    await publishService(ctx, id, PUBLIC)
+    return (await serviceView(ctx, id)).publication!.path.split("/")[2]!
+  }
+
+  const ask = (secret: string, path = "/mcp", init?: RequestInit) =>
+    forwardToPublished(new Request(`${PCP}/services/x`, init), {
+      secret,
+      path,
+      publicUrl: PCP,
+    })
+
+  it("is off until it is turned on, and then takes a request there and back as it is", async () => {
+    expect((await serviceView(ctx, id)).publication).toBeNull()
+    expect((await ask("A".repeat(43))).status).toBe(404)
+    expect((await ask("../../servers")).status).toBe(404)
+
+    const secret = await publish()
+    const base = `${PCP}/services/${secret}`
+    serve((_request, response) =>
+      response
+        .writeHead(401, {
+          "mcp-session-id": "s1",
+          "set-cookie": "pcp_session=theirs",
+          "clear-site-data": '"cookies"',
+          "content-security-policy": "default-src 'none'",
+          "www-authenticate": `Bearer realm="docs", resource_metadata="http://127.0.0.1:${httpPort}/.well-known/oauth-protected-resource/mcp"`,
+        })
+        .end("sign in"),
+    )
+    const answer = await ask(secret, "/mcp?a=%2Fb", {
+      method: "POST",
+      body: '{"jsonrpc":"2.0"}',
+      headers: {
+        authorization: "Bearer the-client's-own",
+        "mcp-protocol-version": "2025-11-25",
+        cookie: "pcp_session=the-owner's",
+        "x-forwarded-for": "10.0.0.1",
+        "x-pcp-peer": "127.0.0.1",
+      },
+    })
+
+    expect(answer.status).toBe(401)
+    expect(await answer.text()).toBe("sign in")
+    expect(answer.headers.get("mcp-session-id")).toBe("s1")
+    expect(answer.headers.get("set-cookie")).toBeNull()
+    expect(answer.headers.get("clear-site-data")).toBeNull()
+    // Its pages are never PCP's own, though they come from PCP's host.
+    const policy = answer.headers.get("content-security-policy")!
+    expect(policy).toMatch(/^default-src 'none', sandbox /)
+    expect(policy).not.toContain("allow-same-origin")
+    expect(answer.headers.get("www-authenticate")).toBe(
+      `Bearer realm="docs", resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
+    )
+
+    expect(got).toHaveLength(1)
+    const [{ headers, ...sent }] = got as [(typeof got)[number]]
+    expect(sent).toEqual({
+      method: "POST",
+      url: "/mcp?a=%2Fb",
+      body: '{"jsonrpc":"2.0"}',
+    })
+    expect(headers).toMatchObject({
+      host: `127.0.0.1:${httpPort}`,
+      // The client's, never the secret PCP sends with its own calls.
+      authorization: "Bearer the-client's-own",
+      "mcp-protocol-version": "2025-11-25",
+      "x-forwarded-host": "pcp.example",
+      "x-forwarded-proto": "https",
+      "x-forwarded-prefix": `/services/${secret}`,
+    })
+    for (const name of ["cookie", "x-forwarded-for", "x-pcp-peer"]) {
+      expect(headers).not.toHaveProperty(name)
+    }
+  })
+
+  it("leads a redirect of the service's back to its own address", async () => {
+    const secret = await publish()
+    const base = `/services/${secret}`
+
+    for (const [location, expected] of [
+      ["/login?next=1", `${base}/login?next=1`],
+      [`${base}/login`, `${base}/login`],
+      [`http://127.0.0.1:${httpPort}/mcp/`, `${PCP}${base}/mcp/`],
+      [`${PCP}/mcp/`, `${PCP}${base}/mcp/`],
+      ["https://login.example/authorize", "https://login.example/authorize"],
+      ["next", "next"],
+    ]) {
+      serve((_request, response) => response.writeHead(307, { location }).end())
+      const answer = await ask(secret)
+      expect(answer.status).toBe(307)
+      expect(answer.headers.get("location")).toBe(expected)
+    }
+  })
+
+  it("streams, and ends what is open when it is turned off, for good", async () => {
+    const secret = await publish()
+    let open: ServerResponse
+    let closed = false
+    serve((_request, response) => {
+      open = response
+      response.on("close", () => (closed = true))
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      response.write("data: 1\n\n")
+    })
+    const reader = (await ask(secret)).body!.getReader()
+    const next = async () =>
+      new TextDecoder().decode((await reader.read()).value)
+
+    expect(await next()).toBe("data: 1\n\n")
+    open!.write("data: 2\n\n")
+    expect(await next()).toBe("data: 2\n\n")
+
+    expect(await unpublishService(ctx, id)).toMatch(/no longer public/)
+    await expect(reader.read()).rejects.toThrow()
+    await vi.waitFor(() => expect(closed).toBe(true))
+    expect((await ask(secret)).status).toBe(404)
+
+    // On again, it is another address.
+    const again = await publish()
+    expect(again).not.toBe(secret)
+    expect((await ask(secret)).status).toBe(404)
+  })
+
+  it("lets a client that went away go, and takes only so many at once", async () => {
+    const secret = await publish()
+    let waiting = 0
+    serve((_request, response) => {
+      waiting++
+      response.on("close", () => waiting--)
+      response.writeHead(200).write("x")
+    })
+    const client = new AbortController()
+    const answers = await Promise.all(
+      Array.from({ length: 32 }, () =>
+        ask(secret, "/", { signal: client.signal }),
+      ),
+    )
+    expect(answers.every(({ status }) => status === 200)).toBe(true)
+    const refused = await ask(secret)
+    expect(refused.status).toBe(503)
+    expect(refused.headers.get("retry-after")).toBeTruthy()
+
+    client.abort()
+    await vi.waitFor(() => expect(waiting).toBe(0))
+    serve((_request, response) => response.end("hello"))
+    expect((await ask(secret)).status).toBe(200)
+  })
+
+  it("keeps nothing that opens without the address, and never leaves with an export", async () => {
+    const secret = await publish()
+    const row = await db().servicePublication.findFirstOrThrow()
+    const key = await readSecretValue(
+      ctx,
+      (await getServer(ctx, hostId)).authSecretId!,
+    )
+    const stored = Buffer.concat([
+      Buffer.from(JSON.stringify({ ...row, secret: "", target: "" })),
+      Buffer.from(row.secret),
+      Buffer.from(row.target!),
+    ]).toString("latin1")
+
+    for (const plain of [secret, key.slice(60, 100), "127.0.0.1"]) {
+      expect(stored).not.toContain(plain)
+    }
+
+    const file = await exportVault(ctx, "export password 123")
+    const { payload } = await readExport(file, "export password 123")
+    expect(JSON.stringify(payload)).not.toContain(row.secretHash)
+  })
+
+  it("answers nothing while the service is stopped, off or elsewhere, and only at its own port", async () => {
+    const secret = await publish()
+    expect(await (await ask(secret)).text()).toBe("hello")
+
+    await runServiceAction(ctx, id, "stop", FAST)
+    expect((await ask(secret)).status).toBe(503)
+    expect((await serviceView(ctx, id)).publication!.answers).toBe(false)
+    http.removeAllListeners("request")
+    http.on("request", (_request, response: ServerResponse) =>
+      response.end("hello"),
+    )
+    await runServiceAction(ctx, id, "start", FAST)
+    expect((await ask(secret)).status).toBe(200)
+
+    await writeServer(ctx, id, { enabled: false })
+    expect((await ask(secret)).status).toBe(503)
+    await writeServer(ctx, id, { enabled: true })
+
+    // Its port moves: the old one may be another's now, so nothing goes
+    // there, and the next request with the vault's key says where it is.
+    anyPort = true
+    const loaded = await loadService(ctx, id)
+    await changeService(
+      ctx,
+      id,
+      {
+        basis: (await prepareServiceSettings(ctx, id, {
+          server: "docs",
+          publish_ports: [{ container: 5001, host: 41_234 }],
+          reason: "Its port is needed.",
+        }))!.change.basis,
+        definition: null,
+        env: loaded.env,
+        values: loaded.values,
+        publish: {
+          address: "127.0.0.1",
+          ports: [{ container: 5001, host: 41_234 }],
+        },
+      },
+      FAST,
+    )
+    const opened = ssh.connections()
+    expect((await ask(secret)).status).toBe(503)
+    expect(ssh.connections()).toBe(opened)
+    await reconcileServices(ctx, PUBLIC)
+    expect((await ask(secret)).status).toBe(200)
+
+    // The owner no longer trusts the SSH server's host key.
+    await forgetSshHostKey(ctx, hostId)
+    await reconcileServices(ctx, PUBLIC)
+    expect((await ask(secret)).status).toBe(503)
+    await syncServerTools(ctx, await getServer(ctx, hostId), {
+      ...PUBLIC,
+      byOwner: true,
+    })
+    await reconcileServices(ctx, PUBLIC)
+    expect((await ask(secret)).status).toBe(200)
+
+    // What is wrong with the tunnel is said to nobody outside.
+    forwarding = false
+    closeAllSshConnections()
+    const cut = await ask(secret)
+    expect(cut.status).toBe(502)
+    expect(await cut.text()).toBe("This service could not be reached.")
+
+    await removeService(ctx, id, {}, FAST)
+    expect((await ask(secret)).status).toBe(404)
+  })
+
+  it("is never an exit's, which would be an open proxy", async () => {
+    await writeServiceDefinition(ctx, id, {
+      ...(await loadService(ctx, id)).definition,
+      registers: { kind: "exit", port: 5001, protocol: "http" },
+    })
+    await expect(publishService(ctx, id, PUBLIC)).rejects.toThrow(/exit/)
+    expect(await db().servicePublication.count()).toBe(0)
+  })
+
+  it("leads to the port of what the service serves", () => {
+    const ports = [{ container: 1 }, { container: 2 }, { container: 3 }]
+    const of = (change: Partial<ServiceDefinitionInput>) =>
+      publicPort(parseServiceDefinition(definition({ ports, ...change })))
+    const health = { kind: "http", port: 2, path: "/" } as const
+
+    expect(of({ health, registers: { ...MCP, port: 3 } })).toBe(3)
+    expect(of({ health, registers: { kind: "none" } })).toBe(2)
+    expect(of({ health: { kind: "none" }, registers: { kind: "none" } })).toBe(
+      1,
+    )
+  })
+
+  it("is turned on and off by an assistant's proposal, on the owner's yes alone", async () => {
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+      manageEndpoints: true,
+    })
+    const scope: GatewayScope = {
+      ...(await resolveApiToken(token))!,
+      ...PUBLIC,
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+      serverSide,
+    )
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+    const { slug } = await getServer(ctx, id)
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (
+        (await client.callTool(entryCall(name, { server: slug, ...args })))
+          .content as Array<{ text: string }>
+      )[0]!.text
+    const propose = (args: Record<string, unknown>) =>
+      call("change_service", { reason: "A colleague uses it.", ...args })
+    const waiting = async () =>
+      (
+        await db().permissionRequest.findFirstOrThrow({
+          where: { kind: "service_change", status: "pending" },
+        })
+      ).id
+
+    expect(
+      await propose({ public_address: true, container_ports: [5001] }),
+    ).toMatch(/on its own/)
+    expect(await propose({ public_address: false })).not.toMatch(
+      /permissions\//,
+    )
+    expect(await propose({ public_address: true })).toMatch(/permissions\//)
+    expect(await db().servicePublication.count()).toBe(0)
+
+    const view = (await getPermissionView(ctx, await waiting(), PUBLIC))!
+    expect(view.title).toBe("Make Docs service reachable from outside?")
+    expect(view.lines.join("\n")).toContain("port 5001")
+    const done = await decidePermission(
+      ctx,
+      await waiting(),
+      "allow_once",
+      PUBLIC,
+    )
+    const { path } = (await serviceView(ctx, id)).publication!
+    expect(JSON.stringify(done)).toContain(`${PUBLIC.publicUrl}${path}`)
+    expect(path).toMatch(/\/mcp$/)
+
+    // Another token reads that it is public, never the way past its levels.
+    const read = await call("get_service", {})
+    expect(JSON.parse(read).public_address).toBe(true)
+    expect(read).not.toContain(path)
+
+    expect(
+      await propose({ public_address: false, reason: "It is done with it." }),
+    ).toMatch(/permissions\//)
+    await decidePermission(ctx, await waiting(), "allow_once", PUBLIC)
+    expect(await db().servicePublication.count()).toBe(0)
   })
 })

@@ -116,6 +116,15 @@ async function populate() {
       },
     }),
   })
+  // Its public address: its row only.
+  await db().servicePublication.create({
+    data: {
+      id: "pub1",
+      serverId: "svc1",
+      secretHash: "0",
+      secret: new Uint8Array([1]),
+    },
+  })
   // A storage root on an SSH server: rows only, nothing connects here.
   await db().mcpServer.create({
     data: serverCreateData(ctx, {

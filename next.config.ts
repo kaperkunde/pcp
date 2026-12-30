@@ -132,6 +132,20 @@ const nextConfig: NextConfig = {
     // reading it (lib/actions/endpoints.ts, lib/actions/backup.ts).
     serverActions: { bodySizeLimit: "70mb" },
   },
+  // Next.js takes a slash at the end off every address before a route sees
+  // it. A service behind a public address (app/services/) gets its path as
+  // the client sent it: many answer /mcp with a redirect to /mcp/, and the
+  // two would send a client back and forth. Everywhere else it is as it was.
+  skipTrailingSlashRedirect: true,
+  async redirects() {
+    return [
+      {
+        source: "/:first((?!services/|\\.well-known/)[^/]+)/:rest*/",
+        destination: "/:first/:rest*",
+        permanent: true,
+      },
+    ]
+  },
   async headers() {
     return [
       {

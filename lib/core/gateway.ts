@@ -525,6 +525,7 @@ import {
 } from "./repos/assist-link"
 import {
   prepareServiceAccess,
+  prepareServicePublic,
   prepareServiceSettings,
   serviceForAssistant,
   type ServiceSettingsArgs,
@@ -7029,7 +7030,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, and whether what runs in it can use PCP. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, whether what runs in it can use PCP, and whether it has a public address. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()
@@ -7054,7 +7055,7 @@ export function buildGatewayServer(
   register({
     name: "change_service",
     title: "Propose a change to a running service",
-    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, and whether what runs in it (an agent's sessions) can use PCP. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, whether what runs in it (an agent's sessions) can use PCP, and whether apps outside reach it at a public address. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7191,6 +7192,12 @@ export function buildGatewayServer(
         .describe(
           "Alone, with nothing but reason: true proposes that what runs in the service (an agent's sessions) can use PCP, with a token PCP makes for it; the owner chooses what that token reaches, and you never see it. false proposes taking it away.",
         ),
+      public_address: z
+        .boolean()
+        .optional()
+        .describe(
+          "Alone, with nothing but reason: true proposes a public address on PCP for the service, where clients outside reach it directly (an MCP client, a webhook) without PCP's levels or sign-in; the service itself says who may use it. The answer once the owner agreed has the address. false proposes turning it off for everyone.",
+        ),
       reason: z
         .string()
         .max(4 * MAX_SIGN_IN_REASON)
@@ -7222,9 +7229,11 @@ export function buildGatewayServer(
       }
 
       const ask = await (
-        args.pcp_access === undefined
-          ? prepareServiceSettings
-          : prepareServiceAccess
+        args.pcp_access !== undefined
+          ? prepareServiceAccess
+          : args.public_address !== undefined
+            ? prepareServicePublic
+            : prepareServiceSettings
       )(scope.ctx, server.id, args)
 
       return ask
