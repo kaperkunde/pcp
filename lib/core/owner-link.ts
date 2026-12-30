@@ -1,6 +1,6 @@
 /**
  * How an assistant hands the owner a link to PCP's page: a markdown link
- * with a few words naming the action, last in its reply. It may keep
+ * with a few words naming the action, last in its message. It may keep
  * working first and hand over several, each on a line of its own at the end.
  * Last, because some apps fold away what an assistant wrote before a tool
  * call, and the owner never sees it; a markdown link, because an app that
@@ -19,7 +19,7 @@ import {
 
 /** The rule, in the words instructions and tool descriptions use. */
 export const OWNER_LINK_RULE =
-  "You may keep working and gather several links to PCP: end your reply with every one of them, each as a markdown link with a short label naming the action, on a line of its own; never paste the bare address, and call no tool after them in this reply, as some apps hide the text written before a tool call."
+  "You may keep working and gather several links to PCP. Send each as a markdown link with a short label naming the action, on a line of its own and never paste the bare address. For check_permission, use a separate visible message and keep working when possible. Only if that is unavailable or the links are for other tasks, end your reply with every one of them and call no tool after them. Some apps hide the text written before a tool call."
 
 /**
  * When to check on what the owner was handed a link for: on their next
@@ -37,16 +37,12 @@ export function nextMessageCheck(
 }
 
 /**
- * The other way to hear of the owner's answer: a check that keeps waiting
- * while the conversation goes on, so nobody has to say "done". Only where
- * the link was delivered apart from it, since a tool call after a link can
- * hide the link (OWNER_LINK_RULE). Whether an app can do that differs per
- * surface of one app (its chat, its voice) and nothing it sends says so, so
- * this is the assistant's to judge, never a client profile's; in doubt it is
- * nextMessageCheck. It always stands beside that one.
+ * The assistant knows which delivery tools its current surface offers.
+ * PCP cannot infer that from the client name. Keep nextMessageCheck as
+ * the fallback when the link would disappear during a check.
  */
 export function backgroundCheck(call: string): string {
-  return `Do not wait for that message where your app lets you work on after the owner has the link (a background task, or a voice call with the link already sent to the chat as its own message): keep ${call} running there, called again each time it gives up, without sending the link again, until the request is answered or ends, then go on with the task. If you are not sure the link stays visible, wait for their message. Never say it is still waiting without a check made just then.`
+  return `If not already sent, deliver the link once in a separate message that stays visible during tool calls (use send_message_to_user_async if available, or a persistent chat update). Immediately after the owner has the link, continue in the same turn or a background task: keep ${call} running there, repeating on timeout without sending the link again until the request is answered or ends. Follow the result without asking for a reply. If you cannot deliver the link this way and keep working, put it last in your final reply and check on their next message. Never say it is still waiting without a check made just then.`
 }
 
 /** nextMessageCheck for a permission request, in tool descriptions. */
@@ -85,5 +81,5 @@ export function markdownLink(label: string, url: string): string {
  * does there.
  */
 export function linkLastText(url: string, label: string): string {
-  return `${OWNER_LINK_RULE} Hand this one over as it is below.\n${markdownLink(label, url)}`
+  return `${OWNER_LINK_RULE} If not already sent, hand this one over as it is below.\n${markdownLink(label, url)}`
 }

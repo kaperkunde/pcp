@@ -452,9 +452,15 @@ describe("PCP's own tools", () => {
       keyRules({ skills: false, memories: false }).join("\n"),
     ]
 
+    for (const tier of ["read", "write", "destructive"]) {
+      const entry = everyTool.find((tool) => tool.name === `execute_${tier}`)
+      expect(entry?.description).toContain("in the same turn")
+    }
+
     for (const rule of rules) {
       expect(rule).toMatch(/keep (it|that check) running there/)
-      expect(rule).toMatch(/If you are not sure the link stays visible/)
+      expect(rule).toContain("in the same turn")
+      expect(rule).not.toContain("never in the same reply")
     }
   })
 

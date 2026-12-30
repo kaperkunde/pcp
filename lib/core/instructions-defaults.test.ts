@@ -151,11 +151,11 @@ describe("PCP's suggested instructions", () => {
       conflicts: 0,
     })
   })
+
   it("send software to services and a refused fetch to PCP from version 9, offered as a merge (#166, #168)", () => {
     const v8 = templateText(8)!
     const v9 = templateText(9)!
 
-    expect(currentTemplate().version).toBe(9)
     expect(v9).toContain("propose it as a service with register_server")
     expect(v9).toContain("web_fetch or browser before you say you cannot")
     // Only those two lines are new.
@@ -168,6 +168,17 @@ describe("PCP's suggested instructions", () => {
     const mine = `${v8}\n- Answer in Dutch.`
     expect(mergeLines(v8, mine, v9)).toEqual({
       text: `${v9}\n- Answer in Dutch.`,
+      conflicts: 0,
+    })
+  })
+
+  it("offers same-turn approval checks without replacing custom instructions", () => {
+    const base = templateText(9)!
+    const current = currentTemplate().text
+    expect(current).toContain("same turn")
+    expect(current).toContain("next message")
+    expect(mergeLines(base, `${base}\n- Be brief.`, current)).toEqual({
+      text: `${current}\n- Be brief.`,
       conflicts: 0,
     })
   })

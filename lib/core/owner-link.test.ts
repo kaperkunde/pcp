@@ -61,12 +61,12 @@ describe("linkLastText", () => {
     expect(text.split("\n")).toHaveLength(2)
   })
 
-  it("lets an assistant gather several links, all at the end with no tool after them", () => {
+  it("lets an assistant gather several links, keeping them last when separate delivery is unavailable", () => {
     expect(OWNER_LINK_RULE).toMatch(/keep working/)
     expect(OWNER_LINK_RULE).toMatch(/several links/)
     expect(OWNER_LINK_RULE).toMatch(/each as a markdown link/)
     expect(OWNER_LINK_RULE).toMatch(/on a line of its own/)
-    expect(OWNER_LINK_RULE).toMatch(/call no tool after them/)
+    expect(OWNER_LINK_RULE).toMatch(/Only if .*call no tool after them/)
     expect(OWNER_LINK_RULE).toMatch(/hide the text written before a tool call/)
   })
 })
@@ -79,7 +79,9 @@ describe("backgroundCheck", () => {
     expect(said).toMatch(/after the owner has the link/)
     expect(said).toMatch(/without sending the link again/)
     expect(said).toMatch(/until the request is answered or ends/)
-    expect(said).toMatch(/If you are not sure[^.]*wait for their message/)
+    expect(said).toContain("send_message_to_user_async")
+    expect(said).toContain("in the same turn")
+    expect(said).toContain("final reply and check on their next message")
     expect(said).toMatch(/Never say it is still waiting without a check/)
   })
 })

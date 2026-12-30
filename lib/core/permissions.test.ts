@@ -1355,6 +1355,7 @@ describe("check_permission", () => {
       `On the owner's next message, whatever it says, call check_permission with id "${id}" again before you send the link again`,
     )
     // A check kept in the background goes on, and does not send it again.
+    expect(textOf(late)).not.toContain("Stop here")
     expect(textOf(late)).toContain(backgroundCheck("that check"))
     expect(textOf(late).split("\n").at(-1)).toBe(
       `[Allow postcards/add_numbers?](${PUBLIC_URL}/permissions/${id})`,

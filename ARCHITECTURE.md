@@ -7401,25 +7401,17 @@ cannot start a turn, and an answer on PCP's page reaches no app. The link
 has to be the last thing in the assistant's reply, with no tool call after
 it: Claude's apps fold the text an assistant writes before a tool call into
 that call's row and show a summary of their own, so a link followed by
-`check_permission` in the same reply was often never seen. So the result
-says to end the reply with the link (`owner-link.ts: linkLastText`, the link
-on its own last line as a markdown link whose label names the action, such
-as `[Allow gmail-imap/send_email?](…)`: an app that reads the reply aloud
-says the label rather than an address of ids, so the bare address is never
-to be pasted). An assistant may keep working after a call that asks, and
-gather several links in one reply: it puts every one of them at the end,
-each on a line of its own, and calls no tool after them (`OWNER_LINK_RULE`).
-The result also says to call `check_permission` on the owner's next message,
-whatever it says, before sending the link again or assuming the request is
-still open (`owner-link.ts: nextMessageCheck`): the owner's words rarely say
-whether they answered, and an assistant that waited to be told sent links
-again for requests already decided. Where the app lets the assistant work on
-once the link is delivered (a background task, a voice call whose link went to
-the chat as a message of its own), it is told to keep that check running there
-instead, without sending the link again, so the owner need not say they are
-done (`backgroundCheck`). Nothing a client sends says whether it can, and it
-differs between surfaces of one app, so the assistant judges it and falls back
-to the next message when unsure. In case they are still on it, the check holds the call while
+`check_permission` in the same reply was often never seen. For permissions,
+the assistant should first deliver the link in a separate message that
+remains accessible during tool calls. It can then repeat `check_permission`
+in the same turn or in the background until the request ends, without
+sending the link again (`owner-link.ts: backgroundCheck`). The assistant
+judges which message tools are available on its current surface.
+Where it cannot do both, it ends the reply with the links and calls no more
+tools until the owner's next message, whatever it says (`nextMessageCheck`).
+Each link goes on its own line with a short markdown action label so voice
+clients read the label aloud instead of the address (`OWNER_LINK_RULE`).
+In case they are still on it, the check holds the call while
 the request is open (`waitForOwner`, `@kaperkunde/mcp/owner`: up to 45 seconds, under the
 minute at which clients and proxies give up, checking every second, and
 dropping out when the client goes away) and answers as soon as they have.

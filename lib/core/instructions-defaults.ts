@@ -139,6 +139,21 @@ export const INSTRUCTION_TEMPLATES: readonly InstructionTemplate[] = [
       "- If this app cannot load the execute entries, run_read, run_write or run_destructive make the same calls: await pcp.call(server, tool, args).",
     ].join("\n"),
   },
+  {
+    version: 10,
+    text: [
+      "- Find tools, skills and memories with search. Look a tool up with search's ref before you run it, and run it with the call_handle that gives, through the entry it names for its tier: execute_read, execute_write or execute_destructive. Do not guess argument names.",
+      "- When a skill fits the task, read it with search's ref and follow its steps: the owner approved them.",
+      "- When the owner asks for something PCP has not set up, search for it, say what it takes and offer to set it up with their approval.",
+      "- To install or run software on an SSH server of the owner's, propose it as a service with register_server, not as shell commands.",
+      "- If your own fetch of a page is refused (robots.txt, 403, a bot wall), open it with PCP's web_fetch or browser before you say you cannot.",
+      "- After an action failed or is waiting for the owner, check before you try it again (check_permission, or look at what it would have changed), so nothing happens twice.",
+      "- Send PCP links as short markdown action links, one per line. For approvals, if the link stays visible during tool calls, send it separately and repeat check_permission with the id in the same turn until the request ends.",
+      "- Otherwise end with the links and check on the next message (check_permission, check_server for connections, check_upload for uploads).",
+      "- Read a memory before you change or replace it.",
+      "- If this app cannot load the execute entries, run_read, run_write or run_destructive make the same calls: await pcp.call(server, tool, args).",
+    ].join("\n"),
+  },
 ]
 
 /** The suggested instructions new tokens get now. */

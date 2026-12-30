@@ -468,13 +468,11 @@ import {
  * owner answers; decidePermission() runs the call, once. Nothing here
  * trusts the assistant: only the owner's answer on that page runs anything.
  *
- * The assistant ends its reply with the link and calls check_permission
- * on the owner's next message, whatever it says (their words rarely say
- * whether they answered), or keeps it waiting in the background where its
- * app can; it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
- * apps fold the text written before a tool call into the tool's row and
- * show a summary of their own, so a link followed by check_permission in
- * the same reply was often never seen. Prompts in the client (elicitation)
+ * With a separately delivered link the assistant can keep calling
+ * check_permission while the owner decides (lib/core/owner-wait.ts).
+ * Apps may fold text before a tool call out of sight. Where separate
+ * delivery is unavailable, the link closes the reply and the assistant
+ * checks on the owner's next message. Prompts in the client (elicitation)
  * and PCP's own panel (MCP Apps) were tried first and dropped: Claude's
  * apps stalled on prompts, and showed a panel they rebuilt with its first
  * question again, unable to ask PCP for the answer.
@@ -6858,7 +6856,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless this check runs in the background. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -7070,7 +7068,7 @@ export async function checkPermissions(
 
   const tail =
     links.length > 0
-      ? `\n\n${checks.join(" ")} ${OWNER_LINK_RULE} Hand these over as they are below.\n${links.join("\n")}`
+      ? `\n\n${checks.join(" ")} ${OWNER_LINK_RULE} Hand over only links not already sent.\n${links.join("\n")}`
       : ""
 
   return { entries, text: `${lines.join("\n\n")}${tail}`, told }

@@ -4703,7 +4703,7 @@ export function buildGatewayServer(
       {
         name: callEntryFor(tier),
         title: `Execute a ${TOOL_TIER_LABELS[tier]} tool`,
-        description: `${CALL_LEADS[tier]} Takes one of the owner's tools by the call_handle search gives for its ref, or one of PCP's own by its name (tool), with the arguments its inputSchema asks for, checked before anything runs; PCP adds the credentials, which you never see. A tool the owner has not allowed yet answers "Not done yet" with a link: end your reply with it, as the answer says. ${CHECK_PERMISSION_NEXT}${tier === "read" ? "" : ` The same call (tool and arguments) made again within ${DUPLICATE_WINDOW_WORDS} is not run twice: the answer says how the first one went (code duplicate_call); rerun with a reason makes it again on purpose.`} A long JSON answer comes back as a preview: pass fields for the parts you need. search with ref "${callEntryFor(tier)}" explains fields, decode and keep in full.`,
+        description: `${CALL_LEADS[tier]} Takes one of the owner's tools by the call_handle search gives for its ref, or one of PCP's own by its name (tool), with the arguments its inputSchema asks for, checked before anything runs; PCP adds the credentials, which you never see. A tool the owner has not allowed yet answers "Not done yet" with a link. Send it in a separate visible message and start check_permission in the same turn if possible. Otherwise end your reply with it. ${CHECK_PERMISSION_NEXT}${tier === "read" ? "" : ` The same call (tool and arguments) made again within ${DUPLICATE_WINDOW_WORDS} is not run twice: the answer says how the first one went (code duplicate_call); rerun with a reason makes it again on purpose.`} A long JSON answer comes back as a preview: pass fields for the parts you need. search with ref "${callEntryFor(tier)}" explains fields, decode and keep in full.`,
         input: z
           .object({
             ...call.shape,
@@ -5865,7 +5865,7 @@ export function buildGatewayServer(
   register({
     name: "check_permission",
     title: "Check a permission request",
-    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; never in the same reply as the link (that would hide the link in some apps). ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; in the background, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour.`,
+    description: `Check permission requests' outcomes: whether the owner answered each, and how. ${backgroundCheck("it")} ${CHECK_PERMISSION_NEXT} It waits up to 45 seconds. Pass the request id, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). Repeat with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour.`,
     input: z
       .object({
         id: z
