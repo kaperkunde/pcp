@@ -2,6 +2,8 @@ import { watchApprovals } from "@/lib/core/voice/approvals"
 import { freeForWords } from "@/lib/core/voice/background"
 import {
   deviceChannel,
+  noteComing,
+  type PostedTurn,
   postTurn,
   turnNotSent,
   turnSent,
@@ -21,8 +23,15 @@ export const POST = voiceRoute(
     const voiceId = voiceIdOf(params.voice_id)
     watchApprovals()
     const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
-    await checkCompaction(scope, channel, body)
-    const posted = postTurn(channel, body)
+    const arrived = noteComing(channel, body)
+    let posted: PostedTurn
+
+    try {
+      await checkCompaction(scope, channel, body)
+      posted = postTurn(channel, body)
+    } finally {
+      arrived()
+    }
 
     if (posted.route === "message") {
       try {
@@ -38,8 +47,9 @@ export const POST = voiceRoute(
         throw error
       }
 
-      turnSent(channel, body.turn_id)
-      freeForWords(scope, channel, posted.sessionId)
+      if (turnSent(channel, body.turn_id)) {
+        freeForWords(scope, channel, posted.sessionId)
+      }
     }
 
     return { turn_id: body.turn_id, n: body.n, route: posted.route }

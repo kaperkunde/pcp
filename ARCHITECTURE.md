@@ -5787,6 +5787,28 @@ has `reply_due`, which asks for one short line before any other work, also at
 the end of its text. It is a nudge, never a refusal: a session may keep quiet
 when asked to.
 
+The owner may say more while the session writes. A line written before it read
+their newest words is not said (`channel.ts holdBack`, for `speak` and `ask`):
+the answer has those words and `not_spoken`, and the session makes one answer of
+both. PCP can tell in three ways. The words still wait in the inbox or are on
+their way in or out: a line waits for a turn that is being taken in
+(`noteComing`). They went as a message, and the session says with `turn`, the
+newest turn it has read, that it had not read them. Or it says nothing of that,
+and the message went less than `MESSAGE_READ_AFTER_MS` ago, or a `listen` called
+together with the line took them (`CALLED_TOGETHER_MS`). A turn holds back
+only what was written before the session got it, so the next line is said. A nod
+("okay", "uh-huh": `turn-text.ts changesAnswer`), a turn the phone answered
+itself and news without words hold back nothing. A line that was already on its
+way to the phone when the turn came, sent at most `CROSSED_LINE_MS` before and
+not begun, is taken back with `say_cancel`, and the turn names it in `not_said`;
+not where the turn's `local` tells of it, as an app does that holds it itself.
+
+The line is kept, in memory: the session's next line takes its place. If none
+comes in `KEPT_LINE_AFTER_MS`, or the session listens again though it was told,
+the owner hears it as it was, and `phone_said` says so. A `working` line is not
+kept. A `listen` that was called together with the line answers at once, since
+the session reads neither answer before it has both.
+
 A turn sent as a message stays in the session's context for the rest of the
 call, so it is only `[voice N]` and the words, with a line in brackets for what
 else happened: a tap, or the last words heard of a line they interrupted. The

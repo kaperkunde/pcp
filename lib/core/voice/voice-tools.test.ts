@@ -12,11 +12,13 @@ import {
   deviceChannel,
   forgetChannels,
   moveCall,
+  noteComing,
   noteCompacted,
   noteFallback,
   openStream,
   postTurn,
   reportSay,
+  sayKept,
   setCallState,
   turnNotSent,
   turnSent,
@@ -24,6 +26,7 @@ import {
 } from "./channel"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
+import { KEPT_LINE_AFTER_MS, MESSAGE_READ_AFTER_MS } from "./limits"
 import { sessionTask } from "./session-task"
 import { TURN_BODY, type TurnBody } from "./turns"
 
@@ -58,6 +61,7 @@ type Structured = {
   reply_due: string | null
   phone_said?: string
   rules?: string
+  not_spoken?: string
   turns: Array<Record<string, unknown> & { heard: string }>
 }
 
@@ -600,7 +604,14 @@ describe("listen, and words that go as a message", () => {
     send("What is on tomorrow?")
     await run("speak", { voice_id: VOICE, text: "Hello." })
 
-    expect((await listen()).structuredContent.state).toBe("message")
+    // Called with that line, so it may not know yet that it was not said.
+    const answer = await listen()
+    expect(answer.structuredContent).toMatchObject({
+      state: "heard",
+      turns: [],
+      not_spoken: expect.any(String),
+    })
+    expect(answer.structuredContent.reply_due).not.toBeNull()
   })
 
   it("still answers when the phone said a line in its place", async () => {
@@ -636,14 +647,337 @@ describe("listen, and words that go as a message", () => {
   it("does not end a question that was asked meanwhile", async () => {
     phoneOn()
     const { body } = post("What is on tomorrow?")
-    const asking = run("ask", { voice_id: VOICE, question: "Shall I?" })
+    const asking = run("ask", {
+      voice_id: VOICE,
+      question: "Shall I?",
+      turn: body.n,
+    })
     await eventually(() => channel.held !== null)
+    reportSay(channel, says().at(-1)!.data.say_id, "started")
     turnSent(channel, body.turn_id)
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(channel.held).not.toBeNull()
     post("Yes")
 
     expect((await asking).structuredContent.answered).toBe(true)
+  })
+})
+
+describe("a line written before the owner's newest words", () => {
+  const speak = (text: string, over: Record<string, unknown> = {}) =>
+    run("speak", { voice_id: VOICE, text, ...over })
+  const listen = (seconds = 1) =>
+    run("listen", { voice_id: VOICE, timeout_seconds: seconds })
+  const spoken = () => says().map((each) => each.data.text)
+  const cancelled = () =>
+    events
+      .filter((each) => each.event === "say_cancel")
+      .flatMap((each) => each.data.say_ids)
+  /** A turn that goes to the session as a message. */
+  const send = (heard: string) => {
+    const body = turn({ heard, session_id: "s1", session_attached: true })
+    expect(postTurn(channel, body).route).toBe("message")
+    return body
+  }
+  /** The session had its time to come back. */
+  const nothingComes = () => sayKept(channel)
+
+  afterEach(() => vi.useRealTimers())
+
+  it("goes back with those words, and one answer covers both", async () => {
+    phoneOn()
+    const body = turn({ heard: "And the day after?" })
+    postTurn(channel, body)
+    const back = await speak("Tomorrow is the dentist.")
+
+    expect(back.structuredContent).toMatchObject({
+      say_id: null,
+      delivered: false,
+      spoken: null,
+      turns: [{ n: body.n, heard: "And the day after?" }],
+      reply_due: expect.any(String),
+    })
+    expect(back.structuredContent.not_spoken).toContain(`"turn": ${body.n}`)
+    expect(back.content[0]!.text).toContain("Not said")
+    expect(back.content[0]!.text).not.toContain("too: do not answer")
+    expect(spoken()).toEqual([])
+
+    const both = await speak("The dentist, and then nothing.", { turn: body.n })
+    expect(both.structuredContent.not_spoken).toBeUndefined()
+    expect(spoken()).toEqual(["The dentist, and then nothing."])
+    expect(channel.kept).toBeNull()
+  })
+
+  it("waits for a turn that PCP is still taking in", async () => {
+    phoneOn()
+    const body = turn({ heard: "And the day after?" })
+    const arrived = noteComing(channel, body)
+    const waiting = speak("Tomorrow is the dentist.")
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(spoken()).toEqual([])
+    arrived()
+    postTurn(channel, body)
+
+    expect((await waiting).structuredContent.turns).toHaveLength(1)
+    expect(spoken()).toEqual([])
+  })
+
+  it("goes back while the words are on their way as a message", async () => {
+    phoneOn()
+    const body = send("And the day after?")
+    const back = await speak("Tomorrow is the dentist.")
+    expect(back.structuredContent.turns).toMatchObject([{ n: body.n }])
+    expect(back.structuredContent.not_spoken).toContain("message too")
+
+    // It has them: whether the message arrives changes nothing any more.
+    expect(turnSent(channel, body.turn_id)).toBe(false)
+    expect(postTurn(channel, body).route).toBe("duplicate")
+    await speak("Both.", { turn: body.n })
+    expect(spoken()).toEqual(["Both."])
+    expect((await listen()).structuredContent.state).toBe("silence")
+  })
+
+  it("goes back for a message it says it had not read, however long ago", async () => {
+    phoneOn()
+    const body = send("And the day after?")
+    turnSent(channel, body.turn_id)
+    channel.unreadSince! -= 60_000
+    const back = await speak("Tomorrow is the dentist.", { turn: body.n - 1 })
+    expect(back.structuredContent.turns).toMatchObject([{ n: body.n }])
+    expect(spoken()).toEqual([])
+  })
+
+  it("is said at once by a session that read the message", async () => {
+    phoneOn()
+    const quick = send("And the day after?")
+    turnSent(channel, quick.turn_id)
+    await speak("Nothing then.", { turn: quick.n })
+    reportSay(channel, says()[0]!.data.say_id, "started")
+
+    // One that does not say what it read had time to.
+    const slow = send("And Friday?")
+    turnSent(channel, slow.turn_id)
+    channel.unreadSince! -= 2 * MESSAGE_READ_AFTER_MS
+    await speak("The hairdresser.")
+    expect(spoken()).toEqual(["Nothing then.", "The hairdresser."])
+  })
+
+  it("makes one answer of several quick messages", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "Which day is best?" }))
+    expect((await speak("One.")).structuredContent.turns).toHaveLength(1)
+    postTurn(channel, turn({ heard: "Not Monday." }))
+    postTurn(channel, turn({ heard: "And in the morning." }))
+    expect(
+      (await speak("Two.", { turn: n - 2 })).structuredContent.turns,
+    ).toMatchObject([
+      { heard: "Not Monday." },
+      { heard: "And in the morning." },
+    ])
+    await speak("Tuesday morning.", { turn: n })
+
+    expect(spoken()).toEqual(["Tuesday morning."])
+    expect(channel.kept).toBeNull()
+  })
+
+  it.each(["Okay.", "Uh-huh", "Oké, prima", "Mm-hm"])(
+    "is said after %s all the same",
+    async (heard) => {
+      phoneOn()
+      postTurn(channel, turn({ heard }))
+      const answer = await speak("Tomorrow is the dentist.")
+
+      expect(spoken()).toEqual(["Tomorrow is the dentist."])
+      expect(answer.structuredContent.turns).toMatchObject([{ heard }])
+    },
+  )
+
+  it.each([
+    ["words of its own", { heard: "Okay, but Friday?" }],
+    ["a question", { heard: "Huh?" }],
+    ["an answer", { heard: "Okay", answer_to: "say_000000000000" }],
+  ])("goes back for %s", async (_what, over) => {
+    phoneOn()
+    postTurn(channel, turn(over))
+    await speak("Tomorrow is the dentist.")
+    expect(spoken()).toEqual([])
+  })
+
+  it("is said after all when nothing comes in its place", async () => {
+    channel.canShow = true
+    phoneOn()
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const back = await speak("The dentist, see [it](https://example.com/a).")
+    expect(back.structuredContent.shown).toBe("no")
+    vi.advanceTimersByTime(KEPT_LINE_AFTER_MS - 1)
+    expect(spoken()).toEqual([])
+    vi.advanceTimersByTime(1)
+    vi.useRealTimers()
+    expect(spoken()).toEqual(["The dentist, see it."])
+    expect(shows()[0]!.data.say_id).toBe(says()[0]!.data.say_id)
+    reportSay(channel, says()[0]!.data.say_id, "started")
+
+    // It still owes an answer to the rest, and learns what they heard.
+    const answer = await speak("Then you are free.", { turn: n })
+    expect(answer.structuredContent.phone_said).toContain(
+      "The dentist, see it.",
+    )
+    expect(cancelled()).toEqual([])
+  })
+
+  it("makes way for the answer also when it was said late but not begun", async () => {
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    await speak("The dentist.")
+    nothingComes()
+    phoneOn()
+    expect(
+      events[1]!.data.says.map((each: { text: string }) => each.text),
+    ).toEqual(["The dentist."])
+    const answer = await speak("Both.", { turn: n })
+
+    expect(cancelled()).toHaveLength(1)
+    expect(answer.structuredContent.phone_said).toBeUndefined()
+  })
+
+  it("is not said once the call has ended", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    await speak("The dentist.")
+    setCallState(channel, "ended")
+    expect(channel.kept).toBeNull()
+  })
+
+  it("does not keep what it was about to do", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "Never mind, call Anna." }))
+    const back = await speak("I'll look for the mail.", { working: true })
+    expect(back.structuredContent.not_spoken).not.toContain("seconds")
+    nothingComes()
+    expect(spoken()).toEqual([])
+  })
+
+  it("is told to a listen called with it, and said when that comes again", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    await speak("The dentist.")
+    expect((await listen(30)).structuredContent).toMatchObject({
+      state: "heard",
+      turns: [],
+      not_spoken: expect.any(String),
+    })
+    expect(spoken()).toEqual([])
+
+    expect((await listen()).structuredContent.state).toBe("silence")
+    expect(spoken()).toEqual(["The dentist."])
+  })
+
+  it("goes back also when a listen called with it took the words", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    expect((await listen()).structuredContent.turns).toHaveLength(1)
+    await speak("The dentist.")
+    expect(spoken()).toEqual([])
+  })
+
+  it("ends a listen that holds for the message with those words", async () => {
+    phoneOn()
+    send("And the day after?")
+    const listening = listen(30)
+    await eventually(() => channel.held !== null)
+    await speak("The dentist.")
+
+    expect((await listening).structuredContent.state).toBe("heard")
+    expect(spoken()).toEqual([])
+  })
+
+  it("goes back with a second one that was called with it", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "And the day after?" }))
+    await Promise.all([speak("The dentist."), speak("At nine.")])
+    expect(spoken()).toEqual([])
+    nothingComes()
+    expect(spoken()).toEqual(["The dentist.", "At nine."])
+  })
+
+  it("holds a question back as well", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "Make it Friday." }))
+    const answer = await run("ask", { voice_id: VOICE, question: "Which day?" })
+
+    expect(answer.structuredContent).toMatchObject({
+      ask_id: null,
+      answered: false,
+      turns: [{ heard: "Make it Friday." }],
+      not_spoken: expect.any(String),
+    })
+    expect(spoken()).toEqual([])
+  })
+
+  describe("that crossed them on the way to the phone", () => {
+    it("is taken back, and the turn tells of it", async () => {
+      phoneOn()
+      await speak("[warm] Tomorrow is the dentist.")
+      const id = says()[0]!.data.say_id
+      postTurn(channel, turn({ heard: "And the day after?" }))
+      expect(cancelled()).toEqual([id])
+
+      const heard = await listen()
+      expect(heard.structuredContent.turns[0]).toMatchObject({
+        not_said: ["[warm] Tomorrow is the dentist."],
+      })
+      expect(heard.content[0]!.text).toContain("was not said")
+      nothingComes()
+      expect(spoken()).toHaveLength(2)
+    })
+
+    it("tells of it in a message too", async () => {
+      phoneOn()
+      await speak("Tomorrow is the dentist.")
+      const body = turn({
+        heard: "And Friday?",
+        session_id: "s1",
+        session_attached: true,
+      })
+      expect(postTurn(channel, body)).toMatchObject({
+        message: expect.stringContaining("Tomorrow is the dentist."),
+      })
+    })
+
+    it.each([
+      ["began", "started", []],
+      [
+        "the phone holds and tells of",
+        null,
+        [
+          {
+            kind: "reply" as const,
+            text: "Waiting here: Tomorrow is the dentist.",
+            at: "",
+          },
+        ],
+      ],
+    ])("is left to the phone when it %s", async (_what, state, local) => {
+      phoneOn()
+      await speak("[warm] Tomorrow is the dentist.")
+      const id = says()[0]!.data.say_id
+      if (state) reportSay(channel, id, "started")
+      postTurn(channel, turn({ heard: "And the day after?", local }))
+      expect(cancelled()).toEqual([])
+      expect(channel.kept).toBeNull()
+    })
+
+    it("is no question that the words answer", async () => {
+      phoneOn()
+      const asking = run("ask", { voice_id: VOICE, question: "Which day?" })
+      await eventually(() => channel.held !== null)
+      postTurn(channel, turn({ heard: "Call Anna first." }))
+
+      expect((await asking).structuredContent).toMatchObject({
+        answered: false,
+        turns: [{ not_said: ["Which day?"] }],
+      })
+    })
   })
 })
 
@@ -703,6 +1037,7 @@ describe("a reply the owner waits for", () => {
     phoneOn()
     const waiting = run("ask", { voice_id: VOICE, question: "Shall I?" })
     await eventually(() => channel.held !== null)
+    reportSay(channel, says().at(-1)!.data.say_id, "started")
     postTurn(channel, turn())
 
     expect((await waiting).structuredContent).toMatchObject({
@@ -1106,6 +1441,7 @@ describe("ask", () => {
     phoneOn()
     const waiting = ask()
     await eventually(() => channel.held !== null)
+    reportSay(channel, says().at(-1)!.data.say_id, "started")
     postTurn(channel, turn({ heard: "Make it Monday" }))
 
     expect((await waiting).structuredContent.answer).toEqual({

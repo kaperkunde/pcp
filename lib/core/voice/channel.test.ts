@@ -6,6 +6,7 @@ import {
   endVaultChannels,
   forgetChannels,
   hold,
+  holdBack,
   openStream,
   postTurn,
   reportSay,
@@ -21,7 +22,12 @@ import {
   type StreamSink,
 } from "./channel"
 import { newSayId, newTurnId } from "./ids"
-import { MAX_INBOX_TURNS, MAX_WAITING_SAYS, SAY_TTL_MS } from "./limits"
+import {
+  KEPT_LINE_AFTER_MS,
+  MAX_INBOX_TURNS,
+  MAX_WAITING_SAYS,
+  SAY_TTL_MS,
+} from "./limits"
 import { callDevice, forgetVoiceLink } from "./link"
 import type { TurnBody } from "./turns"
 
@@ -314,6 +320,34 @@ describe("what is said", () => {
     expect(code(() => reportSay(channel, newSayId(), "finished"))).toBe(
       "not_found",
     )
+  })
+})
+
+describe("a line that was held back", () => {
+  const heldBack = () => {
+    vi.useFakeTimers()
+    const channel = open()
+    const { of } = phone(channel)
+    postTurn(channel, turn())
+    const held = holdBack(channel, { input: line("Hello."), content: null })
+    expect(held).not.toBeNull()
+
+    return () => of("say").map((each) => each.data.text)
+  }
+
+  it("is said when nothing comes in its place", () => {
+    const spoken = heldBack()
+    vi.advanceTimersByTime(KEPT_LINE_AFTER_MS)
+
+    expect(spoken()).toEqual(["Hello."])
+  })
+
+  it("is not said any more once its channel is forgotten", () => {
+    const spoken = heldBack()
+    forgetChannels()
+    vi.advanceTimersByTime(KEPT_LINE_AFTER_MS)
+
+    expect(spoken()).toEqual([])
   })
 })
 

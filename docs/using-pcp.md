@@ -731,6 +731,12 @@ link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
 
+If you say something more while the assistant is still working on its answer, PCP
+does not let the older answer through. The assistant gets it back with your new
+words and makes one answer of both. An "okay" or "uh-huh" holds nothing back. If
+the assistant does not come back within about ten seconds, you hear the older
+answer after all.
+
 When you ask something that takes a while, the assistant is asked to say first
 what it is going to do. If it stays silent, the app may say a short line
 itself, if your version can, from what the assistant is doing: its status, or

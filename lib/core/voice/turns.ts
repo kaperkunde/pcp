@@ -101,6 +101,12 @@ export const SESSION_TURN = z.object({
     .describe("They cut that line off: the last words of it they heard."),
   answer_to: z.string().optional(),
   option: z.object({ id: z.string(), label: z.string() }).optional(),
+  not_said: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "How lines of yours began that they did not hear, since they spoke first: answer both in one line.",
+    ),
 })
 
 export type SessionTurn = z.infer<typeof SESSION_TURN>
@@ -119,6 +125,8 @@ export type KeptTurn = {
   interrupted: { say_id: string; spoken: string } | null
   answer_to: string | null
   option: { id: string; label: string } | null
+  /** The start of each line that crossed it on the way and was taken back. */
+  not_said?: string[]
 }
 
 /**
@@ -169,5 +177,6 @@ export function sessionTurn(turn: KeptTurn): SessionTurn {
     ...(turn.interrupted ? { interrupted: turn.interrupted } : {}),
     ...(turn.answer_to ? { answer_to: turn.answer_to } : {}),
     ...(turn.option ? { option: turn.option } : {}),
+    ...(turn.not_said ? { not_said: turn.not_said } : {}),
   }
 }
