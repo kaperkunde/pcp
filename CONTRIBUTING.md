@@ -59,8 +59,8 @@ a release builds both with the desktop apps): the Touch ID keychain module,
 built for both Mac architectures and loaded once on a macOS runner, and the
 Windows app, packaged without its installer. A pull request that changes the
 `Dockerfile`, a file it takes by name or the Node version also builds the
-Docker image, for amd64, without publishing it
-(`.github/workflows/docker-build.yml`). A push to `develop` then builds
+Docker image, for amd64, and takes a database snapshot in it, without
+publishing it (`.github/workflows/docker-build.yml`). A push to `develop` then builds
 its images, and a push to `main` runs the release workflow (both below); a
 push to any other branch runs nothing.
 
