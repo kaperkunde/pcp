@@ -271,6 +271,19 @@ async function sshServer(ctx: VaultContext, id: string) {
 }
 
 /**
+ * Ends what still leads to the server as it was: its connections, and what
+ * the public address of a service on it opens (services/publication.ts),
+ * sealed again by the next request with the vault's key.
+ */
+async function disconnect(id: string): Promise<void> {
+  await db().servicePublication.updateMany({
+    where: { server: { serviceSpec: { hostId: id } } },
+    data: { target: null },
+  })
+  closeSshConnections(id)
+}
+
+/**
  * Saves a server's settings. Another address is another host: its key is
  * pinned afresh. `reconnect` says it should be checked again.
  */
@@ -294,7 +307,7 @@ export async function updateSshServer(
     ...(moved ? { sshHostKey: null } : {}),
   })
   // An exit's connection is to the server as it was.
-  closeSshConnections(id)
+  await disconnect(id)
 
   return { reconnect: moved || data.authUsername !== existing.authUsername }
 }
@@ -315,7 +328,7 @@ export async function forgetSshHostKey(
     status: "unknown",
     statusMessage: "",
   })
-  closeSshConnections(id)
+  await disconnect(id)
 }
 
 /**
@@ -344,7 +357,7 @@ export async function replaceSshKey(
     statusMessage: addKeyNote(existing.authUsername ?? ""),
   })
   // Signed in with the old key: the next use signs in with the new one.
-  closeSshConnections(id)
+  await disconnect(id)
 }
 
 /** What the server's page shows: nothing of it is secret. */

@@ -1950,6 +1950,53 @@ container is touched, and removing the service revokes it. While it has
 access its two variables cannot be proposed away, and no secret can be bound
 to them (`checkPcpBindings`).
 
+**A service's public address** (`services/publication.ts`,
+`service_publication`): for clients that are not PCP's own (an MCP client, a
+webhook), where the service's machine has no port open to them. Off until
+the owner turns it on, per service. `<PCP>/services/<secret>/<path>`
+(`app/services/`) is passed to one port of that service, the one it
+registers, over the SSH connection, both ways as it streams. PCP is only the
+way there: it adds no secret, applies no level, asks nobody and logs no line,
+and the service decides who may use it.
+
+- Why the address holds a random secret and not the service's name: a request
+  from outside brings no key, and PCP keeps none between requests, so a
+  plain name would need PCP's SSH key stored where it opens by itself. The
+  secret is the credential instead, kept as a hash and, for the owner's
+  page, encrypted under the vault key. What it takes to reach that one port
+  (the SSH server, its pinned host key, PCP's key for it, the address and
+  port) is encrypted under a key derived from the secret, so the database
+  alone does not open it.
+- What was sealed must still be true: `basis` is a hash of the stored rows it
+  came from (the definition, where it is published, the SSH server and its
+  key), compared on each request without a key. After a change the address
+  answers 503 until the next request with the vault's key seals it again
+  (`sealPublications`, in `reconcileServices`); a new address, login, host
+  key or key of the SSH server clears it (`ssh/hosts.ts disconnect`). So it
+  never leads to whatever has the old port now.
+- A service that is off, stopped or gone answers 503; a tunnel that fails,
+  502, with the reason in PCP's own log only. A request from outside starts
+  nothing.
+- The answers come from PCP's own host, so none may act as PCP: each carries
+  the sandbox of a published page (`PAGE_CSP`), and cookies pass in neither
+  direction, nor what a client only claims (`X-Forwarded-*`). `Authorization`
+  passes: it is the service's. PCP says where it is reached in
+  `X-Forwarded-Host`, `-Proto` and `-Prefix`, and turns the service's own
+  addresses in `Location` and `WWW-Authenticate` into the public one; a body
+  is never rewritten.
+- A client looks for a sign-in's documents before the path
+  (`/.well-known/oauth-protected-resource/services/<secret>/mcp`, and the two
+  for an authorization server): those are the service's own
+  (`lib/server/public-services.ts`).
+- Turning it off deletes the row and ends what is open; anything else that
+  ends it is seen within `PUBLIC_RECHECK_MS`. Requests at once are bounded
+  (`services/limits.ts`). An exit's service never gets one, and none is
+  exported.
+- An assistant proposes turning it on or off (`change_service` with
+  `public_address` alone, a `service_change` request). It gets the address
+  only in the answer to that; `get_service` says whether there is one, since
+  the address is a way past the levels.
+
 **Connecting an account** (`signin`, format 6, `services/signin.ts`): a
 service that works under an account of the owner's (an app signed in as
 them) names the three tools of the server it registers that sign it in:

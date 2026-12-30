@@ -5,7 +5,11 @@ import { visible } from "../permission-rules"
 import type { PermissionAsk, PermissionView } from "../permissions"
 import { openServer, SERVER_META_SELECT } from "../server-meta"
 import { isCalendarKind, isMailKind } from "../servers"
-import { isServiceAccess, isServiceSettings } from "../services/changes"
+import {
+  isServiceAccess,
+  isServicePublic,
+  isServiceSettings,
+} from "../services/changes"
 import { isServiceUpdate } from "../services/updates"
 import { highestTier, toolTier } from "../tool-tiers"
 import { MAX_APPROVAL_NAME_CHARS } from "./limits"
@@ -152,7 +156,8 @@ async function factsOf(
     case "service_change":
       return isServiceUpdate(ask.input) ||
         isServiceSettings(ask.input) ||
-        isServiceAccess(ask.input)
+        isServiceAccess(ask.input) ||
+        isServicePublic(ask.input)
         ? server
         : { action: "create", server_kind: "service" }
     case "register": {

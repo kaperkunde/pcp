@@ -898,6 +898,8 @@ export async function wipeVault(
   await tx.openApiSpec.deleteMany(byServer)
   await tx.wrapperSpec.deleteMany(byServer)
   await tx.serviceSpec.deleteMany(byServer)
+  // Public addresses are not exported: a restore starts with none.
+  await tx.servicePublication.deleteMany(byServer)
   // Objects a store may hold with no entry: the next request or cleanup
   // that opens the store removed them; a restore starts without.
   await tx.storagePending.deleteMany(byServer)

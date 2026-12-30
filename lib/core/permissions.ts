@@ -370,6 +370,8 @@ import {
   changeService,
   giveServiceAccess,
   takeServiceAccess,
+  publishService,
+  unpublishService,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -399,6 +401,8 @@ import {
   isServiceAccess,
   isServiceSettings,
   type ServiceAccessAsk,
+  isServicePublic,
+  type ServicePublicAsk,
   type ServiceSettingsAsk,
 } from "./services/changes"
 import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
@@ -672,6 +676,7 @@ export type PermissionAsk =
         | ServiceUpdateAsk
         | ServiceSettingsAsk
         | ServiceAccessAsk
+        | ServicePublicAsk
     }
   | MemoryAsk
   | SkillAsk
@@ -710,9 +715,13 @@ function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
 /** A service_change of a service there is, rather than one to launch. */
 function changesService(
   input: unknown,
-): input is ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk {
+): input is
+  ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk {
   return (
-    isServiceUpdate(input) || isServiceSettings(input) || isServiceAccess(input)
+    isServiceUpdate(input) ||
+    isServiceSettings(input) ||
+    isServiceAccess(input) ||
+    isServicePublic(input)
   )
 }
 
@@ -733,7 +742,11 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
           ? args.give
             ? "Give it access"
             : "Take it away"
-          : null
+          : isServicePublic(args)
+            ? args.give
+              ? "Make it public"
+              : "Turn it off"
+            : null
   }
 
   return null
@@ -742,11 +755,18 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
 /** An image update or a change of settings the owner agreed to, made. */
 async function applyToService(
   ctx: VaultContext,
-  ask: ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk,
+  ask:
+    ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk,
   executor: PermissionExecutor,
   publicUrl: string,
   pcpAccess: PcpAccessChoice | null,
 ): Promise<string> {
+  if (isServicePublic(ask)) {
+    return ask.give
+      ? publishService(ctx, ask.serviceId, { publicUrl, basis: ask.basis })
+      : unpublishService(ctx, ask.serviceId)
+  }
+
   if (isServiceAccess(ask)) {
     const { serviceId, basis, variables } = ask
 
@@ -1527,7 +1547,9 @@ function describeAsk(ask: PermissionAsk): {
             ? `service_settings:${ask.input.serviceId}`
             : isServiceAccess(ask.input)
               ? `service_access:${ask.input.serviceId}`
-              : `service:${ask.input.host.id}\n${ask.input.name}`,
+              : isServicePublic(ask.input)
+                ? `service_public:${ask.input.serviceId}`
+                : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -1657,7 +1679,7 @@ function toolNameOf(ask: PermissionAsk): string {
       // An image update is asked by the service's own tool.
       return isServiceUpdate(ask.input)
         ? "update"
-        : isServiceSettings(ask.input) || isServiceAccess(ask.input)
+        : changesService(ask.input)
           ? "change_service"
           : "register_server"
     case "repo_link":
@@ -2252,7 +2274,9 @@ async function summarizeRow(
   if (row.kind === "service_change") {
     const asked = isServiceUpdate(args)
       ? describeServiceUpdate(args)
-      : isServiceSettings(args) || isServiceAccess(args)
+      : isServiceSettings(args) ||
+          isServiceAccess(args) ||
+          isServicePublic(args)
         ? args.shown
         : describeServiceAsk(args as ServiceChangeAsk)
 
@@ -4859,7 +4883,8 @@ export async function decidePermission(
                             readArgs(ctx, row) as
                               | ServiceUpdateAsk
                               | ServiceSettingsAsk
-                              | ServiceAccessAsk,
+                              | ServiceAccessAsk
+                              | ServicePublicAsk,
                             executor,
                             publicUrl,
                             chosenPcpAccess,

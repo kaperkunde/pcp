@@ -33,6 +33,12 @@ Consequences worth knowing:
   an API that wants a signed token is used the same way: PCP signs with it,
   neither the key nor the token reaches an assistant, and only the token is
   kept in memory between calls.
+- A service you make public can be used by anyone who has its address,
+  without your levels and without PCP asking you: only the service's own
+  sign-in stands in between. The address leads to one port of that service,
+  never to another service, the machine or PCP, and works until you turn it
+  off. It is off until you turn it on. PCP keeps no line of what passes
+  through it.
 - The one value PCP hands out is your voice provider's key, to a phone you
   marked as yours with "Share voice keys" ticked; a phone keeps its copy
   until you replace the key at the provider. A phone's token is not an

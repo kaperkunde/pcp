@@ -923,6 +923,17 @@ storageConnect`), never in the background, and SFTP for nothing else;
   away or removing the service revokes it, before the container is touched
   when taken away. A call at a service that lacks it says so
   (`voice/pcp-reach.ts`) instead of staying silent.
+  A service's public address (`services/publication.ts`,
+  `/services/<secret>/…`) is off until the owner turns it on, for that
+  service alone; an assistant only proposes it (`change_service`'s
+  `public_address`) and gets the address only in that request's answer
+  (`get_service` says whether there is one). The secret in it is the
+  credential and the key: what a request without the vault's key needs is
+  sealed under it, true only while `basis` holds, and never stored where it
+  opens otherwise. It leads to one port of the service and nothing else,
+  never adds a secret of PCP's, never starts anything, and never logs the
+  address. Every answer keeps `PAGE_CSP`, and cookies pass neither way:
+  never loosen either. Never exported, never for an exit's service.
   A definition's `signin` (`services/signin.ts`) is PCP's own sign-in step:
   PCP calls its status tool by itself only while that tool's tier is Read;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the
@@ -1758,7 +1769,9 @@ changesAnswer`), and a new way to speak goes through it, with a test.
   one, which must carry none of the app, its styles or its scripts;
   `app/pages/[id]/site/`: its files, each with its own Content-Type, the
   sandbox of `PAGE_CSP` and byte ranges; no session, the random id the
-  credential).
+  credential), and a service's public address (`app/services/[secret]/`, and
+  its sign-in documents under `app/.well-known/`: any method, streamed both
+  ways, no session, the random secret the credential).
 - The owner is asked by link only: a result hands the assistant a link to
   PCP's page, to end its reply with (`linkLastText`: nothing after it, or
   Claude's apps fold it out of sight; several links in one reply all go at

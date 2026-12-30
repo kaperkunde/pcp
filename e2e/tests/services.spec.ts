@@ -47,6 +47,8 @@ let port: number
 let sessions: Server
 let sessionsPort: number
 let authorized: string | null = null
+/** The first service's own page. */
+let docsPage: string
 
 /** The account the sessions service is signed in as; null: signed out. */
 let account: string | null = null
@@ -131,6 +133,41 @@ function answerSessions(request: IncomingMessage, response: ServerResponse) {
   })
 }
 
+/** Lets the stream below send its second event. */
+let sendSecond = () => {}
+
+/** What the docs service answers a client that comes by its public address. */
+function answerOutside(request: IncomingMessage, response: ServerResponse) {
+  switch (request.url) {
+    case "/outside/mcp":
+      response.writeHead(307, { location: "/outside/mcp/" }).end()
+      return
+    case "/outside/stream":
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      response.write("data: first\n\n")
+      sendSecond = () => response.end("data: second\n\n")
+      return
+    default: {
+      let body = ""
+      request.on("data", (chunk: Buffer) => (body += chunk.toString()))
+      request.on("end", () => {
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "set-cookie": "outside=1",
+        })
+        response.end(
+          JSON.stringify({
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body,
+          }),
+        )
+      })
+    }
+  }
+}
+
 test.beforeAll(async () => {
   docker = startFakeDocker()
   ssh = await startFakeSsh({
@@ -141,6 +178,11 @@ test.beforeAll(async () => {
     allowForwarding: true,
   })
   http = createServer((request, response) => {
+    if (request.url?.startsWith("/outside/")) {
+      answerOutside(request, response)
+      return
+    }
+
     const body =
       request.url === "/openapi.json"
         ? JSON.stringify({
@@ -228,6 +270,8 @@ test("a service launches on an SSH server and registers its API endpoint", async
   await expect(card).toContainText("Running and healthy")
   await expect(card).toContainText("Serves")
 
+  docsPage = page.url()
+
   // The value went over standard input, never on a command line.
   expect(docker.state().containers[`pcp-docs-${RUN}`]?.env).toBe(
     `API_KEY=${VALUE}\n`,
@@ -256,6 +300,83 @@ test("a service launches on an SSH server and registers its API endpoint", async
   await card.getByRole("link", { name: /Serves/ }).click()
   await expect(page.getByRole("heading", { name: NAME })).toBeVisible()
   await expect(page.getByText("list_things")).toBeVisible()
+})
+
+test("a service is reached from outside at its public address until it is turned off", async ({
+  page,
+}) => {
+  await page.goto(docsPage)
+  const section = page.getByTestId("service-public-address")
+  await expect(section).toContainText("Not reachable from outside")
+  await section.getByRole("checkbox").check()
+  await clickHydrated(section.getByRole("button", { name: "Make it public" }))
+  const url = (await section
+    .getByTestId("public-address-url")
+    .textContent())!.trim()
+  expect(new URL(url).pathname).toMatch(/^\/services\/[\w-]{43}\/?$/)
+  const base = url.replace(/\/$/, "")
+
+  // No session and no token of PCP's; the client's own sign-in goes along,
+  // the slash the service sent it to stays, and cookies go neither way.
+  const answer = await fetch(`${base}/outside/mcp`, {
+    method: "POST",
+    headers: { authorization: "Bearer theirs", cookie: "pcp_session=x" },
+    body: '{"jsonrpc":"2.0"}',
+  })
+  expect(answer.status).toBe(200)
+  expect(answer.headers.get("set-cookie")).toBeNull()
+  expect(answer.headers.get("content-security-policy")).toContain("sandbox")
+  const seen = (await answer.json()) as {
+    method: string
+    url: string
+    headers: Record<string, string>
+    body: string
+  }
+  expect(seen).toMatchObject({
+    method: "POST",
+    url: "/outside/mcp/",
+    body: '{"jsonrpc":"2.0"}',
+  })
+  expect(seen.headers.authorization).toBe("Bearer theirs")
+  expect(seen.headers.cookie).toBeUndefined()
+
+  for (const method of ["HEAD", "OPTIONS", "DELETE"]) {
+    const other = await fetch(`${base}/outside/thing?a=%2F`, { method })
+    expect(other.status).toBe(200)
+  }
+
+  // A stream arrives as it is sent: the second event is sent only once the
+  // first is here.
+  const stream = await fetch(`${base}/outside/stream`)
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader()
+  expect((await reader.read()).value).toContain("first")
+  sendSecond()
+  expect((await reader.read()).value).toContain("second")
+
+  // What it says of its own sign-in is found where clients look for it.
+  const { origin, pathname } = new URL(base)
+  for (const document of [
+    "oauth-protected-resource",
+    "oauth-authorization-server",
+    "openid-configuration",
+  ]) {
+    const found = await fetch(
+      `${origin}/.well-known/${document}${pathname}/outside/mcp`,
+    )
+    expect(found.status).toBe(200)
+  }
+
+  // Every other address of PCP's still drops a slash at its end.
+  const slash = await fetch(`${origin}/servers/services/new/`, {
+    redirect: "manual",
+  })
+  expect(slash.status).toBe(308)
+  expect(slash.headers.get("location")).toMatch(/\/servers\/services\/new$/)
+
+  acceptNextDialog(page)
+  await clickHydrated(section.getByRole("button", { name: "Turn off" }))
+  await expect(section).toContainText("Not reachable from outside")
+  expect((await fetch(`${base}/outside/thing`)).status).toBe(404)
 })
 
 test("a service that signs in to an account: PCP's own sign-in page takes the code", async ({

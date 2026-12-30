@@ -34,6 +34,7 @@ import {
   type PcpAccess,
   type PcpVariables,
 } from "./pcp-access"
+import { isPublished, publicAuthWords, publicPort } from "./publication"
 import {
   checkServiceSecrets,
   failedWords,
@@ -135,6 +136,29 @@ export function isServiceAccess(input: unknown): input is ServiceAccessAsk {
   )
 }
 
+/**
+ * A service's public address (publication.ts), given or taken away: asked
+ * on its own, beside no other change.
+ */
+export type ServicePublicAsk = {
+  action: "public"
+  serviceId: string
+  name: string
+  slug: string
+  give: boolean
+  /** serviceBasis when the owner was asked. */
+  basis: string
+  shown: ServiceSettingsAsk["shown"]
+}
+
+export function isServicePublic(input: unknown): input is ServicePublicAsk {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    (input as { action?: unknown }).action === "public"
+  )
+}
+
 /** change_service's arguments. */
 export type ServiceSettingsArgs = {
   server: string
@@ -145,6 +169,7 @@ export type ServiceSettingsArgs = {
   variables?: ServiceDefinitionInput["env"]
   volumes?: ServiceDefinitionInput["volumes"]
   pcp_access?: boolean
+  public_address?: boolean
   reason: string
 }
 
@@ -592,6 +617,80 @@ export async function prepareServiceAccess(
   }
 }
 
+/**
+ * The request to give a service a public address, or to take it away; null
+ * when it is that way already.
+ */
+export async function prepareServicePublic(
+  ctx: VaultContext,
+  serviceId: string,
+  {
+    public_address: give,
+    reason: said,
+    server: _,
+    ...rest
+  }: ServiceSettingsArgs,
+): Promise<ServicePublicAsk | null> {
+  if (Object.values(rest).some((value) => value !== undefined)) {
+    throw invalid(
+      "public_address is asked on its own: propose the other changes in a call of their own.",
+    )
+  }
+
+  const reason = checkReason(said)
+  const loaded = await loadService(ctx, serviceId)
+  const { name, slug } = loaded.server
+
+  if ((await isPublished(serviceId)) === give) {
+    return null
+  }
+
+  if (give) {
+    requireChangeable(loaded)
+  }
+
+  const port = publicPort(loaded.definition)
+
+  if (give && port === null) {
+    throw invalid(
+      `${name} publishes no port, so there is nothing to reach at a public address.`,
+    )
+  }
+
+  const lines = give
+    ? [
+        `Runs on your SSH server ${loaded.host!.name}, which needs no port of its own open for this`,
+        `PCP gives it an address of its own on PCP, long and random. Everything the service answers on its port ${port} is reached there, its own admin pages too if it has any, and nothing else on that machine`,
+        "PCP only passes requests on: your levels do not apply, you are not asked, and the calls are not in PCP's log",
+        publicAuthWords(loaded.definition),
+        "The assistant is given the address once you agree. You find it on the service's page, where you can turn it off at any time",
+      ]
+    : [
+        "Its address stops working at once, for everyone who uses it, and what is open through it is ended",
+        "The service keeps running, and your assistants still reach it through PCP. Turned on again, it gets another address",
+      ]
+
+  return {
+    action: "public",
+    serviceId,
+    name,
+    slug,
+    give: give === true,
+    basis: serviceBasis(loaded),
+    shown: {
+      title: give
+        ? `Make ${name} reachable from outside?`
+        : `Turn off ${name}'s public address?`,
+      lines: [...lines, `The assistant says: ${reason}`],
+      ownerOnly: [],
+      warning: give
+        ? `Anyone who has the address can use ${name}, as far as the service itself lets them.`
+        : `Whoever uses ${name} at its public address loses it.`,
+      full: null,
+    },
+  }
+}
+
 /** Everything the change does, each part now and after. */
 async function showChange(
   ctx: VaultContext,
@@ -926,6 +1025,8 @@ export async function serviceForAssistant(
     volumes: definition.volumes,
     // Whether what runs in it can use PCP; never its token.
     pcp_access: (await pcpAccessState(loaded)).token?.live === true,
+    // Whether it has one; the address itself is a way past the levels.
+    public_address: await isPublished(id),
     bound: definition.env.map((entry) => ({
       name: entry.name,
       takes: loaded.env[entry.name]
