@@ -1806,6 +1806,33 @@ describe("the owner's answer", () => {
     expect(calls).toHaveLength(1)
   })
 
+  it("tells when an answer holds the request, before the call ends, and only the one that runs it", async () => {
+    const { ctx, scope, server } = await setup()
+    const { executor } = stub()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const id = await onlyRequestId()
+    const seen: string[] = []
+    const answer = () =>
+      decidePermission(
+        ctx,
+        id,
+        "allow_once",
+        { publicUrl: PUBLIC_URL, onClaimed: () => seen.push("claimed") },
+        {
+          ...executor,
+          callTool: async () => {
+            seen.push("called")
+            return { content: [{ type: "text", text: "2" }] }
+          },
+        },
+      )
+
+    await answer()
+    await answer()
+
+    expect(seen).toEqual(["claimed", "called"])
+  })
+
   it("Block declines without running and blocks the tool for the token", async () => {
     const { ctx, scope, server, tokenId } = await setup()
     const { calls, executor } = stub()

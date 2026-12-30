@@ -33,6 +33,7 @@ import { PermissionFiles } from "@/components/permission-files"
 import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
+import { RefreshWhileRunning } from "@/components/refresh-while-running"
 import { PermissionReview } from "@/components/permission-review"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
 import { reviewRuleFor } from "@/lib/core/agent/request-rule"
@@ -440,6 +441,7 @@ export default async function PermissionPage({
             tell={!UNANSWERED.has(view.status)}
           />
         )}
+        {view.status === "running" ? <RefreshWhileRunning /> : null}
         {view.connect ? (
           <div className="flex flex-wrap items-center gap-3">
             {/* A plain anchor, not next/link: the route redirects to the

@@ -7334,7 +7334,10 @@ the link to `/permissions/<id>` to end its reply with, and to call
 owner answers on that page, and only there (the header's bell lists every
 request still waiting, `listPendingRequests`, and links to each); `decidePermission()` claims the row (pending to running, one winner)
 and runs the call once. "Always allow" and "Block" also write the tool's
-level. A run lives in PCP's one process, so a request still marked running
+level. The page waits for a run only a moment (`ANSWER_WAIT_MS`,
+`lib/server/answer-wait.ts`): Next sends a page's Server Actions one at a
+time, so a longer run goes on in `after()`, with the answer saying that it
+does, and the request's page reads itself again until it has ended. A run lives in PCP's one process, so a request still marked running
 as PCP starts, or in a restored export, has nothing running it:
 `endInterruptedRuns` (`permission-close.ts`) ends it as failed with no
 stored outcome, which reads as "it may have run", and `storeOutcome` does

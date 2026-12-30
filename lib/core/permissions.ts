@@ -4230,6 +4230,7 @@ export async function decidePermission(
     settings,
     pcpAccess,
     settled,
+    onClaimed,
   }: {
     publicUrl: string
     tokenId?: string
@@ -4301,6 +4302,12 @@ export async function decidePermission(
      * page to name.
      */
     settled?: SettledWith
+    /**
+     * Told once this answer holds the request and what it allows starts:
+     * from there on nothing is left for the owner to put right, and the
+     * outcome is stored on the request, so their page need not wait for it.
+     */
+    onClaimed?: () => void
   },
   executor: PermissionExecutor = defaultExecutor,
 ): Promise<CallToolResult> {
@@ -4804,6 +4811,8 @@ export async function decidePermission(
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
   }
+
+  onClaimed?.()
 
   let result: CallToolResult
   // What the yes made, for the "Also allow" it keeps (secret-scope-asks.ts).

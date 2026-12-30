@@ -154,7 +154,10 @@ Reuse these before writing a new one; each settles a question once.
   above it (`AnsweredBefore`), or told on the page they answered that
   nothing else is waiting (`AllClearAfter`). A page that lists its own
   requests (a token's) keeps the owner there; a request whose page still
-  needs them (a server to connect) stays put. It only opens the next page:
+  needs them (a server to connect) stays put. The page never waits for a
+  long run: they can go anywhere while an answer is on its way and are left
+  there, and one that still runs says so, with a link to its page, which
+  shows how it ended. It only opens the next page:
   nothing is answered for the owner.
 - **Answering where the thing is** (`components/browser-tabs.tsx`): a
   request about something with a page of its own (a hand-over, about a

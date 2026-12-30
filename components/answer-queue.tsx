@@ -10,7 +10,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useTransition,
   type ReactNode,
 } from "react"
 
@@ -62,6 +61,8 @@ type Carried = {
   also?: AlsoAllowed
   /** Remind the owner to tell the assistant (not for a repository's change). */
   tell: boolean
+  /** The answered request's page, while what it allowed still runs. */
+  running?: string
 }
 
 /**
@@ -211,6 +212,8 @@ export type Answered = {
   next: string | null
   /** The answered page still needs the owner: stay on it. */
   stay?: boolean
+  /** What it allowed still runs; the request's page says how it ends. */
+  running?: boolean
 }
 
 /** Said when the answer never came back: it may or may not have arrived. */
@@ -222,7 +225,8 @@ const NO_REPLY =
  * the count drops as it is sent and comes back with the error if it fails;
  * once it is in, the owner is taken to the next thing waiting (`advance`;
  * not where the page lists them all, as a token's does), with the outcome
- * carried there, or told on this page that nothing is left.
+ * carried there, or told on this page that nothing is left. They may leave
+ * while it is on its way, and are then left where they went.
  */
 export function useAnswer(
   key: AnswerKey,
@@ -231,7 +235,9 @@ export function useAnswer(
   const queue = useQueue()
   const router = useRouter()
   const pathname = usePathname()
-  const [pending, startTransition] = useTransition()
+  // Not a transition: React holds back every other one, the router's
+  // navigations among them, until an async one has ended.
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<Answered | null>(null)
   // One answer at a time, whatever is clicked while one is on its way.
@@ -243,10 +249,11 @@ export function useAnswer(
     }
 
     sending.current = true
+    setPending(true)
     setError(null)
     const restore = queue.hide(key)
 
-    startTransition(async () => {
+    void (async () => {
       let result: Answered | { error: string }
 
       try {
@@ -256,6 +263,7 @@ export function useAnswer(
       }
 
       sending.current = false
+      setPending(false)
 
       if ("error" in result) {
         restore()
@@ -268,7 +276,7 @@ export function useAnswer(
       // Read again, then trust what PCP says rather than the guess.
       void queue.refresh().finally(restore)
 
-      if (!advance) {
+      if (!advance || window.location.pathname !== pathname) {
         return
       }
 
@@ -285,6 +293,9 @@ export function useAnswer(
         isError: result.isError,
         ...(result.also ? { also: result.also } : {}),
         tell,
+        ...(result.running && "request" in key
+          ? { running: `/permissions/${encodeURIComponent(key.request)}` }
+          : {}),
       }
 
       if (result.next) {
@@ -293,7 +304,7 @@ export function useAnswer(
       } else {
         queue.carry({ ...carried, href: pathname, next: false })
       }
-    })
+    })()
   }
 
   return { submit, pending, error, setError, done }
@@ -336,6 +347,11 @@ export function AnsweredBefore({
         also={carried.also}
         tell={carried.tell}
       />
+      {carried.running ? (
+        <Link href={carried.running} className="px-1 text-[13px] text-primary">
+          See how it went
+        </Link>
+      ) : null}
       {carried.next ? (
         <p className="px-1 text-[13px] text-muted-foreground">
           Next, the oldest still waiting for you.
