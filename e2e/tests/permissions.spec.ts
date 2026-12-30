@@ -926,6 +926,61 @@ test("answering a request takes you to the next one waiting, oldest first, until
   ).toHaveCount(0)
 })
 
+test("a request that takes long to run leaves the page free, and its page says how it ended", async ({
+  page,
+  baseURL,
+}) => {
+  const patient = await createToken(page, `Patient assistant ${RUN}`)
+  const ask = async (to: string, message = "Slowly") =>
+    permissionFrom(
+      toolText(
+        await callTool(baseURL!, patient, "execute_destructive", {
+          server: SLUG,
+          tool: "send_postcard",
+          arguments: { to, message },
+        }),
+      ),
+    )
+  const outcome = page.getByTestId("permission-outcome")
+
+  await answerEverythingWaiting(page)
+  const slow = await ask("Tortoise")
+  await page.goto(slow.path)
+  const allowed = Date.now()
+  await clickHydrated(page.getByRole("button", { name: "Allow once" }))
+
+  // A link works at once, and the answer does not take the owner back.
+  await page.getByRole("link", { name: "Skills", exact: true }).click()
+  await expect(page).toHaveURL(/\/skills$/, { timeout: 5_000 })
+
+  // So does another answer, while the first request still runs.
+  const quick = await ask("Hare")
+  await page.goto(quick.path)
+  await answerAndAdvance(page, page.getByRole("button", { name: "Not now" }))
+  await expect(page.getByText("You said no, so nothing ran.")).toBeVisible()
+
+  await page.goto(slow.path)
+  await expect(outcome).toContainText("it is running now")
+  expect(Date.now() - allowed).toBeLessThan(12_000)
+
+  // Its page follows the run to its end by itself.
+  await expect(outcome).toContainText("Sent to Tortoise: Slowly", {
+    timeout: 20_000,
+  })
+
+  // Staying on the page, the answer says that it goes on.
+  const again = await ask("Tortoise", "Again")
+  const next = await ask("Hare", "Again")
+  await page.goto(again.path)
+  await answerAndAdvance(page, page.getByRole("button", { name: "Allow for" }))
+  await expect(page).toHaveURL(new RegExp(`${next.path}$`), { timeout: 8_000 })
+  await expect(outcome).toContainText("PCP is still working on it.")
+  await page.getByRole("link", { name: "See how it went" }).click()
+  await expect(outcome).toContainText("Sent to Tortoise: Again", {
+    timeout: 20_000,
+  })
+})
+
 test("an assistant asks to update PCP; you see the version and its notes, and Not now installs nothing", async ({
   page,
   baseURL,
