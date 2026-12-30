@@ -1011,6 +1011,9 @@ test("an assistant asks to update PCP; you see the version and its notes, and No
 
     const asked = await callTool(baseURL!, updater, "update_pcp", {})
     expect(toolText(asked)).toContain("Not done yet")
+    expect(toolText(asked)).toContain(
+      "The request is to install PCP v999.0.0, the newest on the stable channel",
+    )
     const { path, id } = permissionFrom(toolText(asked))
 
     const read = await callTool(baseURL!, updater, "get_version", {})

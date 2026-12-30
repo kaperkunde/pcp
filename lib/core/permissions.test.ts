@@ -4113,6 +4113,9 @@ describe("a PCP update an assistant asked for (#161)", () => {
     await saveUpdateStatus(release("999.0.0"))
     const { ctx, scope, tokenId } = await setup()
     const proposed = await proposePcpUpdate()
+    // Its own check is not the one these tests count.
+    checks = 0
+    await saveUpdateStatus(release("999.0.0"))
 
     if (!("ask" in proposed)) {
       throw new Error(proposed.refused)
@@ -4268,6 +4271,7 @@ describe("a PCP update an assistant asked for (#161)", () => {
       ...(await getUpdateStatus()),
       ...release("999.1.0"),
     })
+    github = "v999.1.0"
     const proposed = await proposePcpUpdate()
     const again = await withPermission(scope, {
       kind: "pcp_update",

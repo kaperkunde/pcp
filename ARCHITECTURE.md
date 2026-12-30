@@ -5274,7 +5274,8 @@ and a day has passed since the last good check, so a restart asks nothing
 again, and nothing is asked before an owner exists to have been told. A
 failure backs off an hour, four hours, then a day. With the check off there
 is no timer and no request; **Check now** still asks, because the owner
-pressed it (at most five times a minute). What a round finds is
+pressed it (at most five times a minute). An assistant's `update_pcp` checks
+as well while the check is on (below). What a round finds is
 `update.status`, a host setting that never leaves the machine. It is not in
 the request log.
 
@@ -5409,7 +5410,11 @@ a checkout or the dev server), whether it is a build of develop, the owner's
 channel and check, the newest version the last check found (never a new
 request; with the check off, `latest` and `up_to_date` are null), the
 release notes as untrusted text without characters that do not show with a link built from `releasePageUrl`, whether this PCP can
-install an update itself, and the last install. `update_pcp` is a
+install an update itself, and the last install. `update_pcp` checks first
+(`checkForAssistant`: nothing while the check is off, and the last answer, a
+failure too, where that is under two minutes old), so the owner is asked about
+the newest there is, and tells the assistant the version and, for a build of
+develop, the commit its notes name. It is a
 `pcp_update` request, always, whatever the levels (own tools have none, and
 its only answers are **Install and restart** and **Not now**: an "always" or
 "allow for" is refused, never read as a yes): the page shows both versions,
@@ -5426,7 +5431,7 @@ even with the check off) and goes ahead only while the newest on the channel
 the owner was asked on is still the version they were shown; a newer one,
 another channel or a check that fails installs nothing. Pinning an exact
 version would need the installers to take one. Where PCP cannot, or the
-check is off, or nothing newer is known, `update_pcp` refuses at once with
+check is off or fails, or nothing newer is out, `update_pcp` refuses at once with
 those steps and a link to Settings → Updates, and asks nothing.
 `update.status` keeps `lastInstall` (from, to, when) past the restart that
 clears the request, so `get_version` says whether it finished: it did once

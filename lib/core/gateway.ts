@@ -502,7 +502,12 @@ import {
   prepareSignInChange,
   type SignInChangeArgs,
 } from "./sign-in-changes"
-import { proposePcpUpdate, versionReport, versionText } from "./updates/tools"
+import {
+  pcpUpdateText,
+  proposePcpUpdate,
+  versionReport,
+  versionText,
+} from "./updates/tools"
 import type { WindowCounts } from "./gate/places"
 import { readServerLimits } from "./gate/store"
 import { mailDiagnostics } from "./mail/diagnostics"
@@ -7443,9 +7448,9 @@ export function buildGatewayServer(
   registerNotificationTools(register, scope)
   registerVoiceTools(register, scope)
 
-  // PCP's own version and its update (lib/core/updates/tools.ts): read from
-  // what the update check already holds, never a request to GitHub; the
-  // install is always the owner's, on PCP's page.
+  // PCP's own version and its update (lib/core/updates/tools.ts): the version
+  // read from what the update check already holds, never a request to GitHub;
+  // the install after a check, and always the owner's, on PCP's page.
   register({
     name: "get_version",
     title: "Read PCP's version",
@@ -7495,7 +7500,7 @@ export function buildGatewayServer(
   register({
     name: "update_pcp",
     title: "Install a newer PCP",
-    description: `Update PCP to the newest version (upgrade), with the owner's yes: asks them to install the newer version PCP's last update check found and restart. They see the version, its release notes and a warning; nothing installs until they agree, whatever your levels. The restart may drop your connection: afterwards check_permission or get_version says how it went. Where this PCP cannot install an update itself, or no newer version is known (checking is off, or nothing newer was found), it says so at once with the owner's steps, and asks nothing. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Update PCP to the newest version (upgrade), with the owner's yes: checks for the newest version on the owner's channel now, then asks them to install it and restart. The answer names the version it would install and, for a build of develop, its commit: see that it has the change you want before you send the link. They see the version, its release notes and a warning; nothing installs until they agree, whatever your levels. The restart may drop your connection: afterwards check_permission or get_version says how it went. Where this PCP cannot install an update itself, or no newer version is known (checking is off, the check failed, or nothing newer is out), it says so at once with the owner's steps, and asks nothing. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({}),
     output: z.discriminatedUnion("kind", [NEEDS_OWNER]),
     annotations: PROPOSES,
@@ -7513,7 +7518,23 @@ export function buildGatewayServer(
         )
       }
 
-      return asked({ kind: "pcp_update", input: proposed.ask })
+      const result = await withPermission(scope, {
+        kind: "pcp_update",
+        input: proposed.ask,
+      })
+
+      const [first, ...rest] = result.content
+      const install = pcpUpdateText(proposed.ask)
+
+      // What it would install comes first, in the same text: the link stays
+      // last.
+      return passOn({
+        ...result,
+        content:
+          first?.type === "text"
+            ? [{ ...first, text: `${install}\n\n${first.text}` }, ...rest]
+            : [{ type: "text", text: install }, ...result.content],
+      })
     },
   })
 
