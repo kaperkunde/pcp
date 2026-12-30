@@ -1,25 +1,27 @@
-import type { GatewayServer } from "../gateway"
 import { channelsOf } from "./channel"
 import type { VoiceScope } from "./device-token"
-import { asVoiceError, VoiceError } from "./errors"
+import { VoiceError } from "./errors"
 import {
   LIST_SESSIONS_TIMEOUT_MS,
   MAX_LISTED_SESSIONS,
   MAX_SESSION_CHOICES,
 } from "./limits"
-import { type PcpReach, pcpReach } from "./pcp-reach"
+import { type PcpReach, pcpReach, pcpReachRefusal } from "./pcp-reach"
+import type { EnvironmentAsk, FittingEnvironment } from "./session-environment"
 import {
   defaultProvider,
+  environmentAt,
+  environmentBlocker,
+  has,
+  type Left,
   type ListedSession,
+  look,
   providersAmong,
   reached,
-  read,
   requireProvider,
-  runsFreely,
   setupFor,
   startTakes,
   text,
-  within,
 } from "./sessions"
 
 /**
@@ -76,51 +78,6 @@ export async function sessionProviders(
         }
       }),
     ),
-  }
-}
-
-const has = (server: GatewayServer, name: string) =>
-  server.tools.some((tool) => tool.name === name)
-
-type Left = { code: VoiceError["code"]; message: string } & Record<
-  string,
-  unknown
->
-
-/** A reading tool's answer, or why there is none; never a throw or a request. */
-async function look<T>(
-  scope: VoiceScope,
-  server: GatewayServer,
-  tool: string,
-  args: Record<string, unknown>,
-): Promise<{ value: T } | { left: Left }> {
-  try {
-    if (!runsFreely(server, tool)) {
-      throw new VoiceError(
-        "setup_required",
-        `This phone may not use ${tool} of ${server.name} without asking.`,
-        { setup: await setupFor(scope, server) },
-      )
-    }
-
-    const value = await within(
-      read<T>(scope, server.id, tool, args),
-      LIST_SESSIONS_TIMEOUT_MS,
-      null,
-    )
-
-    if (value === null) {
-      throw new VoiceError("timeout", `${server.name} did not answer yet.`)
-    }
-
-    return { value }
-  } catch (error) {
-    const known = asVoiceError(error)
-    if (!known) console.error(`[voice] ${tool} failed`, error)
-    const { code, message, extra } =
-      known ?? new VoiceError("internal", "PCP could not read this.")
-
-    return { left: { ...extra, code, message } }
   }
 }
 
@@ -262,5 +219,115 @@ export async function sessionChoices(scope: VoiceScope, provider: string) {
         ? [{ ...environments.left, what: "environments" as const }]
         : []),
     ],
+  }
+}
+
+/** Why a session cannot start there now, and where the owner mends it. */
+export type StartBlocker = {
+  code: string
+  message: string
+  /** Null: nothing to open (needs_access is asked for with setup/access). */
+  url: string | null
+  label: string | null
+  /** What to choose from, sent back as `environment_id`. */
+  environments: FittingEnvironment[]
+}
+
+/**
+ * Whether a session on this repository and branch can start at a service,
+ * before it is started. "ready" is that nothing the service or PCP knows
+ * stands in the way, "unknown" that the service does not say, which is no
+ * reason not to start. It only looks: nothing is started, made or asked.
+ */
+export async function sessionReadiness(
+  scope: VoiceScope,
+  provider: string,
+  ask: EnvironmentAsk,
+): Promise<{
+  provider: string
+  repo: string
+  /** The one a start takes, the service's default where none was named. */
+  branch: string | null
+  state: "ready" | "blocked" | "unknown"
+  environment: FittingEnvironment | null
+  blocker: StartBlocker | null
+  left: Left[]
+}> {
+  const { server } = await requireProvider(scope, provider)
+  const takes = await startTakes(scope, server)
+
+  if (ask.environmentId !== null && !takes.environment) {
+    throw new VoiceError(
+      "validation",
+      `${server.name} offers no choice of environment.`,
+      { field: "environment_id" },
+    )
+  }
+
+  const branch = ask.branch ?? takes.defaultBranch
+  const answer = {
+    provider: server.id,
+    repo: ask.repo,
+    branch,
+    environment: null,
+    blocker: null,
+    left: [],
+  }
+  const blocked = (blocker: Omit<StartBlocker, "environments">) => ({
+    ...answer,
+    state: "blocked" as const,
+    blocker: { environments: [], ...blocker },
+  })
+  const { state, steps } = await setupFor(scope, server)
+
+  if (state !== "ready") {
+    return blocked({
+      code: state,
+      ...(state === "signed_out"
+        ? {
+            message: `${server.name} is signed out.`,
+            url: steps.sign_in.url,
+            label: "Sign in on PCP's page",
+          }
+        : state === "needs_access"
+          ? {
+              message: `This phone may not use all it needs of ${server.name} without asking.`,
+              url: null,
+              label: null,
+            }
+          : {
+              message: `PCP cannot reach ${server.name}.`,
+              url: steps.service.url,
+              label: "Open it in PCP",
+            }),
+    })
+  }
+
+  const silent = pcpReachRefusal(
+    server.name,
+    await pcpReach(scope, server, takes.connectors),
+  )
+
+  if (silent) {
+    const { url, label } = silent.extra as { url: string; label: string }
+    return blocked({ code: "needs_pcp", message: silent.message, url, label })
+  }
+
+  const { fit, left } = await environmentAt(
+    scope,
+    server,
+    { ...ask, branch },
+    LIST_SESSIONS_TIMEOUT_MS,
+  )
+
+  return {
+    ...answer,
+    state: fit.state,
+    environment: fit.state === "ready" ? fit.environment : null,
+    blocker:
+      fit.state === "blocked"
+        ? await environmentBlocker(scope, server, { ...ask, branch }, fit)
+        : null,
+    left: left ? [left] : [],
   }
 }

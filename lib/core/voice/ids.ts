@@ -20,6 +20,20 @@ export const SWITCH_ID = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 /** A session's id, as its service names it, and the id of that server. */
 export const SESSION_ID = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/)
 export const PROVIDER_ID = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
+/** A GitHub repository, as owner/name. */
+export const REPO = z
+  .string()
+  .max(140)
+  .regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/)
+export const line = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), {
+      message: "One line of visible characters.",
+    })
 
 function random(length: number): string {
   // 32 characters: every byte's low five bits pick one, evenly.

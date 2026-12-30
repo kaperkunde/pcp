@@ -3,7 +3,13 @@ import { z } from "zod"
 import { watchApprovals } from "@/lib/core/voice/approvals"
 import { deviceChannel } from "@/lib/core/voice/channel"
 import { VoiceError } from "@/lib/core/voice/errors"
-import { PROVIDER_ID, SWITCH_ID, VOICE_ID } from "@/lib/core/voice/ids"
+import {
+  line,
+  PROVIDER_ID,
+  REPO,
+  SWITCH_ID,
+  VOICE_ID,
+} from "@/lib/core/voice/ids"
 import {
   DEFAULT_LISTED_SESSIONS,
   MAX_LISTED_SESSIONS,
@@ -17,22 +23,9 @@ import { voiceRoute } from "@/lib/server/voice-route"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-const line = (max: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), {
-      message: "One line of visible characters.",
-    })
-
 const START = z.object({
   voice_id: z.string().regex(VOICE_ID),
-  repo: z
-    .string()
-    .max(140)
-    .regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
+  repo: REPO,
   branch: line(200).nullable(),
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),

@@ -107,6 +107,10 @@ export const MAX_LISTED_SESSIONS = 100
 export const LIST_SESSIONS_TIMEOUT_MS = 20 * SECOND
 /** What is offered to start a session with: models, environments. */
 export const MAX_SESSION_CHOICES = 200
+/** The most environments the Agent Sessions protocol lists at once. */
+export const MAX_LISTED_ENVIRONMENTS = 100
+/** How long a start waits to hear whether there is an environment for it. */
+export const START_LOOK_TIMEOUT_MS = 5 * SECOND
 /** Sessions of one conversation, as a deletion names them. */
 export const MAX_CONVERSATION_SESSIONS = 20
 /** Joined sessions PCP remembers, never to delete them with a conversation. */

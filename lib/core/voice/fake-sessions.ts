@@ -35,6 +35,9 @@ export type FakeSessions = {
   canBackground: boolean
   failBackground: boolean
   moved: boolean | null
+  /** list_environments: what it answers, and whether it fails. */
+  environments: Record<string, unknown>
+  failEnvironments: boolean
   close(): Promise<void>
 }
 
@@ -44,7 +47,7 @@ const loose = z.looseObject({})
 const chosen = z.strictObject({
   repo: z.string(),
   task: z.string(),
-  branch: z.string().optional(),
+  branch: z.string().default("main"),
   title: z.string().optional(),
   model: z.string().optional(),
   environment_id: z.string().optional(),
@@ -70,6 +73,10 @@ export async function startFakeSessions({
     canBackground: false,
     failBackground: false,
     moved: true,
+    environments: {
+      environments: [{ id: "env_1", name: "Default", kind: "cloud" }],
+    },
+    failEnvironments: false,
     close: async () => {},
   }
   let started = 0
@@ -92,7 +99,11 @@ export async function startFakeSessions({
           description: `${name} of the fake sessions service.`,
           inputSchema: (choices && name === "start_session"
             ? chosen
-            : loose) as typeof loose,
+            : choices && name === "list_environments"
+              ? z.strictObject({
+                  limit: z.number().int().min(1).max(100).default(50),
+                })
+              : loose) as typeof loose,
           annotations: { readOnlyHint: readOnly, destructiveHint: false },
         },
         async (args) => {
@@ -161,9 +172,10 @@ export async function startFakeSessions({
           { id: "large", label: "Large", default: false },
         ],
       }))
-      tool("list_environments", true, () => ({
-        environments: [{ id: "env_1", name: "Default", kind: "cloud" }],
-      }))
+      tool("list_environments", true, () => {
+        if (fake.failEnvironments) throw new Error("Access denied.")
+        return fake.environments
+      })
     }
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))
