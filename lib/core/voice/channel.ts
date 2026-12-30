@@ -354,8 +354,9 @@ function state(): State {
   return holder[STATE]
 }
 
-/** Tests: forget every channel. */
+/** Tests: forget every channel, and the lines that wait to be said on one. */
 export function forgetChannels(): void {
+  for (const channel of state().channels.values()) dropKept(channel)
   delete (globalThis as unknown as { [STATE]?: State })[STATE]
 }
 
