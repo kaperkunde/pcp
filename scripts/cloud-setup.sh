@@ -4,9 +4,9 @@
 # The image brings an older Node, which engineStrict refuses.
 #
 # For the cloud container only, as root: it puts its Node first on the PATH
-# (~/.local/bin). The environment's setup script runs it (CONTRIBUTING.md,
-# "Cloud sessions"); run again it only does what is missing, so a session
-# that finds the wrong Node or no node_modules runs it itself.
+# (~/.local/bin). A session that finds the wrong Node or no node_modules runs
+# it, and the environment's setup script can (CONTRIBUTING.md, "Cloud
+# sessions"); run again it only does what is missing.
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
