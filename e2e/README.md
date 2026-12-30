@@ -120,21 +120,27 @@ it up again with the same name and password.
 
 ## Screenshots
 
-The `screens` project compares each page with its picture and fails when
-more than 1% of the pixels differ (`maxDiffPixelRatio`). A picture depends
-on the browser build and the machine's fonts, so the committed ones in
-`e2e/screenshots` are CI's: Playwright's Chromium on the Ubuntu runner,
-read when `CI` is set. Anywhere else the pictures go to `e2e/.screenshots`
-(not committed), made by the first run on a fresh database and compared
-by the runs after it, which is enough to check a change against the code
-before it:
+In CI the `screens` project compares each page with its picture and fails
+when more than 1% of the pixels differ (`maxDiffPixelRatio`). A picture
+depends on the browser build and the machine's fonts, so the committed ones
+in `e2e/screenshots` are CI's alone: Playwright's Chromium on the Ubuntu
+runner. No other machine matches them, a cloud container included, so do not
+set `CI` to compare with them or rebuild CI's system to do so. Anywhere else
+a plain run opens the pages and compares nothing.
+
+To check a change to the look before CI does, compare it with the code before
+it, both drawn on your machine:
 
 ```bash
-git stash && pnpm test:e2e:build && pnpm test:e2e:reset
-pnpm exec playwright test --project=screens   # makes e2e/.screenshots
-git stash pop && pnpm test:e2e:build && pnpm test:e2e:reset
-pnpm exec playwright test --project=screens   # compares
+pnpm test:e2e:screens          # against where the branch left origin/develop
+pnpm test:e2e:screens <base>   # or another branch or commit
 ```
+
+It builds the base in a temporary worktree and keeps its pictures in
+`e2e/.screenshots` (not committed), so the first run takes two builds and the
+next ones, until the base moves, one. Uncommitted changes count. A page that
+the base has no picture of fails as missing. Delete `e2e/.screenshots` after
+the machine's Chromium or fonts change. Port 3000 must be free.
 
 A page whose look is meant to change gets new pictures from CI: the failed
 run's report (the `playwright-report` artifact) holds each `-actual.png`.

@@ -105,12 +105,15 @@ export default defineConfig(
         // The owner's key pages at a desktop window and a phone's width,
         // compared with the pictures in e2e/screenshots. Right after setup,
         // so the pages hold only what the spec adds. The committed pictures
-        // are CI's (its Chromium and fonts); anywhere else they are kept in
-        // e2e/.screenshots, made on the first run and compared after.
+        // are CI's (its Chromium and fonts), so anywhere else the pages are
+        // opened but not compared, except by `pnpm test:e2e:screens`
+        // (e2e/scripts/screens.mjs), which first draws the base's pages into
+        // e2e/.screenshots on the same machine.
         name: "screens",
         testMatch: /screens\.spec\.ts/,
         dependencies: ["setup"],
         use: signedIn("screens"),
+        ignoreSnapshots: !process.env.CI && !process.env.PCP_E2E_SCREENSHOTS,
         snapshotPathTemplate: process.env.CI
           ? "{testDir}/../screenshots/{arg}{ext}"
           : "{testDir}/../.screenshots/{arg}{ext}",

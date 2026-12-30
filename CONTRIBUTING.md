@@ -46,6 +46,7 @@ pnpm typecheck       # tsc --noEmit
 pnpm build           # next build --webpack (see Desktop app)
 pnpm test            # unit tests (vitest; the browser's skip without Chromium)
 pnpm test:e2e        # Playwright: a production build, then a fresh e2e database
+pnpm test:e2e:screens   # how the pages look, against the base, on this machine
 shellcheck --shell=sh install.sh   # the install script, which the tests run
 ```
 
