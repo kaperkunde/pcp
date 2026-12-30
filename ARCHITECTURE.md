@@ -2891,7 +2891,17 @@ three parts:
   the bridge says stop; none of these can be caught by the program, and
   after a stop nothing of it runs again. A reply too large for the memory
   left is an error the program sees; an allocation that fails anyway traps
-  the instance, which is then dropped untouched.
+  the instance, which is then dropped untouched. QuickJS computes
+  synchronously, so each run has a worker thread of its own
+  (`quickjs-worker.cjs`, a plain file the build carries, as the YAML
+  worker's): in the main thread a busy program would hold up every other
+  request for its whole 15 seconds, and with them PCP's HTTPS, its
+  connection to pcp.gg and the health check. The thread is for that alone;
+  what confines the program is still the WebAssembly instance. A stop
+  reaches a program that computes through shared memory, and one that does
+  not end by it within `PROGRAM_STOP_GRACE_MS` has its thread ended. The
+  main thread only answers the bridge and loads the engine to check that a
+  program compiles (`checkSyntax`).
 - **The bridge** (`run.ts`) is everything the program can ask for, as an
   operation name and a JSON payload it checks as untrusted: `call` (a
   server, a tool, its arguments, and execute's `fields`, `decode` and

@@ -1161,7 +1161,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
 - run_<tier> (`lib/core/code/`, run_code before #113) runs an assistant's program in QuickJS
   compiled to WebAssembly, a fresh instance per run, never in Node itself
   (not `vm`, not Node's permission model, not Pyodide in Node: none of
-  those is a boundary). The program's only way out is the bridge
+  those is a boundary). Each run computes in a worker thread of its own
+  (`code/quickjs-worker.cjs`), never in PCP's main thread, where a busy
+  program would hold up every other request; the thread is no boundary. The program's only way out is the bridge
   (`code/run.ts`), and the bridge's only way to a tool is the gateway's
   `resolveCall` and `runCodeCall`: the token's own tools at its own levels,
   an "ask" tool stopping the run with the usual permission request, every

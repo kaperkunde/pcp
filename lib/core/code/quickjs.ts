@@ -1,23 +1,25 @@
-import { randomBytes } from "node:crypto"
+import { Worker } from "node:worker_threads"
+
 import singleFile from "@jitl/quickjs-singlefile-cjs-release-sync"
 import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
-  type QuickJSDeferredPromise,
-  type QuickJSHandle,
   type QuickJSSyncVariant,
 } from "quickjs-emscripten-core"
 
 import {
   MAX_ERROR_CHARS,
+  MAX_OUTPUT_CHARS,
   MAX_RANDOM_BYTES,
   MAX_REQUESTS_PER_RUN,
   MAX_STEP_NAME_CHARS,
+  PROGRAM_STOP_GRACE_MS,
   RUN_CPU_MS,
   RUN_STACK_BYTES,
   TOO_MANY_REQUESTS,
 } from "./limits"
 import { resourceLimits } from "../resources/state"
+import { workerFile } from "../worker-file"
 import { Output } from "./output"
 import type { BridgeReply, Executor, RunEnd, RunResult } from "./types"
 
@@ -54,9 +56,18 @@ import type { BridgeReply, Executor, RunEnd, RunResult } from "./types"
  * malloc_usable_size), so it is not relied on.
  *
  * The program's time is counted while it computes, not while it waits on a
- * call or a sleep (those count against the run's wall clock): an interrupt stops it past RUN_CPU_MS, when the run is aborted, and
- * when the bridge says stop, and none of those can be caught by the
- * program. After a stop nothing of it runs again.
+ * call or a sleep (those count against the run's wall clock): an interrupt
+ * stops it past RUN_CPU_MS, when the run is aborted, and when the bridge
+ * says stop, and none of those can be caught by the program. After a stop
+ * nothing of it runs again.
+ *
+ * QuickJS computes synchronously, so each run has a worker thread of its own
+ * (quickjs-worker.cjs) and this file only answers it: in PCP's main thread a
+ * program busy for its fifteen seconds kept every other request waiting,
+ * new HTTPS connections and the health check included. The thread is no
+ * boundary, and none is claimed for it: the WebAssembly instance is. The
+ * engine is loaded here only to check that a program compiles, which also
+ * puts its packages in the build beside the worker's file.
  */
 
 /**
@@ -576,316 +587,212 @@ export function javaScriptExecutor({
 
 export const runJavaScript: Executor = javaScriptExecutor()
 
+/** The worker's file, started by its path (worker-file.ts). */
+const WORKER_FILE = "lib/core/code/quickjs-worker.cjs"
+
+/** How the worker says a run ended; "halted" is the main thread's own stop. */
+type WorkerEnd =
+  | { kind: "done"; returned: string | null }
+  | { kind: "threw"; value: unknown; overRequests: boolean }
+  | { kind: "halted" | "broken" | "cpu" | "idle" }
+
+type WorkerMessage = {
+  /** What the program printed since the last message, and what was dropped. */
+  printed: string
+  dropped: number
+} & (
+  | { type: "printed" }
+  | { type: "request"; id: number; op: string; payload: string }
+  | { type: "end"; end: WorkerEnd }
+)
+
 async function runInQuickJs(
   { code, input, bridge, signal, output: sink }: Parameters<Executor>[0],
   { cpuMs, memoryBytes }: { cpuMs: number; memoryBytes: number },
 ): Promise<RunResult> {
   const output = sink ?? new Output()
-  const memory = new WebAssembly.Memory({
-    initial: INITIAL_PAGES,
-    maximum: Math.max(INITIAL_PAGES, Math.floor(memoryBytes / PAGE_BYTES)),
-  })
-  const engine = await newQuickJSWASMModuleFromVariant(
-    newVariant(VARIANT, { wasmMemory: memory }),
-  )
-  const runtime = engine.newRuntime()
-  const vm = runtime.newContext()
-
-  let cpu = 0
-  let enteredAt: number | null = null
-  let overCpu = false
-  let stopped = false
-  /** Set when PCP could not hand the program a reply: its memory is full. */
-  let broken: string | null = null
-  let finished = false
-  let requests = 0
-  /** Set once the program asked for more than a run may. */
-  let overRequests = false
-  const waiting = new Set<Promise<void>>()
-  const deferreds = new Set<QuickJSDeferredPromise>()
-
-  runtime.setMaxStackSize(RUN_STACK_BYTES)
-  runtime.setInterruptHandler(() => {
-    if (stopped || broken || signal.aborted) {
-      return true
-    }
-
-    if (enteredAt !== null && cpu + (Date.now() - enteredAt) > cpuMs) {
-      overCpu = true
-      return true
-    }
-
-    return false
-  })
-
-  /** Runs the program's code, counting the time it takes. */
-  function inGuest<T>(run: () => T): T {
-    enteredAt = Date.now()
-
-    try {
-      return run()
-    } finally {
-      cpu += Date.now() - enteredAt
-      enteredAt = null
-    }
-  }
-
   const ended = (end: RunEnd): RunResult => ({
     ...end,
     output: output.text(),
     dropped: output.dropped,
   })
 
-  /** Why the program stopped when the engine interrupted it or it threw. */
-  function failure(thrown: QuickJSHandle): RunResult {
-    // Dumping a thrown object runs its getters and toJSON, which are the
-    // program's code: on its CPU budget, so one that never returns is
-    // interrupted rather than holding the process.
-    let value: unknown
+  if (signal.aborted) {
+    return ended({ kind: "error", message: abortMessage(signal) })
+  }
+
+  const file = workerFile(WORKER_FILE)
+
+  if (!file) {
+    throw new Error(`${WORKER_FILE} is not beside PCP's code`)
+  }
+
+  // Shared with the worker, which reads it while the program computes and
+  // takes no message: anything but 0 stops the program where it is.
+  const halt = new SharedArrayBuffer(4)
+  const halted = new Int32Array(halt)
+  const worker = new Worker(file, {
+    workerData: {
+      source: wrap(code, input !== undefined),
+      prelude: PRELUDE,
+      input,
+      halt,
+      pages: {
+        initial: INITIAL_PAGES,
+        maximum: Math.max(INITIAL_PAGES, Math.floor(memoryBytes / PAGE_BYTES)),
+      },
+      stackBytes: RUN_STACK_BYTES,
+      cpuMs,
+      maxRequests: MAX_REQUESTS_PER_RUN,
+      tooManyRequests: TOO_MANY_REQUESTS,
+      maxRandomBytes: MAX_RANDOM_BYTES,
+      maxOutputChars: MAX_OUTPUT_CHARS,
+    },
+    // Nothing of PCP's environment or its own start-up flags goes along.
+    env: {},
+    execArgv: [],
+  })
+
+  /** Set once the bridge stopped the run: the owner has to act first. */
+  let stopped = false
+  let finished = false
+  let grace: NodeJS.Timeout | undefined
+  let settle!: (result: RunResult) => void
+  let fail!: (error: unknown) => void
+  const result = new Promise<RunResult>((resolve, reject) => {
+    settle = resolve
+    fail = reject
+  })
+
+  const halting = (): RunEnd =>
+    stopped
+      ? { kind: "stopped" }
+      : { kind: "error", message: abortMessage(signal) }
+
+  /** Stops the program, and the worker too if it does not answer to it. */
+  function stop(): void {
+    Atomics.store(halted, 0, 1)
+    worker.postMessage({})
+    grace ??= setTimeout(() => settle(ended(halting())), PROGRAM_STOP_GRACE_MS)
+  }
+
+  async function answer(op: string, text: string): Promise<BridgeReply> {
+    let payload: unknown
+
     try {
-      value = inGuest(() => vm.dump(thrown))
+      payload = JSON.parse(text)
     } catch {
-      value = undefined
-    }
-    thrown.dispose()
-
-    if (stopped) {
-      return ended({ kind: "stopped" })
+      return { ok: false, error: "That request is not JSON." }
     }
 
-    if (signal.aborted) {
-      return ended({ kind: "error", message: abortMessage(signal) })
+    try {
+      return await bridge(op, payload)
+    } catch {
+      return { ok: false, error: "Something went wrong inside PCP." }
+    }
+  }
+
+  async function request(id: number, op: string, text: string) {
+    const reply = await answer(op, text)
+
+    if (finished) {
+      return
     }
 
-    if (broken) {
-      return ended({ kind: "error", message: broken, reason: "memory" })
+    if ("stop" in reply) {
+      stopped = true
+      stop()
+      return
     }
 
-    if (overCpu) {
-      return ended({
-        kind: "error",
-        message: `The program computed for more than ${cpuMs / 1000} seconds and was stopped.`,
-        reason: "cpu",
+    let json = JSON.stringify(reply)
+
+    // A reply that cannot fit is an error the program sees, rather than
+    // an allocation that fails inside the engine.
+    if (Buffer.byteLength(json) > memoryBytes / 4) {
+      json = JSON.stringify({
+        ok: false,
+        error: `That answer is ${Buffer.byteLength(json).toLocaleString("en")} bytes, too large for the program's memory (${megabytes(memoryBytes)} MB). Ask for less: fields, or fewer items.`,
       })
     }
 
-    const message = describeThrown(value)
-
-    // QuickJS throws an InternalError when its allocator is refused; a
-    // program that made more requests than a run may throws on the last.
-    return ended({
-      kind: "error",
-      message,
-      ...(/^InternalError: out of memory/.test(message)
-        ? { reason: "memory" as const }
-        : overRequests
-          ? { reason: "calls" as const }
-          : {}),
-    })
+    worker.postMessage({ id, reply: json })
   }
 
-  const print = vm.newFunction("__pcp_print", (text) => {
-    if (vm.typeof(text) === "string") {
-      output.write(vm.getString(text))
-    }
-  })
-
-  const host = vm.newFunction("__pcp_host", (opHandle, payloadHandle) => {
-    if (
-      vm.typeof(opHandle) !== "string" ||
-      vm.typeof(payloadHandle) !== "string"
-    ) {
-      throw new TypeError("PCP's bridge takes two strings.")
-    }
-
-    // The bridge counts them too, for every executor (run.ts); here one past
-    // the limit is refused before a promise is made for it.
-    if (++requests > MAX_REQUESTS_PER_RUN) {
-      overRequests = true
-      throw new Error(TOO_MANY_REQUESTS)
-    }
-
-    const op = vm.getString(opHandle)
-    const text = vm.getString(payloadHandle)
-    const deferred = vm.newPromise()
-    deferreds.add(deferred)
-
-    const work = (async (): Promise<BridgeReply> => {
-      let payload: unknown
-
-      try {
-        payload = JSON.parse(text)
-      } catch {
-        return { ok: false, error: "That request is not JSON." }
-      }
-
-      try {
-        return await bridge(op, payload)
-      } catch {
-        return { ok: false, error: "Something went wrong inside PCP." }
-      }
-    })().then((reply) => {
-      if (finished) {
-        return
-      }
-
-      if ("stop" in reply) {
-        stopped = true
-        return
-      }
-
-      let text = JSON.stringify(reply)
-
-      // A reply that cannot fit is an error the program sees, rather than
-      // an allocation that fails inside the engine.
-      if (Buffer.byteLength(text) > memoryBytes / 4) {
-        text = JSON.stringify({
-          ok: false,
-          error: `That answer is ${Buffer.byteLength(text).toLocaleString("en")} bytes, too large for the program's memory (${megabytes(memoryBytes)} MB). Ask for less: fields, or fewer items.`,
-        })
-      }
-
-      try {
-        const json = vm.newString(text)
-        deferred.resolve(json)
-        json.dispose()
-        deferreds.delete(deferred)
-      } catch {
-        // A failed allocation traps the instance, which is then unusable:
-        // nothing touches it again.
-        broken = `The program ran out of memory (${megabytes(memoryBytes)} MB) taking in an answer, and was stopped.`
-      }
-    })
-
-    waiting.add(work)
-    void work.finally(() => waiting.delete(work))
-
-    return deferred.handle
-  })
-
-  const random = vm.newFunction("__pcp_random", (countHandle) => {
-    const count =
-      vm.typeof(countHandle) === "number" ? vm.getNumber(countHandle) : -1
-
-    if (!Number.isInteger(count) || count < 0 || count > MAX_RANDOM_BYTES) {
-      throw new RangeError(
-        `Random bytes come ${MAX_RANDOM_BYTES} at most at once.`,
-      )
-    }
-
-    return vm.newString(randomBytes(count).toString("hex"))
-  })
-
-  vm.setProp(vm.global, "__pcp_host", host)
-  vm.setProp(vm.global, "__pcp_print", print)
-  vm.setProp(vm.global, "__pcp_random", random)
-
-  if (input !== undefined) {
-    const text = vm.newString(input)
-    vm.setProp(vm.global, "__pcp_input", text)
-    text.dispose()
-  }
-
-  host.dispose()
-  print.dispose()
-  random.dispose()
-
-  const aborted = new Promise<void>((resolve) => {
-    if (signal.aborted) {
-      resolve()
-    } else {
-      signal.addEventListener("abort", () => resolve(), { once: true })
-    }
-  })
-
-  let promise: QuickJSHandle | null = null
-
-  try {
-    const prelude = inGuest(() => vm.evalCode(PRELUDE, "pcp.js"))
-
-    if (prelude.error) {
-      return failure(prelude.error)
-    }
-
-    prelude.value.dispose()
-
-    const started = inGuest(() =>
-      vm.evalCode(wrap(code, input !== undefined), "code.js"),
-    )
-
-    if (started.error) {
-      return failure(started.error)
-    }
-
-    promise = started.value
-
-    for (;;) {
-      const jobs = inGuest(() => runtime.executePendingJobs())
-
-      if (jobs.error) {
-        return failure(jobs.error)
-      }
-
-      if (stopped) {
-        return ended({ kind: "stopped" })
-      }
-
-      if (broken) {
-        return ended({ kind: "error", message: broken, reason: "memory" })
-      }
-
-      const state = vm.getPromiseState(promise)
-
-      if (state.type === "fulfilled") {
-        // The wrapper returns the program's value as JSON text, or null. Only
-        // a string is read: dumping anything else (a program can replace
-        // JSON.stringify) would run its code outside the CPU budget.
-        const returned =
-          vm.typeof(state.value) === "string" ? vm.getString(state.value) : null
-        state.value.dispose()
-
-        return ended({ kind: "done", returned })
-      }
-
-      if (state.type === "rejected") {
-        return failure(state.error)
-      }
-
-      if (signal.aborted) {
-        return ended({ kind: "error", message: abortMessage(signal) })
-      }
-
-      if (waiting.size === 0) {
-        return ended({
+  function endOf(end: WorkerEnd): RunEnd {
+    switch (end.kind) {
+      case "done":
+        return end
+      case "halted":
+        return halting()
+      case "broken":
+        return {
+          kind: "error",
+          message: `The program ran out of memory (${megabytes(memoryBytes)} MB) taking in an answer, and was stopped.`,
+          reason: "memory",
+        }
+      case "cpu":
+        return {
+          kind: "error",
+          message: `The program computed for more than ${cpuMs / 1000} seconds and was stopped.`,
+          reason: "cpu",
+        }
+      case "idle":
+        return {
           kind: "error",
           message:
             "The program is waiting on a promise that nothing will settle, so it was stopped. PCP has no setTimeout: wait with await pcp.sleep(ms).",
-        })
-      }
+        }
+      case "threw": {
+        const message = describeThrown(end.value)
 
-      await Promise.race([...waiting, aborted])
-
-      if (broken) {
-        return ended({ kind: "error", message: broken, reason: "memory" })
+        // QuickJS throws an InternalError when its allocator is refused; a
+        // program that made more requests than a run may throws on the last.
+        return {
+          kind: "error",
+          message,
+          ...(/^InternalError: out of memory/.test(message)
+            ? { reason: "memory" as const }
+            : end.overRequests
+              ? { reason: "calls" as const }
+              : {}),
+        }
       }
     }
+  }
+
+  worker.on("message", (message: WorkerMessage) => {
+    if (finished) {
+      return
+    }
+
+    output.add(message.printed, message.dropped)
+
+    if (message.type === "request") {
+      request(message.id, message.op, message.payload).catch(fail)
+    } else if (message.type === "end") {
+      settle(ended(endOf(message.end)))
+    }
+  })
+  worker.on("error", (error: Error & { code?: string }) => {
+    // What it copies out of the engine is on the thread's own heap.
+    if (error.code === "ERR_WORKER_OUT_OF_MEMORY") {
+      settle(ended(endOf({ kind: "broken" })))
+    } else {
+      fail(error)
+    }
+  })
+  worker.once("exit", () => fail(new Error("the program's worker ended")))
+  signal.addEventListener("abort", stop, { once: true })
+
+  try {
+    return await result
   } finally {
     finished = true
-
-    // A trapped instance is left alone; it goes with its memory either way.
-    if (!broken) {
-      try {
-        for (const deferred of deferreds) {
-          deferred.dispose()
-        }
-
-        promise?.dispose()
-        vm.dispose()
-        runtime.dispose()
-      } catch {
-        // Dropped all the same.
-      }
-    }
+    clearTimeout(grace)
+    signal.removeEventListener("abort", stop)
+    // Its memory goes with it, and so does a program that would not stop.
+    void worker.terminate()
   }
 }
 
