@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 
 import nextConfig, {
   patchrightBrowsersJson,
+  programWorker,
   sharpWasm,
   yamlWorker,
 } from "../next.config"
@@ -47,6 +48,19 @@ describe("the standalone output", () => {
     expect(included).toContain(yamlWorker)
     expect(existsSync(path.join(root, yamlWorker))).toBe(true)
     expect(nextConfig.serverExternalPackages).toContain("js-yaml")
+  })
+
+  it("carries the worker a program runs in and keeps its engine beside it", () => {
+    const included = nextConfig.outputFileTracingIncludes?.["/**"] ?? []
+
+    expect(included).toContain(programWorker)
+    expect(existsSync(path.join(root, programWorker))).toBe(true)
+    expect(nextConfig.serverExternalPackages).toEqual(
+      expect.arrayContaining([
+        "quickjs-emscripten-core",
+        "@jitl/quickjs-singlefile-cjs-release-sync",
+      ]),
+    )
   })
 
   it("leaves sharp's native builds out, so sharp runs as WebAssembly", async () => {

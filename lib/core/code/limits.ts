@@ -56,6 +56,11 @@ export const MAX_SLEEP_MS = 60_000
 export const MAX_WAITS_PER_RUN = 200
 /** Time the program itself spends computing, waiting on calls not counted. */
 export const RUN_CPU_MS = 15_000
+/**
+ * How long a program that was stopped has to end by itself (the engine asks
+ * between its steps) before its thread is ended for it.
+ */
+export const PROGRAM_STOP_GRACE_MS = 1_000
 /** How deep the program's own calls may nest. */
 export const RUN_STACK_BYTES = 1024 * 1024
 /** Tool calls one run may make. */

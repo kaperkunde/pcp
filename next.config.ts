@@ -48,6 +48,13 @@ export const patchrightBrowsersJson = packageFile(
  */
 export const yamlWorker = "./lib/core/openapi/yaml-worker.cjs"
 
+/**
+ * The worker thread a program runs in (lib/core/code/quickjs.ts): a plain
+ * file started by its path, as yamlWorker is. The engine it requires is
+ * external and imported by quickjs.ts, so it is in the output too.
+ */
+export const programWorker = "./lib/core/code/quickjs-worker.cjs"
+
 export const sharpWasm = packageFile(
   "@img/sharp-wasm32/package",
   `lib/sharp-wasm32-${(requireHere("@img/sharp-wasm32/package") as { version: string }).version}.node.wasm`,
@@ -110,7 +117,7 @@ const nextConfig: NextConfig = {
   // (scripts/standalone.test.ts). sharp's WebAssembly is read the same way:
   // without it, pcp.image fails in the image and the app.
   outputFileTracingIncludes: {
-    "/**": [patchrightBrowsersJson, sharpWasm, yamlWorker],
+    "/**": [patchrightBrowsersJson, sharpWasm, yamlWorker, programWorker],
   },
   experimental: {
     // Next.js keeps what it renders again (a static page after a

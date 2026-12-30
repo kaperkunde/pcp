@@ -13,7 +13,12 @@ export class Output {
   constructor(private readonly max = MAX_OUTPUT_CHARS) {}
 
   write(line: string): void {
-    const text = `${line}\n`
+    this.add(`${line}\n`)
+  }
+
+  /** Text as it is, with what its writer already dropped of it. */
+  add(text: string, dropped = 0): void {
+    this.dropped += dropped
     const room = this.max - this.length
 
     if (room <= 0) {
