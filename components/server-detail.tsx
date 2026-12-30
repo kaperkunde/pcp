@@ -686,7 +686,7 @@ function RemoveServer({ server }: { server: ServerDetailProps["server"] }) {
               : server.kind === "browser"
                 ? "Takes the browser away from assistants and closes its tabs. The sign-ins it keeps stay until you forget them on the Browser page."
                 : server.kind === "device"
-                  ? "Takes your phone's own tools away from assistants. The phone stays signed in, and its tools come back when it next calls, asking you first again; to stop the phone, revoke its token."
+                  ? "Takes your phone's own tools away from assistants. The phone stays signed in, and its tools come back when it next calls, at the levels they start with; to stop the phone, revoke its token."
                   : server.kind === "voice"
                     ? "Takes these tools away from assistants. They stay while Settings → Voice has a provider: turn them off above instead."
                     : server.kind === "support"

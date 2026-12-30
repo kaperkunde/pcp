@@ -5715,7 +5715,7 @@ PCP, and the answer says so. The duplicate guard leaves these
 tools alone: going back to a voice tried before is no repeat.
 
 **The phone's own tools.** After signing in, the app says what it is and
-which of four groups it may use: time, location, calendars and reminders
+which of five groups it may use: time, location, calendars, reminders and logs
 (`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`
 (`lib/core/voice/device/`), one per phone, named by `api_token.device_server_id`
 and removed with the token. The phone sends states only. Every tool's name,
@@ -5724,6 +5724,14 @@ description, input and output is PCP's own fixed catalogue
 words in front of an assistant as a tool's text. Otherwise it is an ordinary
 server: found by `search`, each tool at the owner's levels (asking to start
 with), watched by the duplicate guard, paced and gated.
+
+`get_call_log` is the one that starts at allowed, for all tokens: the log is
+the app's own, of the owner's call, and what an assistant in that call needs to
+say why it went wrong. The level is an ordinary one, written once, as the phone
+first announces an app that has the log (`device/server.ts allowCallLog`), so a
+change or a block of the owner's stays. The log holds what was said. PCP asks
+the phone for a page of it and keeps none itself, but for what any long answer
+leaves: a kept result, encrypted, for a day.
 
 A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
 by vault and token) and waits at most thirty seconds for the phone's answer,

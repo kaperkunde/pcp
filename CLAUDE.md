@@ -1723,8 +1723,9 @@ changesAnswer`), and a new way to speak goes through it, with a test.
   (`stillRunning`). A device's tools are
   PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
   which groups it offers and never a name, description or schema; they are
-  an ordinary server's tools (kind `device`, levels start at ask, the
-  owner's alone to change), reach the phone only while its stream is open,
+  an ordinary server's tools (kind `device`, levels start at ask, but
+  for `get_call_log`, made allowed for all tokens as the phone first has it,
+  the owner's alone to change), reach the phone only while its stream is open,
   and are never in a linked repository. A new route, tool or catalogue
   entry gets a test (`voice/*.test.ts`, against `voice/fake-phone.ts`).
 - Server Actions live in `lib/actions/`, read the session with

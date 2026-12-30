@@ -70,7 +70,7 @@ function about(kind: ServerKind): string {
     case "browser":
       return "What an assistant can find with search: the browser's own tools. Allow the ones that only read a page, and keep the ones that act on it at ask until you trust the assistant there."
     case "device":
-      return "What an assistant can find with search, for the parts your phone lets the app use. They run only while the phone is in a call, and ask you first until you set a level."
+      return "What an assistant can find with search, for the parts your phone lets the app use. They run only while the phone is in a call, and ask you first until you set a level. The log of your calls is allowed for all tokens until you choose otherwise."
     case "voice":
       return "What an assistant can find with search: reading what PCP Voice speaks with, and changing the model or voice of a provider you added. Never a provider, an address or a key. They ask you first until you set a level."
     case "support":

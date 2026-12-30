@@ -166,12 +166,13 @@ test("its token works on the voice API, never at /mcp", async ({ baseURL }) => {
       app_version: "1.0 (1)",
       locale: "en-GB",
       time_zone: "Europe/Amsterdam",
-      catalogue: 1,
+      catalogue: 4,
       capabilities: {
         time: "granted",
         location: "denied",
         calendar: "off",
         reminders: "granted",
+        logs: "granted",
       },
     }),
   })
@@ -212,6 +213,7 @@ test("the token's page shows the phone, and its switch asks for the password to 
   await expect(card.getByText("Not in a call")).toBeVisible()
   await expect(card.getByText("Not allowed on the phone")).toBeVisible()
   await expect(page.getByText("get_time")).toBeVisible()
+  await expect(card.getByText("Call log", { exact: true })).toBeVisible()
   await expect(page.getByText("get_location")).toBeHidden()
 })
 

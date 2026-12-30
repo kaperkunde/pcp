@@ -13,7 +13,12 @@ import { buildGatewayServer, loadGatewayServers } from "../../gateway"
 import { deleteServer, getServer } from "../../servers"
 import { scratchDatabase } from "../../test-db"
 import { withCallHandle } from "../../test-handles"
-import { setToolAccess } from "../../tool-access"
+import {
+  effectiveAccess,
+  loadToolAccess,
+  setToolAccess,
+  setToolAccessShared,
+} from "../../tool-access"
 import { loadToolTiers } from "../../tool-tiers"
 import { setupVault } from "../../vault"
 import {
@@ -27,7 +32,7 @@ import { DEVICE_CALL_TIMEOUT_MS } from "../limits"
 import { deviceOnline, forgetVoiceLink, pendingDeviceCalls } from "../link"
 import { DEVICE_GROUPS, deviceTool, deviceTools } from "./catalogue"
 import { callDeviceTool } from "./dispatch"
-import { ANNOUNCEMENT, describeDevice } from "./server"
+import { ANNOUNCEMENT, announceDevice, describeDevice } from "./server"
 
 // The owner's phone as a server: what it announces becomes PCP's own tools,
 // their calls go to it over its stream, and nothing it says is taken on
@@ -88,7 +93,7 @@ async function assistant() {
 
 describe("the catalogue", () => {
   it("opens each description with what the tool does, on the owner's iPhone", () => {
-    expect(deviceTools()).toHaveLength(13)
+    expect(deviceTools()).toHaveLength(14)
 
     for (const tool of deviceTools()) {
       const listed = tool.listed()
@@ -115,6 +120,7 @@ describe("the catalogue", () => {
     const lead = (name: string) => deviceTool(name)!.description.slice(0, 25)
     expect(lead("get_time")).toContain("time")
     expect(lead("get_location")).toContain("location")
+    expect(lead("get_call_log")).toContain("call's log")
     for (const tool of deviceTools()) {
       if (tool.group === "calendar") {
         expect(lead(tool.name)).toContain("calendar")
@@ -146,6 +152,8 @@ describe("the catalogue", () => {
     ["update_reminder", { reminder_id: "r1" }],
     ["delete_event", {}],
     ["get_time", { zone: "UTC" }],
+    ["get_call_log", { calls_ago: 5 }],
+    ["get_call_log", { after: -1 }],
   ]
   it.each(refused)("refuses %s with %j", (name, args) => {
     expect(deviceTool(name)!.check(args, { handles: false }).fits).toBe(false)
@@ -160,6 +168,8 @@ describe("the catalogue", () => {
       { title: "Trip", start: "2026-10-12", end: "2026-10-13", all_day: true },
     ],
     ["update_reminder", { reminder_id: "r1", due: null }],
+    ["get_call_log", {}],
+    ["get_call_log", { calls_ago: 4, after: 1_200 }],
   ]
   it.each(taken)("takes %s with %j", (name, args) => {
     expect(deviceTool(name)!.check(args, { handles: false })).toMatchObject({
@@ -177,7 +187,7 @@ describe("a phone that announces itself", () => {
 
     expect(first).toMatchObject({
       server: { name: "iPhone" },
-      catalogue: 1,
+      catalogue: 4,
     })
     expect(first.server.url).toBe(
       `${FAKE_PUBLIC_URL}/servers/${first.server.id}`,
@@ -185,6 +195,7 @@ describe("a phone that announces itself", () => {
     expect([...new Set(first.tools.map((tool) => tool.group))]).toEqual([
       "time",
       "reminders",
+      "logs",
     ])
     const server = await getServer(ctx, first.server.id)
     expect(server).toMatchObject({ kind: "device", url: "pcp:device" })
@@ -195,8 +206,8 @@ describe("a phone that announces itself", () => {
     // Again with more: the same server, nothing twice.
     const second = await announce(phone)
     expect(second.server).toEqual(first.server)
-    expect(second.tools).toHaveLength(13)
-    expect((await getServer(ctx, first.server.id)).tools).toHaveLength(13)
+    expect(second.tools).toHaveLength(14)
+    expect((await getServer(ctx, first.server.id)).tools).toHaveLength(14)
     expect(await db().mcpServer.count({ where: { kind: "device" } })).toBe(1)
 
     // The tiers it told the phone are the ones PCP goes by.
@@ -409,5 +420,104 @@ describe("a call of a phone's tool", () => {
     expect(code(answer)).toBe("timeout")
     expect(cancelled).toEqual([calls[0]!.call_id])
     expect(pendingDeviceCalls(ctx.vaultId, phone.tokenId)).toEqual([])
+  })
+})
+
+describe("the log of a call", () => {
+  const LOG = {
+    calls: 2,
+    lines: [
+      {
+        at: "2026-10-12T07:41:00.120Z",
+        kind: "call",
+        text: "phase: listening",
+      },
+      {
+        at: "2026-10-12T07:41:03.400Z",
+        kind: "model",
+        text: "end of turn, after 212 ms",
+        asked: "Is the owner done?",
+        returned: "yes",
+      },
+      { at: "2026-10-12T07:41:04Z", kind: "a later kind", text: "a line" },
+    ],
+    next: 3,
+  }
+  const levelOf = async (tokenId: string, serverId: string, tool: string) =>
+    effectiveAccess(await loadToolAccess(ctx, tokenId), serverId, tool)
+
+  it("is read by an assistant without asking the owner", async () => {
+    const phone = await signInPhone(ctx)
+    const { server } = await announce(phone)
+    const { slug } = await getServer(ctx, server.id)
+    const { calls } = openPhone(phone, {
+      get_call_log: { ok: true, result: LOG },
+    })
+    const client = await (await assistant()).connect()
+
+    const ran = await client.callTool({
+      name: "execute_read",
+      arguments: await withCallHandle(client, {
+        server: slug,
+        tool: "get_call_log",
+        arguments: { calls_ago: 1 },
+      }),
+    })
+
+    expect(ran.isError, said(ran)).toBeFalsy()
+    const [answer] = ran.content as Array<{ text: string }>
+    expect(JSON.parse(answer!.text)).toEqual(LOG)
+    expect(calls).toMatchObject([
+      { tool: "get_call_log", arguments: { calls_ago: 1 } },
+    ])
+    await client.close()
+  })
+
+  it("comes to a phone from before it, and never undoes what the owner chose", async () => {
+    const phone = await signInPhone(ctx)
+    // An app from before the log says nothing of it.
+    const { logs: _, ...capabilities } = announcement().capabilities
+    const { server } = await announceDevice(
+      phone.scope,
+      ANNOUNCEMENT.parse({ ...announcement({ catalogue: 1 }), capabilities }),
+    )
+    const { id } = await assistant()
+    expect(await levelOf(id, server.id, "get_call_log")).toBe("ask")
+    expect(
+      (await getServer(ctx, server.id)).tools.map((tool) => tool.name),
+    ).not.toContain("get_call_log")
+
+    await announce(phone)
+    expect(await levelOf(id, server.id, "get_call_log")).toBe("allowed")
+    expect(await levelOf(id, server.id, "get_location")).toBe("ask")
+
+    // Theirs for this token, and then no level for all tokens any more.
+    await setToolAccess(ctx, id, server.id, "get_call_log", "blocked")
+    await setToolAccessShared(ctx, id, server.id, "get_call_log", false)
+    await announce(phone, { capabilities: { logs: "off" } })
+    await announce(phone)
+    expect(await levelOf(id, server.id, "get_call_log")).toBe("blocked")
+    const other = await assistant()
+    expect(await levelOf(other.id, server.id, "get_call_log")).toBe("ask")
+  })
+
+  it("says so when there is no log of that call", async () => {
+    const phone = await signInPhone(ctx)
+    const { server } = await announce(phone)
+    openPhone(phone, {
+      get_call_log: {
+        ok: false,
+        error: { code: "not_found", message: "No log of that call." },
+      },
+    })
+
+    const answer = await callDeviceTool(
+      ctx,
+      await getServer(ctx, server.id),
+      "get_call_log",
+      { calls_ago: 3 },
+    )
+    expect(code(answer)).toBe("not_found")
+    expect(said(answer)).toContain("It says: No log of that call.")
   })
 })
