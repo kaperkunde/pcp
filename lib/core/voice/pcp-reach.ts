@@ -48,16 +48,23 @@ export async function pcpReach(
 const words = (name: string) =>
   `Sessions at ${name} have no access to PCP, so they cannot hear or speak in a call.`
 
-/** Refuses a call to a session that would stay silent, with the way to fix it. */
+/** Why a call to a session there would stay silent, with the way to fix it. */
+export const pcpReachRefusal = (
+  name: string,
+  reach: PcpReach,
+): VoiceError | null =>
+  reach.state === "needs_access"
+    ? new VoiceError("needs_owner", words(name), {
+        url: reach.url,
+        label: "Give it access in PCP",
+        request_id: null,
+        kind: "setup",
+      })
+    : null
+
 export function requirePcpReach(name: string, reach: PcpReach): void {
-  if (reach.state === "needs_access") {
-    throw new VoiceError("needs_owner", words(name), {
-      url: reach.url,
-      label: "Give it access in PCP",
-      request_id: null,
-      kind: "setup",
-    })
-  }
+  const refusal = pcpReachRefusal(name, reach)
+  if (refusal) throw refusal
 }
 
 /** What a start says where PCP cannot tell but could set it up; else null. */

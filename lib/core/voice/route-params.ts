@@ -38,3 +38,20 @@ export function providerIn(request: Request): string | null {
   const named = new URL(request.url).searchParams.get("provider")
   return named === null ? null : providerIdOf(named)
 }
+
+/** A value a request names in its address, checked, or null. */
+export function fieldIn(
+  request: Request,
+  field: string,
+  shape: ZodType<string>,
+): string | null {
+  const named = new URL(request.url).searchParams.get(field)
+  if (named === null) return null
+  const parsed = shape.safeParse(named)
+
+  if (!parsed.success) {
+    throw new VoiceError("validation", `${field} is not valid.`, { field })
+  }
+
+  return parsed.data
+}
