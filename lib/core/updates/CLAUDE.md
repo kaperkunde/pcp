@@ -21,6 +21,8 @@ ARCHITECTURE.md, [Updates](../../../ARCHITECTURE.md#updates). Related rules:
   `.github/workflows/develop.yml` makes on every push to develop) is never
   offered on the stable channel. An assistant reads it through `get_version`
   (the last check's answer, never a new request) and asks for an install only
-  through `update_pcp`, a `pcp_update` request whose yes is the owner's
+  through `update_pcp`, which checks first (`checkForAssistant`: not while the
+  owner has checking off, nor within two minutes of the last check) and names
+  the version and a develop build's commit, a `pcp_update` request whose yes is the owner's
   button's `installNewest` (`updates/install.ts`) after a fresh check that
   the newest is still the version shown, every time, never a standing allow.

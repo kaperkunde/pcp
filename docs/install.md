@@ -141,8 +141,8 @@ start it.
 
 ## Knowing when to update
 
-PCP asks GitHub once a day which release is the latest, and says so in its
-header when a newer one is out. **Settings → Updates** shows what it found,
+PCP asks GitHub once a day which release is the latest (and again when an
+assistant asks to update PCP), and says so in its header when a newer one is out. **Settings → Updates** shows what it found,
 with the release notes, and says how to update the PCP you are looking at:
 the app, the container or a checkout. The Mac and Windows app and the Linux
 installer can install it from there (**Install and restart**). GitHub sees this

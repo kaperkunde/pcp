@@ -1,6 +1,6 @@
 import { PcpError } from "../errors"
 import { visible, type ShownText } from "../permission-rules"
-import { PCP_BUILT_AT, PCP_COMMIT, PCP_VERSION } from "../version"
+import { buildCommit, PCP_BUILT_AT, PCP_COMMIT, PCP_VERSION } from "../version"
 import {
   installHost,
   installNewest,
@@ -8,7 +8,7 @@ import {
   type InstallHost,
 } from "./install"
 import { releasePageUrl, type UpdateChannel } from "./limits"
-import { checkNow } from "./runtime"
+import { checkForAssistant, checkNow } from "./runtime"
 import { isDevBuild } from "./semver"
 import {
   getUpdateConfig,
@@ -22,8 +22,9 @@ import { featureOn, notInEditionMessage } from "../edition"
 
 /**
  * What get_version and update_pcp answer (lib/core/gateway.ts registers
- * them): read from what PCP already holds, never a request to GitHub. The
- * check's own rules stand (./runtime.ts): only the owner's Check now asks
+ * them). get_version reads what PCP already holds, never a request to GitHub;
+ * update_pcp checks first, so the owner is asked about the newest there is.
+ * The check's own rules stand (./runtime.ts): only the owner's Check now asks
  * while the daily check is off.
  */
 
@@ -193,20 +194,39 @@ export type PcpUpdateAsk = {
 }
 
 /**
- * update_pcp before anything is asked: the request to put to the owner, or
- * why there is none (this PCP cannot install one itself, checking is off,
- * nothing newer is known, or one is installing already), in words to pass on.
+ * The commit a build of develop was made from, as its notes say
+ * (.github/workflows/develop.yml writes the line); null for a release, whose
+ * version is its tag, or where the notes do not say.
+ */
+export function askedCommit(ask: PcpUpdateAsk): string | null {
+  return isDevBuild(ask.to)
+    ? buildCommit(/^Built from ([0-9a-f]{40})\.$/m.exec(ask.notes)?.[1])
+    : null
+}
+
+/** What update_pcp would install, for the assistant that asked. */
+export function pcpUpdateText(ask: PcpUpdateAsk): string {
+  const commit = askedCommit(ask)
+
+  return `The request is to install PCP v${ask.to}, the newest on the ${ask.channel} channel${commit ? `, built from commit ${commit}` : ""}${ask.publishedAt ? `, published ${ask.publishedAt}` : ""}; this PCP runs v${ask.from}. What's in it: ${releasePageUrl(ask.to)}, or get_version.`
+}
+
+/**
+ * update_pcp before anything is asked: checks for the newest version, then
+ * answers the request to put to the owner, or why there is none (this PCP
+ * cannot install one itself, checking is off, the check failed, nothing newer
+ * is out, or one is installing already), in words to pass on.
  */
 export async function proposePcpUpdate(
   host: InstallHost = installHost(),
 ): Promise<{ ask: PcpUpdateAsk } | { refused: string }> {
-  const [config, status] = await Promise.all([
+  const [config, known] = await Promise.all([
     getUpdateConfig(),
     getUpdateStatus(),
   ])
   const way = installWay(host, config.channel, {
     version: PCP_VERSION,
-    latest: status.latest?.version ?? null,
+    latest: known.latest?.version ?? null,
   })
 
   if (!way.can) {
@@ -222,12 +242,22 @@ export async function proposePcpUpdate(
     }
   }
 
+  const status = await checkForAssistant()
+
+  // Their yes checks again and installs nothing where that fails, so an
+  // older answer is not put to them.
+  if (status.lastError) {
+    return {
+      refused: `${status.lastError} So PCP does not know which version is the newest now, and nothing was asked of the owner. Call this again in a few minutes, or the owner can press Check now on Settings → Updates.`,
+    }
+  }
+
   const newer = newerRelease(status)
 
   if (!newer) {
     return {
       refused: status.latest
-        ? `This PCP, v${PCP_VERSION}, is up to date on the ${config.channel} channel as far as the last check knows (${status.lastCheckedAt ?? "earlier"}). The owner can press Check now on Settings → Updates to look again.`
+        ? `This PCP, v${PCP_VERSION}, is up to date on the ${config.channel} channel (newest v${status.latest.version}, checked ${status.lastCheckedAt}). A version still being built is found once it is published: call this again in a few minutes then.`
         : `PCP has not found the ${config.channel} channel's newest version yet. The owner can press Check now on Settings → Updates; then ask again.`,
     }
   }
@@ -259,10 +289,13 @@ export function describePcpUpdateAsk(ask: PcpUpdateAsk): {
   warning: string
   full: ShownText[] | null
 } {
+  const commit = askedCommit(ask)
+
   return {
     title: `Install PCP v${ask.to} and restart?`,
     lines: [
       `This PCP is v${ask.from}; v${ask.to} is the newest on the ${ask.channel} channel${ask.publishedAt ? `, published ${ask.publishedAt.slice(0, 10)}` : ""}.`,
+      ...(commit ? [`Built from commit ${commit.slice(0, 12)}.`] : []),
       ask.via === "desktop"
         ? "The app downloads it from GitHub and restarts by itself. Your vault stays where it is."
         : "The installer on this computer fetches the new image and starts PCP again from it, which takes a minute or two. Your vault stays in its volume.",

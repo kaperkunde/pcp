@@ -77,5 +77,11 @@ export const UPDATE_CHECK_EVERY_MS = 24 * 60 * 60_000
 export const UPDATE_BACKOFF_MS = [1, 4, 24].map((hours) => hours * 60 * 60_000)
 /** The first automatic check after a start waits this long, so a restart is quiet. */
 export const UPDATE_FIRST_TICK_MS = { min: 60_000, max: 10 * 60_000 }
+/**
+ * update_pcp checks before it asks the owner, unless a check (one that
+ * failed too) is this recent: an assistant that calls it over and over
+ * cannot spend GitHub's hourly allowance either.
+ */
+export const ASSISTANT_RECHECK_MS = 2 * 60_000
 /** "Check now": this many in a window, so a held button cannot spend GitHub's hourly allowance. */
 export const CHECK_NOW_LIMIT = { max: 5, windowMs: 60_000 }
