@@ -1,4 +1,14 @@
+import path from "node:path"
+
 import { appVitestConfig } from "@kaperkunde/config/vitest"
+
+// Every test file has a process of its own, and each compiled the same
+// packages again: Node keeps what it compiled here for the next one. The
+// test processes inherit it, and Node drops what no longer fits.
+process.env.NODE_COMPILE_CACHE ??= path.join(
+  import.meta.dirname,
+  "node_modules/.cache/node-compile",
+)
 
 export default appVitestConfig({
   root: import.meta.dirname,

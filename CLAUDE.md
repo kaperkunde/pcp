@@ -39,10 +39,13 @@ than your machine, so catch a likely failure here:
 - **Only wording in documentation:** `pnpm format:check` is enough, unless a
   test reads the file.
 
-Run the whole unit suite (`pnpm test`, over five minutes on four processors,
+Run the whole unit suite (`pnpm test`, about five minutes on four processors,
 longer with the browser's tests) only for a change that reaches everywhere,
 such as a dependency, the test setup or the database schema, and in the
-background while you go on. Say in the pull request or your summary what you
+background while you go on. Where a command may not run that long, as in a
+cloud container, run it in parts, one after the other: `pnpm test --shard=1/4`
+to `pnpm test --shard=4/4`. A part already uses every processor, so parts at
+the same time are no faster. Say in the pull request or your summary what you
 ran and what you left to CI.
 
 A push without a pull request runs nothing in CI, except one to `develop`.
