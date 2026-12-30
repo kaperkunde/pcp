@@ -17,6 +17,26 @@ pnpm dev             # http://localhost:3000, data in ./data
 No environment variables. The first visit sets up the owner; `./data` holds
 the database and can be deleted to start over.
 
+### Cloud sessions
+
+A Claude Code cloud container starts with an older Node and no dependencies.
+`scripts/cloud-setup.sh` installs the Node `.nvmrc` names and the pnpm
+`package.json` names, puts them first on the PATH, then runs the two commands
+above. The cloud environment's setup script (the environment's settings,
+Setup script) runs it, so that a version bump here needs no change there; it
+holds these lines and installs no Node of its own:
+
+```bash
+if [ -f pcp/scripts/cloud-setup.sh ]; then
+  bash pcp/scripts/cloud-setup.sh || echo "PCP's cloud setup failed" >&2
+fi
+```
+
+It is safe to run again, which a session does itself where `node --version`
+is not what `.nvmrc` says or `node_modules` is missing: the environment has no
+setup script, or its cached result is from before a bump. `desktop/` needs no
+install of its own for `pnpm test`.
+
 ## Checks
 
 ```bash

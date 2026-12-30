@@ -5,6 +5,13 @@ table, and [ARCHITECTURE.md](ARCHITECTURE.md) for the encryption and tenancy
 model, and [DESIGN.md](DESIGN.md) for how the owner's pages look and where
 things go on them. This file is the conventions that are easy to get wrong.
 
+## In a cloud container
+
+Where `node --version` is not what `.nvmrc` says, or `node_modules` or
+`lib/generated` is missing, run `bash scripts/cloud-setup.sh` once before
+anything else (ten seconds or so; "Cloud sessions" in CONTRIBUTING.md). Never
+download Node by hand or loosen `engines`.
+
 ## Before pushing
 
 ```bash
