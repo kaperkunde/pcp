@@ -20,6 +20,36 @@ import {
 const RUN = Date.now().toString(36)
 const NAME = `Postcard key ${RUN}`
 
+test("editing a new secret's name as the picker opens keeps keyboard input there", async ({
+  page,
+}) => {
+  await page.goto("/servers/new")
+  await page.getByLabel("Authentication").selectOption("header")
+  const button = page.getByRole("button", { name: "Type a new secret" })
+
+  // Select the suggestion as soon as the panel mounts, before the first paint.
+  await button.evaluate((element) => {
+    const observer = new MutationObserver(() => {
+      const panel = document.getElementById(
+        element.getAttribute("aria-controls")!,
+      )
+      const name = panel?.querySelector<HTMLInputElement>("input")
+      if (!name) return
+      observer.disconnect()
+      name.focus()
+      name.select()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+  await clickHydrated(button)
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await page.keyboard.insertText("Postcard access")
+  await expect(page.getByLabel("New secret's name")).toHaveValue(
+    "Postcard access",
+  )
+  await expect(page.getByLabel("New secret's value")).toHaveValue("")
+})
+
 test("a secret is hidden until revealed, refuses a duplicate name, and can be rotated, renamed and deleted", async ({
   page,
 }) => {

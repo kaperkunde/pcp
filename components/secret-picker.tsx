@@ -1,7 +1,7 @@
 "use client"
 
 import { KeyRound } from "lucide-react"
-import { useRef, useState, useTransition } from "react"
+import { useLayoutEffect, useRef, useState, useTransition } from "react"
 
 import { Button } from "@kaperkunde/ui/button"
 import { FormError } from "@kaperkunde/ui/form-status"
@@ -103,9 +103,12 @@ export function SecretPicker({
     setNewValue("")
     setError(null)
     setOpen(true)
-    // The value is what they came to type: the name is only suggested.
-    requestAnimationFrame(() => valueField.current?.focus())
   }
+
+  // Focus on mount. Waiting for the next frame can steal focus from the name.
+  useLayoutEffect(() => {
+    if (open) valueField.current?.focus()
+  }, [open])
 
   const save = () => {
     startTransition(async () => {
