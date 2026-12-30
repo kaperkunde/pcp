@@ -11,11 +11,9 @@
 
 FROM node:26.15.1-bookworm-slim AS base
 
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-    NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1
 
-RUN corepack disable \
-  && npm install -g --no-update-notifier pnpm@12.31.0
+RUN npm install -g --no-update-notifier pnpm@12.31.0
 
 FROM base AS deps
 

@@ -126,7 +126,7 @@ describe("socks5Connect", () => {
   /** A SOCKS5 proxy that records each message and answers in turn. */
   function socks(replies: Buffer[], seen: Buffer[]) {
     return proxy((client) => {
-      client.on("data", (data) => {
+      client.on("data", (data: Buffer) => {
         seen.push(data)
         const reply = replies.shift()
         if (reply) client.write(reply)
