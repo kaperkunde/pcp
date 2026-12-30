@@ -48,7 +48,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: docker build --provenance=false .
+        run: docker build --provenance=false -t pcp:check .
       # The image pcp.gg runs (no Chromium), from the same layers.
       - name: Build the hosted image
-        run: docker build --provenance=false --target runner-hosted .
+        run: docker build --provenance=false --target runner-hosted -t pcp:check-hosted .
+      - name: Snapshot a database as the image user
+        run: |
+          for image in pcp:check pcp:check-hosted; do
+            docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges "$image" sh -e <<'SH'
+          test "$(id -un)" = pcp
+          test ! -w /app/scripts
+          test ! -w /app/scripts/snapshot.mjs
+          node -e '
+            const db = require("better-sqlite3")("/data/pcp.db")
+            db.exec("CREATE TABLE sample AS SELECT 42 AS value")
+          '
+          node /app/scripts/snapshot.mjs /data/backup.db
+          test "$(stat -c %a /data/backup.db)" = 600
+          node -e '
+            const db = require("better-sqlite3")("/data/backup.db", { readonly: true })
+            require("node:assert/strict").equal(db.prepare("SELECT value FROM sample").pluck().get(), 42)
+          '
+          SH
+          done

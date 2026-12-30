@@ -86,6 +86,8 @@ CMD ["node", "start.cjs"]
 # The app itself, the same in both images.
 FROM scratch AS app
 
+# Create the directory before COPY applies the script's non-executable mode.
+WORKDIR /app/scripts
 WORKDIR /app
 
 # The app is root's, and PCP's user only reads it: what PCP keeps goes to
