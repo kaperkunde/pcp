@@ -273,8 +273,9 @@ Two kinds, held to different bars:
 
 What each test file is kept for, and what was pruned, is in
 [docs/test-review.md](docs/test-review.md). A test earns its place by pinning
-a boundary from CLAUDE.md, a bug that happened, or logic with branches; e2e
-keeps one path per flow; and a test waits on state, never on time.
+a boundary from CLAUDE.md or the rules files it lists, a bug that happened, or
+logic with branches; e2e keeps one path per flow; and a test waits on state,
+never on time.
 
 A bug that regressed gets a test that fails before the fix and passes after
 (red, then green), whichever kind fits. That bar is low on purpose.
