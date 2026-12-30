@@ -1,7 +1,7 @@
 "use client"
 
 import { KeyRound } from "lucide-react"
-import { useRef, useState, useTransition } from "react"
+import { useLayoutEffect, useRef, useState, useTransition } from "react"
 
 import { Button } from "@kaperkunde/ui/button"
 import { FormError } from "@kaperkunde/ui/form-status"
@@ -78,6 +78,15 @@ export function SecretPicker({
     ...made.filter((m) => !secrets.some((s) => s.id === m.id)),
   ]
 
+  // The value is what they came to type: the name is only suggested. Focused
+  // as the panel appears, never a frame later: by then they may be in the
+  // name, and the rest of it would be typed into the value.
+  useLayoutEffect(() => {
+    if (open) {
+      valueField.current?.focus()
+    }
+  }, [open])
+
   const choose = (next: string) => {
     setOwnValue(next)
     onValueChange?.(next)
@@ -103,8 +112,6 @@ export function SecretPicker({
     setNewValue("")
     setError(null)
     setOpen(true)
-    // The value is what they came to type: the name is only suggested.
-    requestAnimationFrame(() => valueField.current?.focus())
   }
 
   const save = () => {

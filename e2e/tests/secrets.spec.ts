@@ -70,6 +70,44 @@ test("a secret is hidden until revealed, refuses a duplicate name, and can be ro
   await expect(renamed).toHaveCount(0)
 })
 
+test("a new secret's name typed the moment the picker's panel opens stays the name", async ({
+  page,
+}) => {
+  await page.goto("/settings/agent")
+  // The page's animation frames wait until the test lets them go, so
+  // anything the panel leaves for a later frame comes after the owner has
+  // gone to the name, as on a slow machine.
+  await page.evaluate(() => {
+    const held: FrameRequestCallback[] = []
+    const request = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (callback) => held.push(callback)
+    Object.assign(window, {
+      releaseFrames: () => {
+        window.requestAnimationFrame = request
+        held.forEach((callback) => callback(performance.now()))
+      },
+    })
+  })
+  await clickHydrated(page.getByRole("button", { name: "Type a new secret" }))
+
+  const name = page.getByLabel("New secret's name")
+  const value = page.getByLabel("New secret's value")
+  await expect(name).toHaveValue(/API key/)
+  await name.selectText()
+  await page.evaluate(() =>
+    (window as unknown as { releaseFrames: () => void }).releaseFrames(),
+  )
+  await page.keyboard.type(`Typed at once ${RUN}`)
+  await expect(name).toHaveValue(`Typed at once ${RUN}`)
+  await expect(value).toHaveValue("")
+
+  // Opened again, the panel starts at the value: the name is only suggested.
+  await page.getByRole("button", { name: "Cancel" }).click()
+  await page.getByRole("button", { name: "Type a new secret" }).click()
+  await expect(value).toBeFocused()
+  await expect(name).toHaveValue(/API key/)
+})
+
 test("a value that reads like a setting is saved, with a word about it (#206)", async ({
   page,
 }) => {
