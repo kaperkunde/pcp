@@ -30,7 +30,7 @@ const CODES: Record<
   },
   not_found: {
     code: "not_found",
-    says: "The owner's iPhone has nothing by that id. List again for the ids as they are now.",
+    says: "The owner's iPhone did not find it. If you gave an id, list again for the ids as they are now.",
   },
   invalid: {
     code: "validation",

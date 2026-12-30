@@ -9,24 +9,35 @@ import {
 } from "../../tools/family"
 
 /**
- * The tools of the owner's phone, catalogue 1: its time, its place, its
- * calendars and its reminders. PCP owns every name, description and schema;
- * the phone only says which groups it offers (voice/device/server.ts) and
- * runs what it is sent, so nothing a phone says ever becomes a tool's text.
+ * The tools of the owner's phone: its time, its place, its calendars, its
+ * reminders and the log of its calls. PCP owns every name, description and
+ * schema; the phone only says which groups it offers (voice/device/server.ts)
+ * and runs what it is sent, so nothing a phone says ever becomes a tool's text.
  * Each is on PCP's one tool interface (tools/family.ts), its arguments
  * checked before the phone hears of the call.
  *
  * A fixed set on purpose: none adds or mails attendees. A tool added, or an
  * argument, raises DEVICE_CATALOGUE; the app is built against the same list.
+ * The number is the one the app gives the newest addition PCP has: 2 and 3
+ * are additions PCP does not offer. The app goes by the tools it is answered.
  */
 
-export const DEVICE_CATALOGUE = 1
+export const DEVICE_CATALOGUE = 4
+
+/**
+ * The log of the owner's calls, and the catalogue it came with. It is the
+ * app's own and about the call, so no permission of iOS stands before it, and
+ * it starts at allowed for all tokens (voice/device/server.ts).
+ */
+export const CALL_LOG_TOOL = "get_call_log"
+export const CALL_LOG_CATALOGUE = 4
 
 export const DEVICE_GROUPS = [
   "time",
   "location",
   "calendar",
   "reminders",
+  "logs",
 ] as const
 
 export type DeviceGroup = (typeof DEVICE_GROUPS)[number]
@@ -145,6 +156,15 @@ const REMINDER = z.object({
   completed_at: when.nullable(),
   notes: orNull,
   priority: z.enum(["none", "low", "medium", "high"]),
+})
+
+const LOG_LINE = z.object({
+  at: when,
+  // Text, not a closed list: one line of a new kind must not cost the page.
+  kind: said,
+  text: said,
+  asked: said.optional(),
+  returned: said.optional(),
 })
 
 const DELETED = z.object({ deleted: z.literal(true) })
@@ -513,6 +533,39 @@ const TOOLS: readonly DeviceToolSpec[] = [
       "Deletes a reminder on the owner's iPhone, for good. To tick one off, use complete_reminder.",
     input: z.strictObject({ reminder_id: reminderId }),
     output: DELETED,
+  }),
+  tool({
+    group: "logs",
+    tier: "read",
+    name: CALL_LOG_TOOL,
+    title: "Get the call's log",
+    description:
+      "Gets the voice call's log from the owner's iPhone, oldest line first: why it was silent, answered itself or cut in, and what its on-device model chose. Of the call that is on, or an earlier one of the same conversation. Each line has its time, a kind (call: the call itself; pcp: to and from PCP; turn: what the call did, and its waits; model: a question to the on-device model, with what it was asked and what it returned; voice: the spoken voice) and its text, which holds what was said. calls says how many calls have a log; next, when not null, is the after to go on with.",
+    input: z.strictObject({
+      calls_ago: z
+        .number()
+        .int()
+        .min(0)
+        .max(4)
+        .optional()
+        .describe(
+          "Which call: 0 (the default) for the one that is on, 1 for the one before it in this conversation, and so on.",
+        ),
+      after: z
+        .number()
+        .int()
+        .min(0)
+        .max(10_000_000)
+        .optional()
+        .describe(
+          "Where to go on: the next of the answer before. Default: 0, from the start.",
+        ),
+    }),
+    output: z.object({
+      calls: z.number().int().min(0),
+      lines: z.array(LOG_LINE),
+      next: z.number().int().min(0).nullable(),
+    }),
   }),
 ]
 

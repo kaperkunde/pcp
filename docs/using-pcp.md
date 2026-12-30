@@ -744,20 +744,28 @@ the names of the tools it uses. PCP then tells the assistant what your phone
 said, so that you do not hear it twice.
 
 Your phone's own tools are a server under **Servers**, named after the phone:
-the time where you are, your location, your calendars and your reminders. The
-app asks you on the phone which of them it may use, and only those are there.
+the time where you are, your location, your calendars, your reminders and the
+log of your calls. The app asks you on the phone which of them it may use, and
+only those are there.
 They run on the phone and only while a call is on; at other times an
 assistant is told that your phone is not in a call. Each tool asks you first
 until you give it a level, as any tool does. Mind that all your claude.ai
 chats share one token: with the location on **Allowed**, any of them can read
 it while a call is on.
 
+The log of your calls is the exception: `get_call_log` is allowed for all tokens
+from the start, so that you can ask why your phone was silent, or what its own
+small model chose. It has the call that is on and the few before it in that
+conversation, with what was said. To have it ask you first, or to block it,
+change its level like any other. An older app has no such log.
+
 What you say in a call is never an answer to a permission request. When
 something needs your permission, the app shows a button that opens PCP's page.
 
-PCP keeps no record of a call. Only words that go into something PCP has to
-ask you about, such as a message to a session you left at Ask, stay in that
-request, encrypted, as with any request.
+PCP keeps no record of a call. A long part of the log that an assistant read
+stays with its other long answers, encrypted, for a day. Beside that, only
+words that go into something PCP has to ask you about, such as a message to a
+session you left at Ask, stay in that request, encrypted, as with any request.
 
 When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait

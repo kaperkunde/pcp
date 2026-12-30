@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
 import { deviceChannel } from "@/lib/core/voice/channel"
+import { DEVICE_GROUPS } from "@/lib/core/voice/device/catalogue"
 import { VoiceError } from "@/lib/core/voice/errors"
 import {
   line,
@@ -38,7 +39,7 @@ const START = z.object({
   fills_in: z.boolean().optional(),
   // Left out by an app that does not answer each turn at once by itself.
   first_line: z.boolean().optional(),
-  device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
+  device_tools: z.array(z.enum(DEVICE_GROUPS)),
   // The rest is left out by an app that knows of one sessions service.
   provider: PROVIDER_ID.nullish(),
   model: line(200).nullish(),

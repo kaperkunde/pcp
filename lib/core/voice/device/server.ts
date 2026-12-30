@@ -1,10 +1,13 @@
 import { z } from "zod"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { storeTools, type SyncResult } from "../../catalogue"
 import type { VaultContext } from "../../context"
 import { db } from "../../db"
 import { PcpError } from "../../errors"
 import { newId } from "../../ids"
+import { sealedLevelName } from "../../level-names"
 import { hiddenCharacter } from "../../memories"
 import {
   findServer,
@@ -25,6 +28,8 @@ import {
 } from "../../servers"
 import type { VoiceScope } from "../device-token"
 import {
+  CALL_LOG_CATALOGUE,
+  CALL_LOG_TOOL,
   CAPABILITY_STATES,
   DEVICE_CATALOGUE,
   type DeviceGroup,
@@ -38,7 +43,9 @@ import {
  * with its token (api-tokens.ts removeDeviceServers). The phone sends states
  * only, never a name, description or schema of a tool; its tools are PCP's
  * catalogue for the groups it was granted. An ordinary server otherwise:
- * its levels start at ask and are the owner's to change.
+ * its levels start at ask, but for the log of its calls, which is made allowed
+ * for all tokens as a token's own log is (log-server/server.ts), and are the
+ * owner's to change.
  */
 
 /** One line the phone says of itself: short, and only what shows on screen. */
@@ -68,6 +75,8 @@ export const ANNOUNCEMENT = z.object({
     location: state,
     calendar: state,
     reminders: state,
+    // Left out by an app from before it kept one.
+    logs: state.default("unavailable"),
   }),
 })
 
@@ -84,7 +93,7 @@ export type AnnouncedDevice = {
 }
 
 export const DEVICE_DESCRIPTION =
-  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, and the calendars and reminders on it."
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the log of the call."
 
 /** The server's page, for a link the phone shows. */
 function pageOf(scope: Pick<VoiceScope, "publicUrl">, id: string): string {
@@ -144,6 +153,12 @@ export async function announceDevice(
   let server = await deviceServer(ctx, scope.tokenId)
 
   if (server) {
+    // Before the phone counts as knowing its log, so that a failure between
+    // the two leaves it to the next announcement.
+    if (hasCallLog(device) && !hasCallLog(await readDevice(ctx, server.id))) {
+      await allowCallLog(ctx, server.id)
+    }
+
     await writeServer(ctx, server.id, { device })
   } else {
     server = await makeServer(scope, body.name, device)
@@ -164,6 +179,41 @@ export async function announceDevice(
       tier,
     })),
   }
+}
+
+/** Whether the phone's app, as far as PCP knows it, has a log to read. */
+function hasCallLog(device: DeviceMeta | null | undefined): boolean {
+  return (device?.catalogue ?? 0) >= CALL_LOG_CATALOGUE
+}
+
+/**
+ * Allows the call's log for all tokens. Only as the phone first has it: what
+ * the owner chose since, no level for all tokens included, stays.
+ */
+async function allowCallLog(
+  ctx: VaultContext,
+  serverId: string,
+  client: Pick<Prisma.TransactionClient, "vaultToolAccess"> = db(),
+): Promise<void> {
+  const { key, sealed } = sealedLevelName(
+    ctx,
+    "vault_tool_access",
+    serverId,
+    serverId,
+    CALL_LOG_TOOL,
+  )
+
+  await client.vaultToolAccess.upsert({
+    where: { serverId_toolName: { serverId, toolName: key } },
+    create: {
+      vaultId: ctx.vaultId,
+      serverId,
+      toolName: key,
+      sealed,
+      access: "allowed",
+    },
+    update: {},
+  })
 }
 
 async function makeServer(
@@ -216,6 +266,11 @@ async function makeServer(
     }
 
     await tx.mcpServer.create({ data })
+
+    if (hasCallLog(device)) {
+      await allowCallLog(ctx, id, tx)
+    }
+
     return true
   })
   const server = made

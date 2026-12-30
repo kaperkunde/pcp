@@ -10,6 +10,7 @@ import { registerClient } from "../oauth-server/clients"
 import { resolveAccessToken, tokenRequest } from "../oauth-server/tokens"
 import { VOICE_APP_REDIRECT_URI } from "./app-identity"
 import { voiceScope, type VoiceScope } from "./device-token"
+import { DEVICE_CATALOGUE } from "./device/catalogue"
 import { type Announcement, announceDevice } from "./device/server"
 import {
   attachDevice,
@@ -117,13 +118,14 @@ export function announcement(
     app_version: "1.0 (1)",
     locale: "en-GB",
     time_zone: "Europe/Amsterdam",
-    catalogue: 1,
+    catalogue: DEVICE_CATALOGUE,
     ...over,
     capabilities: {
       time: "granted",
       location: "granted",
       calendar: "granted",
       reminders: "granted",
+      logs: "granted",
       ...over.capabilities,
     },
   }

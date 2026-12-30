@@ -13,6 +13,10 @@ const GROUPS: Record<string, { label: string; about: string }> = {
     label: "Reminders",
     about: "Reading, adding, changing and deleting reminders.",
   },
+  logs: {
+    label: "Call log",
+    about: "What the app noted of your calls, with what was said.",
+  },
 }
 
 const STATES: Record<string, string> = {
@@ -47,7 +51,7 @@ export function DeviceCard({
     <ListSection
       title="Your phone"
       description="Its tools run on the phone, and only while it is in a call. What the app may use is set on the phone; what an assistant may do with it is each tool's level, below."
-      footer="Every assistant on a token with this server can call these tools while a call is on, not only the one you are talking to. All your claude.ai chats share one token, so Allowed for the location lets any of them read it then."
+      footer="Every assistant on a token with this server can call these tools while a call is on, not only the one you are talking to. All your claude.ai chats share one token, so Allowed for the location lets any of them read it then. The call log starts at Allowed."
       data-testid="device-card"
     >
       <List>
