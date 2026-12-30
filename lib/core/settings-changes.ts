@@ -704,7 +704,7 @@ function fieldOf(change: Pick<SettingsChange, "key" | "tool">): FieldDef {
 
 /**
  * What only the owner changes, in the words get_settings and the tool's
- * description use (CLAUDE.md says why for each).
+ * description use (docs/rules/proposals.md says why for each).
  */
 export const OWNER_ONLY_SETTINGS: readonly string[] = [
   "the password, the recovery key, Touch ID, sessions and sign-ins",

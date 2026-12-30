@@ -148,7 +148,7 @@ goes in on PCP's own page, and nothing changes until you agree.
 - [How it is secured](docs/security-model.md), plus [ARCHITECTURE.md](ARCHITECTURE.md)
   and [SECURITY.md](SECURITY.md)
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
-- [CONTRIBUTING.md](CONTRIBUTING.md) for development, and [CLAUDE.md](CLAUDE.md) for AI agents working on the code
+- [CONTRIBUTING.md](CONTRIBUTING.md) for development, and [CLAUDE.md](CLAUDE.md) for AI agents working on the code, with the rules of each area in files it lists
 
 ## Licence
 
