@@ -54,6 +54,7 @@ import {
   MAX_MEDIA_PER_RUN,
   MAX_REQUESTS_PER_RUN,
   RUN_APPROVAL_MS,
+  RUN_CPU_MS,
   MAX_SLEEP_MS,
   MAX_WAITS_PER_RUN,
 } from "./limits"
@@ -91,8 +92,8 @@ function keptRow<T extends { id: string; toolName: string }>(row: T): T {
 let scope: GatewayScope
 let client: Client
 let ran: Array<{ tool: string; args: Record<string, unknown> }>
-/** How long slow_send takes. */
-let slowMs = 0
+let sending: PromiseWithResolvers<void>
+let sent: PromiseWithResolvers<void>
 
 const CARDS = Array.from({ length: 500 }, (_, index) => ({
   id: index,
@@ -122,7 +123,8 @@ const executor: PermissionExecutor = {
           isError: true,
         }
       case "slow_send":
-        await new Promise((resolve) => setTimeout(resolve, slowMs))
+        sending.resolve()
+        await sent.promise
         return { content: [{ type: "text", text: "sent slowly" }] }
       case "flaky":
         throw new PcpError("upstream", "Postcards could not be reached.")
@@ -214,11 +216,13 @@ beforeEach(async () => {
     password: "correct horse battery staple",
   })
   ran = []
-  slowMs = 0
+  sending = Promise.withResolvers<void>()
+  sent = Promise.withResolvers<void>()
   vi.mocked(appendRequestLog).mockClear()
 })
 
 afterEach(async () => {
+  sent.resolve()
   await client?.close()
   await cleanup()
 })
@@ -662,33 +666,38 @@ describe("a program's calls", () => {
     })
   })
 
-  it("reads a file as large as the owner allows, and no larger", async () => {
-    await saveResourceConfig({ ...EMPTY_CONFIG, fileMb: 6 })
-    const bytes = Buffer.alloc(5 * 1024 * 1024, 0xab)
-    const kept = await keepBytes(ctx, {
-      tokenId: scope.tokenId,
-      serverId: null,
-      toolName: "scan_card",
-      bytes,
-      mediaType: "application/pdf",
-      name: "big.pdf",
-    })
+  // Decoding five MiB in the guest can outlast Vitest's default five seconds.
+  it(
+    "reads a file as large as the owner allows, and no larger",
+    { timeout: RUN_CPU_MS },
+    async () => {
+      await saveResourceConfig({ ...EMPTY_CONFIG, fileMb: 5 })
+      const bytes = Buffer.alloc(5 * 1024 * 1024, 0xab)
+      const kept = await keepBytes(ctx, {
+        tokenId: scope.tokenId,
+        serverId: null,
+        toolName: "scan_card",
+        bytes,
+        mediaType: "application/pdf",
+        name: "big.pdf",
+      })
 
-    const read = await run(`
+      const read = await run(`
       const bytes = await pcp.read("${kept.id}", { as: "bytes" })
       return [bytes.length, bytes[0], bytes[bytes.length - 1]]
     `)
-    // Five megabytes as base64 is past the 4,000,000 characters of before.
-    expect(returned(read.text)).toEqual([bytes.length, 0xab, 0xab])
+      // Five megabytes as base64 is past the 4,000,000 characters of before.
+      expect(returned(read.text)).toEqual([bytes.length, 0xab, 0xab])
 
-    await saveResourceConfig({ ...EMPTY_CONFIG, fileMb: 2 })
-    const refused = await run(`
+      await saveResourceConfig({ ...EMPTY_CONFIG, fileMb: 2 })
+      const refused = await run(`
       try { await pcp.read("${kept.id}", { as: "base64" }) } catch (error) { return error.message }
     `)
-    expect(returned(refused.text)).toContain(
-      "more than a program reads at once",
-    )
-  })
+      expect(returned(refused.text)).toContain(
+        "more than a program reads at once",
+      )
+    },
+  )
 
   it("reads a part of a kept file or text with offset and length", async () => {
     const bytes = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
@@ -1626,11 +1635,19 @@ describe("how a run says it ended", () => {
 
   it("names the wall-clock limit, and a call left under way", async () => {
     await connect()
-    const result = await runCode(
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+    const pending = runCode(
       scope,
       { code: `await pcp.call("slow", "send")` },
-      { call: () => new Promise(() => {}), timeoutMs: 500 },
+      {
+        call: () => {
+          vi.advanceTimersByTime(500)
+          return new Promise(() => {})
+        },
+        timeoutMs: 500,
+      },
     )
+    const result = await pending.finally(() => vi.useRealTimers())
     const text = JSON.stringify(result.content)
 
     expect(result.isError).toBe(true)
@@ -1641,12 +1658,14 @@ describe("how a run says it ended", () => {
   })
 
   it("names the CPU limit", async () => {
-    await connect(true, { codeExecutor: javaScriptExecutor({ cpuMs: 200 }) })
+    // The guest budget includes setting up the bridge before the first call.
+    await connect(true, { codeExecutor: javaScriptExecutor({ cpuMs: 1_500 }) })
     const { text } = await run(
       `await pcp.call("postcards", "archive"); for (;;) {}`,
     )
 
     expect(text).toContain("Exit reason: CPU limit.")
+    expect(text).toContain("computed for more than 1.5 seconds")
     expect(text).toContain("- postcards/archive: ok")
   })
 
@@ -1923,14 +1942,21 @@ describe("how a run says it ended", () => {
 describe("a run that outlives its call", () => {
   it("answers still running with its calls, goes on, and check_run gives the outcome", async () => {
     await connect(true, { runTiming: { answerMs: 200, waitMs: 5_000 } })
-    slowMs = 700
-
-    const first = await run(`
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const pending = run(`
       await pcp.call("postcards", "archive")
       await pcp.call("postcards", "slow_send", { to: "Grace" })
       console.log("done")
       return 42
     `)
+    try {
+      await sending.promise
+      vi.advanceTimersByTime(200)
+    } finally {
+      vi.useRealTimers()
+    }
+    const first = await pending
+    sent.resolve()
     const id = runIdOf(first.text)
 
     expect(first.isError).toBe(false)
@@ -1993,7 +2019,6 @@ describe("a run that outlives its call", () => {
 
   it("sends progress while it holds the call, when the client asks for it", async () => {
     await connect(true, { runTiming: { answerMs: 2_000, progressMs: 100 } })
-    slowMs = 600
     const seen: Array<{ progress: number; message?: string }> = []
 
     await client.callTool(
@@ -2001,7 +2026,12 @@ describe("a run that outlives its call", () => {
         name: "run_destructive",
         arguments: { code: `await pcp.call("postcards", "slow_send")` },
       },
-      { onprogress: (progress) => seen.push(progress) },
+      {
+        onprogress: (progress) => {
+          seen.push(progress)
+          if (seen.length === 2) sent.resolve()
+        },
+      },
     )
 
     expect(seen.length).toBeGreaterThanOrEqual(2)
@@ -2010,7 +2040,6 @@ describe("a run that outlives its call", () => {
 
   it("is unknown to every other token, and so is an id PCP never gave", async () => {
     await connect(true, { runTiming: { answerMs: 100, waitMs: 5_000 } })
-    slowMs = 300
     const id = runIdOf(
       (await run(`await pcp.call("postcards", "slow_send")`)).text,
     )
@@ -2033,6 +2062,7 @@ describe("a run that outlives its call", () => {
       )
     }
 
+    sent.resolve()
     // The token's own still finds it.
     expect(
       JSON.stringify((await checkRun(scope, id, { waitMs: 5_000 })).content),
@@ -2143,14 +2173,13 @@ describe("the same program again", () => {
 
   it("is answered with the run still going, which goes on once", async () => {
     await connect(true, { runTiming: { answerMs: 100, waitMs: 5_000 } })
-    slowMs = 500
     const program = `await pcp.call("postcards", "slow_send"); return "sent"`
 
     const id = runIdOf((await run(program)).text)
-    // The run answers after 100 ms; on a slow machine its program may not
-    // have reached its call by then. Ask again once the call is under way.
-    await vi.waitFor(() => expect(ran).toHaveLength(1), { timeout: 5_000 })
+    await sending.promise
+    expect(ran).toHaveLength(1)
     const again = await run(program)
+    sent.resolve()
 
     expect(again.text).toContain(
       `This program is already running for this token as ${id}`,

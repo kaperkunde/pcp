@@ -994,8 +994,13 @@ test("an assistant asks to update PCP; you see the version and its notes, and No
   } finally {
     // Later specs see no newer release: the next check finds an older one.
     github.releases.latest = { tag_name: "v0.0.1", body: "", assets: [] }
-    await page.goto("/settings#updates")
-    await clickHydrated(page.getByRole("button", { name: "Check now" }))
-    await github.close()
+    try {
+      await page.goto("/settings#updates")
+      await clickHydrated(page.getByRole("button", { name: "Check now" }))
+      // The settings row folds up again when there is no update.
+      await expect(page.getByTestId("updates-status")).toContainText("v0.0.1")
+    } finally {
+      await github.close()
+    }
   }
 })
