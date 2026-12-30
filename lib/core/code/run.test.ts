@@ -1922,8 +1922,11 @@ describe("how a run says it ended", () => {
 
 describe("a run that outlives its call", () => {
   it("answers still running with its calls, goes on, and check_run gives the outcome", async () => {
-    await connect(true, { runTiming: { answerMs: 200, waitMs: 5_000 } })
-    slowMs = 700
+    // Long enough for a busy machine to start the program and reach its second
+    // call before the answer, and that call outlasts the answer whenever it
+    // starts.
+    await connect(true, { runTiming: { answerMs: 2_000, waitMs: 5_000 } })
+    slowMs = 2_500
 
     const first = await run(`
       await pcp.call("postcards", "archive")

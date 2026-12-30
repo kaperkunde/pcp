@@ -1,4 +1,11 @@
 import { appVitestConfig } from "@kaperkunde/config/vitest"
+import { chromium } from "patchright-core"
+
+import { nameMachineChromium } from "./scripts/machine-chromium"
+
+// Before the workers start, which inherit it: the browser's tests look for
+// their Chromium there (lib/core/browser/executable.ts).
+nameMachineChromium(chromium)
 
 export default appVitestConfig({
   root: import.meta.dirname,
