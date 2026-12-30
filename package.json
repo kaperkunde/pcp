@@ -5,7 +5,7 @@
   "description": "Self-hosted, single-user MCP gateway with an encrypted secret store and a search-based tool endpoint.",
   "license": "MIT",
   "engines": {
-    "node": ">=24.24.0"
+    "node": ">=26.15.1"
   },
   "packageManager": "pnpm@12.31.0",
   "scripts": {
@@ -80,7 +80,7 @@
     "@playwright/test": "1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^24.19.5",
+    "@types/node": "^26.6.12",
     "@types/react": "~19.3.4",
     "@types/react-dom": "~19.3.0",
     "@types/ssh2": "^1.15.6",
