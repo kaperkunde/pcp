@@ -7,24 +7,50 @@ things go on them. This file is the conventions that are easy to get wrong.
 
 ## Before pushing
 
+On a branch that gets a pull request, run what your change is likely to
+break. CI runs the rest there: the whole unit suite, the build and every
+Playwright project.
+
 ```bash
 pnpm lint
 pnpm typecheck
 pnpm format:check
-pnpm test
-pnpm build
+pnpm exec vitest run <the affected test files or folders>
 ```
 
-The pre-commit hook runs the first three; a red hook is fixed, not skipped
-(`pnpm format` settles formatting; `--no-verify` is not an answer). Run the
-Playwright projects your change touches (`pnpm exec playwright test
---project=<name>`; dependencies run first) — CI runs the whole suite on the
-pull request and on a push to `develop`, and nothing runs on other pushes.
+The pre-commit hook runs the last two of the three checks over the whole tree
+and lints the staged files; a red hook is fixed, not skipped (`pnpm format`
+settles formatting; `--no-verify` is not an answer). CI's runners are scarcer
+than your machine, so catch a likely failure here:
 
-When pushing straight to `develop`, skip the Playwright run: it is slow, and
-the suite runs on the pull request from `develop` to `main` anyway. Still
-update the specs your change affects, and say in the commit or your summary
-that e2e was not run.
+- **Unit tests:** those next to the code you changed, and those of what uses
+  it. `pnpm exec vitest list --filesOnly --changed origin/develop` lists every
+  test that imports a changed file. When that is a handful, run them
+  (`pnpm exec vitest run --changed origin/develop`); much of `lib/core` is
+  imported by half the suite, so pick from the list there. It cannot see a file that tests read or
+  start instead of importing (the Dockerfile and compose files, `install.sh`,
+  workflows, `*.cjs` workers, migrations): search the tests for its name.
+- **Playwright:** the projects whose pages or flows you changed, any spec you
+  edited, and for changed copy those that look for the old text
+  (`pnpm test:e2e:build`, then
+  `pnpm exec playwright test --project=<name>`; dependencies run first).
+- **`pnpm build`:** when you change what a client component imports,
+  `next.config.ts` or a dependency; `pnpm test:e2e:build` covers it too.
+- **Only wording in documentation:** `pnpm format:check` is enough, unless a
+  test reads the file.
+
+Run the whole unit suite (`pnpm test`, over five minutes on four processors,
+longer with the browser's tests) only for a change that reaches everywhere,
+such as a dependency, the test setup or the database schema, and in the
+background while you go on. Say in the pull request or your summary what you
+ran and what you left to CI.
+
+A push without a pull request runs nothing in CI, except one to `develop`.
+Before pushing straight to `develop`, run the three checks, `pnpm test` and
+`pnpm build` in full: its CI comes after the push, when others already build
+on it. Skip the Playwright run there: it is slow, and the suite runs on the
+pull request from `develop` to `main` anyway. Still update the specs your
+change affects, and say in the commit or your summary that e2e was not run.
 
 ## Branches and versions
 
