@@ -48,6 +48,8 @@ than your machine, so catch a likely failure here:
   edited, and for changed copy those that look for the old text
   (`pnpm test:e2e:build`, then
   `pnpm exec playwright test --project=<name>`; dependencies run first).
+  The pictures in `e2e/screenshots` match in CI only: for a changed look,
+  `pnpm test:e2e:screens` compares with the base on your machine.
 - **`pnpm build`:** when you change what a client component imports,
   `next.config.ts` or a dependency; `pnpm test:e2e:build` covers it too.
 - **Only wording in documentation:** `pnpm format:check` is enough, unless a
