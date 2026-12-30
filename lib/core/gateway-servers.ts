@@ -27,6 +27,10 @@ import { loadToolTiers } from "./tool-tiers"
 import { withLevels, type GatewayGrouping } from "./tool-groups/decide"
 import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { readWrapperOperation } from "./wrappers/definition"
+import { featureOn, type Feature } from "./edition"
+import { offServers } from "./off-servers"
+import { onlyProposes } from "./proposal-tools"
+import { storeToolFeature } from "./storage/tools"
 
 /**
  * The servers and tools a token reaches, with its level for each: what the
@@ -74,6 +78,11 @@ export type GatewayTool = Pick<
    */
   hiddenBy?: string
   /**
+   * It needs a feature this PCP does not have (lib/core/edition.ts): left
+   * out of search and list_tools, and refused when called.
+   */
+  notOffered?: Feature
+  /**
    * The tool's groups (#232, lib/core/tool-groups/) with this token's level
    * for each: a call's level comes of its argument, so `access` is only the
    * tool's own, which search, visibility and hiding go by.
@@ -90,6 +99,13 @@ export type GatewayServer = OpenServer & {
   note?: string | null
 }
 
+/** A store's link tools where this PCP offers them (lib/core/edition.ts). */
+function offeredStoreTool(tool: { name: string }): boolean {
+  const feature = storeToolFeature(tool.name)
+
+  return !feature || featureOn(feature)
+}
+
 const STRICTNESS: Record<ToolAccess, number> = {
   allowed: 0,
   ask: 1,
@@ -99,7 +115,8 @@ const STRICTNESS: Record<ToolAccess, number> = {
 /**
  * The servers a token reaches, each tool with the level its calls get: its
  * levels, with "ask" lifted to "allowed" where the owner allowed the tool
- * for a while (lib/core/allowances.ts) and that time has not run out.
+ * for a while (lib/core/allowances.ts) and that time has not run out, or
+ * where the tool only proposes (proposal-tools.ts): its own request is the ask.
  *
  * A wrapper's tool by default never reaches further than the token does: its
  * level is the strictest of its own and of every tool it calls (one the token
@@ -134,11 +151,18 @@ export async function loadGatewayServers(
     loadToolAllowances(scope.ctx, scope.tokenId, now),
   ])
 
+  const off = await offServers(scope.ctx, servers)
   const opened = servers
     .map((row) => ({
       ...openServer(scope.ctx, row),
       tools: openTools(scope.ctx, row.tools).sort(byToolName),
     }))
+    .filter((server) => !off.has(server.id))
+    .map((server) =>
+      server.kind === "storage"
+        ? { ...server, tools: server.tools.filter(offeredStoreTool) }
+        : server,
+    )
     .sort(byServerName)
   const tiers = await loadToolTiers(scope.ctx, opened)
   const groupings = await loadGroupings(
@@ -166,7 +190,9 @@ export async function loadGatewayServers(
         tierOverride:
           tiers.get(accessKey(server.id, tool.name))?.override ?? null,
         access:
-          level === "ask" && allowanceHolds(until, now.getTime())
+          level === "ask" &&
+          (allowanceHolds(until, now.getTime()) ||
+            onlyProposes(server.kind, tool.name))
             ? "allowed"
             : level,
         ...(stated === "agent" ? { agent: true as const } : {}),
@@ -174,7 +200,7 @@ export async function loadGatewayServers(
     }),
   }))
 
-  return applyWrappers(scope.ctx, loaded, () => ownToolSwitches(scope))
+  return applyWrappers(scope.ctx, loaded, () => ownToolSwitches(scope), off)
 }
 
 /** The token's switches for PCP's own tools: the scope's, else its row's. */
@@ -201,6 +227,9 @@ async function applyWrappers(
   ctx: VaultContext,
   servers: GatewayServer[],
   switches: () => Promise<OwnToolSwitches>,
+  // A wrapper that calls a server this PCP does not offer (a browser flow,
+  // where there is no browser) is left out of search and refused when called.
+  off: ReadonlyMap<string, Feature>,
 ): Promise<GatewayServer[]> {
   const wrappers = servers.filter((server) => server.kind === "wrapper")
 
@@ -287,8 +316,13 @@ async function applyWrappers(
 
       const { agent, ...rest } = tool
 
+      const needs = op.calls
+        .map((call) => off.get(call.serverId))
+        .find((feature) => feature !== undefined)
+
       return {
         ...rest,
+        ...(needs ? { notOffered: needs } : {}),
         access,
         ...(agent && access === "ask" && !innerAsks ? { agent } : {}),
       }
@@ -319,5 +353,7 @@ export function visibleTools(server: GatewayServer): GatewayTool[] {
  * a wrapper's tool stands in for.
  */
 export function listedTools(server: GatewayServer): GatewayTool[] {
-  return visibleTools(server).filter((tool) => !tool.hiddenBy)
+  return visibleTools(server).filter(
+    (tool) => !tool.hiddenBy && !tool.notOffered,
+  )
 }

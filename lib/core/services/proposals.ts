@@ -27,6 +27,7 @@ import {
   type ServiceDefinition,
   type ServicePublishAsk,
 } from "./definition"
+import type { PcpAccessChoice } from "./pcp-access"
 import {
   KeptFailedLaunch,
   keepLaunchCarry,
@@ -234,6 +235,12 @@ export async function prepareServiceProposal(
       )
     }
 
+    if (entry.pcp !== undefined && given.has(entry.name)) {
+      throw invalid(
+        `${entry.name} is how the service reaches PCP: PCP fills it in when the owner gives the service access on the request's page. Leave it out of env_secrets.`,
+      )
+    }
+
     const secretName = given.get(entry.name) ?? null
     const stored = secretName
       ? await resolveSecretRef(ctx, secretName, {
@@ -380,7 +387,7 @@ export function describeServiceAsk(ask: ServiceChangeAsk): {
       const fixed = declared?.value
 
       return entry.secret === null
-        ? `Variable ${entry.name}: ${declared?.generated !== undefined ? "a random value PCP makes when it launches and keeps itself; nobody types, chooses or sees it" : fixed !== undefined ? `its fixed value, ${fixed}` : "not set"}`
+        ? `Variable ${entry.name}: ${declared?.pcp !== undefined ? `${declared.pcp === "address" ? "PCP's own address" : "an API token of its own, which PCP makes and nobody sees"}, for what runs in it to use PCP; only if you give it access below, else not set` : declared?.generated !== undefined ? "a random value PCP makes when it launches and keeps itself; nobody types, chooses or sees it" : fixed !== undefined ? `its fixed value, ${fixed}` : "not set"}`
         : entry.secretId
           ? `Variable ${entry.name}: your secret "${entry.secret}"`
           : ask.newSecretGenerate
@@ -494,6 +501,7 @@ export async function applyServiceChange(
     secretValue,
     launch,
     access = [],
+    pcpAccess,
     made,
   }: {
     tokenId: string
@@ -501,6 +509,8 @@ export async function applyServiceChange(
     launch: ServiceLauncher
     /** The levels and tiers the owner left on the page, for what it registers. */
     access?: AccessRule[]
+    /** The access to PCP the owner gives it, their password confirmed. */
+    pcpAccess?: PcpAccessChoice
     /** Filled in with what this launch made: the service, what it registered. */
     made?: { ids: string[] }
   },
@@ -566,6 +576,7 @@ export async function applyServiceChange(
         : { definition: ask.definition }),
       publish: ask.publish,
       env,
+      ...(pcpAccess ? { pcpAccess } : {}),
       note: ask.note,
     })
   } catch (error) {

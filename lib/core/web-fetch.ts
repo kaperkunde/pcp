@@ -19,7 +19,7 @@ import {
 } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
-import { requireFeature, featureOn } from "./edition"
+import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, notFound } from "./errors"
 import {
   openRuleKey,
@@ -39,6 +39,11 @@ import {
   type FetchAnswer,
   type FetchOptions,
 } from "./fetch/fetch"
+import {
+  fetchBudgetRefusal,
+  spendFetch,
+  spendFetchedBytes,
+} from "./fetch/budget"
 import type { ExitDialer } from "./exits/dial"
 import { listExitLevels, type ExitLevelView } from "./exits/exits"
 import { recordSite, siteCooling } from "./gate"
@@ -389,7 +394,8 @@ export async function writeSiteAccess(
  *
  * Every request waits for the site's turn (lib/core/pacing/): each one
  * fetch/fetch.ts sends, redirects on the site included, and the read
- * through the browser, each up to the one deadline.
+ * through the browser, each up to the one deadline. On a hosted PCP each
+ * one also counts against the day's budget (fetch/budget.ts).
  */
 export async function runFetch(
   ctx: VaultContext,
@@ -428,11 +434,15 @@ export async function runFetch(
 ): Promise<CallToolResult> {
   const host = fetchHostOf(args)
   const pace = async (site: string) => {
+    const broke = await fetchBudgetRefusal()
+    if (broke) return pacedResult(broke)
     // A site cooling down (lib/core/gate/) is not asked at all.
     const cooling = siteCooling(ctx, site)
     if (cooling) return pacedResult(cooling)
     const paced = await paceSite(ctx, site, "web_fetch", { deadline })
-    return paced ? pacedResult(paced) : null
+    if (paced) return pacedResult(paced)
+    const spent = await spendFetch()
+    return spent ? pacedResult(spent) : null
   }
   const options = {
     allowPrivate: await privateAllowedFor(ctx, tokenId),
@@ -474,6 +484,8 @@ export async function runFetch(
     })
     throw error
   }
+
+  await spendFetchedBytes(answer.bytes ?? 0)
 
   // Counted and read for throttling, unless the gate or pacing refused it.
   const cooled =
@@ -536,6 +548,10 @@ async function withHardPageHint(
  * them what would let PCP pass such checks.
  */
 async function checkHint(ctx: VaultContext, tokenId: string): Promise<string> {
+  if (!featureOn("browser")) {
+    return `The check could not be passed. ${notInEditionMessage("browser")}`
+  }
+
   const reached = await tokenReachesBrowser(ctx, tokenId)
 
   if (reached) {
@@ -560,8 +576,13 @@ export async function refusedHint(
   tokenId: string,
   exit?: string,
 ): Promise<string> {
-  const reached = await tokenReachesBrowser(ctx, tokenId)
   const lead = "The site refuses automated readers."
+
+  if (!featureOn("browser")) {
+    return `${lead} A web-reading server of the owner's may read it.`
+  }
+
+  const reached = await tokenReachesBrowser(ctx, tokenId)
 
   if (reached) {
     return `${lead} Do not give up: open the page in PCP's browser with ${reached.slug}/tabs (action open${exit ? `, exit "${exit}": tabs open takes exit too` : ""}) and read it with ${reached.slug}/read_page; the owner's own rules for the site apply there.`

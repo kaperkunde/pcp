@@ -299,8 +299,10 @@ from one endpoint could be built on it. What that would take:
 
 ## Hosted edition
 
-pcp.gg can run a PCP for an owner. It is the same code and the same image as a
-self-hosted one, with a smaller set of features and caps on what it may use.
+pcp.gg can run a PCP for an owner. It is the same code as a self-hosted one,
+with a smaller set of features and caps on what it may use. Its image is the
+Dockerfile's `runner-hosted` target, published as `<version>-hosted`: the same
+app with no Chromium, Xvfb or Mesa, since there is no browser.
 This is the design; the parts of it land before it is sold.
 
 **Which edition** is read from the environment, which a hosted owner has no way
@@ -339,6 +341,15 @@ connection; all of them to public hosts only.
 | Network   | no private, link-local, metadata or host addresses, no other tenant, no port 25                                                | the host's firewall, one network per tenant |
 | App       | caps on the Resources settings, web fetch's pace and daily budget, all kept results together, how long the request log is kept | PCP, from `PCP_LIMITS`                      |
 
+Of the app's layer: web fetch waits at least `webFetch.minIntervalMs` between
+two requests to one site (the owner may set a slower pace, never a faster one)
+and stops for the day at `requestsPerDay` or `mbPerDay`, answering `paced`
+with `retryAfterMs` until the next UTC day (`fetch/budget.ts`; the counter is
+one host setting, so a restart keeps it). Kept results stay under `keptTotalMb`
+across every token: what would pass it is not kept (a long answer says so),
+and the cleanup removes the oldest down to 80%. The log's days are clamped to
+`logDays`.
+
 The firewall is the guarantee for addresses; PCP's own public-only checks are
 the second wall. That wall is `privateAddresses` off, read where an address is
 connected to and never stored, so an allowance written before or restored from
@@ -369,12 +380,20 @@ is that the certificate's key is on the operator's machine
 
 **Backups.** pcp.gg's hosts take an encrypted backup of each hosted PCP's data
 every 6 hours, keep 7 daily and 4 weekly, and delete them within a day of the
-PCP being erased. The vault in them is as encrypted as on disk.
+PCP being erased. The database is copied first with
+`node /app/scripts/snapshot.mjs <out>` (SQLite's `VACUUM INTO`), which is in
+every image. The vault in them is as encrypted as on disk.
 
 **Moving.** An export of a self-hosted PCP restores into a hosted one and back.
 A restore into a hosted PCP never takes the file's host settings or pinned
 address, and keeps what belongs to features that are off, inert. An export
-carries no stored files; the owner downloads those from PCP.
+carries no stored files; the owner downloads those from PCP: all of PCP's own
+store as one zip from its page under Files, decrypted as it is read, in every
+edition.
+
+**The disk**, in every edition: at 80% of the data folder's disk the owner's
+bell says so, and at 95% PCP's own store takes no new file
+(`storage/disk.ts`).
 
 ## API endpoints
 
@@ -1810,6 +1829,9 @@ request (`action: "update"`; the request's server is the service, its tool
 digest, the tag it came from, and the other instances that share the
 definition; "Update it" runs `updateServiceOn` with that image and the
 definition's hash as it was (`basis`): changed since, nothing is updated.
+That request is the only one: at Ask the call itself is not asked about
+first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only
+proposes; Blocked refuses it.
 It is the service's own tool rather than `register_server` because the
 digest is resolved on the service's SSH server, which the call to the
 service already reaches, and `register_server` is for something new. **Remove** (the owner's, on the service's page; `deleteServer`
@@ -1900,6 +1922,33 @@ removes its generated secrets (`deleteManagedSecret`), except one the
 server it registered (kept on the owner's choice) or another service
 still sends. Saving the service, or the server it registered, with it
 unchanged keeps it (`normalizeHeaderAuth`'s `kept`).
+
+**A service's own access to PCP** (`pcp` on two variables, format 9,
+`services/pcp-access.ts`): for a service that runs an agent, whose sessions
+are to use PCP. One variable takes PCP's MCP address, one a token. Naming
+them gives nothing: without access both stay unset. Giving it
+(`makePcpAccess`) makes an ordinary API token for that service alone, with
+the options and servers the owner chose, `allowed` as its own level for the
+Read tools it reaches at that moment (never over a level for all tokens,
+nor for PCP's own log, reports, voice or phone servers) and ask for the
+rest; `speak`, `ask` and `listen` are PCP's own and work for every token.
+The token's value becomes a managed `generated` secret bound to the
+variable, so it reaches the container as every secret does and nobody sees
+it. What the service keeps (`access`: the token's id, the secret's and the
+address) is sealed with its own values. It is an API token, so every way in
+confirms the owner first (`confirmOwner`): the launch form and the import
+page (`ServiceLaunchInput.pcpAccess`), the service's page
+(`upstream.ts giveServiceAccess`, also a new token in place of the old one,
+which ends once the new one runs) and a request's page
+(`decidePermission`'s `pcpAccess`). An assistant proposes the variables
+(`register_server`) or the access (`change_service` with `pcp_access`
+alone, a `service_change` request), never what the token reaches, and a yes
+without the owner's choice is refused. A launch that keeps nothing drops the
+token; a change that does not come up puts back what was there and drops the
+new one. Taking it away (`takeServiceAccess`) revokes the token before the
+container is touched, and removing the service revokes it. While it has
+access its two variables cannot be proposed away, and no secret can be bound
+to them (`checkPcpBindings`).
 
 **Connecting an account** (`signin`, format 6, `services/signin.ts`): a
 service that works under an account of the owner's (an app signed in as
@@ -5570,15 +5619,15 @@ checks the token on every request, so a revoked one stops at once.
 
 ## Voice
 
-PCP Voice is an iPhone app that lets the owner talk with a Claude Code cloud
-session. PCP is what stands between the two: the app never signs in to
+PCP Voice is an iPhone app that lets the owner talk with a coding session, of
+Claude Code or of any other service with the same tools. PCP is what stands between the two: the app never signs in to
 Claude, and the session never reaches the phone.
 
 ```
 iPhone app ── OAuth, scope "voice" ──► PCP /oauth/*        consent page: "This is your phone"
 iPhone app ── /api/voice/v1/* ───────► PCP                 one stream (SSE) out, small posts in
 iPhone app ── text to speech ────────► the voice provider  with the key PCP handed it, or through PCP
-PCP ── the sessions service ─────────► Claude              starts a session, sends it messages
+PCP ── a sessions service ───────────► Claude, or another  starts a session, sends it messages
 the session ── its PCP connector ────► PCP /mcp            speak, ask, listen; the phone's own tools
 ```
 
@@ -5720,6 +5769,16 @@ token ends its stream and forgets its conversations; revoking a session's
 releases what it holds, and no other token takes its place in that
 conversation. A stream also ends once the sign-in it was opened with does.
 
+Words said while no call is held go to the session as a message, and a session
+reads no message while it is in a call. So a `listen` never holds over one:
+opened after it went, it answers `state: "message"` at once, with no turns, and
+the message is read as the call ends. Opened while it is being sent, it waits
+to hear whether it went, and takes the turn itself where it did not, so each
+turn reaches the session once. It says so once per message
+(`channel.ts takeUnread`), so a session that was asked to keep quiet can go on
+listening, and not at all once the session spoke `MESSAGE_READ_AFTER_MS` or
+more after it. An `ask` holds on: those words came before its question.
+
 A session that works without a word is silence on the phone, so PCP keeps
 whether it owes the owner a reply: words of theirs reached it (not ones the
 phone answered itself) and it has spoken nothing since; a status line, which is
@@ -5727,6 +5786,28 @@ only shown, does not count. Until it speaks, every answer of the three tools
 has `reply_due`, which asks for one short line before any other work, also at
 the end of its text. It is a nudge, never a refusal: a session may keep quiet
 when asked to.
+
+The owner may say more while the session writes. A line written before it read
+their newest words is not said (`channel.ts holdBack`, for `speak` and `ask`):
+the answer has those words and `not_spoken`, and the session makes one answer of
+both. PCP can tell in three ways. The words still wait in the inbox or are on
+their way in or out: a line waits for a turn that is being taken in
+(`noteComing`). They went as a message, and the session says with `turn`, the
+newest turn it has read, that it had not read them. Or it says nothing of that,
+and the message went less than `MESSAGE_READ_AFTER_MS` ago, or a `listen` called
+together with the line took them (`CALLED_TOGETHER_MS`). A turn holds back
+only what was written before the session got it, so the next line is said. A nod
+("okay", "uh-huh": `turn-text.ts changesAnswer`), a turn the phone answered
+itself and news without words hold back nothing. A line that was already on its
+way to the phone when the turn came, sent at most `CROSSED_LINE_MS` before and
+not begun, is taken back with `say_cancel`, and the turn names it in `not_said`;
+not where the turn's `local` tells of it, as an app does that holds it itself.
+
+The line is kept, in memory: the session's next line takes its place. If none
+comes in `KEPT_LINE_AFTER_MS`, or the session listens again though it was told,
+the owner hears it as it was, and `phone_said` says so. A `working` line is not
+kept. A `listen` that was called together with the line answers at once, since
+the session reads neither answer before it has both.
 
 A turn sent as a message stays in the session's context for the rest of the
 call, so it is only `[voice N]` and the words, with a line in brackets for what
@@ -5745,7 +5826,9 @@ The sessions service names the last compaction in `session_status`
 in every status the phone asks for and, where nothing read one in the last
 `COMPACTION_CHECK_EVERY_MS`, as a turn arrives: only where the phone's level
 for that tool is Allowed, so it never makes a request to the owner, and a turn
-waits at most `COMPACTION_CHECK_WAIT_MS` for it, one for a held call not at all.
+waits at most `COMPACTION_CHECK_WAIT_MS` for it. One for a held call does not wait,
+nor one for a session that was idle when its status was last read and that PCP gave
+nothing and heard nothing of since: it cannot have been compacted by the call.
 A compaction PCP did not know of makes the call's rules due once
 (`session-task.ts rulesAgain`: the first message without its start, framed as
 PCP's reminder, and the skills to load again). They go with whatever the
@@ -5783,12 +5866,28 @@ this way and listed again in a turn's `local` (the same `text` and `at`) is left
 out there. If the turn had not reached the session yet, the note says that
 instead.
 
+The app may also report such a line in a turn's `local`, as `fallback: {reason,
+waited_ms}` on it, in a turn of its own without words and with `handled_locally`.
+PCP takes it for the same thing: the turn counts as delivered at once, ends no held
+call, and its line covers every turn up to its number.
+
+An app can also answer every turn at once with a short line of its own, from a
+model on the phone, so that the owner need not wait for the way to the session and
+back. It says `first_line: true` as it starts or joins a session, whose rules then
+say that the phone speaks first and that the session's first line is the answer or
+what it does next, never an acknowledgement. The line is reported as above with the
+reason `first_line` (`assistant_silent` is the other one, and what is meant without
+a reason), and `phone_said` words it as said before the session, not in its place.
+The line answers nothing for the session, which still gets the turn as it always
+did.
+
 What the phone can make such a line from, PCP sends as `activity {working,
-status: {text, at}, tools: [{server, tool, at}], at}`: whether the session is at
+status: {text, at}, tools: [{server, tool, at}], background, at}`: whether the session is at
 work (from the owner's words, a status, a `working` line or a tool call, until
 it answers or listens with no status), its last status and when it gave it, and
 the last few tools it called through PCP, newest first, by name only (`server`
-null for PCP's own). It is the state of the moment: `hello` has it too, it is
+null for PCP's own). `background` is true once what it was waiting on was moved to
+the background, for as long as it is at work. It is the state of the moment: `hello` has it too, it is
 not replayed and has no event id. A status also comes as a `say` with an empty
 `text`, as before. PCP sees no end of a session's turn and none of its other
 tools; `GET /api/voice/v1/sessions/<id>` has those. The calls are the pinned
@@ -5832,6 +5931,93 @@ or a folder asks). A waiting request that comes to ask something else, because
 a change was folded into it, is sent as an `approval` again with the same
 `request_id`, in place of the one before.
 
+**Which session a call is at.** A sessions service is any server the phone's
+token reaches that has `start_session`, `send_message` and `session_status`:
+the tools of the Agent Sessions protocol (`@kaperkunde/agent-sessions`), where a
+tool or an argument that is there is what the service can do. All of it runs as
+the phone's token at the owner's levels for each server. The app's side, all
+under `/api/voice/v1`:
+
+| Request                                  | What it does                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /sessions/providers`                | `{providers: [{id, name, default, state, server, steps, offers, pcp}]}`. `state` and `steps` are as in `/sessions/setup`; `offers` is `{models, environments, connectors}`, `connectors` false where a session there does not get the owner's, PCP among them, by itself; `pcp` is `{state, url}`: `ready`, `needs_access` (a start or join there is refused) or `unknown`, and where the owner gives it |
+| `GET /sessions/providers/<id>/options`   | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                                                                                                   |
+| `GET /sessions?provider=&limit=`         | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
+| `POST /sessions`                         | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                                                                      |
+| `POST /conversations/<voice_id>/session` | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
+| `POST /conversations/<voice_id>/turns`   | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                                                                                       |
+| `POST /conversations/delete`             | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
+
+`?provider=` also goes on `/sessions/setup`, `/sessions/setup/access`,
+`/sessions/repos`, `/sessions/lookup` and `/sessions/<id>` with its `answer` and
+`permission`. Everywhere a provider is a server's id, and left out or null it is
+the default one, so an app that knows of one service works as it did. The lists
+never make a request to the owner: a service whose level asks is in `left` as
+`setup_required`, and `/sessions/setup/access` asks for what it needs.
+`start_session` gets only the arguments its schema has (`sessions.ts
+startTakes`); a model or environment where there is no choice is refused.
+
+A session that cannot use PCP cannot hear or speak (`voice/pcp-reach.ts`). Where
+a service gives its sessions no connectors and PCP runs it, PCP knows: one whose
+definition names the two `pcp` variables but has no token that works is refused
+before anything starts or is joined, as `needs_owner` of kind `setup` with the
+link to its page. One whose definition says nothing may have been set up by hand,
+so it starts, and the answer's `note` says where to give it access.
+
+_Joining_ (`voice/session-join.ts`) sends the session one message, never an
+interruption: it is on a call, its voice id and how to speak and listen, and its
+work stays as it is. A session that is over is refused. Each session a call goes
+to after its first has a voice id of its own, which PCP makes and only the
+session is told; the phone keeps the one it made for all of the conversation.
+That is what makes a switch certain, since two sessions may share one token: the
+id of the session that was left is refused from then on, and its waiting
+`listen` or `ask` answers that the call went to another session. Where nothing
+of its waits, a joined session is told in a message, as it is when the call
+ends; only where the phone may send one without asking.
+
+_Switching_ is a join, or a start with a new `switch_id`, during a call. The same
+one posted again is the same switch, also after the owner's yes to it. The
+session before stays on the call until the new one has the message or speaks,
+whichever is first, so a switch that fails changes nothing. It then keeps
+running, and requests its token makes of the owner still reach the phone. What
+the owner said and no session has read goes to the new one, also a turn the
+phone still posts for the session before. No other context moves by itself,
+since the new session may be another company's: with `handover: true` its first
+message has the last `MAX_HANDOVER_LINES` things said, by either, cut to
+`MAX_HANDOVER_CHARS` each, marked as a record that asks for nothing. They are
+kept in memory with the channel. PCP writes no summary; a session can be asked
+for one before the switch.
+
+**A session that is busy as the owner speaks.** Words go to a session that is not
+listening as a message, which it reads at its next step: not before a long
+command ends. Where its sessions service has `background_work` (the Agent
+Sessions protocol's `background` capability), PCP has the running work moved to
+the background, as Ctrl+B does in a terminal: it goes on there, and the session
+reads the words. Any client of that service may use the tool as it likes; on a
+call it is PCP that decides, by fixed rules in code (`voice/background.ts`),
+never the session or a model:
+
+- The owner's words went to the session as a message, and it has said nothing
+  for 1.5 seconds: before the phone says a line of its own.
+- It is still silent at 6 and at 15 seconds: it was in a call that cannot be
+  moved (one to an MCP server), or read the words and began another long one.
+- The call joined a session that is at work: the message that tells it so counts
+  as the owner's words.
+
+Not for words a held `listen` or `ask` took (the session has them already) or
+the phone answered itself; not once the session spoke or listens, or the call
+ended or went elsewhere. Newer words start the wait again. It runs after the
+phone has its answer, within that request, and keeps nothing. Nothing is ever
+interrupted for it. The tool is the one a phone's token has at Allowed where the
+owner set no level (`defaultToolAccess`); an Ask of theirs is stored then, so
+that it holds. Without the tool, or where the owner set another level than
+Allowed, or when it fails, the words wait for the session's next step as before,
+and the owner is never asked for it in a call. The level is part of what
+`POST /sessions/setup/access` asks for, but a phone without it is still ready.
+
+A restart forgets which voice id a session was given. Its next turn's message
+says how to answer, with the phone's own id.
+
 **Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
 `voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
 session_id}]}`, the session null where the phone does not know it), from any
@@ -5843,14 +6029,23 @@ and their rows deleted, answered ones too; the requests its session made and
 the phone was shown are withdrawn, unless another open conversation shows them
 too: the owner's chats share one token, so PCP cannot tell whose they are. For
 the same reason one that another chat made while the call was on is taken back
-as well. Then the session itself: `delete_session` where the sessions service
+as well. Then the sessions it started: `delete_session` where the sessions service
 has it, else `archive_session` (all that the common one offers), as the
 phone's token at its own levels. Each answer says which it was
-(`session.result`: `deleted`, `archived`, `none`, `left`) and names what did
+(`session.result`: `deleted`, `archived`, `kept`, `none`, `left`) and names what did
 not go in `left` with why, a link to the owner's yes included; that never
 keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
 of conversations: the app's is its own, and an archived session is not in the
 service's.
+
+A session that was there before the call is never deleted or archived with it
+(`kept`), nor are requests withdrawn that may be its. The app may delete a
+conversation long after PCP forgot the call, so this does not depend on the app
+or on memory: before a session is told of a call it joins, PCP writes a mark
+(`voice/joined.ts`), a keyed hash of the conversation and the session in the
+vault's sealed `voiceJoined` setting, the newest `MAX_REMEMBERED_JOINS` of them.
+It errs on keeping: a session the conversation started, left, and joined again
+after PCP restarted is kept too.
 
 **What remains.** All of the owner's claude.ai chats reach PCP with one
 connector, so one token: a phone's tool set to Allowed for it can be called
@@ -6045,7 +6240,7 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   tools too, and each of PCP's own tools answers only through
   `execute_<tier>`, never by its own name.
 - `check_permission(id? | ids?, mode?)` (several ids wait together, `any` or `all`, `checkPermissions`), `withdraw_request(id)`, `check_server(server)`,
-  `register_server(...)` and `propose_tool_access(changes)` belong to the
+  `register_server(...)` and `propose_tool_access(changes, phone?)` belong to the
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
@@ -6795,7 +6990,7 @@ asked by link as always.
 lists it beside `CAPABILITIES`: per entry an id, a title, what it does, what
 it takes (one sentence, the owner's words), query words, its kind (`builtin`:
 the browser, mail and calendar accounts, SSH servers; `common_item`: PDF
-tools, Docling, Claude Code sessions, Text Embeddings Inference, Gluetun,
+tools, Docling, Text Embeddings Inference, Gluetun,
 bunq, and Whisper transcription, which has no common item yet), how an
 assistant goes about it and the owner's page. Search never reads PCP's common
 items from GitHub to find one. Whether a token has an entry is read inside the
@@ -7210,6 +7405,15 @@ anything (`applyAccessRequest`, once). The kind's only decision is "Not
 now", and `decidePermission` refuses any other, so an assistant cannot raise
 its own access. `check_permission` waits for the save as for any answer and
 says what was saved, and how it differs from what was proposed.
+
+With `phone` the levels are for the owner's phone, by its token's name or `""`
+for the only one (`resolvePhoneProposal`). The request stays the assistant's
+and names the phone (`phone` in its input); the page, its checks and the save
+are about the phone's token, and nothing is saved once that is revoked or
+expired. The assistant may not reach what the phone does, so it names each tool
+exactly and learns only whether that would change: no pattern, no list of the
+phone's servers, and a blocked tool reads as not there. Levels only, since a
+tier and the AI agent's rules are every token's. No other token can be named.
 
 `register_server`, `create_wrapper` and `update_wrapper` take the same kind
 of proposal with what they propose (`tool_access`,

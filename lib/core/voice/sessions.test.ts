@@ -10,14 +10,18 @@ import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
 import { createSkill } from "../skills"
 import { writeCallSkills } from "./call-skills"
-import { deviceChannel, forgetChannels, takeRules } from "./channel"
+import {
+  deviceChannel,
+  forgetChannels,
+  speakerChannel,
+  takeRules,
+} from "./channel"
 import { VoiceError } from "./errors"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { START_SESSION_TIMEOUT_MS } from "./limits"
 import { forgetVoiceLink, onOwnerAsked, onRequestEnded } from "./link"
 import {
-  ACCESS_LABEL,
   answerPermissionPrompt,
   answerQuestion,
   checkCompaction,
@@ -140,7 +144,7 @@ describe("what is set up for sessions", () => {
       steps: {
         service: {
           done: false,
-          url: "https://alice.pcp.gg/plugins/claude_sessions",
+          url: "https://alice.pcp.gg/servers",
         },
       },
     })
@@ -180,7 +184,7 @@ describe("what is set up for sessions", () => {
   it("asks for access, written only when the owner saves", async () => {
     await addService()
     const first = await requestAccess(phone.scope)
-    expect(first.label).toBe(ACCESS_LABEL)
+    expect(first.label).toBe("Let this phone use Claude sessions")
     expect(first.url).toContain(`/permissions/${first.request_id}`)
     expect((await requestAccess(phone.scope)).request_id).toBe(first.request_id)
     expect((await sessionsSetup(phone.scope)).steps.access.done).toBe(false)
@@ -465,6 +469,35 @@ describe("a session whose context was compacted", () => {
     await check()
     expect(made("session_status")).toHaveLength(2)
     expect(takeRules(channelOf())).toBeNull()
+  })
+
+  it("keeps no turn waiting for a session that was idle and got nothing since", async () => {
+    const seen = async (state: string) => {
+      fake.status = { state, last_compaction: null }
+      await sessionView(phone.scope, "session_1")
+      later()
+    }
+    /** Whether the turn went on before the look was answered. */
+    const waited = async () => {
+      await check()
+      const waits = channelOf().statusCheck === null
+      await channelOf().statusCheck
+      return waits
+    }
+    await check()
+
+    await seen("waiting")
+    expect(channelOf().settled).toBe(true)
+    expect(await waited()).toBe(false)
+
+    // It went to work: a turn reached it, or it called in.
+    channelOf().settled = true
+    speakerChannel(ctx.vaultId, "session-token", voiceId)
+    later()
+    expect(await waited()).toBe(true)
+
+    await seen("working")
+    expect(await waited()).toBe(true)
   })
 
   it("is never a request to the owner, nor a reason for a turn to fail", async () => {

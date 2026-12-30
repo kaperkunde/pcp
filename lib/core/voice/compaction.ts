@@ -70,7 +70,7 @@ export async function noticeCompaction(
       canShow: channel.canShow,
       deviceTools: [],
       ...channel.task,
-      voiceId: channel.voiceId,
+      voiceId: channel.speakerId,
       skills,
     }),
   })

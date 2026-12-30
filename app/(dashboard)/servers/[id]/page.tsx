@@ -1,3 +1,4 @@
+import { offServers } from "@/lib/core/off-servers"
 import type { Metadata } from "next"
 import { loadResourceLimits } from "@/lib/core/resources/state"
 import Link from "next/link"
@@ -66,6 +67,9 @@ import { readDevice } from "@/lib/core/voice/device/server"
 import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { ServicePcpAccess } from "@/components/service-pcp-access"
+import { DEFAULT_PCP_ENV } from "@/lib/core/services/pcp-access"
+import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 
 export const metadata: Metadata = { title: "Server" }
 
@@ -136,6 +140,12 @@ export default async function ServerPage({
   const endpoint = kind === "openapi"
   const mail = isMailKind(kind)
   const browser = kind === "browser"
+
+  // A restored vault's browser, SSH servers and services stay in it, with no
+  // page, where this PCP has none.
+  if ((await offServers(ctx, [server])).size > 0) {
+    notFound()
+  }
   const ssh = kind === "ssh" ? sshServerView(server) : null
   const exits = ssh ? await listExits(ctx, { serverId: server.id }) : []
   const folders = ssh ? await listStorageRoots(ctx, server.id) : []
@@ -259,14 +269,16 @@ export default async function ServerPage({
               .map((entry) => [entry.name, entry.value!]),
           ),
         }}
-        variables={service.definition.env.map((entry) => ({
-          name: entry.name,
-          required: entry.required,
-          description: entry.description,
-          plain: entry.plain,
-          value: entry.value ?? null,
-          generated: entry.generated !== undefined,
-        }))}
+        variables={service.definition.env
+          .filter((entry) => entry.pcp === undefined)
+          .map((entry) => ({
+            name: entry.name,
+            required: entry.required,
+            description: entry.description,
+            plain: entry.plain,
+            value: entry.value ?? null,
+            generated: entry.generated !== undefined,
+          }))}
         secrets={secrets}
       />
     ) : wrapper ? (
@@ -578,6 +590,18 @@ export default async function ServerPage({
         ) : null}
         {ssh ? <ExitsCard serverId={server.id} exits={exits} /> : null}
         {service ? <ServiceCard view={service} /> : null}
+        {service &&
+        !service.failure &&
+        service.definition.registers.kind !== "exit" ? (
+          <ServicePcpAccess
+            serviceId={server.id}
+            name={server.name}
+            access={service.pcp}
+            defaults={DEFAULT_PCP_ENV}
+            stopped={service.intent === "stopped"}
+            setup={await pcpAccessSetup(ctx)}
+          />
+        ) : null}
         {service?.failure ? (
           <ListSection
             title="Change it and launch again"
@@ -608,14 +632,16 @@ export default async function ServerPage({
                     .map((entry) => [entry.name, entry.value!]),
                 ),
               }}
-              variables={service.definition.env.map((entry) => ({
-                name: entry.name,
-                required: entry.required,
-                description: entry.description,
-                plain: entry.plain,
-                value: entry.value ?? null,
-                generated: entry.generated !== undefined,
-              }))}
+              variables={service.definition.env
+                .filter((entry) => entry.pcp === undefined)
+                .map((entry) => ({
+                  name: entry.name,
+                  required: entry.required,
+                  description: entry.description,
+                  plain: entry.plain,
+                  value: entry.value ?? null,
+                  generated: entry.generated !== undefined,
+                }))}
               secrets={secrets}
             />
           </ListSection>

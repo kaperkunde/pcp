@@ -108,13 +108,19 @@ export async function makeGeneratedSecrets(
  * still sends), whose value would then be shared; the name gets "-2", "-3",
  * … until it is free.
  */
-async function newGeneratedSecret(
+export async function newGeneratedSecret(
   ctx: VaultContext,
   {
     service,
     variable,
-    recipe,
-  }: { service: string; variable: string; recipe: PasswordRecipe },
+    ...made
+  }: {
+    service: string
+    variable: string
+    /** How its value is made; or the value, a token PCP just made. */
+    recipe?: PasswordRecipe
+    value?: string
+  },
 ): Promise<string> {
   // Room for the "-n" a taken name gets, within a name's length.
   const thing = service.slice(0, 60)
@@ -129,7 +135,7 @@ async function newGeneratedSecret(
     try {
       secret = await createGeneratedSecret(ctx, {
         name,
-        recipe,
+        ...made,
         description: `PCP made this value for ${variable} of the service ${service}.`,
       })
     } catch (error) {

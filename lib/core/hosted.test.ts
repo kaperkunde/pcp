@@ -406,8 +406,8 @@ describe("restoring into a hosted PCP", { timeout: 60_000 }, () => {
     expect(ctx).not.toBeNull()
     expect(await getSetting(ctx!, SETTING_PUBLIC_URL)).toBeNull()
     // The browser is not this edition's, but its rows come in as they are,
-    // for a later export to take back whole.
-    expect(await findBrowserServer(ctx!)).not.toBeNull()
+    // for a later export to take back whole, and stay unused.
+    expect(await findBrowserServer(ctx!)).toBeNull()
     expect(await db().mcpServer.count({ where: { kind: "browser" } })).toBe(1)
   })
 

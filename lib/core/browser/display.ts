@@ -68,17 +68,17 @@ function state(): DisplayState {
 export const PLAYWRIGHT_DISABLED_FEATURES = [
   "AvoidUnnecessaryBeforeUnloadCheckSync",
   "DestroyProfileOnBrowserClose",
-  "DialMediaRouteProvider",
-  "GlobalMediaControls",
   "HttpsUpgrades",
+  "HttpsFirstBalancedModeAutoEnable",
   "LensOverlay",
-  "MediaRouter",
   "PaintHolding",
-  "ThirdPartyStoragePartitioning",
-  "BlockOriginHeaderModificationOnRedirect",
-  "Translate",
-  "AutoDeElevate",
+  "SuppressFullscreenFromUnfocusedView",
+  "AvoidCorsURLLoaderRestartOnRedirect",
+  "TcpPortRandomizationWin",
   "OptimizationHints",
+  "NetworkTimeServiceQuerying",
+  "AimEnabled",
+  "PreconnectToSearch",
   "msForceBrowserSignIn",
   "msEdgeUpdateLaunchServicesPreferredVersion",
 ] as const
@@ -86,13 +86,16 @@ export const PLAYWRIGHT_DISABLED_FEATURES = [
 /**
  * The features Playwright turns on (chromiumSwitches.ts), which a list of
  * PCP's own has to carry for the same reason: Chromium keeps only the last
- * --enable-features. Playwright leaves its one out when
+ * --enable-features. Playwright leaves CDPScreenshotNewSurface out when
  * PLAYWRIGHT_LEGACY_SCREENSHOT is set, and so does this.
  */
 export function playwrightEnabledFeatures(
   env: Environment = process.env,
 ): string[] {
-  return env.PLAYWRIGHT_LEGACY_SCREENSHOT ? [] : ["CDPScreenshotNewSurface"]
+  return [
+    ...(env.PLAYWRIGHT_LEGACY_SCREENSHOT ? [] : ["CDPScreenshotNewSurface"]),
+    "SkipListAccountsWithoutGaiaCookies",
+  ]
 }
 
 /**

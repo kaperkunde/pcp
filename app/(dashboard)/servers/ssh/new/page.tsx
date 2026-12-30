@@ -1,3 +1,5 @@
+import { notFound } from "next/navigation"
+import { featureOn } from "@/lib/core/edition"
 import type { Metadata } from "next"
 
 import { PageColumn } from "@kaperkunde/ui/page"
@@ -9,6 +11,10 @@ import { requireContext } from "@/lib/server/session"
 export const metadata: Metadata = { title: "Add an SSH server" }
 
 export default async function NewSshServerPage() {
+  if (!featureOn("ssh")) {
+    notFound()
+  }
+
   await requireContext()
 
   return (

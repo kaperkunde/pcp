@@ -4,7 +4,7 @@ import { requireLiveToken, requireToken } from "./api-tokens"
 import { canRereadTools } from "./catalogue"
 import {
   accessOf,
-  DEFAULT_TOOL_ACCESS,
+  defaultToolAccess,
   TOOL_ACCESS_LEVELS,
   TOOL_LEVELS,
   type ToolAccess,
@@ -18,7 +18,7 @@ import { invalid, notFound } from "./errors"
 import { newId } from "./ids"
 import { getServer } from "./servers"
 import { openRuleKey, sealedRuleKey } from "./fetch-rule-keys"
-import { groupDecides, groupIdOf, settleReach } from "./token-group-rows"
+import { groupDecides, settleReach } from "./token-group-rows"
 import { loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
 
@@ -33,7 +33,9 @@ import { levelNameKeys, openLevelName, sealedLevelName } from "./level-names"
  *
  * A token's own `ask` is only stored while there is a level for all tokens
  * for it to override; otherwise ask is the absence of a row. In a group it
- * is always stored: it holds whatever the group's level becomes.
+ * is always stored: it holds whatever the group's level becomes. So is one
+ * on the owner's phone for a tool that starts at allowed there
+ * (`defaultToolAccess`).
  *
  * A stored level may also be "agent" (Agent approves, #237): a call at it
  * gets "ask" (`effectiveAccess`), and only the owner's AI agent's review
@@ -66,6 +68,8 @@ export type StoredAccess = {
   own: Map<string, ToolLevel>
   group: Map<string, ToolLevel>
   shared: Map<string, ToolLevel>
+  /** Whether it is the owner's phone, which starts with a level of its own. */
+  voiceDevice: boolean
 }
 
 export type TokenServerAccess = {
@@ -145,7 +149,11 @@ export async function loadToolAccess(
   tokenId: string,
   client: Prisma.TransactionClient = db(),
 ): Promise<StoredAccess> {
-  const groupId = await groupIdOf(tokenId, client)
+  const token = await client.apiToken.findUnique({
+    where: { id: tokenId },
+    select: { groupId: true, voiceDevice: true },
+  })
+  const groupId = token?.groupId ?? null
   const [rows, shared] = await Promise.all([
     client.apiTokenToolAccess.findMany({
       where: { tokenId: { in: groupId ? [tokenId, groupId] : [tokenId] } },
@@ -186,10 +194,14 @@ export async function loadToolAccess(
         }),
       })),
     ),
+    voiceDevice: token?.voiceDevice ?? false,
   }
 }
 
-/** The level the owner set: the token's own, its group's, all tokens', or ask. */
+/**
+ * The level that applies: the token's own, its group's, all tokens', or the
+ * one a tool starts at.
+ */
 export function effectiveLevel(
   stored: StoredAccess,
   serverId: string,
@@ -201,7 +213,7 @@ export function effectiveLevel(
     stored.own.get(key) ??
     stored.group.get(key) ??
     stored.shared.get(key) ??
-    DEFAULT_TOOL_ACCESS
+    defaultToolAccess(toolName, stored.voiceDevice)
   )
 }
 
@@ -227,7 +239,16 @@ export async function writeToolAccess(
 ): Promise<void> {
   const names = levelNameKeys(ctx, serverId, toolName)
 
-  if (access === "ask" && (await groupIdOf(tokenId)) === null) {
+  const token = await db().apiToken.findUnique({
+    where: { id: tokenId },
+    select: { groupId: true, voiceDevice: true },
+  })
+
+  if (
+    access === "ask" &&
+    !token?.groupId &&
+    defaultToolAccess(toolName, token?.voiceDevice ?? false) === "ask"
+  ) {
     // Ask needs a row only to override a level for all tokens.
     const shared = await db().vaultToolAccess.findFirst({
       where: { serverId, toolName: { in: names } },
@@ -305,10 +326,10 @@ export async function setServerToolAccess(
   serverId: string,
   access: ToolLevel,
 ): Promise<void> {
-  const { groupId } = await requireLiveToken(ctx, tokenId)
+  const { groupId, voiceDevice } = await requireLiveToken(ctx, tokenId)
   const server = await getServer(ctx, serverId)
-  // Ask is stored only where it overrides a level for all tokens, and always
-  // in a group.
+  // Ask is stored only where it overrides a level for all tokens or the one
+  // the tool starts at, and always in a group.
   const overridden =
     access === "ask" && groupId === null
       ? new Set(
@@ -327,7 +348,12 @@ export async function setServerToolAccess(
       : null
   const names = server.tools
     .map((tool) => tool.name)
-    .filter((name) => overridden === null || overridden.has(name))
+    .filter(
+      (name) =>
+        overridden === null ||
+        overridden.has(name) ||
+        defaultToolAccess(name, voiceDevice) !== "ask",
+    )
 
   await db().$transaction([
     db().apiTokenToolAccess.deleteMany({ where: { tokenId, serverId } }),
@@ -424,7 +450,7 @@ export async function setToolAccessShared(
       where: { serverId, toolName: { in: names } },
     }),
     db().apiTokenToolAccess.deleteMany({ where: own }),
-    ...(level !== "ask"
+    ...(level !== defaultToolAccess(toolName, stored.voiceDevice)
       ? [
           db().apiTokenToolAccess.create({
             data: {

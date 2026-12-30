@@ -38,6 +38,7 @@ import {
 } from "./storage/limits"
 import { localFs, localStoreDir } from "./storage/local"
 import { FileTooLargeError, partSuffix } from "./storage/sftp"
+import { featureOn, requireFeature } from "./edition"
 
 /**
  * Public download links to one file of a store (share_file): a FileLink of
@@ -219,6 +220,8 @@ export async function shareStoreFile(
   },
   now = new Date(),
 ): Promise<SharedStoreFile> {
+  requireFeature("fileSharing")
+
   const minutes = checkedBound(
     input.minutes,
     DEFAULT_STORE_LINK_MINUTES,
@@ -417,6 +420,11 @@ export async function openStoreLink(
 
   if (!link || link.kind !== "store") {
     return null
+  }
+
+  // A restored vault's links serve nothing where files are not shared.
+  if (!featureOn("fileSharing")) {
+    return GONE
   }
 
   const started = Date.now()

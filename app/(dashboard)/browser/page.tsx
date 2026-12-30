@@ -8,6 +8,8 @@ import { browserOverview, browserTokens } from "@/lib/core/browser/owner"
 import { findBrowserServer } from "@/lib/core/browser/server"
 import { isDesktopApp } from "@/lib/server/desktop"
 import { requireContext } from "@/lib/server/session"
+import { featureOn } from "@/lib/core/edition"
+import { notFound } from "next/navigation"
 
 export const metadata: Metadata = { title: "Browser" }
 
@@ -26,6 +28,10 @@ export default async function BrowserPage({
 }: {
   searchParams: Promise<{ tab?: string | string[] }>
 }) {
+  if (!featureOn("browser")) {
+    notFound()
+  }
+
   const ctx = await requireContext()
   const { tab } = await searchParams
   const [overview, server, tokens] = await Promise.all([

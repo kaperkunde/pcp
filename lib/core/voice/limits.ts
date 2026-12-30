@@ -23,6 +23,27 @@ export const DEFAULT_HOLD_SECONDS = 40
  * session whose context was compacted since.
  */
 export const MAX_SHORT_TURN_MESSAGES = 20
+/**
+ * A line spoken sooner than this after a turn went as a message was on its
+ * way already: no sign that the session read the turn.
+ */
+export const MESSAGE_READ_AFTER_MS = SECOND
+
+/**
+ * A line spoken sooner than this after an answer handed the session a turn
+ * was called together with it: no session reads and writes that fast.
+ */
+export const CALLED_TOGETHER_MS = 300
+/**
+ * A line that was not said, since the owner had said more, is said after all
+ * when the session comes back with nothing for this long.
+ */
+export const KEPT_LINE_AFTER_MS = 10 * SECOND
+/**
+ * A line sent to the phone at most this long before a turn arrived, and not
+ * begun, crossed it on the way.
+ */
+export const CROSSED_LINE_MS = 5 * SECOND
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
@@ -58,6 +79,16 @@ export const MAX_SAY_CHARS = 1_200
 export const FALLBACK_AFTER_MS = 2 * SECOND
 export const MAX_FALLBACK_CHARS = 500
 export const MAX_KEPT_FALLBACKS = 20
+/**
+ * How long after the owner's words went to a busy session its running work
+ * is moved to the background, while it says nothing (background.ts). The
+ * first is before the phone would speak in its place.
+ */
+export const BACKGROUND_AFTER_MS: readonly number[] = [
+  1.5 * SECOND,
+  6 * SECOND,
+  15 * SECOND,
+]
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
@@ -66,6 +97,20 @@ export const MAX_SHOW_CHARS = 4_000
 export const MAX_SHOW_LINKS = 8
 export const MAX_SHOW_URL_CHARS = 2_000
 export const MAX_KEPT_SHOWS = 20
+
+/** What a session a call moves to may be told of what was said before. */
+export const MAX_HANDOVER_LINES = 12
+export const MAX_HANDOVER_CHARS = 300
+/** Open sessions listed per service, and how long one may take to say. */
+export const DEFAULT_LISTED_SESSIONS = 20
+export const MAX_LISTED_SESSIONS = 100
+export const LIST_SESSIONS_TIMEOUT_MS = 20 * SECOND
+/** What is offered to start a session with: models, environments. */
+export const MAX_SESSION_CHOICES = 200
+/** Sessions of one conversation, as a deletion names them. */
+export const MAX_CONVERSATION_SESSIONS = 20
+/** Joined sessions PCP remembers, never to delete them with a conversation. */
+export const MAX_REMEMBERED_JOINS = 2_000
 
 /** Conversations deleted in one request, and how many ids PCP remembers. */
 export const MAX_DELETE_CONVERSATIONS = 20

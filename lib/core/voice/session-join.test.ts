@@ -1,0 +1,642 @@
+import { randomUUID } from "node:crypto"
+
+import { resetRateLimits } from "@kaperkunde/security"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { createApiToken, revokeApiToken } from "../api-tokens"
+import type { VaultContext } from "../context"
+import { db } from "../db"
+import { ensureDefinition } from "../definition-rows"
+import { decidePermission } from "../permissions"
+import { createServer } from "../servers"
+import { serverCreateData } from "../server-meta"
+import { writePcpAccess } from "../services/changes"
+import {
+  parseServiceDefinition,
+  serviceDefinitionHash,
+} from "../services/definition"
+import { loadService } from "../services/services"
+import { scratchDatabase } from "../test-db"
+import { setToolAccess } from "../tool-access"
+import { setupVault } from "../vault"
+import {
+  deviceChannel,
+  forgetChannels,
+  hold,
+  noteApproval,
+  postTurn,
+  setCallState,
+  speak,
+  speakerChannel,
+} from "./channel"
+import { FAKE_PUBLIC_URL, type FakePhone, signInPhone } from "./fake-phone"
+import { type FakeSessions, startFakeSessions } from "./fake-sessions"
+import { newTurnId } from "./ids"
+import { forgetVoiceLink } from "./link"
+import type { TurnBody } from "./turns"
+
+vi.mock("server-only", () => ({}))
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined }),
+}))
+/** What a route does once it answered. */
+let later: Array<() => unknown> = []
+vi.mock("next/server", async (original) => ({
+  ...(await original<typeof import("next/server")>()),
+  after: (task: () => unknown) => later.push(task),
+}))
+vi.mock("@/lib/server/upkeep", () => ({ requestUpkeep: () => {} }))
+
+const routes = {
+  sessions: await import("@/app/api/voice/v1/sessions/route"),
+  providers: await import("@/app/api/voice/v1/sessions/providers/route"),
+  options:
+    await import("@/app/api/voice/v1/sessions/providers/[provider_id]/options/route"),
+  join: await import("@/app/api/voice/v1/conversations/[voice_id]/session/route"),
+  state:
+    await import("@/app/api/voice/v1/conversations/[voice_id]/state/route"),
+  turns:
+    await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route"),
+  remove: await import("@/app/api/voice/v1/conversations/delete/route"),
+}
+
+const VOICE = `vc_${"h".repeat(26)}`
+
+let cleanup: () => Promise<void>
+let ctx: VaultContext
+let phone: FakePhone
+/** The first service, as Claude Code's, and one of another maker. */
+let one: FakeSessions
+let two: FakeSessions
+let oneId: string
+let twoId: string
+
+beforeEach(async () => {
+  resetRateLimits()
+  forgetVoiceLink()
+  forgetChannels()
+  later = []
+  ;({ cleanup } = await scratchDatabase())
+  ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
+  phone = await signInPhone(ctx)
+  ;[one, two] = await Promise.all([
+    startFakeSessions(),
+    startFakeSessions({ choices: true }),
+  ])
+  const add = async (name: string, { url }: FakeSessions) =>
+    (await createServer(ctx, { name, url, authType: "none" })).id
+  oneId = await add("One", one)
+  twoId = await add("Two", two)
+  // The first look reads the servers' tools.
+  await call("providers", "GET", "/sessions/providers")
+  for (const id of [oneId, twoId]) {
+    for (const tool of USED) await level(id, tool, "allowed")
+  }
+})
+
+afterEach(async () => {
+  forgetVoiceLink()
+  forgetChannels()
+  await Promise.all([one.close(), two.close()])
+  await cleanup()
+})
+
+const USED = [
+  "start_session",
+  "send_message",
+  "session_status",
+  "list_sessions",
+  "archive_session",
+]
+
+const level = (
+  serverId: string,
+  tool: string,
+  access: "allowed" | "ask" | "blocked",
+) => setToolAccess(ctx, phone.tokenId, serverId, tool, access)
+
+async function call(
+  route: keyof typeof routes,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  params: Record<string, string> = {},
+) {
+  const handler = (
+    routes[route] as unknown as Record<
+      string,
+      (
+        request: Request,
+        context: { params: Promise<Record<string, string>> },
+      ) => Promise<Response>
+    >
+  )[method]!
+  const response = await handler(
+    new Request(`${FAKE_PUBLIC_URL}/api/voice/v1${path}`, {
+      method,
+      headers: phone.headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+    { params: Promise.resolve(params) },
+  )
+  for (const task of later.splice(0)) await task()
+  const said = await response.text()
+
+  return { status: response.status, body: said ? JSON.parse(said) : null }
+}
+
+const how = { lang: "en", expressive: false, device_tools: [] }
+
+const join = (session_id: string, provider: string | null, more = {}) =>
+  call(
+    "join",
+    "POST",
+    `/conversations/${VOICE}/session`,
+    { session_id, provider, ...how, ...more },
+    { voice_id: VOICE },
+  )
+
+const start = (more = {}) =>
+  call("sessions", "POST", "/sessions", {
+    voice_id: VOICE,
+    repo: "ada/new",
+    branch: null,
+    title: null,
+    ...how,
+    ...more,
+  })
+
+const end = () =>
+  call(
+    "state",
+    "POST",
+    `/conversations/${VOICE}/state`,
+    { state: "ended", at: "" },
+    { voice_id: VOICE },
+  )
+
+const remove = async (more = {}) =>
+  (
+    await call("remove", "POST", "/conversations/delete", {
+      conversations: [{ voice_id: VOICE, session_id: null, ...more }],
+    })
+  ).body.conversations[0]
+
+let n = 0
+const turn = (over: Partial<TurnBody> = {}): TurnBody => ({
+  turn_id: newTurnId(),
+  n: ++n,
+  at: new Date().toISOString(),
+  lang: "en",
+  heard: "What is the state?",
+  typed: false,
+  go_ahead: false,
+  local: [],
+  handled_locally: false,
+  interrupted: null,
+  answer_to: null,
+  option_id: null,
+  session_id: null,
+  session_attached: false,
+  ...over,
+})
+
+const channel = () => deviceChannel(ctx.vaultId, phone.tokenId, VOICE)
+const sent = (fake: FakeSessions, tool = "send_message") =>
+  fake.calls.filter((each) => each.tool === tool).map(({ args }) => args)
+const idIn = (args: Record<string, unknown>) =>
+  /vc_[a-z0-9]{26}/.exec(String(args.message ?? args.task))![0]
+const says = (text: string) => ({
+  kind: "speak" as const,
+  text,
+  lang: null,
+  status: null,
+  options: null,
+  interrupt: false,
+})
+
+describe("what there is to choose from", () => {
+  it("lists every sessions service with what it offers", async () => {
+    const { body } = await call("providers", "GET", "/sessions/providers")
+
+    expect(body.providers).toMatchObject([
+      {
+        id: oneId,
+        name: "One",
+        default: true,
+        state: "needs_access",
+        offers: { models: false, environments: false, connectors: true },
+      },
+      {
+        id: twoId,
+        name: "Two",
+        default: false,
+        offers: { models: true, environments: true, connectors: false },
+      },
+    ])
+  })
+
+  it("lists the open sessions of each, and says which it cannot", async () => {
+    await level(twoId, "list_sessions", "ask")
+    await join("session_1", oneId)
+    const { body } = await call("sessions", "GET", "/sessions")
+
+    expect(body.sessions).toMatchObject([
+      { provider: oneId, session_id: "session_1", voice_id: VOICE },
+      { provider: oneId, session_id: "session_old", voice_id: null },
+    ])
+    // Named, never asked: looking is no reason for a request.
+    expect(body.left).toMatchObject([
+      { provider: twoId, code: "setup_required" },
+    ])
+    expect(sent(two, "list_sessions")).toEqual([])
+
+    await level(twoId, "list_sessions", "allowed")
+    const only = await call("sessions", "GET", `/sessions?provider=${twoId}`)
+    expect(only.body).toMatchObject({
+      sessions: [{ provider: twoId, voice_id: null }, { provider: twoId }],
+      left: [],
+    })
+    expect(
+      (await call("sessions", "GET", "/sessions?provider=nope")).status,
+    ).toBe(404)
+    expect((await call("sessions", "GET", "/sessions?limit=0")).status).toBe(
+      400,
+    )
+  })
+
+  it("lists the models and environments of a service that has them", async () => {
+    const options = (id: string) =>
+      call("options", "GET", `/sessions/providers/${id}/options`, undefined, {
+        provider_id: id,
+      })
+
+    expect((await options(oneId)).body).toEqual({
+      provider: oneId,
+      models: null,
+      environments: null,
+      left: [],
+    })
+    expect((await options(twoId)).body).toMatchObject({
+      models: null,
+      left: [{ what: "models" }, { what: "environments" }],
+    })
+    await level(twoId, "list_models", "allowed")
+    await level(twoId, "list_environments", "allowed")
+    expect((await options(twoId)).body).toEqual({
+      provider: twoId,
+      models: [
+        { id: "small", name: "Small", default: true },
+        { id: "large", name: "Large", default: false },
+      ],
+      environments: [{ id: "env_1", name: "Default", kind: "cloud" }],
+      left: [],
+    })
+  })
+})
+
+describe("starting at a chosen service", () => {
+  it("sends only what the service takes", async () => {
+    const { status, body } = await start({
+      provider: twoId,
+      model: "large",
+      environment_id: "env_1",
+    })
+
+    expect(status).toBe(201)
+    expect(body).toMatchObject({ provider: twoId, session_id: "session_1" })
+    expect(sent(two, "start_session")).toMatchObject([
+      { repo: "ada/new", model: "large", environment_id: "env_1" },
+    ])
+    expect(sent(two, "start_session")[0]).not.toHaveProperty("connectors")
+    expect(sent(one, "start_session")).toEqual([])
+  })
+
+  it("refuses a model where there is no choice, and starts nothing", async () => {
+    expect((await start({ model: "large" })).status).toBe(400)
+    expect(sent(one, "start_session")).toEqual([])
+
+    // As every app before could: the default service, with its connectors.
+    expect((await start()).body.provider).toBe(oneId)
+    expect(sent(one, "start_session")).toMatchObject([{ connectors: true }])
+  })
+
+  it("asks again at another service when the owner changes their mind", async () => {
+    await level(oneId, "start_session", "ask")
+    const asked = await start()
+    expect(asked.body.error?.code ?? asked.body.code).toBe("needs_owner")
+
+    expect((await start({ provider: twoId })).body.provider).toBe(twoId)
+    expect(channel()).toMatchObject({ provider: twoId, next: null })
+    expect(sent(one, "start_session")).toEqual([])
+  })
+})
+
+describe("joining a session that is there", () => {
+  it("tells it of the call without touching its work, once", async () => {
+    const { status, body } = await join("session_old", oneId)
+    expect(status).toBe(200)
+    expect(body).toMatchObject({
+      provider: oneId,
+      session_id: "session_old",
+      state: "working",
+    })
+
+    const [message, ...more] = sent(one)
+    expect(more).toEqual([])
+    expect(message).toMatchObject({ session_id: "session_old" })
+    expect(message!.message).toContain("Your work stays as it is")
+    expect(message).not.toHaveProperty("interrupt")
+    expect(idIn(message!)).not.toBe(VOICE)
+
+    // Posted again, it changes nothing.
+    expect((await join("session_old", oneId)).body.session_id).toBe(
+      "session_old",
+    )
+    expect(sent(one)).toHaveLength(1)
+
+    const speaker = speakerChannel(ctx.vaultId, "its-token", idIn(message!))
+    expect(speaker).toBe(channel())
+    expect(speaker.voiceId).toBe(VOICE)
+  })
+
+  it("refuses one that is over", async () => {
+    one.status = { state: "done" }
+    expect((await join("session_old", oneId)).status).toBe(409)
+    expect(sent(one)).toEqual([])
+    expect(channel().sessionId).toBeNull()
+  })
+
+  it("tells it when the call ends, unless its waiting call says so", async () => {
+    await join("session_old", oneId)
+    await end()
+    expect(sent(one)).toHaveLength(2)
+    expect(sent(one)[1]!.message).toContain("no longer with this session")
+    await end()
+    expect(sent(one)).toHaveLength(2)
+
+    setCallState(channel(), "live")
+    await join("session_old", oneId)
+    expect(sent(one)).toHaveLength(3)
+    const held = hold(channel(), { kind: "listen", ms: 10_000 })
+    await end()
+    expect((await held).by).toBe("ended")
+    expect(sent(one)).toHaveLength(3)
+  })
+
+  it("asks the owner where the phone may not write to it, once", async () => {
+    await level(oneId, "send_message", "ask")
+    const asked = await join("session_old", oneId)
+    const said = asked.body.error ?? asked.body
+    expect(said.code).toBe("needs_owner")
+    expect(channel().sessionId).toBeNull()
+
+    await decidePermission(ctx, said.request_id, "allow_once", {
+      publicUrl: FAKE_PUBLIC_URL,
+    })
+    const [message] = sent(one)
+    // It speaks before the phone asks again: it is on the call.
+    speakerChannel(ctx.vaultId, "its-token", idIn(message!))
+    expect(channel().sessionId).toBe("session_old")
+    expect((await join("session_old", oneId)).status).toBe(200)
+    expect(sent(one)).toHaveLength(1)
+  })
+})
+
+describe("switching during a call", () => {
+  it("moves to another service's session, and leaves the first at work", async () => {
+    await start()
+    const first = speakerChannel(ctx.vaultId, "token-1", VOICE)
+    speak(first, says("The tests are green."))
+    postTurn(first, turn({ heard: "Good. And the docs?" }))
+    const held = hold(first, { kind: "ask", ms: 10_000 })
+
+    await join("session_old", twoId, { handover: true })
+    expect((await held).by).toBe("moved")
+    const [message] = sent(two)
+    expect(message!.message).toContain("The tests are green.")
+
+    // The first can say nothing more, whatever it tries.
+    expect(() => speakerChannel(ctx.vaultId, "token-1", VOICE)).toThrow(
+      "another session",
+    )
+    const now = speakerChannel(ctx.vaultId, "token-2", idIn(message!))
+    expect(now).toMatchObject({ sessionId: "session_old", provider: twoId })
+    // What was said and not yet heard is the new one's.
+    expect(
+      (await hold(now, { kind: "listen", ms: 10_000 })).turns,
+    ).toHaveLength(1)
+    expect(sent(one, "archive_session")).toEqual([])
+
+    // What it asks of the owner still shows on the phone.
+    noteApproval(
+      ctx.vaultId,
+      "token-1",
+      { request_id: "r1", label: "Push", url: "https://x", at: "" },
+      Date.now() + 60_000,
+    )
+    expect(now.approvals.get("r1")).toMatchObject({ own: false })
+  })
+
+  it("hands on nothing of the call unless the phone asks for it", async () => {
+    await start()
+    speak(speakerChannel(ctx.vaultId, "token-1", VOICE), says("A private line"))
+    await join("session_old", twoId)
+    expect(sent(two)[0]!.message).not.toContain("A private line")
+  })
+
+  it("sends a late turn for the first session to the new one", async () => {
+    await start()
+    await join("session_old", twoId)
+    const { body } = await call(
+      "turns",
+      "POST",
+      `/conversations/${VOICE}/turns`,
+      turn({ session_id: "session_1", session_attached: true }),
+      { voice_id: VOICE },
+    )
+
+    expect(body.route).toBe("message")
+    expect(sent(one)).toEqual([])
+    expect(sent(two).at(-1)).toMatchObject({ session_id: "session_old" })
+    expect(sent(two).at(-1)!.message).toContain("What is the state?")
+  })
+
+  it("starts a new session beside a joined one, which is told", async () => {
+    await join("session_old", oneId)
+    const joined = idIn(sent(one)[0]!)
+    const [a, b] = await Promise.all([
+      start({ provider: twoId, switch_id: "s1" }),
+      start({ provider: twoId, switch_id: "s1" }),
+    ])
+
+    expect(a.body).toEqual(b.body)
+    expect(sent(two, "start_session")).toHaveLength(1)
+    const [task] = sent(two, "start_session")
+    expect([VOICE, joined]).not.toContain(idIn(task!))
+    expect(sent(one).at(-1)!.message).toContain("no longer with this session")
+    expect(() => speakerChannel(ctx.vaultId, "t", joined)).toThrow()
+
+    // And back again.
+    await join("session_old", oneId)
+    expect(channel()).toMatchObject({ sessionId: "session_old", guest: true })
+  })
+
+  it("stays with the first session when the switch fails", async () => {
+    await start()
+    speakerChannel(ctx.vaultId, "token-1", VOICE)
+    two.failSend = true
+    expect((await join("session_old", twoId)).status).toBeGreaterThan(399)
+    expect(speakerChannel(ctx.vaultId, "token-1", VOICE).sessionId).toBe(
+      "session_1",
+    )
+  })
+})
+
+describe("deleting a conversation that joined a session", () => {
+  it("puts away what it started and keeps what it joined", async () => {
+    await start()
+    await join("session_old", twoId)
+    const { sessions, left } = await remove()
+
+    expect(sessions).toEqual(
+      expect.arrayContaining([
+        { session_id: "session_1", result: "archived" },
+        { session_id: "session_old", result: "kept" },
+      ]),
+    )
+    expect(left).toEqual([])
+    expect(sent(one, "archive_session")).toHaveLength(1)
+    expect(sent(two, "archive_session")).toEqual([])
+    expect(sent(two).at(-1)!.message).toContain("no longer with this session")
+  })
+
+  it("still keeps it when PCP forgot the call and the phone says nothing", async () => {
+    await join("session_old", oneId)
+    forgetChannels()
+
+    expect(await remove({ session_id: "session_old" })).toMatchObject({
+      session: { session_id: "session_old", result: "kept" },
+    })
+    expect(sent(one, "archive_session")).toEqual([])
+  })
+
+  it("puts away each named session at its own service", async () => {
+    await remove({
+      sessions: [
+        { session_id: "session_7", provider: twoId },
+        { session_id: "session_8", provider: oneId, joined: true },
+      ],
+    })
+    expect(sent(two, "archive_session")).toEqual([{ session_id: "session_7" }])
+    expect(sent(one, "archive_session")).toEqual([])
+  })
+})
+
+describe("a service whose sessions have no access to PCP", () => {
+  /** Two's server as one a service of PCP's own registered. */
+  async function serviceOf(
+    env: Array<Record<string, unknown>>,
+    access: { tokenId: string } | null = null,
+  ): Promise<string> {
+    const id = randomUUID()
+    const definition = parseServiceDefinition({
+      image: `ghcr.io/example/agent@sha256:${"a".repeat(64)}`,
+      ports: [{ container: 5001 }],
+      env,
+      health: { kind: "http", port: 5001, path: "/health" },
+      registers: { kind: "mcp", port: 5001, path: "/mcp" },
+    })
+    await db().mcpServer.create({
+      data: serverCreateData(ctx, {
+        id,
+        vaultId: ctx.vaultId,
+        kind: "service",
+        name: "Two service",
+        slug: "two-service",
+        description: "",
+        url: "pcp:service",
+        serviceSpec: {
+          create: {
+            plainDefinition: JSON.stringify(definition),
+            hash: serviceDefinitionHash(ctx, definition),
+            engine: "docker",
+            plainContainerName: "pcp-two",
+            env: "{}",
+            registeredId: twoId,
+          },
+        },
+      }),
+    })
+    await ensureDefinition(ctx, id)
+
+    if (access) {
+      const loaded = await loadService(ctx, id)
+      await writePcpAccess(loaded, loaded.definition, {
+        ...access,
+        secretId: "none",
+        url: "https://pcp.example.com/mcp",
+      })
+    }
+
+    return id
+  }
+
+  const DECLARED = [
+    { name: "PCP_MCP_URL", pcp: "address" },
+    { name: "PCP_MCP_TOKEN", pcp: "token" },
+  ]
+
+  it("refuses to start or join a call there, with a link to set it up", async () => {
+    const id = await serviceOf(DECLARED)
+
+    for (const answer of [
+      await start({ provider: twoId }),
+      await join("session_1", twoId),
+    ]) {
+      expect(answer.body.error).toMatchObject({
+        code: "needs_owner",
+        message: expect.stringMatching(/cannot hear or speak/),
+        kind: "setup",
+        url: expect.stringMatching(`/servers/${id}#pcp-access$`),
+      })
+    }
+    expect(two.calls.some(({ tool }) => tool === "start_session")).toBe(false)
+
+    const { body } = await call("providers", "GET", "/sessions/providers")
+    expect(
+      Object.fromEntries(
+        body.providers.map((entry: { id: string; pcp: { state: string } }) => [
+          entry.id,
+          entry.pcp.state,
+        ]),
+      ),
+    ).toEqual({ [oneId]: "ready", [twoId]: "needs_access" })
+  })
+
+  it("starts one there once it has a token that works, and no more when that is revoked", async () => {
+    const { id: tokenId } = await createApiToken(ctx, {
+      name: "Two sessions",
+      allowAllServers: true,
+    })
+    await serviceOf(DECLARED, { tokenId })
+
+    expect((await start({ provider: twoId })).status).toBe(201)
+
+    await revokeApiToken(ctx, tokenId)
+    const { body } = await call("providers", "GET", "/sessions/providers")
+    expect(
+      body.providers.find((entry: { id: string }) => entry.id === twoId).pcp
+        .state,
+    ).toBe("needs_access")
+  })
+
+  it("starts one whose service does not say it uses PCP, with a word on where to set it up", async () => {
+    const id = await serviceOf([])
+    const answer = await start({ provider: twoId })
+
+    expect(answer.status).toBe(201)
+    expect(answer.body.note).toContain(`/servers/${id}#pcp-access`)
+  })
+})

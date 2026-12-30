@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import { TURN_ID, SAY_ID } from "./ids"
+import { PROVIDER_ID, SAY_ID, SESSION_ID, TURN_ID } from "./ids"
 import { MAX_FALLBACK_CHARS, MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
 import { cleanSpoken, lastWords } from "./turn-text"
 
@@ -10,6 +10,14 @@ import { cleanSpoken, lastWords } from "./turn-text"
  */
 
 const LOCAL_KINDS = ["backchannel", "filler", "reply", "sound"] as const
+
+/**
+ * Why the phone spoke before the session did: it had said nothing for a while,
+ * or the phone answers every turn at once with a short line of its own.
+ */
+const FALLBACK_REASONS = ["assistant_silent", "first_line"] as const
+
+export type FallbackReason = (typeof FALLBACK_REASONS)[number]
 
 /** Words as long as a say's, and a little over for how a phone counts. */
 const part = z.string().max(MAX_SAY_CHARS * 2)
@@ -28,6 +36,15 @@ export const TURN_BODY = z.object({
         kind: z.enum(LOCAL_KINDS),
         text: z.string().max(500),
         at: z.string().max(40),
+        // Said in the session's place (channel.ts noteFallback). Read
+        // leniently: a report PCP does not know must not cost the turn.
+        fallback: z
+          .object({
+            reason: z.enum(FALLBACK_REASONS).catch("assistant_silent"),
+            waited_ms: z.number().min(0).catch(0),
+          })
+          .nullish()
+          .catch(null),
       }),
     )
     .max(50),
@@ -42,24 +59,24 @@ export const TURN_BODY = z.object({
     .nullable(),
   answer_to: z.string().regex(SAY_ID).nullable(),
   option_id: z.string().max(20).nullable(),
-  session_id: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,200}$/)
-    .nullable(),
+  session_id: SESSION_ID.nullable(),
   session_attached: z.boolean(),
+  // Which server runs that session; left out by an app that knows of one.
+  provider: PROVIDER_ID.nullish(),
 })
 
 export type TurnBody = z.infer<typeof TURN_BODY>
 
 /**
- * A line the phone said by itself because the session did not speak in time
- * after the owner's turn `turn`, posted as it is said.
+ * A line the phone said by itself before the session spoke after the owner's
+ * turn `turn`, posted as it is said.
  */
 export const FALLBACK_BODY = z.object({
   text: z.string().min(1).max(MAX_FALLBACK_CHARS),
   at: z.string().max(40),
   turn: z.number().int().min(1).max(1_000_000),
   waited_ms: z.number().int().min(0).max(600_000),
+  reason: z.enum(FALLBACK_REASONS).optional(),
 })
 
 export type FallbackBody = z.infer<typeof FALLBACK_BODY>
@@ -84,6 +101,12 @@ export const SESSION_TURN = z.object({
     .describe("They cut that line off: the last words of it they heard."),
   answer_to: z.string().optional(),
   option: z.object({ id: z.string(), label: z.string() }).optional(),
+  not_said: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "How lines of yours began that they did not hear, since they spoke first: answer both in one line.",
+    ),
 })
 
 export type SessionTurn = z.infer<typeof SESSION_TURN>
@@ -102,6 +125,8 @@ export type KeptTurn = {
   interrupted: { say_id: string; spoken: string } | null
   answer_to: string | null
   option: { id: string; label: string } | null
+  /** The start of each line that crossed it on the way and was taken back. */
+  not_said?: string[]
 }
 
 /**
@@ -152,5 +177,6 @@ export function sessionTurn(turn: KeptTurn): SessionTurn {
     ...(turn.interrupted ? { interrupted: turn.interrupted } : {}),
     ...(turn.answer_to ? { answer_to: turn.answer_to } : {}),
     ...(turn.option ? { option: turn.option } : {}),
+    ...(turn.not_said ? { not_said: turn.not_said } : {}),
   }
 }

@@ -7,6 +7,7 @@ import { scrub } from "./space"
 import {
   describeRemoved,
   getCleanupConfig,
+  maxLogDays,
   getCleanupStatus,
   scheduleId,
   type CleanupConfig,
@@ -156,6 +157,8 @@ export type CleanupOverview = CleanupConfig & {
   /** The schedules the page offers. */
   schedules: ReadonlyArray<{ id: string; label: string; cron: string }>
   log: { days: number; bytes: number; oldest: string | null }
+  /** The most days of log the owner may set. */
+  maxLogDays: number
 }
 
 export async function cleanupOverview(): Promise<CleanupOverview> {
@@ -177,5 +180,6 @@ export async function cleanupOverview(): Promise<CleanupOverview> {
     lastRemoved: status.removed ? describeRemoved(status.removed) : null,
     schedules: CLEANUP_SCHEDULES,
     log,
+    maxLogDays: maxLogDays(),
   }
 }

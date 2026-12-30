@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
-import { sessionIdOf } from "@/lib/core/voice/route-params"
+import { providerIn, sessionIdOf } from "@/lib/core/voice/route-params"
 import { answerQuestion } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -24,8 +24,13 @@ const ANSWER = z.object({
 /** The owner's answer to a session's questions (contract 6.6). */
 export const POST = voiceRoute(
   { body: ANSWER, limit: { max: 30, windowMs: 60_000 } },
-  async (scope, body, _request, params) => {
+  async (scope, body, request, params) => {
     watchApprovals()
-    await answerQuestion(scope, sessionIdOf(params.session_id), body)
+    await answerQuestion(
+      scope,
+      sessionIdOf(params.session_id),
+      body,
+      providerIn(request) ?? undefined,
+    )
   },
 )

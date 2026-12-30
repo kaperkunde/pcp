@@ -19,7 +19,7 @@ asking you first on PCP's page.
    - "I'd like to set up an SSH connection to my server so I can host things"
 
 How it knows: PCP keeps a short list of what it can set up (the browser, PDF
-tools, document conversion, Claude Code sessions, search by meaning, a VPN
+tools, document conversion, search by meaning, a VPN
 exit, bunq, mail accounts, calendar accounts and SSH servers; Whisper
 transcription is not a ready-made item yet). When the assistant searches with
 your words and it has not got one of them, the answer says what it does, what
@@ -203,12 +203,22 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    (`status`, `logs`, `start`, `stop`, `restart`) follow your levels; a tool
    of the server it serves, called while it is stopped, says so.
    A service that works under an account of yours (its definition declares
-   a sign-in, as Claude Code sessions does) has a sign-in page of its
+   a sign-in) has a sign-in page of its
    own in PCP, reached from the service's page (**Account**), from the plugin page that
    launched it, or by the link `connect_account` hands an assistant: it
    shows the provider's address, you sign in there and paste the code it
    shows you, and PCP hands the code to the service and keeps it nowhere.
    Running is not signed in: `connect_account` says which.
+   A service that runs an agent can use PCP itself, so that its sessions
+   have your tools and can speak and listen in a voice call. Where its
+   definition names the two variables for it, the launch form (or the page of
+   an assistant's proposal) offers it: PCP makes an API token for that
+   service alone, you choose what it reaches, and your password confirms it.
+   To start with its reading tools are allowed and the rest asks you first.
+   You never see or copy the token. For a service that already runs, use
+   **Access to PCP** on its page; it can be taken away there too. Its levels
+   are on its own page under **Assistants**, and removing the service revokes
+   the token.
    **Storage folders** are on them too: **Add a folder** on the SSH server's
    page takes the folder's path (a Samba share, a scans folder), whose files
    it should be, a umask (002 by default, so a group share sees ordinary
@@ -312,14 +322,14 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | `propose_tool_groups`     | Proposes groups for the values of one argument of a tool (who a message goes to), or of several (a mail's `/to`, `/cc` and `/bcc`, each recipient in each list a value), with the two small programs that name them; you read it whole and save it in PCP, and give each group its level on a token's page. A call runs unasked only when every value is allowed. With `per_value`, a call whose values no group decides asks you, and you can answer for those values alone (Always allow for, or Block, those people), which makes a group of each. |
 | `list_token_groups`       | Lists your assistants and groups by name, and who is in which; never a token's value, nor what another one may do.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `propose_token_group`     | Proposes a group made from one assistant, or assistants to add to a group or take out, with a note on why; you always see what each one gains and loses, and nothing changes until you apply it, and only if it is all still so.                                                                                                                                                                                                                                                                                                                      |
-| `propose_tool_access`     | Proposes which tools its token may run, many at once and across servers, and hears which tools would change; you review and save it in PCP.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `propose_tool_access`     | Proposes which tools its token may run, many at once and across servers, and hears which would change; or which tools your phone may run, each by name. You review and save it in PCP.                                                                                                                                                                                                                                                                                                                                                                |
 | `request_secret`          | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                                                                                                                                                                                               |
 | `edit_secret`             | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rotate_secret`           | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                                                                                                                                                                              |
 | `change_secret_scope`     | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `change_sign_in`          | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                                                                                                                                                                                 |
-| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value) and volumes.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy.                                                                                                                                                                                                                                                                                                                |
+| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, and whether what runs in it can use PCP.                                                                                                                                                                                                                                                                                                                                                             |
+| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password.                                                                                                                                                                               |
 | `list_repositories`       | Lists the GitHub repositories you linked, with what PCP may do in each and how many items are linked. Only for a token that may read and change API endpoints, as the next three.                                                                                                                                                                                                                                                                                                                                                                     |
 | `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -641,8 +651,8 @@ page, not in the request log.
 
 ## Your phone (PCP Voice)
 
-PCP Voice is an app for the iPhone with which you talk to Claude through your
-PCP. In the app you type your PCP's address and sign in on PCP's own page,
+PCP Voice is an app for the iPhone with which you talk to Claude, or to another
+coding assistant whose sessions PCP reaches, through your PCP. In the app you type your PCP's address and sign in on PCP's own page,
 which says **This is your phone**. A phone gets a token of its own, listed
 under **Assistants** with the badge **Your phone**. It works only with the
 app: it cannot be used as an assistant's.
@@ -683,6 +693,31 @@ turn them on in its Model Garden. A model that acts out tone tags, such as a
 sigh, says so. If Orq does not answer, the page offers the models PCP knows,
 and under **Other…** you can always type one.
 
+If your version of the app can do it, you choose which session you talk to. A
+call can start a new one at any sessions service your phone reaches, with the
+model you want where that service lets you choose, or join one that is open
+already, also one you did not start for a call. A session you join is told that
+you are on a call and goes on with its work; when you leave, it is told that
+too. You can go to another session during a call. The one you leave keeps
+running, and what it asks you still shows on your phone. The new one learns
+what was said before only if the app is told to pass on the last few lines.
+Each service has its own levels for your phone, like any server.
+
+A session can hear and speak only if it can use PCP. When you start or join a
+call at a service PCP runs whose sessions have no access yet, the app says so
+and links to the page where you give it, rather than leaving you with a silent
+call.
+
+When you say something while the session is in the middle of a long command, PCP
+moves that command to the background, so that you get an answer sooner. The
+command keeps running, and nothing is stopped for it. Your sessions service has
+to support it. Your phone may do this from the start; to turn it off, set
+`background_work` of that server to Ask you first or Blocked (on your phone's
+page, under its tools). The session then answers once the command is done.
+
+An assistant can propose what your phone may do with a server's tools, also
+during a call: you see the levels on the request's page and save them there.
+
 **Skills for voice calls** on the same page are the skills an assistant is
 told to load as a call starts, up to five of yours. A long call can fill up a
 session's memory, which Claude then sums up, and rules get lost in that. PCP
@@ -695,6 +730,12 @@ During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
+
+If you say something more while the assistant is still working on its answer, PCP
+does not let the older answer through. The assistant gets it back with your new
+words and makes one answer of both. An "okay" or "uh-huh" holds nothing back. If
+the assistant does not come back within about ten seconds, you hear the older
+answer after all.
 
 When you ask something that takes a while, the assistant is asked to say first
 what it is going to do. If it stays silent, the app may say a short line
@@ -722,7 +763,8 @@ When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait
 for you are taken back. The Claude session behind it is archived, since Claude
 sessions cannot be deleted from PCP; delete it on claude.ai if you want it gone.
-The first time PCP may ask you whether the phone may archive sessions.
+The first time PCP may ask you whether the phone may archive sessions. A session
+that was there before the call and that you only joined stays as it is.
 
 If you lose the phone, revoke its token. A call that is on ends, and the
 phone's tools go with it. If it had a voice key, replace that key at the

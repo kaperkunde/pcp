@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { useAnswer } from "@/components/answer-queue"
 import { FormError } from "@kaperkunde/ui/form-status"
@@ -55,6 +55,11 @@ import {
   type LimitInputs,
 } from "@/components/limits-fields"
 import { loginNameHints } from "@/components/secret-field-hints"
+import {
+  PcpAccessFields,
+  type PcpAccessSetup,
+} from "@/components/service-pcp-access"
+import type { PcpAccessOffer } from "@/lib/core/services/pcp-access"
 import { SecretValueInput } from "@/components/secret-input"
 
 /** The answers that carry out the request, rather than turn it down. */
@@ -154,6 +159,7 @@ export function PermissionDecision({
   alsoAllows = [],
   scriptReach = [],
   valueFrom = null,
+  pcpAccess = null,
 }: {
   advance?: boolean
   id: string
@@ -208,6 +214,12 @@ export function PermissionDecision({
    * or made here; the page says where it came from, and that it expired.
    */
   valueFrom?: SecretValueFromShown | null
+  /**
+   * The access to PCP a service may get with the yes: what its token
+   * reaches and the owner's password, in a form of their own above the
+   * buttons (components/service-pcp-access.tsx).
+   */
+  pcpAccess?: { offer: PcpAccessOffer; setup: PcpAccessSetup } | null
 }) {
   const { submit, pending, error, setError, done } = useAnswer(
     { request: id },
@@ -261,6 +273,7 @@ export function PermissionDecision({
     settings ? initialSettingInputs(settings) : {},
   )
 
+  const pcpFormRef = useRef<HTMLFormElement>(null)
   const credentialForm = `permission-${id}-credentials`
   const allowButton = `permission-${id}-allow`
 
@@ -310,6 +323,16 @@ export function PermissionDecision({
       return
     }
 
+    // Read now: Touch ID's key is in the form only while it is submitted.
+    const pcpForm =
+      agrees && pcpFormRef.current ? new FormData(pcpFormRef.current) : null
+
+    if (pcpForm && !pcpForm.get("deviceKey")) {
+      if (!pcpFormRef.current!.reportValidity()) {
+        return
+      }
+    }
+
     setChosen(value)
 
     submit(async () => {
@@ -357,6 +380,7 @@ export function PermissionDecision({
         settings && agrees
           ? settingsFromInputs(settings, settingInputs)
           : undefined,
+        pcpForm ?? undefined,
       )
 
       return result.status === "ok"
@@ -833,6 +857,28 @@ export function PermissionDecision({
             disabled={pending}
           />
         </List>
+      ) : null}
+      {pcpAccess ? (
+        // Its own form, for the password and Touch ID; it is sent with the
+        // yes, which submitting it is.
+        <form
+          ref={pcpFormRef}
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            decide("allow_once")
+          }}
+        >
+          <span className="text-[15px] text-foreground">Access to PCP</span>
+          <PcpAccessFields
+            idPrefix={`permission-${id}-pcp`}
+            setup={pcpAccess.setup}
+            tokenName={pcpAccess.offer.tokenName}
+            variables={pcpAccess.offer.variables}
+            required={pcpAccess.offer.required}
+            error={error}
+          />
+        </form>
       ) : null}
       <FormError error={error} />
       <PermissionActions

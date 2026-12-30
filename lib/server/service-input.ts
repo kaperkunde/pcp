@@ -28,6 +28,37 @@ export function serviceInputFrom(formData: FormData) {
   }
 }
 
+/**
+ * The access to PCP given on a form (components/service-pcp-access.tsx):
+ * what the service's own token reaches; undefined when it gets none. It
+ * makes an API token, so whoever reads it confirms the owner with the same
+ * form (confirmOwner). Checked in core (checkPcpAccess).
+ */
+export function pcpAccessFrom(
+  formData: FormData,
+): Record<string, unknown> | undefined {
+  if (field(formData, "pcp.give") !== "on") {
+    return undefined
+  }
+
+  const on = (name: string) => field(formData, name) === "on"
+
+  return {
+    url: field(formData, "pcp.url"),
+    name: field(formData, "pcp.name"),
+    allowAllServers: field(formData, "access") !== "selected",
+    serverIds: fields(formData, "serverIds"),
+    readAllowed: on("pcp.read"),
+    keepMemories: on("keepMemories"),
+    webFetch: on("webFetch"),
+    runCode: on("runCode"),
+    shareFiles: on("shareFiles"),
+    manageEndpoints: on("manageEndpoints"),
+    manageWrappers: on("manageWrappers"),
+    builtinTools: fields(formData, "builtinTools"),
+  }
+}
+
 /** What was typed for the plain variables, as value.<NAME> fields. */
 export function valuesFrom(formData: FormData): Record<string, string> {
   const values: Record<string, string> = {}

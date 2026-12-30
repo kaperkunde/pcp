@@ -28,6 +28,7 @@ on:
       - next.config.ts
       - docker/**
       - install.sh
+      - scripts/snapshot.mjs
       - .github/workflows/docker-build.yml
 
 permissions:
@@ -48,3 +49,6 @@ jobs:
           persist-credentials: false
       - name: Build
         run: docker build --provenance=false .
+      # The image pcp.gg runs (no Chromium), from the same layers.
+      - name: Build the hosted image
+        run: docker build --provenance=false --target runner-hosted .

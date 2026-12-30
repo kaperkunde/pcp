@@ -37,6 +37,8 @@ import {
   embeddingProvider,
   callServerTool,
   changeService,
+  giveServiceAccess,
+  takeServiceAccess,
   checkServiceImage,
   launchService,
   readServiceLogs,
@@ -62,14 +64,21 @@ import {
   useResourceConfig,
 } from "../resources/state"
 import { keepBytes, resultKeepers, resultOpener } from "../tool-results"
-import { createApiToken, resolveApiToken } from "../api-tokens"
+import {
+  createApiToken,
+  listApiTokens,
+  resolveApiToken,
+  revokeApiToken,
+} from "../api-tokens"
 import { decidePermission, getPermissionView, runCall } from "../permissions"
 import {
   buildGatewayServer,
   loadGatewayServers,
   type GatewayScope,
 } from "../gateway"
-import { entryCall } from "../test-handles"
+import { catalogueHandle, entryCall } from "../test-handles"
+import { setToolAccess } from "../tool-access"
+import type { ToolLevel } from "../constants"
 import { prepareServiceSettings } from "./changes"
 import {
   fakeRepositoryTarball,
@@ -2747,8 +2756,13 @@ describe("an image update", { timeout: 30_000 }, () => {
       name: "Claude",
       allowAllServers: true,
     })
-    const tokenId = (await resolveApiToken(token))!.tokenId
-    return { ...result, service: await getServer(ctx, result.id), tokenId }
+    const resolved = (await resolveApiToken(token))!
+    return {
+      ...result,
+      service: await getServer(ctx, result.id),
+      tokenId: resolved.tokenId,
+      resolved,
+    }
   }
 
   function textOf(result: { content: unknown }): string {
@@ -2906,6 +2920,163 @@ describe("an image update", { timeout: 30_000 }, () => {
     expect(done.isError).toBe(true)
     expect(textOf(done)).toMatch(/changed since this was asked/)
     expect(docker.state().containers["pcp-docs"]!.image).toBe(NEWER)
+  })
+
+  describe("through the gateway, at the tool's level", () => {
+    /** The gateway as the token meets it with update at `level`. */
+    async function connected(
+      {
+        resolved,
+        service,
+      }: Pick<
+        Awaited<ReturnType<typeof launchedWithToken>>,
+        "resolved" | "service"
+      >,
+      level: ToolLevel,
+    ) {
+      await setToolAccess(ctx, resolved.tokenId, service.id, "update", level)
+      const scope: GatewayScope = { ...resolved, ...PUBLIC, runCode: true }
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+      await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+        serverSide,
+      )
+      const client = new Client({ name: "test", version: "1.0.0" })
+      await client.connect(clientSide)
+      const read = (answer: { content: unknown; isError?: boolean }) => ({
+        isError: answer.isError === true,
+        text: textOf(answer),
+      })
+
+      return {
+        update: async (args: Record<string, unknown> = {}) =>
+          read(
+            await client.callTool({
+              name: "execute_write",
+              arguments: {
+                call_handle: await catalogueHandle(
+                  scope,
+                  service.slug,
+                  "update",
+                ),
+                arguments: args,
+              },
+            }),
+          ),
+        program: async () =>
+          read(
+            await client.callTool({
+              name: "run_write",
+              arguments: {
+                code: `return await pcp.call("${service.slug}", "update", {})`,
+              },
+            }),
+          ),
+        check: async (id: string) =>
+          read(await client.callTool(entryCall("check_permission", { id }))),
+      }
+    }
+
+    const image = () => docker.state().containers["pcp-docs"]!.image
+    const requests = () =>
+      db().permissionRequest.findMany({ orderBy: { createdAt: "asc" } })
+
+    it.each(["ask", "agent", "allowed"] as const)(
+      "asks the owner once at %s, and their yes updates it once",
+      async (level) => {
+        const launched = await launchedWithToken()
+        const { update, check } = await connected(launched, level)
+
+        const asked = await update()
+        expect(asked.text).toMatch(/Not done yet/)
+        expect(asked.text).toContain(NEWER)
+        // Made again while it waits, the call names the request to check.
+        const again = (await update()).text
+        const rows = await requests()
+        expect(rows.map((row) => row.kind)).toEqual(["service_change"])
+        const id = rows[0]!.id
+        expect(asked.text).toContain(id)
+        expect(again).toContain(`waiting for their answer`)
+        expect(again).toContain(`check_permission with id "${id}"`)
+        expect(image()).toBe(`ghcr.io/example/docs@${DIGEST}`)
+
+        const done = await decidePermission(ctx, id, "allow_once", PUBLIC)
+        expect(done.isError).not.toBe(true)
+        expect(image()).toBe(NEWER)
+        expect((await check(id)).text).toMatch(/now runs .*sha256:b+/)
+
+        // The answer is used up: another yes does nothing, nor does the same
+        // call.
+        const runs = () =>
+          docker.state().calls.filter((call) => call[0] === "run").length
+        const before = runs()
+        await decidePermission(ctx, id, "allow_once", PUBLIC)
+        expect((await update()).text).toMatch(/The owner allowed it and it ran/)
+        expect(runs()).toBe(before)
+        expect(await requests()).toHaveLength(1)
+      },
+    )
+
+    it("asks once from a program too, which stops there", async () => {
+      const launched = await launchedWithToken()
+      const { program } = await connected(launched, "ask")
+
+      expect((await program()).text).toMatch(/permissions\//)
+      expect((await requests()).map((row) => row.kind)).toEqual([
+        "service_change",
+      ])
+    })
+
+    it("refuses a blocked one before anything reaches the SSH server or the owner", async () => {
+      const launched = await launchedWithToken()
+      const { update } = await connected(launched, "blocked")
+      const calls = docker.state().calls.length
+
+      const refused = await update()
+
+      expect(refused.isError).toBe(true)
+      expect(refused.text).toMatch(/blocked/)
+      expect(docker.state().calls).toHaveLength(calls)
+      expect(await requests()).toEqual([])
+    })
+
+    it("changes nothing when the owner declines", async () => {
+      const launched = await launchedWithToken()
+      const { update, check } = await connected(launched, "ask")
+      await update()
+      const { id } = (await requests())[0]!
+
+      await decidePermission(ctx, id, "decline", PUBLIC)
+
+      expect((await check(id)).text).toMatch(/declined|said no/i)
+      expect(image()).toBe(`ghcr.io/example/docs@${DIGEST}`)
+    })
+
+    it("updates only to the image shown, also when the tag moved on since", async () => {
+      const launched = await launchedWithToken()
+      const { update } = await connected(launched, "ask")
+      await update()
+      const { id } = (await requests())[0]!
+      docker.update((state) => {
+        state.digest = `sha256:${"c".repeat(64)}`
+      })
+
+      await decidePermission(ctx, id, "allow_once", PUBLIC)
+
+      expect(image()).toBe(NEWER)
+    })
+
+    it("still asks about the service's other tools first", async () => {
+      const { service, tokenId } = await launchedWithToken()
+      await setToolAccess(ctx, tokenId, service.id, "restart", "ask")
+      const served = (
+        await loadGatewayServers({ ctx, tokenId, serverIds: null })
+      ).find((entry) => entry.id === service.id)!
+      const level = (name: string) =>
+        served.tools.find((tool) => tool.name === name)!.access
+
+      expect(level("restart")).toBe("ask")
+      expect(level("update")).toBe("allowed")
+    })
   })
 })
 
@@ -3711,5 +3882,345 @@ describe("a change an assistant proposes", { timeout: 60_000 }, () => {
       /no value for MORE/,
     )
     expect(await db().permissionRequest.count()).toBe(0)
+  })
+})
+
+describe("a service's own access to PCP", { timeout: 60_000 }, () => {
+  beforeEach(async () => {
+    await setup()
+    anyPort = true
+  })
+  afterEach(teardown)
+
+  const PCP_ENV = [
+    { name: "API_KEY", required: true },
+    { name: "AGENT_PCP_URL", pcp: "address" },
+    { name: "AGENT_PCP_TOKEN", pcp: "token" },
+  ] satisfies ServiceDefinitionInput["env"]
+  const URL = "https://pcp.example.com/mcp"
+  const CHOICE = { url: URL, allowAllServers: true, readAllowed: true }
+
+  const launchOne = async (change: Partial<ServiceLaunchInput> = {}) =>
+    launchService(
+      ctx,
+      await launchInput(await pinnedHost(), {
+        definition: definition({ env: PCP_ENV }),
+        ...change,
+      }),
+      FAST,
+    )
+
+  /** The container's variables, as the engine read them. */
+  const given = () =>
+    Object.fromEntries(
+      docker
+        .state()
+        .containers["pcp-docs"]!.env.trim()
+        .split("\n")
+        .map((line) => [
+          line.slice(0, line.indexOf("=")),
+          line.slice(line.indexOf("=") + 1),
+        ]),
+    )
+  const live = async () =>
+    (await listApiTokens(ctx)).filter((token) => token.revokedAt === null)
+  const generated = () => db().secret.count({ where: { kind: "generated" } })
+
+  it("launches with a token of its own, whose reading tools are allowed", async () => {
+    mcpTools = [{ name: "convert", description: "Converts a document" }]
+    const other = await launchService(
+      ctx,
+      await launchInput(await pinnedHost(), { name: "Things" }),
+      FAST,
+    )
+    const { hostId } = await db().serviceSpec.findFirstOrThrow()
+    const launched = await launchService(
+      ctx,
+      await launchInput(hostId!, {
+        definition: definition({ env: PCP_ENV }),
+        publish: { address: "127.0.0.1", ports: [{ container: 5001 }] },
+        pcpAccess: CHOICE,
+      }),
+      FAST,
+    )
+
+    expect(launched.message).toMatch(/can use PCP/)
+    const [token] = await live()
+    expect(token).toMatchObject({
+      name: "Docs sessions",
+      allowAllServers: true,
+      manageEndpoints: false,
+      runCode: false,
+    })
+    expect(given().AGENT_PCP_URL).toBe(URL)
+    expect((await resolveApiToken(given().AGENT_PCP_TOKEN!))!.tokenId).toBe(
+      token!.id,
+    )
+    // Never on a command line, in what is said, or in the service's view.
+    const view = await serviceView(ctx, launched.id)
+    for (const said of [
+      launched.message,
+      JSON.stringify(view),
+      everythingSent(),
+    ]) {
+      expect(said).not.toContain(given().AGENT_PCP_TOKEN)
+    }
+    expect(view.pcp).toEqual({
+      variables: { address: "AGENT_PCP_URL", token: "AGENT_PCP_TOKEN" },
+      token: { id: token!.id, name: "Docs sessions", live: true },
+      url: URL,
+    })
+    // Every level it got is "allowed", on tools that only read.
+    const levels = await db().apiTokenToolAccess.findMany({
+      where: { tokenId: token!.id },
+    })
+    expect(levels.length).toBeGreaterThan(0)
+    expect(new Set(levels.map((level) => level.access))).toEqual(
+      new Set(["allowed"]),
+    )
+    expect(
+      levels.filter((level) => level.serverId === other.registeredId),
+    ).toHaveLength(1)
+
+    // Made again it keeps the same token; its settings saved as well.
+    const before = given()
+    await recreateService(ctx, launched.id, FAST)
+    expect(given()).toEqual(before)
+    expect(
+      await saveServiceSettings(ctx, launched.id, {
+        name: "Docs",
+        env: { API_KEY: view.env[0]!.secretId! },
+      }),
+    ).toEqual({ envChanged: false })
+
+    // Removed, its token ends and nothing PCP made for it stays.
+    await removeService(ctx, launched.id, {}, FAST)
+    expect(await resolveApiToken(before.AGENT_PCP_TOKEN!)).toBeNull()
+    expect(await generated()).toBe(0)
+  })
+
+  it("starts with everything at ask when reading is not allowed, and keeps a level for all tokens", async () => {
+    await launchOne({ pcpAccess: { ...CHOICE, readAllowed: false } })
+
+    expect(await db().apiTokenToolAccess.count()).toBe(0)
+  })
+
+  it("sets neither variable without access, and refuses a secret for them", async () => {
+    const launched = await launchOne()
+
+    expect(Object.keys(given())).toEqual(["API_KEY"])
+    expect(await live()).toEqual([])
+    const { env } = await loadService(ctx, launched.id)
+    await expect(
+      saveServiceSettings(ctx, launched.id, {
+        name: "Docs",
+        env: { ...env, AGENT_PCP_TOKEN: env.API_KEY! },
+      }),
+    ).rejects.toThrow(/PCP fills it in/)
+    await expect(
+      launchService(
+        ctx,
+        await launchInput((await loadService(ctx, launched.id)).host!.id, {
+          name: "Other",
+          pcpAccess: CHOICE,
+        }),
+        FAST,
+      ),
+    ).rejects.toThrow(/does not say which variables/)
+  })
+
+  it("leaves no token when the launch fails, but keeps it with a service PCP keeps", async () => {
+    answers["/health"] = { status: 500, body: "" }
+    const failure = await launchOne({ pcpAccess: CHOICE }).catch(
+      (error: unknown) => error,
+    )
+    expect(failure).toBeInstanceOf(KeptFailedLaunch)
+    const { serviceId } = failure as KeptFailedLaunch
+    expect(await live()).toHaveLength(1)
+
+    answers["/health"] = { status: 200, body: "{}" }
+    const { env } = await loadService(ctx, serviceId)
+    await relaunchService(ctx, serviceId, { env }, { ...FAST, launch: true })
+    expect((await resolveApiToken(given().AGENT_PCP_TOKEN!))!.tokenId).toBe(
+      (await live())[0]!.id,
+    )
+
+    await removeService(ctx, serviceId, {}, FAST)
+    expect(await live()).toEqual([])
+
+    // Refused before anything was made: nothing is kept.
+    docker.update((state) => {
+      state.failPull = [definition().image!]
+    })
+    const { id: host } = (await db().mcpServer.findFirst({
+      where: { kind: "ssh" },
+    }))!
+    await launchService(
+      ctx,
+      await launchInput(host, {
+        definition: definition({ env: PCP_ENV }),
+        pcpAccess: CHOICE,
+      }),
+      FAST,
+    ).catch((error: unknown) => error)
+    for (const { id } of await db()
+      .serviceSpec.findMany({
+        select: { serverId: true },
+      })
+      .then((rows) => rows.map((row) => ({ id: row.serverId })))) {
+      await removeService(ctx, id, {}, FAST)
+    }
+    expect(await live()).toEqual([])
+    expect(await generated()).toBe(0)
+  })
+
+  it("is given to a service that runs, under the variables named, renewed and taken away", async () => {
+    const launched = await launchOne({ definition: definition() })
+    const variables = { address: "PCP_MCP_URL", token: "PCP_MCP_TOKEN" }
+
+    await expect(
+      giveServiceAccess(ctx, launched.id, { choice: CHOICE }, FAST),
+    ).rejects.toThrow(/name them/)
+    await giveServiceAccess(
+      ctx,
+      launched.id,
+      { choice: { ...CHOICE, name: "My agent" }, variables },
+      FAST,
+    )
+    const first = given()
+    expect(first.PCP_MCP_URL).toBe(URL)
+    expect(first.API_KEY).toBe(API_KEY)
+    expect((await live()).map((token) => token.name)).toEqual(["My agent"])
+
+    // A new token ends the one before, once it runs.
+    await giveServiceAccess(ctx, launched.id, { choice: CHOICE }, FAST)
+    expect(given().PCP_MCP_TOKEN).not.toBe(first.PCP_MCP_TOKEN)
+    expect(await resolveApiToken(first.PCP_MCP_TOKEN!)).toBeNull()
+    expect(await live()).toHaveLength(1)
+    expect(await generated()).toBe(1)
+
+    const second = given()
+    expect(await takeServiceAccess(ctx, launched.id, FAST)).toMatch(/revoked/)
+    expect(await resolveApiToken(second.PCP_MCP_TOKEN!)).toBeNull()
+    expect(given()).toEqual({ API_KEY, LOG_LEVEL: "info" })
+    expect(await generated()).toBe(0)
+    await expect(takeServiceAccess(ctx, launched.id, FAST)).rejects.toThrow(
+      /no access to PCP/,
+    )
+  })
+
+  it("puts back what it had when it does not come up with the new token", async () => {
+    const launched = await launchOne({ pcpAccess: CHOICE })
+    const before = given()
+    let starts = 0
+    const health = answers["/health"]!
+    Object.defineProperty(answers, "/health", {
+      configurable: true,
+      get: () =>
+        given().AGENT_PCP_TOKEN === before.AGENT_PCP_TOKEN
+          ? health
+          : (starts++, { status: 500, body: "" }),
+    })
+
+    await expect(
+      giveServiceAccess(ctx, launched.id, { choice: CHOICE }, FAST),
+    ).rejects.toThrow(/runs as before|put back/i)
+
+    expect(starts).toBeGreaterThan(0)
+    expect(given()).toEqual(before)
+    expect(await resolveApiToken(before.AGENT_PCP_TOKEN!)).not.toBeNull()
+    expect(await live()).toHaveLength(1)
+    expect(await generated()).toBe(1)
+  })
+
+  it("is proposed by an assistant, but only the owner says what its token reaches", async () => {
+    const launched = await launchOne({ definition: definition() })
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+      manageEndpoints: true,
+    })
+    const scope: GatewayScope = {
+      ...(await resolveApiToken(token))!,
+      ...PUBLIC,
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+      serverSide,
+    )
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+    const { slug } = await getServer(ctx, launched.id)
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (
+        (await client.callTool(entryCall(name, { server: slug, ...args })))
+          .content as Array<{ text: string }>
+      )[0]!.text
+    const propose = (args: Record<string, unknown>) =>
+      call("change_service", { reason: "Its sessions need it.", ...args })
+    const waiting = async () =>
+      (
+        await db().permissionRequest.findFirstOrThrow({
+          where: { kind: "service_change", status: "pending" },
+        })
+      ).id
+
+    expect(
+      await propose({ pcp_access: true, container_ports: [5001] }),
+    ).toMatch(/on its own/)
+    expect(await propose({ pcp_access: false })).not.toMatch(/permissions\//)
+    expect(await propose({ pcp_access: true })).toMatch(/permissions\//)
+
+    const request = await waiting()
+    const view = (await getPermissionView(ctx, request, PUBLIC))!
+    expect(view.title).toBe("Give Docs service access to PCP?")
+    expect(view.pcpAccess).toEqual({
+      tokenName: "Docs sessions",
+      variables: { address: "PCP_MCP_URL", token: "PCP_MCP_TOKEN" },
+      required: true,
+    })
+    // A yes with no choice of the owner's gives nothing.
+    expect(
+      (await decidePermission(ctx, request, "allow_once", PUBLIC)).isError,
+    ).toBe(true)
+    expect(await live()).toHaveLength(1)
+
+    const done = await decidePermission(ctx, request, "allow_once", {
+      ...PUBLIC,
+      pcpAccess: {
+        ...CHOICE,
+        allowAllServers: false,
+        serverIds: [launched.registeredId!],
+      },
+    })
+    expect(done.isError).not.toBe(true)
+    const made = (await live()).find((entry) => entry.name !== "Claude")!
+    expect(made.allowAllServers).toBe(false)
+    const read = await call("get_service", {})
+    expect(JSON.parse(read).pcp_access).toBe(true)
+    for (const said of [read, JSON.stringify(done)]) {
+      expect(said).not.toContain(given().PCP_MCP_TOKEN)
+    }
+
+    // The variables stay as they are while it has access…
+    expect(
+      await propose({ variables: [{ name: "API_KEY", required: true }] }),
+    ).toMatch(/pcp_access false/)
+    expect(
+      await propose({ env_secrets: [{ name: "PCP_MCP_TOKEN", secret: null }] }),
+    ).toMatch(/pcp_access/)
+
+    // …which is taken away the same way.
+    await propose({ pcp_access: false, reason: "It is done with it." })
+    await decidePermission(ctx, await waiting(), "allow_once", PUBLIC)
+    expect((await live()).map((entry) => entry.name)).toEqual(["Claude"])
+    expect(given().PCP_MCP_TOKEN).toBeUndefined()
+  })
+
+  it("says when its token no longer works", async () => {
+    const launched = await launchOne({ pcpAccess: CHOICE })
+    await revokeApiToken(ctx, (await live())[0]!.id)
+
+    expect((await serviceView(ctx, launched.id)).pcp.token?.live).toBe(false)
   })
 })

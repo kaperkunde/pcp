@@ -191,7 +191,7 @@ function CleanupForm({ overview }: { overview: CleanupOverview }) {
             type="number"
             inputMode="numeric"
             min={1}
-            max={3650}
+            max={overview.maxLogDays}
             defaultValue={overview.logDays}
             required
           />

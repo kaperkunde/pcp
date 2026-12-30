@@ -11,6 +11,7 @@ import {
 } from "./limits"
 import { resourceLimits } from "../resources/state"
 import type { Bridge, Executor, RunResult } from "./types"
+import { featureOn } from "../edition"
 
 /**
  * run_code's second executor: a sandbox container with a real shell (bash,
@@ -88,6 +89,11 @@ function state(): State {
 
 /** The socket PCP listens on, when the sandbox is set up. */
 export function sandboxSocketPath(): string | null {
+  // Hosted PCP has no sandbox container: whatever the variable says.
+  if (!featureOn("sandbox")) {
+    return null
+  }
+
   return process.env.PCP_SANDBOX_SOCKET?.trim() || null
 }
 

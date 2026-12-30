@@ -1,6 +1,7 @@
 import { checkRateLimit } from "@kaperkunde/security"
 
-import { sha256Hex } from "../crypto"
+import { BACKGROUND_TOOL } from "../constants"
+import { keyedHash, sha256Hex } from "../crypto"
 import { db } from "../db"
 import {
   callAsToken,
@@ -18,33 +19,49 @@ import {
   signinTarget,
   statusReadable,
 } from "../services/signin"
+import { inputSchemasOf } from "../tool-rows"
 import { permissionLinkIn } from "../tools/serve"
 import { signinCaller } from "../upstream"
 import { readCallSkills } from "./call-skills"
-import { type Channel, channelsOf, deviceChannel, noteTurnOf } from "./channel"
+import {
+  type Channel,
+  channelsOf,
+  deviceChannel,
+  type Leg,
+  moveCall,
+  noteTurnOf,
+  type SessionRef,
+} from "./channel"
 import { compactionIn, noticeCompaction } from "./compaction"
 import type { VoiceScope } from "./device-token"
 import { asVoiceError, fromOutcome, VoiceError } from "./errors"
+import { voiceIdFrom } from "./ids"
 import {
   COMPACTION_CHECK_EVERY_MS,
   COMPACTION_CHECK_WAIT_MS,
   DELETE_SESSION_TIMEOUT_MS,
   DELETE_START_WAIT_MS,
+  MAX_APPROVAL_LABEL_CHARS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
+import { pcpReach, pcpReachNote, requirePcpReach } from "./pcp-reach"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
 import type { TurnBody } from "./turns"
 
 /**
  * The sessions facade (contract 6): the phone starts, reads and answers
- * Claude Code cloud sessions through the sessions service among the servers
- * its token reaches. Every call runs as the phone's token through
+ * coding sessions through the sessions services among the servers its token
+ * reaches: Claude Code's, or any other with the same tools (the Agent
+ * Sessions protocol, `@kaperkunde/agent-sessions`). It names one by the
+ * server's id (`provider`); without it, it is the first (session-providers.ts
+ * lists them all). Every call runs as the phone's token through
  * callAsToken: its levels, the validator, pacing, the request log, and a
  * level that asks answers needs_owner. What a session wrote is untrusted
  * text, shown as it is and never followed.
  */
 
+/** A server with these runs sessions, whoever made it. */
 const PROVIDER_TOOLS = ["start_session", "send_message", "session_status"]
 
 /** What the phone needs allowed; answer_permission stays at ask. */
@@ -63,7 +80,11 @@ const ASKED_TOOLS = ["answer_permission"]
  */
 export const REMOVAL_TOOLS = ["delete_session", "archive_session"]
 
-export const ACCESS_LABEL = "Let this phone use Claude sessions"
+/** What a session may be started with, asked for with the rest as well. */
+const CHOICE_TOOLS = ["list_models", "list_environments"]
+
+export const accessLabel = (server: string): string =>
+  `Let this phone use ${server}`.slice(0, MAX_APPROVAL_LABEL_CHARS)
 
 /** Starting a session: looks for its id if the start did not see it yet. */
 export const START_LOOKUP = { attempts: 3, delayMs: 3_000 }
@@ -84,6 +105,8 @@ export type SessionsSetup = {
 }
 
 export type StartAnswer = {
+  /** The server that runs it. */
+  provider: string
   session_id: string | null
   routine_id: string | null
   url: string | null
@@ -100,7 +123,7 @@ const gatewayScope = (scope: VoiceScope): GatewayScope => ({
 const base = (scope: VoiceScope) => scope.publicUrl.replace(/\/+$/, "")
 
 /** The servers the phone's token reaches; never a phone's own tools. */
-async function reached(scope: VoiceScope): Promise<GatewayServer[]> {
+export async function reached(scope: VoiceScope): Promise<GatewayServer[]> {
   const gateway = gatewayScope(scope)
   const servers = await ensureCatalogue(
     gateway,
@@ -111,12 +134,17 @@ async function reached(scope: VoiceScope): Promise<GatewayServer[]> {
   return servers.filter((server) => server.kind !== "device")
 }
 
-function provider(servers: GatewayServer[]): GatewayServer | null {
-  const candidates = servers.filter((server) =>
+/** Every server that runs sessions. */
+export const providersAmong = (servers: GatewayServer[]): GatewayServer[] =>
+  servers.filter((server) =>
     PROVIDER_TOOLS.every((name) =>
       server.tools.some((tool) => tool.name === name),
     ),
   )
+
+/** The one that is meant where the phone names none. */
+export function defaultProvider(servers: GatewayServer[]) {
+  const candidates = providersAmong(servers)
   const usable = (server: GatewayServer) =>
     server.tools.some(
       (tool) => tool.name === "start_session" && tool.access !== "blocked",
@@ -125,11 +153,13 @@ function provider(servers: GatewayServer[]): GatewayServer | null {
   return candidates.find(usable) ?? candidates[0] ?? null
 }
 
-async function setupFor(
+export async function setupFor(
   scope: VoiceScope,
   server: GatewayServer | null,
 ): Promise<SessionsSetup> {
-  const service = `${base(scope)}/plugins/claude_sessions`
+  const service = server
+    ? `${base(scope)}/servers/${server.id}`
+    : `${base(scope)}/servers`
 
   if (!server) {
     return {
@@ -191,22 +221,56 @@ async function setupFor(
 }
 
 /** Whether the phone can start and reach sessions (hello, set-up screens). */
-export async function sessionsSetup(scope: VoiceScope): Promise<SessionsSetup> {
-  return setupFor(scope, provider(await reached(scope)))
+export async function sessionsSetup(
+  scope: VoiceScope,
+  provider: string | null = null,
+): Promise<SessionsSetup> {
+  return setupFor(
+    scope,
+    provider === null
+      ? defaultProvider(await reached(scope))
+      : (await requireProvider(scope, provider)).server,
+  )
 }
 
-async function requireProvider(scope: VoiceScope) {
+/** The server of that id, else the default one. */
+export async function requireProvider(
+  scope: VoiceScope,
+  id: string | null = null,
+) {
   const servers = await reached(scope)
-  const server = provider(servers)
+  const server =
+    id === null
+      ? defaultProvider(servers)
+      : providersAmong(servers).find((each) => each.id === id)
 
   if (!server) {
-    throw new VoiceError("setup_required", "Claude sessions are not set up.", {
-      setup: await setupFor(scope, null),
-    })
+    throw id === null
+      ? new VoiceError("setup_required", "No sessions service is set up.", {
+          setup: await setupFor(scope, null),
+        })
+      : new VoiceError(
+          "not_found",
+          "This phone reaches no such sessions service.",
+        )
   }
 
   return { servers, server }
 }
+
+/** Whether the phone may run a tool with no request to the owner. */
+export const runsFreely = (server: GatewayServer, name: string): boolean =>
+  server.tools.some(
+    (tool) => tool.name === name && tool.access === "allowed" && !tool.grouping,
+  )
+
+/** The server of a session on one of this phone's calls, where PCP knows. */
+const providerOf = (scope: VoiceScope, sessionId: string): string | null =>
+  channelsOf(scope.vaultId).find(
+    (channel) =>
+      channel.deviceTokenId === scope.tokenId &&
+      channel.sessionId === sessionId,
+  )?.provider ?? null
 
 /**
  * What decides whether the phone can use sessions, as one value to compare:
@@ -219,7 +283,7 @@ export async function sessionsAccessMark({
   tokenId,
 }: Pick<VoiceScope, "vaultId" | "tokenId">): Promise<string> {
   const level = { serverId: true, toolName: true, access: true } as const
-  const [servers, own, shared] = await Promise.all([
+  const [servers, own, shared, services] = await Promise.all([
     db().mcpServer.findMany({
       where: { vaultId, kind: { not: "device" } },
       select: { id: true, enabled: true, _count: { select: { tools: true } } },
@@ -235,16 +299,34 @@ export async function sessionsAccessMark({
       select: level,
       orderBy: [{ serverId: "asc" }, { toolName: "asc" }],
     }),
+    // A service given access to PCP, or it taken away (pcp-reach.ts).
+    db().serviceSpec.findMany({
+      where: { server: { vaultId } },
+      select: { serverId: true, env: true },
+      orderBy: { serverId: "asc" },
+    }),
   ])
 
-  return sha256Hex(JSON.stringify([servers, own, shared]))
+  return sha256Hex(JSON.stringify([servers, own, shared, services]))
 }
 
-/** A request for the access of 6.1, for the phone's own token. */
-export async function requestAccess(scope: VoiceScope) {
-  const { server } = await requireProvider(scope)
+/**
+ * A request for the access of 6.1, for the phone's own token. Moving work to
+ * the background starts at allowed on a phone; it is named here for one
+ * whose owner set another level.
+ */
+export async function requestAccess(
+  scope: VoiceScope,
+  provider: string | null = null,
+) {
+  const { server } = await requireProvider(scope, provider)
   const levels = [
-    ...[...ALLOWED_TOOLS, ...REMOVAL_TOOLS].map((tool) => ({
+    ...[
+      ...ALLOWED_TOOLS,
+      ...REMOVAL_TOOLS,
+      ...CHOICE_TOOLS,
+      BACKGROUND_TOOL,
+    ].map((tool) => ({
       tool,
       access: "allowed" as const,
     })),
@@ -263,17 +345,22 @@ export async function requestAccess(scope: VoiceScope) {
     throw new VoiceError("internal", "PCP made no access request.")
   }
 
-  return { request_id: link.request, url: link.url, label: ACCESS_LABEL }
+  return {
+    request_id: link.request,
+    url: link.url,
+    label: accessLabel(server.name),
+  }
 }
 
-/** One call of the sessions service's, as the phone's token. */
+/** One call of a sessions service's, as the phone's token. */
 async function call(
   scope: VoiceScope,
+  provider: string | null,
   tool: string,
   args: Record<string, unknown>,
   options: { rerun?: boolean } = {},
 ) {
-  const { servers, server } = await requireProvider(scope)
+  const { servers, server } = await requireProvider(scope, provider)
 
   return callAsToken(gatewayScope(scope), servers, {
     serverId: server.id,
@@ -283,12 +370,13 @@ async function call(
   })
 }
 
-async function read<T>(
+export async function read<T>(
   scope: VoiceScope,
+  provider: string | null,
   tool: string,
   args: Record<string, unknown>,
 ): Promise<T> {
-  return fromOutcome(await call(scope, tool, args)) as T
+  return fromOutcome(await call(scope, provider, tool, args)) as T
 }
 
 /**
@@ -299,13 +387,14 @@ async function read<T>(
  * owner or still runs is a conflict, and one the service answered with an
  * error is tried again.
  */
-async function callOnce(
+export async function callOnce(
   scope: VoiceScope,
+  provider: string | null,
   tool: string,
   args: Record<string, unknown>,
   { rerun = false }: { rerun?: boolean } = {},
 ): Promise<{ done: true; value: object } | { done: false }> {
-  let outcome = await call(scope, tool, args, { rerun })
+  let outcome = await call(scope, provider, tool, args, { rerun })
 
   if (outcome.type === "error" && outcome.code === "duplicate_call") {
     const said = outcome.message
@@ -321,7 +410,7 @@ async function callOnce(
       return { done: false }
     }
 
-    outcome = await call(scope, tool, args, { rerun: true })
+    outcome = await call(scope, provider, tool, args, { rerun: true })
   }
 
   return { done: true, value: fromOutcome(outcome) }
@@ -371,26 +460,34 @@ function answerOf(value: unknown): object {
 }
 
 /** The request a call waits on, when that is why it did not run. */
-const askedRequest = (error: unknown): string | null =>
+export const askedRequest = (error: unknown): string | null =>
   error instanceof VoiceError && error.code === "needs_owner"
     ? ((error.extra as { request_id?: string | null }).request_id ?? null)
     : null
 
 // ---- Repositories, starting, looking up --------------------------------------
 
-type ListedSession = {
+export type ListedSession = {
   id?: string
   title?: string
+  status?: string
   updated_at?: string | null
   repo?: string | null
   repos?: string[]
+  /** What it was started through, under its old name and its new one. */
   routine_id?: string | null
+  launch_id?: string | null
   url?: string | null
 }
 
-async function listed(scope: VoiceScope, limit: number) {
+async function listed(
+  scope: VoiceScope,
+  provider: string | null,
+  limit: number,
+) {
   const { sessions } = await read<{ sessions?: ListedSession[] }>(
     scope,
+    provider,
     "list_sessions",
     { limit },
   )
@@ -398,10 +495,16 @@ async function listed(scope: VoiceScope, limit: number) {
   return sessions ?? []
 }
 
-export async function recentRepos(scope: VoiceScope) {
+const launchOf = (session: ListedSession) =>
+  session.launch_id ?? session.routine_id
+
+export async function recentRepos(
+  scope: VoiceScope,
+  provider: string | null = null,
+) {
   const last = new Map<string, string>()
 
-  for (const session of await listed(scope, 100)) {
+  for (const session of await listed(scope, provider, 100)) {
     const at = session.updated_at ?? ""
 
     for (const repo of session.repos ?? (session.repo ? [session.repo] : [])) {
@@ -423,43 +526,97 @@ export type StartInput = SessionTaskInput & {
   repo: string
   branch: string | null
   title: string | null
+  /** Null and left out: the default one, as every app before could. */
+  provider?: string | null
+  /** What the service offers (session-providers.ts), its own choice if null. */
+  model?: string | null
+  environmentId?: string | null
+  /**
+   * The phone's id for a switch to a new session during the call: the same
+   * one again is the same start. Without it the start is the call's first.
+   */
+  switchId?: string | null
 }
 
 type Start =
   | { pending: Promise<StartAnswer> }
   | { done: StartAnswer }
   /** It waits for the owner's answer to this request. */
-  | { asked: string }
+  | { asked: string; provider: string }
   /** The last try failed in the service: the next one is meant. */
   | { failed: true }
 
-const text = (value: unknown, max = 500) =>
+export const text = (value: unknown, max = 500) =>
   typeof value === "string" ? cleanSpoken(value).slice(0, max) : null
+
+/** The arguments beyond the core that a service's start_session takes. */
+export async function startTakes(
+  scope: VoiceScope,
+  server: GatewayServer,
+): Promise<{ connectors: boolean; model: boolean; environment: boolean }> {
+  const { id } = server.tools.find((tool) => tool.name === "start_session")!
+  const schema = JSON.parse(
+    (await inputSchemasOf(scope.ctx, [id])).get(id) ?? "{}",
+  ) as {
+    properties?: Record<string, { const?: unknown; enum?: unknown[] }>
+    additionalProperties?: unknown
+  }
+  const { connectors, model, environment_id } = schema.properties ?? {}
+
+  return {
+    // One that gives a session none takes only false here, or no such thing.
+    connectors: connectors
+      ? connectors.const !== false && (connectors.enum?.includes(true) ?? true)
+      : schema.additionalProperties !== false,
+    model: model !== undefined,
+    environment: environment_id !== undefined,
+  }
+}
 
 async function doStart(
   scope: VoiceScope,
   input: StartInput,
+  server: GatewayServer,
   before: Start | undefined,
 ): Promise<StartAnswer> {
   // One deadline for the start and the looks for its id. The start itself is
   // never given up here: it ends at its server's own time limit (gate/), and
   // a repeat meanwhile waits for it.
   const until = Date.now() + START_SESSION_TIMEOUT_MS
-  let started =
-    before && "asked" in before
-      ? await allowedRun(scope, before.asked, START_SESSION_TIMEOUT_MS)
-      : null
+  // At the server they were asked about, whichever the phone names now.
+  let provider = server.id
+  let started: object | null = null
+
+  if (before && "asked" in before) {
+    started = await allowedRun(scope, before.asked, START_SESSION_TIMEOUT_MS)
+    if (started) provider = before.provider
+  }
 
   if (!started) {
+    const takes = await startTakes(scope, server)
+
+    if (
+      (input.model && !takes.model) ||
+      (input.environmentId && !takes.environment)
+    ) {
+      throw new VoiceError(
+        "validation",
+        `${server.name} offers no choice of ${input.model && !takes.model ? "model" : "environment"}.`,
+      )
+    }
+
     const once = await callOnce(
       scope,
+      server.id,
       "start_session",
       {
         repo: input.repo,
         task: sessionTask(input),
         ...(input.branch ? { branch: input.branch } : {}),
         ...(input.title ? { title: input.title } : {}),
-        connectors: true,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.environmentId ? { environment_id: input.environmentId } : {}),
+        ...(takes.connectors ? { connectors: true } : {}),
       },
       { rerun: before !== undefined && "failed" in before },
     )
@@ -472,11 +629,17 @@ async function doStart(
     started = once.value
   }
 
-  return startAnswer(scope, input, started as Record<string, unknown>, until)
+  return startAnswer(
+    scope,
+    input,
+    provider,
+    started as Record<string, unknown>,
+    until,
+  )
 }
 
 /** What `work` came to, or `otherwise` once `ms` passed. */
-async function within<T, O>(
+export async function within<T, O>(
   work: Promise<T>,
   ms: number,
   otherwise: O,
@@ -498,11 +661,13 @@ async function within<T, O>(
 async function startAnswer(
   scope: VoiceScope,
   input: StartInput,
+  provider: string,
   started: Record<string, unknown>,
   until: number,
 ): Promise<StartAnswer> {
-  const routineId = text(started.routine_id, 200)
+  const routineId = text(started.launch_id ?? started.routine_id, 200)
   const answer: StartAnswer = {
+    provider,
     session_id: text(started.session_id, 200),
     routine_id: routineId,
     url: text(started.url, 2000),
@@ -523,11 +688,11 @@ async function startAnswer(
   ) {
     await new Promise((resolve) => setTimeout(resolve, START_LOOKUP.delayMs))
     const sessions = await within(
-      listed(scope, 20).catch(() => []),
+      listed(scope, provider, 20).catch(() => []),
       until - Date.now(),
       [],
     )
-    const found = sessions.find((session) => session.routine_id === routineId)
+    const found = sessions.find((session) => launchOf(session) === routineId)
 
     if (found?.id) {
       answer.session_id = found.id
@@ -539,16 +704,80 @@ async function startAnswer(
 }
 
 /**
- * Starts the call's session, once per voice id of this phone: a repeat while
- * it is under way waits for it, one after it gets the same session, and a
- * failed one clears the way (contract 6.4). Kept with the channel.
+ * The way to the session a call goes to next: the one kept for the same ask,
+ * else a new one, in place of one that waits for the owner and is not wanted
+ * any more. One that is on its way is never given up.
+ */
+export async function legFor(
+  scope: VoiceScope,
+  channel: Channel,
+  key: string,
+  make: () => Omit<Leg, "key" | "busy" | "asked">,
+): Promise<Leg> {
+  const { next } = channel
+  if (next?.key === key) return next
+
+  if (next?.busy) {
+    throw new VoiceError(
+      "conflict",
+      "The call is going to another session already; wait for that.",
+    )
+  }
+
+  const leg = { ...make(), key, busy: false, asked: null }
+  channel.next = leg
+
+  if (next?.asked) {
+    await closePendingRequests(
+      { id: next.asked, vaultId: scope.vaultId },
+      "withdrawn",
+    )
+  }
+
+  return leg
+}
+
+/** Goes there: `work` tells the session, and the call is at it from then on. */
+export async function goTo<T>(
+  channel: Channel,
+  leg: Leg,
+  work: () => Promise<T>,
+  sessionOf: (done: T) => string | null,
+): Promise<T> {
+  leg.busy = true
+
+  try {
+    const done = await work()
+    leg.sessionId = sessionOf(done)
+    if (!channel.deleted) moveCall(channel, leg)
+    channel.next = null
+    return done
+  } catch (error) {
+    leg.asked = askedRequest(error)
+    // It spoke already: the call is there, whatever became of the message.
+    if (leg.sessionId && leg.sessionId === channel.sessionId) {
+      channel.next = null
+    }
+    throw error
+  } finally {
+    leg.busy = false
+  }
+}
+
+/**
+ * Starts a session for the call, once per voice id of this phone, and once
+ * more per switch it names: a repeat while it is under way waits for it, one
+ * after it gets the same session, and a failed one clears the way (contract
+ * 6.4). Kept with the channel. The call goes to a session that a switch
+ * started once it is there; the one before stays on it until then.
  */
 export async function startSession(
   scope: VoiceScope,
-  input: StartInput,
+  input: StartInput & { wantsHandover?: boolean },
 ): Promise<StartAnswer> {
   const channel = deviceChannel(scope.vaultId, scope.tokenId, input.voiceId)
-  const before = channel.start as Start | undefined
+  const key = input.switchId ?? ""
+  const before = channel.starts.get(key) as Start | undefined
   if (input.canShow) channel.canShow = true
 
   if (before && "pending" in before) return before.pending
@@ -561,16 +790,71 @@ export async function startSession(
   }
 
   const pending = (async () => {
+    const { server } = await requireProvider(scope, input.provider)
+    const { connectors } = await startTakes(scope, server)
+    const reach = await pcpReach(scope, server, connectors)
+    // One the owner already allowed may have started: it is looked at first.
+    if (!before || !("asked" in before)) requirePcpReach(server.name, reach)
     const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
-    channel.task = { ...input, skills }
-    return doStart(scope, { ...input, skills }, before)
+    const leg = await legFor(
+      scope,
+      channel,
+      `start\n${server.id}\n${key}`,
+      () => ({
+        // The same for a start made again, at another server or after PCP
+        // restarted: what the owner allowed may be under way with it.
+        speakerId: input.switchId
+          ? voiceIdFrom(
+              keyedHash(
+                scope.ctx.dek,
+                "pcp voice switch",
+                `${input.voiceId}\n${input.switchId}`,
+              ),
+            )
+          : input.voiceId,
+        provider: server.id,
+        sessionId: null,
+        guest: false,
+        handover: input.wantsHandover ? channel.said : [],
+        task: null,
+      }),
+    )
+    leg.task = {
+      ...input,
+      skills,
+      voiceId: leg.speakerId,
+      handover: leg.handover,
+    }
+    if (leg.speakerId === channel.speakerId) channel.task = leg.task
+
+    return goTo(
+      channel,
+      leg,
+      async () => {
+        const done = await doStart(
+          scope,
+          { ...input, ...leg.task },
+          server,
+          before,
+        )
+        const note =
+          done.provider === server.id ? pcpReachNote(server.name, reach) : null
+
+        return note
+          ? { ...done, note: [done.note, note].filter(Boolean).join(" ") }
+          : done
+      },
+      (done) => {
+        leg.provider = done.provider
+        return done.session_id
+      },
+    )
   })()
-  channel.start = { pending } satisfies Start
+  channel.starts.set(key, { pending } satisfies Start)
 
   try {
     const done = await pending
-    channel.start = { done } satisfies Start
-    channel.sessionId ??= done.session_id
+    channel.starts.set(key, { done } satisfies Start)
 
     if (channel.deleted) {
       if (channel.removeLate) await removeStarted(scope, done)
@@ -579,7 +863,9 @@ export async function startSession(
 
     return done
   } catch (error) {
-    channel.start = afterFailure(error, before)
+    const after = afterFailure(error, channel.next?.provider ?? null, before)
+    if (after) channel.starts.set(key, after)
+    else channel.starts.delete(key)
     const asked = askedRequest(error)
 
     if (channel.removeLate && asked) {
@@ -596,6 +882,7 @@ export async function startSession(
 /** What a start that threw leaves for the next one. */
 function afterFailure(
   error: unknown,
+  provider: string | null,
   before: Start | undefined,
 ): Start | undefined {
   const code = error instanceof VoiceError ? error.code : null
@@ -603,7 +890,7 @@ function afterFailure(
 
   // Waiting on the owner is no failure: the same start looks at what came
   // of their answer first.
-  if (asked) return { asked }
+  if (asked && provider) return { asked, provider }
   if (code === "needs_owner") return undefined
   // What they allowed still runs, or it started before: never another one.
   if (code === "timeout" && before && "asked" in before) return before
@@ -618,10 +905,12 @@ export type Removal =
   | { result: "deleted" | "archived"; session_id: string }
   /** It is still there, and why. */
   | { result: "left"; session_id: string | null; error: VoiceError }
+  /** It was there before the call: not the conversation's to put away. */
+  | { result: "kept"; session_id: string }
   /** PCP knows of no session behind the conversation. */
   | { result: "none"; session_id: null }
 
-const asLeft = (error: unknown, session_id: string | null): Removal => {
+export const asLeft = (error: unknown, session_id: string | null): Removal => {
   const known = asVoiceError(error)
 
   if (!known) console.error("[voice] putting a session away failed", error)
@@ -642,10 +931,10 @@ const asLeft = (error: unknown, session_id: string | null): Removal => {
  */
 export async function removeSession(
   scope: VoiceScope,
-  sessionId: string,
+  { sessionId, provider }: SessionRef,
 ): Promise<Removal> {
   const run = async (): Promise<Removal> => {
-    const { server } = await requireProvider(scope)
+    const { server } = await requireProvider(scope, provider)
     const has = REMOVAL_TOOLS.flatMap((name) =>
       server.tools.filter((tool) => tool.name === name),
     )
@@ -659,7 +948,13 @@ export async function removeSession(
     }
 
     const said = fromOutcome(
-      await call(scope, tool.name, { session_id: sessionId }, { rerun: true }),
+      await call(
+        scope,
+        server.id,
+        tool.name,
+        { session_id: sessionId },
+        { rerun: true },
+      ),
     ) as { archived?: unknown; deleted?: unknown }
     const deletes = tool.name === "delete_session"
 
@@ -688,37 +983,63 @@ export async function removeSession(
 }
 
 /** The session a start came to; looked up when the start did not see it. */
+async function sessionStarted(
+  scope: VoiceScope,
+  { provider, session_id: seen, routine_id: routine }: StartAnswer,
+): Promise<SessionRef> {
+  const sessionId =
+    seen ??
+    (routine && (await lookupSession(scope, routine, provider)).session_id)
+
+  if (!sessionId) {
+    throw new VoiceError("not_found", "PCP does not see the session yet.")
+  }
+
+  return { sessionId, provider }
+}
+
 async function removeStarted(
   scope: VoiceScope,
-  { session_id: seen, routine_id: routine }: StartAnswer,
+  started: StartAnswer,
 ): Promise<Removal> {
   try {
-    const id =
-      seen ?? (routine && (await lookupSession(scope, routine)).session_id)
-
-    return id
-      ? await removeSession(scope, id)
-      : asLeft(
-          new VoiceError("not_found", "PCP does not see the session yet."),
-          null,
-        )
+    return await removeSession(scope, await sessionStarted(scope, started))
   } catch (error) {
-    return asLeft(error, seen)
+    return asLeft(error, started.session_id)
   }
 }
 
 /**
- * What the start of a deleted conversation came to, waited for a while: the
- * session is known by it when the phone does not name one. A start that
- * takes longer puts its session away itself.
+ * The sessions a deleted conversation started, waited for a while: they are
+ * known by it when the phone does not name them. A start that takes longer
+ * puts its session away itself. An error is one that PCP could not get at.
  */
-export async function settledStart(
+export function startedSessions(
   scope: VoiceScope,
   channel: Channel,
-): Promise<StartAnswer | VoiceError | null> {
-  const start = channel.start as Start | undefined
+): Promise<Array<SessionRef | VoiceError>> {
+  return Promise.all(
+    [...channel.starts.values()].map(async (start) => {
+      try {
+        const came = await settledStart(scope, channel, start as Start)
+        if (came === null || came instanceof VoiceError) return came
+        if (!came.session_id && !came.routine_id) return null
+        return await sessionStarted(scope, came)
+      } catch (error) {
+        const known = asVoiceError(error)
+        if (!known) throw error
+        return known
+      }
+    }),
+  ).then((all) => all.filter((each) => each !== null))
+}
 
-  if (!start || "failed" in start) return null
+async function settledStart(
+  scope: VoiceScope,
+  channel: Channel,
+  start: Start,
+): Promise<StartAnswer | VoiceError | null> {
+  if ("failed" in start) return null
   if ("done" in start) return start.done
 
   const late = new VoiceError(
@@ -754,28 +1075,14 @@ export async function settledStart(
   const value = answerOf(ran.value) as Record<string, unknown>
 
   return {
+    provider: start.provider,
     session_id: text(value.session_id, 200),
-    routine_id: text(value.routine_id, 200),
+    routine_id: text(value.launch_id ?? value.routine_id, 200),
     url: null,
     title: "",
     connectors: [],
     note: null,
   }
-}
-
-/** Puts away the session a phone named, else the one its start came to. */
-export async function removeBehind(
-  scope: VoiceScope,
-  named: string | null,
-  start: StartAnswer | VoiceError | null,
-): Promise<Removal> {
-  if (named) return removeSession(scope, named)
-  if (start instanceof VoiceError) return asLeft(start, null)
-  if (start && (start.session_id || start.routine_id)) {
-    return removeStarted(scope, start)
-  }
-
-  return { result: "none", session_id: null }
 }
 
 /** Forgets the owner's answers to this session that wait for a yes. */
@@ -789,12 +1096,15 @@ export function forgetAnswers(vaultId: string, sessionId: string): void {
 export async function lookupSession(
   scope: VoiceScope,
   routineId: string,
+  named: string | null = null,
 ): Promise<StartAnswer> {
-  const found = (await listed(scope, 50)).find(
-    (session) => session.routine_id === routineId,
+  const { server } = await requireProvider(scope, named)
+  const found = (await listed(scope, server.id, 50)).find(
+    (session) => launchOf(session) === routineId,
   )
 
   return {
+    provider: server.id,
     session_id: found?.id ?? null,
     routine_id: routineId,
     url: found?.url ?? null,
@@ -807,7 +1117,7 @@ export async function lookupSession(
 
 // ---- Status, questions, permission prompts ----------------------------------
 
-type Status = {
+export type Status = {
   session?: { title?: string }
   state?: string
   recent?: Array<{ tool?: string; tools?: string[] }>
@@ -841,10 +1151,11 @@ const STATES = [
 ]
 
 /** Its status, and to its call whether its context was compacted since. */
-async function statusOf(
+export async function statusOf(
   scope: VoiceScope,
   sessionId: string,
   events: number,
+  provider: string | null = providerOf(scope, sessionId),
 ): Promise<Status> {
   const calls = channelsOf(scope.vaultId).filter(
     (channel) =>
@@ -852,21 +1163,28 @@ async function statusOf(
       channel.sessionId === sessionId,
   )
   for (const channel of calls) channel.statusReadAt = Date.now()
+  const turnsBefore = calls.map((channel) => channel.arrivals)
 
-  const status = await read<Status>(scope, "session_status", {
+  const status = await read<Status>(scope, provider, "session_status", {
     session_id: sessionId,
     events,
     messages: events > 1 ? 3 : 0,
   })
   const last = compactionIn(status)
 
-  for (const channel of calls) {
+  for (const [index, channel] of calls.entries()) {
     if (last === undefined) {
       // A service that does not say is not asked again for this call.
       channel.statusReadAt = Number.POSITIVE_INFINITY
     } else if (last) {
       await noticeCompaction(scope.ctx, channel, sessionId, last)
     }
+
+    // Not where the owner spoke meanwhile: it may be at work by now.
+    channel.settled =
+      channel.sessionId === sessionId &&
+      channel.arrivals === turnsBefore[index] &&
+      (status.state === "waiting" || status.state === "done")
   }
 
   return status
@@ -876,13 +1194,14 @@ async function statusOf(
  * As a turn arrives: whether its session's context was compacted since, so
  * that the rules go with this turn. Asked only where the phone's level
  * allows it outright (never a request to the owner for it) and nothing read
- * the status lately. A turn that a held call takes does not wait for it: the
- * rules then go with the next answer. It never fails the turn.
+ * the status lately. A turn does not wait for it where a held call takes it,
+ * or where the session was idle and did nothing since (`settled`): should there
+ * be rules after all, they go with the next answer. It never fails the turn.
  */
 export async function checkCompaction(
   scope: VoiceScope,
   channel: Channel,
-  body: Pick<TurnBody, "session_id" | "lang" | "handled_locally">,
+  body: Pick<TurnBody, "session_id" | "provider" | "lang" | "handled_locally">,
 ): Promise<void> {
   noteTurnOf(channel, body)
   const { sessionId } = channel
@@ -896,30 +1215,36 @@ export async function checkCompaction(
     Date.now() - channel.statusReadAt >= COMPACTION_CHECK_EVERY_MS
   ) {
     channel.statusReadAt = Date.now()
-    const look = lookForCompaction(scope, sessionId).catch(() => undefined)
+    const look = lookForCompaction(scope, sessionId, channel.provider).catch(
+      () => undefined,
+    )
     const check = within(look, COMPACTION_CHECK_WAIT_MS, undefined).then(() => {
       channel.statusCheck = null
     })
     channel.statusCheck = check
   }
 
-  if (!channel.held) await channel.statusCheck
+  if (!channel.held && !channel.settled) await channel.statusCheck
 }
 
 async function lookForCompaction(
   scope: VoiceScope,
   sessionId: string,
+  provider: string | null,
 ): Promise<void> {
-  const { server } = await requireProvider(scope)
-  const tool = server.tools.find((one) => one.name === "session_status")
+  const { server } = await requireProvider(scope, provider)
 
-  if (tool?.access === "allowed" && !tool.grouping) {
-    await statusOf(scope, sessionId, 1)
+  if (runsFreely(server, "session_status")) {
+    await statusOf(scope, sessionId, 1, server.id)
   }
 }
 
-export async function sessionView(scope: VoiceScope, sessionId: string) {
-  const status = await statusOf(scope, sessionId, 10)
+export async function sessionView(
+  scope: VoiceScope,
+  sessionId: string,
+  provider: string | null = providerOf(scope, sessionId),
+) {
+  const status = await statusOf(scope, sessionId, 10, provider)
   const question = status.pending_question
   const permission = status.pending_permission
   const tools: string[] = []
@@ -977,8 +1302,9 @@ const MAX_PENDING = 50
 /** How long a repeat waits for what the owner just allowed. */
 const ALLOWED_RUN_WAIT_MS = 20_000
 
-async function answerCall(
+export async function answerCall(
   scope: VoiceScope,
+  provider: string | null,
   key: string,
   tool: string,
   args: () => Promise<Record<string, unknown>>,
@@ -992,7 +1318,7 @@ async function answerCall(
       !waiting?.request ||
       !(await allowedRun(scope, waiting.request, ALLOWED_RUN_WAIT_MS))
     ) {
-      await callOnce(scope, tool, sent)
+      await callOnce(scope, provider, tool, sent)
     }
     PENDING.delete(full)
   } catch (error) {
@@ -1020,13 +1346,20 @@ export async function answerQuestion(
     question_id: string
     answers: Array<{ labels: string[]; text: string | null }>
   },
+  provider: string | null = providerOf(scope, sessionId),
 ): Promise<void> {
   await answerCall(
     scope,
+    provider,
     `question\n${sessionId}\n${input.question_id}\n${JSON.stringify(input.answers)}`,
     "answer_question",
     async () => {
-      const { pending_question: pending } = await statusOf(scope, sessionId, 1)
+      const { pending_question: pending } = await statusOf(
+        scope,
+        sessionId,
+        1,
+        provider,
+      )
 
       if (!pending || pending.request_id !== input.question_id) throw gone()
 
@@ -1058,9 +1391,11 @@ export async function answerPermissionPrompt(
   scope: VoiceScope,
   sessionId: string,
   input: { permission_id: string; allow: boolean },
+  provider: string | null = providerOf(scope, sessionId),
 ): Promise<void> {
   await answerCall(
     scope,
+    provider,
     `permission\n${sessionId}\n${input.permission_id}\n${input.allow}`,
     "answer_permission",
     async () => {
@@ -1068,6 +1403,7 @@ export async function answerPermissionPrompt(
         scope,
         sessionId,
         1,
+        provider,
       )
 
       if (!pending || pending.request_id !== input.permission_id) throw gone()
@@ -1075,7 +1411,7 @@ export async function answerPermissionPrompt(
       if (input.allow && pending.input == null) {
         throw new VoiceError(
           "conflict",
-          "PCP cannot show what this would run, so it is answered on claude.ai.",
+          "PCP cannot show what this would run, so it is answered where the session runs.",
         )
       }
 
@@ -1099,6 +1435,10 @@ export async function sendTurn(
   scope: VoiceScope,
   sessionId: string,
   message: string,
+  provider: string | null = null,
 ): Promise<void> {
-  await callOnce(scope, "send_message", { session_id: sessionId, message })
+  await callOnce(scope, provider, "send_message", {
+    session_id: sessionId,
+    message,
+  })
 }

@@ -9,7 +9,12 @@ import { createServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
-import { deviceChannel, forgetChannels } from "./channel"
+import {
+  deviceChannel,
+  forgetChannels,
+  holdBack,
+  turnsArrived,
+} from "./channel"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
@@ -245,6 +250,70 @@ describe("a turn for a session that may not be written to yet", () => {
   })
 })
 
+describe("a line of the session's while a turn comes in", () => {
+  it("waits for it, and is not said", async () => {
+    const fake = await startFakeSessions()
+
+    try {
+      const { id } = await createServer(ctx, {
+        name: "Claude sessions",
+        url: fake.url,
+        authType: "none",
+      })
+      await sessionsSetup(phone.scope)
+      for (const tool of ["session_status", "send_message"]) {
+        await setToolAccess(ctx, phone.tokenId, id, tool, "allowed")
+      }
+      // PCP first asks whether the session's context was compacted.
+      fake.statusDelayMs = 200
+      const channel = deviceChannel(ctx.vaultId, phone.tokenId, VOICE)
+      const posting = turns.POST(
+        new Request(`${API}/conversations/${VOICE}/turns`, {
+          method: "POST",
+          headers: phone.headers,
+          body: JSON.stringify({
+            turn_id: newTurnId(),
+            n: 2,
+            at: new Date().toISOString(),
+            lang: "en",
+            heard: "And the day after?",
+            typed: false,
+            go_ahead: false,
+            local: [],
+            handled_locally: false,
+            interrupted: null,
+            answer_to: null,
+            option_id: null,
+            session_id: "session_1",
+            session_attached: true,
+          }),
+        }),
+        { params: Promise.resolve({ voice_id: VOICE }) },
+      )
+      await vi.waitFor(() =>
+        expect(fake.calls.map((c) => c.tool)).toContain("session_status"),
+      )
+      expect(channel.inbox.size).toBe(0)
+      await turnsArrived(channel)
+      const line = {
+        kind: "speak" as const,
+        text: "Tomorrow is the dentist.",
+        lang: null,
+        status: null,
+        options: null,
+        interrupt: false,
+      }
+
+      expect(holdBack(channel, { input: line, content: null })).toMatchObject({
+        turns: [{ n: 2, heard: "And the day after?" }],
+      })
+      expect((await posting).status).toBe(200)
+    } finally {
+      await fake.close()
+    }
+  })
+})
+
 describe("the first message of a session the phone starts", () => {
   let fake: FakeSessions
 
@@ -310,6 +379,18 @@ describe("the first message of a session the phone starts", () => {
     expect(task).toContain("about 2 seconds")
     expect(task).toContain("phone_said")
     expect(task).not.toContain("they hear nothing.")
+  })
+
+  it("says that the phone speaks first only for an app that does", async () => {
+    expect(await firstMessage({})).not.toContain("speaks first")
+  })
+
+  it("tells the session to answer, not acknowledge, after the phone's first line", async () => {
+    const task = await firstMessage({ first_line: true, fills_in: true })
+
+    expect(task).toContain("phone speaks first")
+    expect(task).toContain("do not acknowledge")
+    expect(task).toContain("about 2 seconds")
   })
 
   it("explains what can be shown only to an app that shows it", async () => {

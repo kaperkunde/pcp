@@ -43,7 +43,7 @@ export async function generateMetadata({
  * (the repository's import page, where the owner reads it whole and picks
  * the SSH server and secrets). An assistant whose capability tool found no
  * provider hands the owner a link here. A common item of the catalogue
- * that is no capability (catalogue.ts: Claude Code sessions, a VPN exit…)
+ * that is no capability (catalogue.ts: bunq, a VPN exit…)
  * has its page here too, which a search's "can set up" line links to.
  */
 export default async function CapabilityPage({

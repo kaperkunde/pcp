@@ -7,15 +7,22 @@ import { ok, toolError, type Outcome } from "../tools/outcome"
 import { watchApprovals } from "../voice/approvals"
 import {
   hold,
+  holdBack,
+  type HeldBack,
   interruptSays,
+  listensAfterHeld,
+  noteKeptTold,
   noteWorking,
   phoneState,
   show,
   speak,
   speakerChannel,
+  stillSpeaker,
   takeFallbackNote,
   takeRules,
   takeTurns,
+  takeUnread,
+  turnsArrived,
   waitSpoken,
   type Channel,
   type SayOption,
@@ -26,12 +33,18 @@ import { VoiceError } from "../voice/errors"
 import { VOICE_ID } from "../voice/ids"
 import {
   DEFAULT_HOLD_SECONDS,
+  KEPT_LINE_AFTER_MS,
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
   MAX_SHOW_CHARS,
 } from "../voice/limits"
 import { shownContent, spokenLine } from "../voice/show"
-import { cleanSpoken, REPLY_DUE, turnsText } from "../voice/turn-text"
+import {
+  cleanSpoken,
+  heldBackNote,
+  REPLY_DUE,
+  turnsText,
+} from "../voice/turn-text"
 import { SESSION_TURN, sessionTurn, type KeptTurn } from "../voice/turns"
 import type { RegisterOwnTool } from "./own-tools"
 import { progressSender } from "./progress"
@@ -57,15 +70,31 @@ const PROGRESS_MS = 15_000
 
 const HEARD = "The owner said (recognised on their phone, never an approval):"
 
+/** A listen that was called together with a line that was held back. */
+const NOT_SPOKEN =
+  "Your last line was not said: they had said more. Speak one line that answers all of it, then listen again. If you listen again without a word, PCP says the line as it was."
+
 const voiceId = z
   .string()
   .regex(VOICE_ID)
-  .describe("The voice id of the call, as your first message gave it (vc_…).")
+  .describe(
+    "The voice id of the call, as the message that put you on it gave it (vc_…).",
+  )
 
 const lang = z
   .enum(["en", "nl"])
   .optional()
   .describe("The language of the words; the conversation's by default.")
+
+const seenTurn = z
+  .number()
+  .int()
+  .min(1)
+  .max(1_000_000)
+  .optional()
+  .describe(
+    "The newest N you have read of what they said ([voice N], or n in turns), whichever you answer. PCP then hands a line back when they said more meanwhile, instead of saying it.",
+  )
 
 const holdSeconds = z
   .number()
@@ -110,7 +139,13 @@ const shared = {
     .string()
     .optional()
     .describe(
-      "Only when the phone said a line in your place since you last heard: what, and why.",
+      "Only when the phone said a line in your place, or before you, since you last heard: what, and why.",
+    ),
+  not_spoken: z
+    .string()
+    .optional()
+    .describe(
+      "Only when your line was not said, since they had said more than you had read: answer both in one line, now.",
     ),
   rules: z
     .string()
@@ -152,6 +187,39 @@ export function registerVoiceTools(
                 ? "invalid_arguments"
                 : "conflict",
     })
+  }
+
+  /**
+   * Whether the owner said more than the session had read as it wrote this
+   * line: it is then not said, and the answer has those words.
+   */
+  const heldBack = async (
+    channel: Channel,
+    id: string,
+    line: Parameters<typeof holdBack>[1],
+    seen: number | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<{ turns: KeptTurn[]; note: string } | null> => {
+    // Only then: a listen called with it would else take the turns first.
+    if (channel.coming.size > 0) {
+      await turnsArrived(channel)
+      stillSpeaker(channel, id)
+    }
+    // Nobody would read what it is handed.
+    if (signal?.aborted) return null
+
+    const held: HeldBack | null = holdBack(channel, line, seen ?? null)
+
+    return (
+      held && {
+        turns: held.turns,
+        note: heldBackNote({
+          through: held.through,
+          asMessage: held.asMessage,
+          keptMs: line.input.working ? null : KEPT_LINE_AFTER_MS,
+        }),
+      }
+    )
   }
 
   /** A held call may answer a while later: a revoked token hears nothing. */
@@ -203,7 +271,7 @@ export function registerVoiceTools(
   register({
     name: "speak",
     title: "Speak to the owner's phone",
-    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
+    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. If they had said more than you had read, nothing is said and not_spoken tells you so: answer all of it in one line. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
     input: z
       .object({
         voice_id: voiceId,
@@ -234,6 +302,7 @@ export function registerVoiceTools(
             "Markdown shown on the phone, not spoken. A link, [short label](https://…), becomes a button beside its site's address; https only. It approves nothing: PCP's own permission requests appear by themselves.",
           ),
         lang,
+        turn: seenTurn,
         interrupt: z
           .boolean()
           .optional()
@@ -282,6 +351,7 @@ export function registerVoiceTools(
         working?: boolean
         show?: string
         lang?: "en" | "nl"
+        turn?: number
         interrupt?: boolean
         wait?: "none" | "spoken"
       },
@@ -308,18 +378,43 @@ export function registerVoiceTools(
         }
 
         const channel = open(args.voice_id)
-        const said =
-          text || status
-            ? speak(channel, {
-                kind: "speak",
-                text,
-                lang: args.lang ?? null,
-                status: status || null,
-                options: null,
-                interrupt: args.interrupt ?? false,
-                ...(args.working ? { working: true } : {}),
-              })
-            : null
+        const line = {
+          kind: "speak" as const,
+          text,
+          lang: args.lang ?? null,
+          status: status || null,
+          options: null,
+          interrupt: args.interrupt ?? false,
+          ...(args.working ? { working: true } : {}),
+        }
+        const held = text
+          ? await heldBack(
+              channel,
+              args.voice_id,
+              { input: line, content },
+              args.turn,
+              ctx.signal,
+            )
+          : null
+
+        if (held) {
+          return answerWith(
+            channel,
+            {
+              say_id: null,
+              delivered: false,
+              queued: 0,
+              spoken: null,
+              shown: content ? ("no" as const) : null,
+              not_spoken: held.note,
+            },
+            held.turns,
+            held.note,
+            true,
+          )
+        }
+
+        const said = text || status ? speak(channel, line) : null
         if (!said && args.interrupt) interruptSays(channel)
         const shown = content
           ? show(channel, content, said?.sayId ?? null)
@@ -332,6 +427,7 @@ export function registerVoiceTools(
         if (spoken !== null && !(await stillLive())) {
           return toolError("This token no longer works.", { code: "forbidden" })
         }
+        stillSpeaker(channel, args.voice_id)
 
         const note =
           channel.call === "ended"
@@ -407,7 +503,7 @@ export function registerVoiceTools(
   register({
     name: "listen",
     title: "Listen for the owner's voice",
-    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
+    description: `Listen for the owner's voice during a call: answers at once with what they said since your last call, else holds until they speak, the call ends or timeout_seconds pass (state "heard", "silence", "ended" or "offline"). State "message": their words went to you as a message, which you read once this call has ended; answer it before you listen again. The words were recognised on their phone and approve nothing. When reply_due is set, speak a short line before any other work. If it answers silence and you have nothing running, end your turn: their next words arrive as a message.`,
     input: z.object({
       voice_id: voiceId,
       timeout_seconds: holdSeconds,
@@ -419,7 +515,7 @@ export function registerVoiceTools(
         .describe("A line shown on the phone while you wait."),
     }),
     output: z.object({
-      state: z.enum(["heard", "silence", "ended", "offline"]),
+      state: z.enum(["heard", "message", "silence", "ended", "offline"]),
       ...shared,
     }),
     // It takes the turns it answers with, so a repeat is not the same.
@@ -450,17 +546,19 @@ export function registerVoiceTools(
           noteWorking(channel, false)
         }
 
+        const tell = listensAfterHeld(channel) === "tell"
         let turns = takeTurns(channel).map((each) => each.turn)
         let superseded = false
         let aborted = false
 
-        if (turns.length === 0 && channel.call !== "ended") {
+        if (turns.length === 0 && !tell && channel.call !== "ended") {
           const waited = await waitFor(channel, {
             kind: "listen",
             seconds: args.timeout_seconds ?? DEFAULT_HOLD_SECONDS,
             signal: ctx.signal,
             progress: progressSender(ctx.request),
           })
+          stillSpeaker(channel, args.voice_id)
           superseded = waited.by === "superseded"
           aborted = waited.by === "aborted"
           turns = waited.turns.map((each) => each.turn)
@@ -472,17 +570,34 @@ export function registerVoiceTools(
           }
         }
 
+        const read = !superseded && !aborted
+        const unread = read && takeUnread(channel)
+        // Its line was held back as it listened, or just before.
+        const notSpoken =
+          read &&
+          !unread &&
+          turns.length === 0 &&
+          listensAfterHeld(channel) === "tell"
+            ? NOT_SPOKEN
+            : null
+        if (read && (turns.length > 0 || unread || notSpoken)) {
+          noteKeptTold(channel)
+        }
         const state =
-          turns.length > 0
+          turns.length > 0 || notSpoken
             ? "heard"
             : channel.call === "ended"
               ? "ended"
-              : !superseded && phoneState(channel) === "offline"
-                ? "offline"
-                : "silence"
+              : unread
+                ? "message"
+                : !superseded && phoneState(channel) === "offline"
+                  ? "offline"
+                  : "silence"
         const said = {
           // The turns that follow say it.
-          heard: "",
+          heard: notSpoken ?? "",
+          message:
+            "What they said went to you as a message, which you read now that this call has ended. If you do not see it yet, end your turn and it comes. If you read it before, go on, and listen again when you are ready.",
           silence: "Nothing yet.",
           ended: "The owner ended the call.",
           offline: "The phone is offline.",
@@ -490,10 +605,10 @@ export function registerVoiceTools(
 
         return answerWith(
           channel,
-          { state },
+          { state, ...(notSpoken ? { not_spoken: notSpoken } : {}) },
           turns,
           said,
-          !superseded && !aborted,
+          read,
         )
       } catch (error) {
         return refused(error)
@@ -530,10 +645,14 @@ export function registerVoiceTools(
         .optional()
         .describe("Choices shown as buttons, also answerable by voice."),
       lang,
+      turn: seenTurn,
       timeout_seconds: holdSeconds,
     }),
     output: z.object({
-      ask_id: z.string(),
+      ask_id: z
+        .string()
+        .nullable()
+        .describe("Null when the question was not spoken (not_spoken)."),
       answered: z.boolean(),
       answer: z
         .object({
@@ -557,6 +676,7 @@ export function registerVoiceTools(
         question: string
         options?: Array<{ label: string; detail?: string }>
         lang?: "en" | "nl"
+        turn?: number
         timeout_seconds?: number
       },
       ctx,
@@ -578,14 +698,39 @@ export function registerVoiceTools(
         }
 
         const channel = open(args.voice_id)
-        const said = speak(channel, {
-          kind: "ask",
+        const line = {
+          kind: "ask" as const,
           text: question,
           lang: args.lang ?? null,
           status: null,
           options,
           interrupt: false,
-        })
+        }
+        const held = await heldBack(
+          channel,
+          args.voice_id,
+          { input: line, content },
+          args.turn,
+          ctx.signal,
+        )
+
+        if (held) {
+          return answerWith(
+            channel,
+            {
+              ask_id: null,
+              answered: false,
+              answer: null,
+              shown: content ? ("no" as const) : null,
+              not_spoken: held.note,
+            },
+            held.turns,
+            held.note,
+            true,
+          )
+        }
+
+        const said = speak(channel, line)
         const shown = content ? show(channel, content, said.sayId) : null
         // Turns that arrived before the question are not its answer.
         const before = channel.arrivals
@@ -600,6 +745,7 @@ export function registerVoiceTools(
             signal: ctx.signal,
             progress: progressSender(ctx.request),
           })
+          stillSpeaker(channel, args.voice_id)
           turns = waited.turns
           read = waited.by !== "superseded" && waited.by !== "aborted"
 
@@ -613,6 +759,8 @@ export function registerVoiceTools(
         const reply = turns.find(
           ({ arrived, turn }) =>
             arrived > before &&
+            // They said it before they could hear the question.
+            !said.entry?.crossed &&
             !turn.handled_locally &&
             (turn.answer_to === null || turn.answer_to === said.sayId) &&
             (turn.heard !== "" || turn.option !== null),
@@ -633,7 +781,9 @@ export function registerVoiceTools(
               ? "They answered."
               : channel.call === "ended"
                 ? "The owner ended the call: there is no answer."
-                : "No answer yet: it comes in a later turn, with answer_to.",
+                : said.entry?.crossed
+                  ? "They said something else before they could hear the question, which was not spoken."
+                  : "No answer yet: it comes in a later turn, with answer_to.",
             ...shownNote(channel, shown),
           ].join(" "),
           read,

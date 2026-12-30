@@ -1,3 +1,4 @@
+import { featureOn } from "@/lib/core/edition"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 
@@ -22,6 +23,10 @@ export default async function NewStorageFolderPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
+  if (!featureOn("ssh")) {
+    notFound()
+  }
+
   const ctx = await requireContext()
   const query = await searchParams
   const hostId = typeof query.host === "string" ? query.host : ""

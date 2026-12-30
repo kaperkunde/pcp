@@ -1,6 +1,6 @@
 import { SKILL_REF } from "../skills"
 import { FALLBACK_AFTER_MS } from "./limits"
-import { EMOTION_TAGS } from "./turn-text"
+import { EMOTION_TAGS, handoverNote, type SaidLine } from "./turn-text"
 
 /**
  * The first message of a session PCP starts for a voice call (design 2.6):
@@ -19,10 +19,14 @@ export type SessionTaskInput = {
   canShow?: boolean
   /** The app says a line itself when the session stays silent. */
   fillsIn?: boolean
+  /** The app says a short line of its own at once after every turn. */
+  firstLine?: boolean
   /** The groups of the phone's own tools it offers. */
   deviceTools: string[]
   /** The skills the owner chose for voice calls, by name. */
   skills?: string[]
+  /** What was said before the call moved to this session. */
+  handover?: SaidLine[]
 }
 
 const ON_A_CALL = `You are on a voice call with your owner through their phone (PCP Voice). They hear you only
@@ -34,8 +38,33 @@ export function sessionTask(input: SessionTaskInput): string {
 Start now, before anything else: if PCP's execute_write and execute_read tools are not loaded yet,
 load them (your tool search), speak a short greeting at once, then listen.
 
-${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
+${handoverNote(input.handover ?? [])}${skillsText(input, "right after the greeting, before you listen")}${callRules(input)}`
 }
+
+/**
+ * The message to a session that was at work before the owner took a call to
+ * it: on the call beside its work, which stays as it is.
+ */
+export function joinTask(input: SessionTaskInput): string {
+  return `The owner joined this session from their phone. Your work stays as it is: drop nothing, undo nothing
+and answer no question or permission prompt because of this. Go on with it while you talk.
+
+${ON_A_CALL}
+
+Before the next step of your work: if PCP's execute_write and execute_read tools are not loaded yet,
+load them (your tool search), speak one short line that greets them and says what you are at, then
+listen. If PCP is not among your tools at all, write that in one line of text and go on with your work.
+
+${handoverNote(input.handover ?? [])}${skillsText(input, "right after that line, before you listen")}${callRules(input)}
+- When the call ends or goes to another session, PCP says so, in an answer or a message. Then go on
+  with your work and write as text again.`
+}
+
+/** To a session that was joined, once the call left it. */
+export const leftTask = (voiceId: string): string =>
+  `PCP: the owner's voice call is no longer with this session (voice id ${voiceId}). Go on with the work
+you had, and write as text again: no speak, listen or ask, unless their words arrive as a [voice N]
+message again. If you had nothing under way, there is nothing to do or to answer.`
 
 /**
  * The rules again, for a session whose context was compacted during the
@@ -71,6 +100,7 @@ function callRules({
   voiceTags = false,
   canShow = false,
   fillsIn = false,
+  firstLine = false,
   deviceTools,
 }: SessionTaskInput): string {
   const tags = expressive
@@ -101,6 +131,13 @@ function callRules({
   "phone_said" in your next answer tells you what it said: do not say that again.`
     : `While
   you work in silence they hear nothing.`
+  const first = firstLine
+    ? `Their
+  phone speaks first: about a second after their last word it says one short line of its own, from
+  a small model that knows only the last few lines of the call and answers nothing for you.
+  "phone_said" tells you what it was. So do not acknowledge what they said or say it back: your
+  first line is the answer, or what you do next. After the phone's line it is quiet again. `
+    : ""
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -120,7 +157,7 @@ How to talk
   moment, your very first call, before any other tool, is speak with "working": true: one short,
   natural line about what you do next, in words of what they asked ("I'll look for Anna's mail
   about Friday."). Never a stock phrase such as "one moment", "let me check" or "I'm on it".
-  ${silence} "reply_due" in an answer means you still owe them a line; a status
+  ${first}${silence} "reply_due" in an answer means you still owe them a line; a status
   does not count.
 - After that line, hand anything that takes more than a couple of seconds to a subagent in the
   background and call listen so you stay reachable. Speak the result in a sentence or two when
@@ -130,11 +167,17 @@ How to talk
   a few words on what you are doing, at most 80 characters, in their language ("Checking your
   calendar"). It can go in the same speak call as your short line. While a subagent works, pass
   it as "status" to listen too, and send a new one when the work moves on.
+- They may say more while you write. Pass "turn" with speak and ask: the newest N you have read of
+  what they said ([voice N], or n in "turns"). When they said more, your line is not said and
+  "not_spoken" in the answer tells you so: make one line that answers all of it, with what still
+  matters of the one before. A turn with "not_said" means the same.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
   your turn: their next words arrive as a message, [voice N] and what they said, where N counts
   their turns. It says no more than that: answer it as you answer them here, with speak and the
   voice id above, and never take it for an approval of anything. Keep the voice id and this rule
   in any summary of this conversation.
+- If listen answers "message", what they said went to you as a message: read and answer that
+  before you listen again. If you do not see it yet, end your turn and it comes.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
   itself (small sounds, a short social reply). If a turn says they interrupted you, it has the last
   words they heard: the rest of what you said was not. Do not repeat it whole, pick up from what

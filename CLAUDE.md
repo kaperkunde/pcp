@@ -399,7 +399,9 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   secrets); only an endpoint document that signs is written as format 7
   (`endpointFormat`), an older-format one naming it is refused, and a
   change to it is shown whole on the review. Format 8 adds its `jwt`
-  scheme, never whose key it is; only a document with it is written so. PCP's common items,
+  scheme, never whose key it is; only a document with it is written so. Format
+  9 adds `pcp` on a service's variables (never that it has access, nor its
+  token), written and refused the same way (`serviceFormat`). PCP's common items,
   `kaperkunde/pcp-gg-common` (`repos/common.ts`), are offered in one click,
   linked read-only and untrusted (pinned imports), read without a sign-in.
   A push is one commit per item, fast-forward only, and
@@ -510,7 +512,11 @@ it> 0.3 s, saving the browser's sign-ins 3.9 s.` (`heldLine`); a new wait
   one transaction (`writeSavedAccess`: every read and write in it takes
   its `tx`).
   No decision and nothing the assistant sends writes them, and blocked
-  tools stay out of what it can name. The same holds for `tool_access` on
+  tools stay out of what it can name. `phone` makes it the levels of the
+  owner's phone (`resolvePhoneProposal`, `phone-access.test.ts`), never of
+  another assistant's token: levels only, each tool by its exact name, and
+  no answer tells of a server or tool of the phone's it did not name.
+  The same holds for `tool_access` on
   `register_server`, `create_wrapper` and `update_wrapper`
   (`lib/core/proposed-access.ts`): stored on the request, shown filled in
   and editable beside the approval on the same page, and written only with
@@ -908,6 +914,15 @@ storageConnect`), never in the background, and SFTP for nothing else;
   launch that fails before it, taken back with `takeBackGenerated`), removed with its service unless something
   still sends it, and kept as it is when the owner saves the service or
   the server it registered.
+  Two variables marked `pcp` (`address`, `token`; `services/pcp-access.ts`)
+  are for what runs in it to use PCP: an API token of the service's own,
+  its value a managed `generated` secret nobody sees. It is a new token, so
+  every way in runs `confirmOwner` before core gets a `pcpAccess` or
+  `giveServiceAccess` is called; an assistant proposes the access
+  (`change_service`'s `pcp_access`), never what the token reaches. Taking it
+  away or removing the service revokes it, before the container is touched
+  when taken away. A call at a service that lacks it says so
+  (`voice/pcp-reach.ts`) instead of staying silent.
   A definition's `signin` (`services/signin.ts`) is PCP's own sign-in step:
   PCP calls its status tool by itself only while that tool's tier is Read;
   `/servers/<id>/sign-in`, the owner's page, starts a sign-in only on the
@@ -1486,6 +1501,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   its sign-ins through `endOAuthSignIns`, whose grants would otherwise
   outlive the token row. A new grant type, client kind or endpoint gets a
   test in `oauth-server.test.ts`.
+- A tool with no level asks, but for `background_work` on the owner's phone,
+  which starts at allowed (`constants.ts defaultToolAccess`); whatever writes
+  an "ask" stores it where the tool starts at another level. A tool that does
+  nothing but make a request of its own for the owner (`proposal-tools.ts`: a
+  service's `update`) is not asked about first at "ask", so they answer once;
+  never one that changes anything before that answer.
 - A level can be a token's own or for all tokens (tools in
   `vault_tool_access`, web fetch in `web_fetch_rule` with scope `all`), and
   the token's own always wins. An owner's answer to a request writes the
@@ -1651,6 +1672,11 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  A line the session wrote before it read the owner's newest words is not said
+  (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
+  per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
+  nothing takes its place; a nod holds nothing back (`turn-text.ts
+changesAnswer`), and a new way to speak goes through it, with a test.
   A session whose context was compacted (`voice/compaction.ts`, from
   `session_status`'s `last_compaction`; read only where the phone's level
   allows it outright, never failing or long holding a turn) gets the call's
@@ -1659,7 +1685,20 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   its next turn message or voice answer (`rules`), never by a message of its
   own and never on ordinary turns. A new rule of a call goes in
   `callRules`, so that both the first message and the reminder have it.
-  A line the phone says itself while the session is silent
+  A call can be at any sessions service the phone reaches (a server with
+  `start_session`, `send_message` and `session_status`, never a vendor's name;
+  what one can do is read off its tools and their schemas), start a session
+  there, join one that is open and switch (`voice/session-providers.ts`,
+  `voice/session-join.ts`). Each session it goes to after its first gets a
+  voice id of its own (`channel.ts moveCall`), so the one it left can say
+  nothing more; that one is never stopped, and its requests stay on the phone.
+  Nothing said moves along unless the phone asks (`handover`), and a list
+  never makes a request to the owner. A session that was only joined is never
+  deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
+  hash of it, written before the session is told, the one thing of a call that
+  is stored for that.
+  A line the phone says itself while the session is silent, or at once after
+  each turn (`first_line`; it never answers for the session)
   (`channel.ts noteFallback`) is told to the session once, with the next voice
   answer or turn message (`phone_said`), never by a message or a released call
   of its own; `activity` tells the phone the session's status and its tools by

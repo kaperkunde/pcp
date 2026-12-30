@@ -3,6 +3,7 @@ import { findIdenticalDefinitions } from "./definitions"
 import { countOutdatedInstructions } from "./instructions"
 import { networkNotices } from "./network/runtime"
 import { repoNotices } from "./repos/notices"
+import { DISK_STOP_SHARE, DISK_WARN_SHARE, diskUsedShare } from "./storage/disk"
 import { supportNotices } from "./support/reports"
 import { TOOL_TIER_LABELS } from "./constants"
 import { wrapperTiersBelowCalls } from "./tool-tiers"
@@ -27,6 +28,8 @@ export type OwnerNoticeKind =
   | "tiers"
   /** Reports about PCP an assistant or the AI agent wrote, to send or not. */
   | "support"
+  /** The disk PCP keeps its data on is filling up. */
+  | "disk"
 
 export type OwnerNotice = {
   id: string
@@ -99,8 +102,30 @@ export async function tierNotices(ctx: VaultContext): Promise<OwnerNotice[]> {
   }))
 }
 
+/** The data disk at 80% or more (lib/core/storage/disk.ts). */
+export async function diskNotices(): Promise<OwnerNotice[]> {
+  const share = diskUsedShare()
+
+  if (share === null || share < DISK_WARN_SHARE) return []
+
+  const full = share >= DISK_STOP_SHARE
+
+  return [
+    {
+      id: "disk",
+      kind: "disk",
+      title: `The disk PCP keeps its data on is ${Math.floor(share * 100)}% full`,
+      href: "/files",
+      detail: full
+        ? "PCP files takes nothing new until there is room"
+        : `Delete files you no longer need: at ${DISK_STOP_SHARE * 100}% PCP files takes nothing new`,
+    },
+  ]
+}
+
 const SOURCES: NoticeSource[] = [
   network,
+  diskNotices,
   instructions,
   repoNotices,
   definitionNotices,

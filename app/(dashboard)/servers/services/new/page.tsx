@@ -1,3 +1,5 @@
+import { notFound } from "next/navigation"
+import { featureOn } from "@/lib/core/edition"
 import type { Metadata } from "next"
 import Link from "next/link"
 
@@ -17,6 +19,7 @@ import {
 } from "@/lib/core/services/services"
 import { sshServerView } from "@/lib/core/ssh/hosts"
 import { requireContext } from "@/lib/server/session"
+import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 
 export const metadata: Metadata = { title: "Launch a service" }
 
@@ -32,6 +35,10 @@ export default async function NewServicePage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
+  if (!featureOn("services") || !featureOn("ssh")) {
+    notFound()
+  }
+
   const ctx = await requireContext()
   const query = await searchParams
   const definitionId =
@@ -140,6 +147,7 @@ export default async function NewServicePage({
       ) : null}
       {hosts.length > 0 ? (
         <ServiceLaunchForm
+          pcpAccess={await pcpAccessSetup(ctx)}
           hosts={hosts}
           secrets={secrets}
           defaultHostId={hostId}

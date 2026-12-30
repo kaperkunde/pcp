@@ -231,7 +231,7 @@ export default defineConfig(
         // A service on an SSH server: launched from its page with a secret
         // for its variable, its API endpoint registered in the same step,
         // stopped and started again. The engine is a fake docker run by a
-        // real sh on the test SSH server.
+        // real sh on the test SSH server. Also a service's own access to PCP.
         name: "services",
         testMatch: /services\.spec\.ts/,
         dependencies: ["setup"],
@@ -386,6 +386,13 @@ export default defineConfig(
         name: "touch-id",
         testMatch: /touch-id\.spec\.ts/,
         dependencies: ["setup"],
+        use: { ...devices["Desktop Chrome"] },
+      },
+      {
+        // A hosted PCP (PCP_EDITION=hosted), served by the spec itself with a
+        // database of its own: no browser, updates or public sharing offered.
+        name: "hosted",
+        testMatch: /hosted\.spec\.ts/,
         use: { ...devices["Desktop Chrome"] },
       },
       {
