@@ -1,7 +1,7 @@
 import path from "node:path"
 
 import { appPlaywrightConfig } from "@kaperkunde/config/playwright"
-import { defineConfig, devices } from "@playwright/test"
+import { chromium, defineConfig, devices } from "@playwright/test"
 
 import {
   E2E_EDGE_HTTP_PORT,
@@ -11,6 +11,9 @@ import {
   E2E_PCPGG_RELAY_URL,
   E2E_RELEASES_URL,
 } from "./e2e/lib/network"
+import { nameMachineChromium } from "./scripts/machine-chromium"
+
+nameMachineChromium(chromium)
 
 const baseURL = process.env.PCP_URL ?? "http://localhost:3000"
 
@@ -40,7 +43,8 @@ function signedIn(project: string) {
 // e2e/.artifacts, one worker, so the projects (which share one database and
 // one owner) run in order, traces and screenshots kept on failure, and a
 // Chromium of the machine's own when PLAYWRIGHT_CHROMIUM_EXECUTABLE names one
-// (a sandbox without network, say).
+// (a sandbox without network, say; nameMachineChromium finds a cloud
+// container's).
 export default defineConfig(
   appPlaywrightConfig({
     globalSetup: "./e2e/global-setup.ts",

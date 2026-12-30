@@ -63,6 +63,11 @@ one it created.
 Where Playwright cannot download its browser, point it at an installed one:
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chromium pnpm test:e2e`.
 
+A cloud container needs nothing: where the build this Playwright wants is
+missing, both suites take the Chromium the container came with
+(`$PLAYWRIGHT_BROWSERS_PATH/chromium`, `scripts/machine-chromium.ts`). It can
+be a few versions off; CI runs the exact one.
+
 ## Projects
 
 Each spec is a project; dependents declare `dependencies: ["setup"]` and
