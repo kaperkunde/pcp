@@ -6,6 +6,10 @@ the pull requests merged since the release before: each one's "Changelog"
 section, or its title. The builds of develop that led to a release are in its
 section; each also has its own notes on its pre-release.
 
+## [0.8.1](https://github.com/kaperkunde/pcp/releases/tag/v0.8.1) - 2026-12-30
+
+- Release PCP 0.8.1 (#417) ([69e83b3](https://github.com/kaperkunde/pcp/commit/69e83b36afd4810fb58835cef0e8e5e3ae80b9fe))
+
 ## [0.8.0](https://github.com/kaperkunde/pcp/releases/tag/v0.8.0) - 2026-12-29
 
 - Fix Kaido issue 313 ([#371](https://github.com/kaperkunde/pcp/pull/371))
