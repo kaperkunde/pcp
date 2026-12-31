@@ -4,9 +4,11 @@ import {
   clientPrefixed,
   descriptionLead,
   describeOwnTool,
+  leftOutNote,
   listTools,
   normalName,
   pcpToolNote,
+  rankEverything,
   searchEverything,
   searchTools,
   SEARCH_CUTOFF,
@@ -697,5 +699,81 @@ describe("how much a search answers with", () => {
     }).map((result) => result.ref)
 
     expect(exact[0]).toBe("notes/note_2")
+  })
+})
+
+describe("a query whose telling word nothing has", () => {
+  const tool = (
+    server: string,
+    name: string,
+    description: string,
+  ): ToolCandidate => ({
+    server,
+    serverName: server,
+    serverDescription: "",
+    name,
+    title: null,
+    description,
+  })
+  const tools = [
+    tool("cloud", "create_server", "Creates a new server."),
+    tool("cloud", "delete_server", "Deletes a server."),
+    tool("panel", "get_servers", "Every server there is."),
+    tool("panel", "validate_server", "Checks a server."),
+    tool("chat", "mute_server", "Mutes a server."),
+    tool("chat", "send_message", "Sends a message."),
+    ...Array.from({ length: 8 }, (_, at) =>
+      tool("books", `invoice_${at}`, "Handles an invoice."),
+    ),
+    tool("metrics", "server_load", "The load of a server."),
+  ]
+  const rank = (
+    query: string,
+    options: Parameters<typeof rankEverything>[2] = {},
+  ) => {
+    const { results, leftOut } = rankEverything({ tools }, query, options)
+
+    return { refs: results.map((result) => result.ref), leftOut }
+  }
+
+  it("leaves out what shares only a common word, and says so", () => {
+    const { refs, leftOut } = rank("plausible server")
+
+    expect(refs).toEqual([])
+    expect(leftOut).toEqual({ missing: ["plausible"], common: ["server"] })
+    expect(leftOutNote(leftOut!)).toContain('Nothing has "plausible".')
+  })
+
+  it("keeps what has more of the query than the common word", () => {
+    const { refs, leftOut } = rank("create a plausible server")
+
+    expect(refs).toEqual(["cloud/create_server"])
+    expect(leftOut).toEqual({ missing: ["plausible"], common: ["server"] })
+  })
+
+  it("keeps a word many tools of one server have", () => {
+    expect(rank("plausible invoices").refs).toHaveLength(SEARCH_LIMIT)
+  })
+
+  it("leaves nothing out for the common word alone, an asking word or one server", () => {
+    for (const query of ["servers", "show my servers"]) {
+      expect(rank(query).refs, query).toHaveLength(SEARCH_LIMIT)
+      expect(rank(query).leftOut, query).toBeNull()
+    }
+
+    expect(rank("plausible server", { server: "cloud" }).refs).toHaveLength(2)
+  })
+
+  it("keeps what the embeddings provider finds near", () => {
+    const similarities = new Map(
+      tools.map((one, at): [string, number] => [
+        semanticKey("tool", `${one.server}/${one.name}`),
+        at === 0 ? 0.9 : 0.1,
+      ]),
+    )
+
+    expect(rank("plausible server", { similarities }).refs).toEqual([
+      "cloud/create_server",
+    ])
   })
 })

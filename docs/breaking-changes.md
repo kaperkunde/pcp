@@ -47,6 +47,9 @@ follows them:
   "Nothing matches". A name the query gives, whole or begun, always stays
   and stays first. With an embeddings provider the same holds for how near
   a meaning is.
+- When nothing has one of the query's words, results that share only a common
+  word with it ("server") are left out too, and the answer says so. Search for
+  that word alone to see them.
 - "Owner's note on <server>: …" (and on a skill) follows the results the
   first time a session meets that server or skill, and again only if the
   owner changed the note. It is always in the answer of `search` with a
