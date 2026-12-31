@@ -313,6 +313,9 @@ and these tools, which are all its app lists:
 | `execute_write`       | The same, for a Write tool (it changes things, deletes nothing for good) or a Read one.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `execute_destructive` | The same, for any tool, a Destructive one (it can change or delete for good, or says nothing about it) included.                                                                                                                                                                                                                                                                                                                                                                                                             |
 
+Among the tools a search finds, those the assistant itself used on several
+recent days (by its own lines in the log) come sooner.
+
 With `schemas: true`, a search gives each tool it finds with its schema and
 `call_handle` at once, so it can run without a second look; `searches` makes
 several searches in one call, each with its own limit. Such an answer keeps to

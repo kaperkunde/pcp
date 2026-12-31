@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 
+import { LOG_NAME_CHARS } from "./log-limits"
 import {
   clientPrefixed,
   descriptionLead,
@@ -775,5 +776,84 @@ describe("a query whose telling word nothing has", () => {
     expect(rank("plausible server", { similarities }).refs).toEqual([
       "cloud/create_server",
     ])
+  })
+})
+
+describe("a tool the token uses", () => {
+  const desk = (name: string, description: string): ToolCandidate => ({
+    server: "desk",
+    serverName: "Desk",
+    serverDescription: "",
+    name,
+    title: null,
+    description,
+  })
+  // Six tools named by the word, and the one that files it, which only its
+  // description says.
+  const named = ["close", "copy", "label", "list", "read", "split"].map(
+    (verb) => desk(`${verb}_ticket`, `The ${verb} action on a ticket.`),
+  )
+  const filing = desk("add_entry", "Create a ticket or an idea.")
+  const catalogue = [...named, filing, desk("run_job", "Run a job.")]
+  const refs = (query: string, use?: Record<string, number>, limit?: number) =>
+    searchEverything({ tools: catalogue }, query, {
+      ...(limit ? { limit } : {}),
+      use: use ? new Map(Object.entries(use)) : null,
+    }).map((result) => result.ref)
+
+  it("comes up where its name alone would leave it out", () => {
+    expect(refs("ticket", undefined, 50)).not.toContain("desk/add_entry")
+    expect(refs("ticket", { "desk/add_entry": 5 })[0]).toBe("desk/add_entry")
+    // Seen once, it is over the line, behind those named by the word.
+    expect(refs("ticket", { "desk/add_entry": 1 }, 50).at(-1)).toBe(
+      "desk/add_entry",
+    )
+  })
+
+  it("pushes no other result under the cutoff", () => {
+    const before = refs("create ticket", undefined, 50)
+    const after = refs("create ticket", { "desk/copy_ticket": 30 }, 50)
+
+    expect(after[0]).toBe("desk/copy_ticket")
+    expect(after.toSorted()).toEqual(before.toSorted())
+  })
+
+  it("does not come up for what it is not found by", () => {
+    expect(refs("ticket", { "desk/run_job": 30 }, 50)).not.toContain(
+      "desk/run_job",
+    )
+  })
+
+  it("gains little from one word of several, and never passes a name given", () => {
+    expect(refs("list ticket", { "desk/add_entry": 30 })[0]).toBe(
+      "desk/list_ticket",
+    )
+    expect(refs("read_ticket", { "desk/copy_ticket": 30 })[0]).toBe(
+      "desk/read_ticket",
+    )
+  })
+
+  it("counts for PCP's own tools, and for a name the log cut", () => {
+    const own = (name: string) => ({
+      name,
+      title: name.replace("_", " "),
+      description: "Something of PCP's.",
+    })
+    const long = `ticket_${"x".repeat(LOG_NAME_CHARS)}`
+
+    expect(
+      searchEverything(
+        { tools: [], pcp: [own("read_paper"), own("send_paper")] },
+        "paper",
+        { use: new Map([["send_paper", 3]]) },
+      )[0]?.ref,
+    ).toBe("send_paper")
+    expect(
+      searchEverything(
+        { tools: [desk("a_ticket", "x"), desk(`z_${long}`, "x")] },
+        "ticket",
+        { use: new Map([[`desk/${`z_${long}`.slice(0, LOG_NAME_CHARS)}`, 5]]) },
+      )[0]?.ref,
+    ).toBe(`desk/z_${long}`)
   })
 })
