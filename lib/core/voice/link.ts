@@ -59,6 +59,8 @@ export type OwnerAsked = {
   label: string
   /** What is asked, as PCP's own facts; left out when it has none. */
   details?: ApprovalDetails | null
+  /** What it is for, in the words of the assistant that asks (ask-why.ts). */
+  why?: string | null
   url: string
   /** Until when it waits. */
   expiresAt: number

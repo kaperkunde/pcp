@@ -73,6 +73,12 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   repeated call does; the reference to its options and programs goes in
   `tools/entry-guides.ts`, which `search` answers for the entry's name as
   ref (`gateway-tools.test.ts` bounds the whole list).
+- `why` on every `execute_<tier>` and `run_<tier>` (`lib/core/ask-why.ts`) is
+  what the call is for, in the assistant's words. It reaches a request
+  through async context, so a new tool that asks takes no field for it, and
+  code that calls from outside that context (a socket's) carries it over
+  (`withWhy`). It is shown apart from PCP's own lines and said to be the
+  assistant's, and it is in no hash, level, log or answer.
 - `execute_read`, `execute_write` and `execute_destructive` take one of
   the owner's tools only as a `call_handle` from `search`'s ref
   (`lib/core/call-handles.ts`: an HMAC under the vault key over the token,

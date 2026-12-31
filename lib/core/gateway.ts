@@ -239,6 +239,7 @@ import {
   DUPLICATE_WINDOW_WORDS,
   MAX_RERUN_REASON_CHARS,
 } from "./calls/limits"
+import { whyFits, whyInput } from "./ask-why"
 import { CLEANUP_SCHEDULES } from "./cleanup/limits"
 import {
   requireEncryptedOrPrivate as requireCalDavEncryptedOrPrivate,
@@ -4493,12 +4494,14 @@ export function buildGatewayServer(
         decode,
         rerun,
         reason,
+        why,
         ...rest
       } = sent as Record<string, unknown>
 
       if (
         typeof name !== "string" ||
         Object.keys(rest).length > 0 ||
+        !whyFits(why) ||
         (args !== undefined &&
           (typeof args !== "object" || args === null || Array.isArray(args)))
       ) {
@@ -4862,7 +4865,7 @@ export function buildGatewayServer(
     readFields(decode, "decode")
 
     return failure(
-      `With tool, execute takes only arguments, fields and decode beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
+      `With tool, execute takes only arguments, fields, decode and why beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
       "invalid_arguments",
     )
   }
@@ -4897,6 +4900,7 @@ export function buildGatewayServer(
               .describe(
                 'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments; fields and decode work too, keep does not.',
               ),
+            why: whyInput,
           })
           .meta({
             allOf: [
@@ -11866,6 +11870,7 @@ export function buildGatewayServer(
               .describe(
                 `The calls the program will make that the owner has not allowed yet, so they answer once for all: one entry per tool, ${MAX_DECLARED_CALLS} calls at most in all. If any asks, nothing runs and you get one link; once they allow it, send the same code and requires again within ${RUN_APPROVAL_MS / 60_000} minutes. It covers that one run only.`,
               ),
+            why: whyInput,
           }),
           annotations: ENTRY_HINTS[tier],
           // The program, what it printed and its errors stay out of the log;

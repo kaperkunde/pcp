@@ -155,6 +155,8 @@ test("a tool nobody decided on asks first, through a link, even for a client tha
     server: SLUG,
     tool: "add_numbers",
     arguments: { a: 19, b: 23 },
+    // What it is for, in the assistant's words, for the owner to read.
+    why: "To add up what the trip cost",
   }
 
   const asked = await callTool(baseURL!, token, "execute_destructive", args)
@@ -187,6 +189,10 @@ test("a tool nobody decided on asks first, through a link, even for a client tha
   await expect(
     page.getByTestId("permission-lines").getByText("19", { exact: true }),
   ).toBeVisible()
+  await expect(page.getByTestId("permission-why")).toContainText(
+    "To add up what the trip cost",
+  )
+  await expect(page.getByTestId("permission-lines")).not.toContainText("trip")
   expect(callsOf("add_numbers")).toBe(0)
   // Another call of the tool waits too: Always allow covers it, so it runs
   // with this answer (#211), and the page names it.

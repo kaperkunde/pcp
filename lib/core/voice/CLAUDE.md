@@ -55,7 +55,9 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
   from closed lists and the vault's names, never the assistant's words, an
   argument, a site, a secret's name or an `ownerOnly` line; a new request
-  kind goes there, with a test.
+  kind goes there, with a test. The assistant's own sentence goes beside it as
+  `why` (`lib/core/ask-why.ts`), never in the label or `details`, for the app to
+  give as the assistant's words.
   What a session shows (`speak`'s `show`, and a markdown link in a spoken
   line, of which only the label is said) goes through `voice/show.ts`: https
   only, each link apart with the site it opens, no link left in the text, a

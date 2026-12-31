@@ -112,6 +112,11 @@ export type Approval = {
   label: string
   /** Left out when PCP has none: the phone then says the label. */
   details?: ApprovalDetails
+  /**
+   * What the assistant that asks says it is for: its words, not PCP's, for
+   * the phone to give as such. Left out when it said nothing.
+   */
+  why?: string
   url: string
   at: string
   asker: ApprovalAsker
@@ -2116,6 +2121,7 @@ function shownApproval(
 const sameAsked = (a: Approval, b: Approval): boolean =>
   a.asker === b.asker &&
   a.label === b.label &&
+  a.why === b.why &&
   JSON.stringify(a.details) === JSON.stringify(b.details)
 
 export function noteApprovalEnded(

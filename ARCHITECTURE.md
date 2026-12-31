@@ -6004,6 +6004,12 @@ no `details`, so that an app that does not know the field says the label. A
 request of another conversation, where the client names them, is not sent at
 all.
 
+`why`, on `approval`, is what the assistant that asks says the call is for
+(`why` on its entry, `lib/core/ask-why.ts`): one line of at most 160
+characters in the owner's language, left out when it gave none. It is the
+assistant's word and not PCP's, so the app says it as such, also for
+`another` and `unknown`.
+
 | Field         | What it is                                                                                                                                                                                      |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
@@ -7402,10 +7408,22 @@ waiting, as does another token's request (an answer writes this token's
 level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
 names them and counts the rest it covers.
 
+**What a request is for** (`lib/core/ask-why.ts`). Every `execute_<tier>` and
+`run_<tier>` takes `why`, one short sentence of at most `MAX_WHY_CHARS`. It
+travels with the call in async context, so whatever asks the owner under it
+(a tool's level, a site, a secret, a proposal, a call of a program) keeps it
+with its request (`why_ciphertext`, sealed). The request's page shows it above
+PCP's own lines as the assistant's words, and the owner's phone gets it with
+the `approval`. It is not part of `args_hash`: the same call with other words
+finds its row, whose first words stay; a change folded into a request
+replaces them, or clears them when it gives none. Nothing decides by it: the
+AI agent's review is not given it, and a call without it asks as ever.
+
 A call to an "ask" tool becomes a `permission_request` row
 (`lib/core/permissions.ts`): the
 arguments encrypted under the vault's key with the row id as associated
-data, a hash of the call so the same call asked twice finds the same row
+data, what the assistant said the call is for (`why`, above), a hash of the
+call so the same call asked twice finds the same row
 (`args_hash`: an HMAC of the kind, target and canonical arguments under a key
 derived from the vault's, prefixed `h1:`, so the column and a backup's copy
 cannot confirm a guess at the arguments; `keyedHash` in `crypto.ts`, as

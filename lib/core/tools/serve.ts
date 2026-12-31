@@ -13,6 +13,7 @@ import type {
 } from "@modelcontextprotocol/server"
 
 import { internalFault, type InternalFault } from "../internal-fault"
+import { whyOf, withWhy } from "../ask-why"
 import { withLogNote, type LogNote } from "../request-log"
 import { publishedSchema, type Tool } from "./define"
 import {
@@ -412,9 +413,11 @@ export function registerTool(
     },
     async (args, ctx) => {
       const routed = dispatch?.(args) ?? null
-      const served = routed
-        ? await serveTool(routed.tool, routed.args, ctx, hooks)
-        : await serveTool(tool, args, ctx, hooks)
+      const served = await withWhy(whyOf(args), () =>
+        routed
+          ? serveTool(routed.tool, routed.args, ctx, hooks)
+          : serveTool(tool, args, ctx, hooks),
+      )
       const result = routed?.plain ? withoutRepeatedStructure(served) : served
       const lead = [note, routed?.note].filter(
         (line): line is string => typeof line === "string" && line !== "",
