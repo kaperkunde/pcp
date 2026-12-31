@@ -6026,11 +6026,26 @@ no `details`, so that an app that does not know the field says the label. A
 request of another conversation, where the client names them, is not sent at
 all.
 
+`facts`, on `approval`, is what the request does, for the app to say first
+(`voice/approval-facts.ts`): `{text, more}`, a short English text of at most
+`MAX_FACTS_CHARS`. Every sentence is PCP's, made from the request itself: the
+tool in plain words, its server and tier, then the arguments, those that say
+whom, what or how much first (an order by their names, never a filter). Text
+the request carries is always in double quotes, which nothing inside can end:
+the app reads it as a quote, also when it translates the rest. What an
+assistant wrote about the request (a reason, a note to the owner) is not in
+it, nor what only the owner reads. `more` says that something was cut short or
+left out: the app then says that there is more on the screen. A new request
+kind goes there too.
+
 `why`, on `approval`, is what the assistant that asks says the call is for
 (`why` on its entry, `lib/core/ask-why.ts`): one line of at most 160
 characters in the owner's language, left out when it gave none. It is the
-assistant's word and not PCP's, so the app says it as such, also for
-`another` and `unknown`.
+assistant's word and not PCP's, so the app says it after `facts` and as such
+("It says: …"), also for `another` and `unknown`. PCP never sends it without
+`facts`.
+
+`details` has:
 
 | Field         | What it is                                                                                                                                                                                      |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -6043,7 +6058,7 @@ assistant's word and not PCP's, so the app says it as such, also for
 | `calls`       | How many tool calls a yes covers at most; null for a wrapper's, whose program decides                                                                                                           |
 | `items`       | How many things: the emails, events or reminders a call names by id; the tool levels, tiers and rules of `access`; the settings of `settings_change`; the sites and servers of a secret's scope |
 
-They are made from the request, never from the assistant's words: the name of
+The details are made from the request, never from the assistant's words: the name of
 a new server, a wrapper's new name and any reason stay out, as do arguments,
 sites, secrets' names, and what only the owner reads on the page (that a group
 or a folder asks). A waiting request that comes to ask something else, because

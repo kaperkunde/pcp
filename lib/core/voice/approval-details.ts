@@ -142,7 +142,7 @@ async function factsOf(
       return {
         action: action === "remove" ? "delete" : "change",
         // A removal's request names no server on its row (permissions.ts).
-        server: await nameNow(ctx, serverId),
+        server: await serverNameNow(ctx, serverId),
         server_kind: view.serverKind,
       }
     }
@@ -176,7 +176,7 @@ async function factsOf(
       return {
         action: action === "create" || action === "delete" ? action : "change",
         // Its name now: the request may carry a new one.
-        server: serverId ? await nameNow(ctx, serverId) : null,
+        server: serverId ? await serverNameNow(ctx, serverId) : null,
         server_kind: "wrapper",
       }
     }
@@ -283,7 +283,8 @@ function methodAccess(method: string): ToolTier | null {
   }
 }
 
-async function nameNow(
+/** A server's name as the vault has it now. */
+export async function serverNameNow(
   ctx: VaultContext,
   serverId: string,
 ): Promise<string | null> {

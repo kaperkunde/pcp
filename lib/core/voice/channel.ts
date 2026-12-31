@@ -1,6 +1,7 @@
 import { type Asker, askerOf, whose } from "../clients/askers"
 import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
+import type { ApprovalFacts } from "./approval-facts"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
@@ -112,6 +113,11 @@ export type Approval = {
   label: string
   /** Left out when PCP has none: the phone then says the label. */
   details?: ApprovalDetails
+  /**
+   * What the request does, said first: PCP's sentences, made from the request
+   * itself, with any text it carries in quotes (approval-facts.ts).
+   */
+  facts?: ApprovalFacts
   /**
    * What the assistant that asks says it is for: its words, not PCP's, for
    * the phone to give as such. Left out when it said nothing.
@@ -2122,6 +2128,7 @@ const sameAsked = (a: Approval, b: Approval): boolean =>
   a.asker === b.asker &&
   a.label === b.label &&
   a.why === b.why &&
+  JSON.stringify(a.facts) === JSON.stringify(b.facts) &&
   JSON.stringify(a.details) === JSON.stringify(b.details)
 
 export function noteApprovalEnded(

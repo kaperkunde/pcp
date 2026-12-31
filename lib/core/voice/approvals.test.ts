@@ -60,6 +60,7 @@ const ask = (
     url: `https://pcp.test/permissions/${requestId}`,
     expiresAt,
     asker,
+    facts: { text: 'Use the tool "start session".', more: false },
     why,
     details: {
       kind: "call",
@@ -101,6 +102,7 @@ describe("requests on the phone", () => {
       "asker",
       "at",
       "details",
+      "facts",
       "label",
       "request_id",
       "url",

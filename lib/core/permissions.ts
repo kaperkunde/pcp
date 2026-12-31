@@ -448,6 +448,7 @@ import {
 } from "./web-fetch"
 import { currentWhy } from "./ask-why"
 import { approvalDetails } from "./voice/approval-details"
+import { approvalFacts } from "./voice/approval-facts"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -3872,6 +3873,7 @@ export async function withPermission(
       requestId: id,
       label: view.title,
       details: await approvalDetails(scope.ctx, ask, view),
+      facts: await approvalFacts(scope.ctx, ask, view),
       why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),

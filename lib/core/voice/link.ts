@@ -1,5 +1,6 @@
 import type { Asker } from "../clients/askers"
 import type { ApprovalDetails } from "./approval-details"
+import type { ApprovalFacts } from "./approval-facts"
 import { newCallId } from "./ids"
 import {
   MAX_APPROVAL_LABEL_CHARS,
@@ -59,6 +60,8 @@ export type OwnerAsked = {
   label: string
   /** What is asked, as PCP's own facts; left out when it has none. */
   details?: ApprovalDetails | null
+  /** What it does, for the phone to say, from the request itself. */
+  facts?: ApprovalFacts | null
   /** What it is for, in the words of the assistant that asks (ask-why.ts). */
   why?: string | null
   url: string
