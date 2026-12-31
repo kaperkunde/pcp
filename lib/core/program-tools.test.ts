@@ -50,6 +50,7 @@ describe("PCP's own tools a program may call", () => {
       "propose_settings_change",
       "update_endpoint",
       "get_endpoint",
+      "list_wrappers",
       "create_wrapper",
       "update_wrapper",
       "delete_wrapper",

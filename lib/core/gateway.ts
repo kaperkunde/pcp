@@ -460,6 +460,7 @@ import { MAX_EXIT_NAME_CHARS } from "./exits/limits"
 import { checkExit } from "./exits/use"
 import {
   getWrapper,
+  listWrapperCalls,
   proposeWrapper,
   proposeWrapperChange,
   proposeWrapperDelete,
@@ -743,9 +744,10 @@ const MAX_SEARCHES = 8
 /**
  * The most characters search answers with when it describes its results
  * (schemas) or takes several searches at once: what does not fit is named,
- * to be looked up on its own, never cut.
+ * to be looked up on its own, never cut. Well under the 50,000 or so past
+ * which an app puts an answer in a file, to be read in calls of its own.
  */
-const MAX_SEARCH_CHARS = 60_000
+const MAX_SEARCH_CHARS = 40_000
 /** One tool's description among search's results; a longer one is left to its ref. */
 const MAX_SEARCH_SCHEMA_CHARS = 20_000
 
@@ -834,7 +836,7 @@ const FILES_INSTRUCTIONS =
   "This token can also move files between PCP and your own computer (a sandbox or terminal you run commands in) by link, so a file's bytes never pass through you: share_result gives a link to download a file PCP keeps for you (a browser download, a mail attachment, any handle {\"$result\": …}) with curl, and receive_file gives a link to send a file to with curl -T, and the handle it becomes, to pass to upload_file, send_email's attachments or any tool that takes a file. Such a link is for one file, works for an hour, and anyone holding it can use it: run it, do not repeat it to the owner or put it anywhere else. create_upload_link is the one link for the owner: a page where they upload files from their phone or computer (one they dropped into the chat, a photo, a scan) that you cannot reach yourself; hand it to them as the answer says, and on their next message, whatever it says, call check_upload for the files' handles before you send the link again or assume nothing has arrived. In ChatGPT, import_file (a tool of its own in your list, not run through execute) takes a file attached to the conversation straight into PCP and answers with its handle: try it before you ask the owner to upload the file again."
 
 const WRAPPER_INSTRUCTIONS =
-  'This token can also propose wrappers with create_wrapper: a server whose tools are short JavaScript programs over the owner\'s other tools, for a cleaner way to use a server (fewer arguments, several calls made one, an answer cut to what matters, a secret put where an API wants it, as {"$secret": "<name>"} in a call, where the owner allowed it). Each tool calls only the tools it lists, and can stand in for them in search; it can declare the shape of its answer (output_schema). By default the calls it lists run on the owner\'s approval of the wrapper, so a token needs a level only for the wrapper\'s tool and the server behind it can be hidden from search; call_levels "token" holds them to the calling token\'s own levels instead. The owner reads every program and decides; get_wrapper reads one, update_wrapper and delete_wrapper propose changes.'
+  'This token can also propose wrappers with create_wrapper: a server whose tools are short JavaScript programs over the owner\'s other tools, for a cleaner way to use a server (fewer arguments, several calls made one, an answer cut to what matters, a secret put where an API wants it, as {"$secret": "<name>"} in a call, where the owner allowed it). Each tool calls only the tools it lists, and can stand in for them in search; it can declare the shape of its answer (output_schema). By default the calls it lists run on the owner\'s approval of the wrapper, so a token needs a level only for the wrapper\'s tool and the server behind it can be hidden from search; call_levels "token" holds them to the calling token\'s own levels instead. The owner reads every program and decides; list_wrappers says what each calls, get_wrapper reads one, update_wrapper and delete_wrapper propose changes.'
 
 /**
  * What a token that reaches the browser and proposes wrappers is told about
@@ -2692,6 +2694,38 @@ export function buildGatewayServer(
     })
   }
 
+  /**
+   * A tool a ref described (`answer`), for an answer it shares with others:
+   * on one line, without its icons. `short` leaves its outputSchema out too,
+   * and says so; its inputSchema, which its call_handle is for, is always
+   * whole. Null when the ref gave something else, a skill's text say.
+   */
+  function sharedDescription(
+    answer: string,
+  ): { whole: string; short: string } | null {
+    let described: Record<string, unknown> | null
+
+    try {
+      described = JSON.parse(answer) as Record<string, unknown> | null
+    } catch {
+      return null
+    }
+
+    if (typeof described?.run_with !== "string") {
+      return null
+    }
+
+    const whole = JSON.stringify({ ...described, icons: undefined })
+
+    return {
+      whole,
+      short:
+        described.outputSchema === undefined
+          ? whole
+          : `${JSON.stringify({ ...described, icons: undefined, outputSchema: undefined })}\nLeft out for length: its outputSchema. Call search with this ref alone for it.`,
+    }
+  }
+
   /** One answer of search's among several, and the tools to describe in it. */
   type SearchPart = { text: string; describe: SearchResult[] }
 
@@ -2799,8 +2833,9 @@ export function buildGatewayServer(
 
   /**
    * Several searches and refs, each answered as on its own under a heading
-   * that says which it was; one that is refused says so in its place. One
-   * that does not fit what is left of the answer is named, not cut.
+   * that says which it was; one that is refused says so in its place. A
+   * ref's tool is on one line, with its outputSchema where there is room once
+   * all are in. One that does not fit what is left is named, not cut.
    */
   async function searchMany(searches: SearchItem[]): Promise<Outcome> {
     // Read once for all of them; their queries are embedded in one request.
@@ -2832,6 +2867,8 @@ export function buildGatewayServer(
     const tooLong =
       "Left out: this call's answer is full. Call search with this one alone."
     const parts: SearchPart[] = []
+    // The refs' tools with their outputSchema, by the search's place.
+    const whole = new Map<number, string>()
     // Every heading, and what stands in for an answer that does not fit.
     let room =
       MAX_SEARCH_CHARS -
@@ -2850,7 +2887,9 @@ export function buildGatewayServer(
                 ? { items, similarities: similarities[index] ?? null }
                 : undefined,
             )
-      const answer = outcomeText(outcome)
+      const said = outcomeText(outcome)
+      const shared = one.ref !== undefined ? sharedDescription(said) : null
+      const answer = shared?.short ?? said
       const part: SearchPart = {
         text: `${headings[index]}\n${outcome.type === "error" ? `Refused: ${answer}` : answer}`,
         describe: one.schemas ? describable(results) : [],
@@ -2862,10 +2901,26 @@ export function buildGatewayServer(
       } else {
         parts.push(part)
         room -= chars
+
+        if (shared) {
+          whole.set(index, `${headings[index]}\n${shared.whole}`)
+        }
       }
     }
 
-    return text((await describeParts(parts, room)).join("\n\n"))
+    const answers = await describeParts(parts, room)
+    let length = answers.join("\n\n").length
+
+    for (const [index, full] of whole) {
+      const longer = length - answers[index]!.length + full.length
+
+      if (longer <= MAX_SEARCH_CHARS) {
+        answers[index] = full
+        length = longer
+      }
+    }
+
+    return text(answers.join("\n\n"))
   }
 
   register({
@@ -10650,7 +10705,7 @@ export function buildGatewayServer(
       name: "get_wrapper",
       title: "Read a wrapper",
       description:
-        "Get a wrapper's tools as the owner approved them: each one's description, input and output schema, program, the tools it calls and replaces, whose levels its calls follow (call_levels), and where a secret goes in (by the secret's name, never its value; found_secrets: the ones its programs type into pages, found in them, with the parts each may type). Read it before update_wrapper: its tools are in the shape update_wrapper takes.",
+        "Get a wrapper's tools as the owner approved them: each one's description, input and output schema, program, the tools it calls and replaces, whose levels its calls follow (call_levels), and where a secret goes in (by the secret's name, never its value; found_secrets: the ones its programs type into pages, found in them, with the parts each may type). Read it before update_wrapper: its tools are in the shape update_wrapper takes. For only what wrappers call, without programs and schemas, use list_wrappers.",
       input: z.object({
         wrapper: z
           .string()
@@ -10692,6 +10747,48 @@ export function buildGatewayServer(
               : {}),
           })),
         })
+      },
+    })
+
+    register({
+      name: "list_wrappers",
+      title: "List wrappers and what they call",
+      description:
+        "List wrappers this token sees, each with its tools by name and the tools every one's program calls (server/tool), without programs or schemas. With calls, only the wrapper tools that call a server, or one tool of it: which wrappers a change there touches. get_wrapper reads one whole.",
+      input: z.object({
+        calls: z
+          .string()
+          .min(1)
+          .max(300)
+          .optional()
+          .describe(
+            "Only the wrapper tools that call this: a server's short name (github), or one of its tools (github/create_issue); pcp for PCP's own.",
+          ),
+      }),
+      output: z.looseObject({
+        wrappers: z.array(
+          z.looseObject({
+            name: z.string(),
+            slug: z.string(),
+            tools: z.array(
+              z.looseObject({ name: z.string(), calls: z.array(z.string()) }),
+            ),
+          }),
+        ),
+      }),
+      annotations: READS,
+      async run(args: { calls?: string }) {
+        const wrappers = await listWrapperCalls(
+          scope.ctx,
+          servers
+            .filter(
+              (entry) => entry.kind === "wrapper" && bySlug.has(entry.slug),
+            )
+            .map((entry) => entry.id),
+          args.calls,
+        )
+
+        return json({ wrappers })
       },
     })
 

@@ -744,13 +744,20 @@ describe("search with schemas, and several searches at once", () => {
       expect(heading).toContain(
         JSON.stringify("ref" in search ? search.ref : search.query),
       )
-      expect(rest.join("\n")).toBe(
-        alone.isError ? `Refused: ${alone.text}` : alone.text,
-      )
+
+      if ("ref" in search) {
+        // The same tool, on one line.
+        expect(rest).toHaveLength(1)
+        expect(JSON.parse(rest[0]!)).toEqual(JSON.parse(alone.text))
+      } else {
+        expect(rest.join("\n")).toBe(
+          alone.isError ? `Refused: ${alone.text}` : alone.text,
+        )
+      }
     }
 
     expect(parts.map((part) => describedIn(part).length)).toEqual([
-      2, 0, 0, 0, 0, 1,
+      2, 0, 0, 1, 0, 1,
     ])
     // One of PCP's own tools is described too, run by name as ever.
     expect(describedIn(parts[5]!)[0]).toMatchObject({
@@ -833,7 +840,7 @@ describe("search with schemas, and several searches at once", () => {
       searches: [
         { query: "stamp", limit: 12, schemas: true },
         { query: "send_postcard", limit: 1, schemas: true },
-        // Six refs of over 10,000 characters: the last do not fit.
+        // Six refs of over 10,000 characters: only the first ones fit.
         ...Array.from({ length: 6 }, (_, index) => ({
           ref: `postcards/stamp_${index}`,
         })),
@@ -841,7 +848,7 @@ describe("search with schemas, and several searches at once", () => {
     })
     const parts = sections(text)
 
-    expect(text.length).toBeLessThanOrEqual(60_000)
+    expect(text.length).toBeLessThanOrEqual(40_000)
     expect(parts).toHaveLength(8)
     expect(parts[0]).toContain("Not described here")
     expect(describedIn(parts[1]!)).toHaveLength(1)
@@ -854,14 +861,50 @@ describe("search with schemas, and several searches at once", () => {
     const described = describedIn(alone).map((tool) => tool.tool)
     const named = /Not described here[^\n]*/.exec(alone)![0]
 
-    expect(alone.length).toBeLessThanOrEqual(60_000)
-    expect(described.length).toBeGreaterThan(3)
+    expect(alone.length).toBeLessThanOrEqual(40_000)
+    expect(described.length).toBeGreaterThan(2)
 
     for (let index = 0; index < 12; index++) {
       expect(described.includes(`stamp_${index}`)).toBe(
         !new RegExp(`postcards/stamp_${index}\\b`).test(named),
       )
     }
+  })
+
+  it("leaves out a ref's outputSchema where several do not fit, and names it", async () => {
+    const outputSchema = JSON.stringify({
+      type: "object",
+      properties: { card: { type: "string", description: "z".repeat(18_000) } },
+    })
+
+    for (const name of ["list_cards", "send_postcard", "ask_postcard"]) {
+      await editTools(ctx, { serverId, name }, { outputSchema })
+    }
+
+    const client = await connect()
+    const { text } = await call(client, "search", {
+      searches: ["list_cards", "send_postcard", "ask_postcard"].map((name) => ({
+        ref: `postcards/${name}`,
+      })),
+    })
+    const parts = sections(text)
+
+    expect(text.length).toBeLessThanOrEqual(40_000)
+    // The first two have room for theirs; every one can be run.
+    expect(parts.map((part) => part.includes("zzz"))).toEqual([
+      true,
+      true,
+      false,
+    ])
+    expect(parts.map((part) => part.includes("Left out for length"))).toEqual([
+      false,
+      false,
+      true,
+    ])
+    expect(describedIn(parts[2]!)[0]).toMatchObject({
+      call_handle: await describedHandle(client, "postcards", "ask_postcard"),
+      inputSchema: SEND_SCHEMA,
+    })
   })
 
   it("refuses arguments that do not go together", async () => {

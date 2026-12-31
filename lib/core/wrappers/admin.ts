@@ -259,19 +259,29 @@ async function slugsById(
   )
 }
 
+/** Names a tool of one of these servers as people write it: server/tool. */
+async function callNames(
+  ctx: VaultContext,
+  named: Array<{ serverId: string }>,
+): Promise<(serverId: string, tool: string) => string> {
+  const servers = await slugsById(
+    ctx,
+    named.map((ref) => ref.serverId),
+  )
+
+  return (serverId, tool) =>
+    `${serverId === OWN_SERVER_ID ? OWN_SERVER_SLUG : (servers.get(serverId)?.slug ?? "(removed server)")}/${tool}`
+}
+
 /** A definition with other tools named by short name, as people write them. */
 async function toInput(
   ctx: VaultContext,
   definition: WrapperDefinition,
 ): Promise<Pick<WrapperView, "tools" | "pace"> & { secrets: InputSecret[] }> {
-  const servers = await slugsById(ctx, [
-    ...definition.tools.flatMap((tool) =>
-      [...tool.calls, ...tool.replaces].map((ref) => ref.serverId),
-    ),
-    ...definition.secrets.map((binding) => binding.serverId),
+  const ref = await callNames(ctx, [
+    ...definition.tools.flatMap((tool) => [...tool.calls, ...tool.replaces]),
+    ...definition.secrets,
   ])
-  const ref = (serverId: string, tool: string) =>
-    `${serverId === OWN_SERVER_ID ? OWN_SERVER_SLUG : (servers.get(serverId)?.slug ?? "(removed server)")}/${tool}`
 
   return {
     tools: definition.tools.map((tool) => ({
@@ -359,6 +369,60 @@ export async function getWrapper(
     ),
     ...(pace ? { pace } : {}),
   }
+}
+
+/** A wrapper's tools by name, each with the tools its program calls. */
+export type WrapperCalls = {
+  name: string
+  slug: string
+  tools: Array<{ name: string; calls: string[] }>
+}
+
+/**
+ * What the wrappers among `ids` call, without programs or schemas: every
+ * tool, or only those that call `calls` (a server by short name, or one tool
+ * of it as server/tool), a wrapper with none left out.
+ */
+export async function listWrapperCalls(
+  ctx: VaultContext,
+  ids: string[],
+  calls?: string,
+): Promise<WrapperCalls[]> {
+  const rows = await db().mcpServer.findMany({
+    where: { vaultId: ctx.vaultId, id: { in: ids }, kind: "wrapper" },
+    include: { wrapperSpec: true },
+  })
+  const wrappers = rows.flatMap(({ wrapperSpec, ...row }) => {
+    if (!wrapperSpec) {
+      return []
+    }
+
+    const { name, slug } = openServer(ctx, row)
+    const { tools } = readDefinition(
+      openWrapperSpec(ctx, wrapperSpec).definition,
+    )
+
+    return [{ name, slug, tools }]
+  })
+  const refs = await callNames(
+    ctx,
+    wrappers.flatMap(({ tools }) => tools.flatMap((tool) => tool.calls)),
+  )
+  const wanted = (ref: string) =>
+    calls === undefined || ref === calls || ref.startsWith(`${calls}/`)
+
+  return wrappers
+    .map(({ tools, ...wrapper }) => ({
+      ...wrapper,
+      tools: tools
+        .map((tool) => ({
+          name: tool.name,
+          calls: tool.calls.map((call) => refs(call.serverId, call.tool)),
+        }))
+        .filter((tool) => calls === undefined || tool.calls.some(wanted)),
+    }))
+    .filter((wrapper) => wrapper.tools.length > 0)
+    .sort((a, b) => a.slug.localeCompare(b.slug))
 }
 
 /** No switch on: PCP's own tools every token has, and nothing more. */
