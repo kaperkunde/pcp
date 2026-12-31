@@ -2,8 +2,9 @@ import type { Prisma } from "@/lib/generated/prisma/client"
 
 import type { VaultContext } from "./context"
 import { db } from "./db"
-import { notFound, PcpError } from "./errors"
+import { invalid, notFound, PcpError } from "./errors"
 import { parseBuiltinTools, storeBuiltinTools } from "./program-tools"
+import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 
 /**
  * What the rest of the core needs of a group of tokens (token-groups.ts,
@@ -251,6 +252,47 @@ export async function groupIdOf(
   })
 
   return row?.groupId ?? null
+}
+
+export type GroupRef = { id: string; name: string }
+
+/**
+ * The group a live token is in now, for what a group keeps (memories.ts,
+ * skills.ts). Read whenever something of the group's is read or written, and
+ * inside the transaction of a write: never kept with the token's scope.
+ */
+export async function groupOf(
+  ctx: VaultContext,
+  tokenId: string,
+  client: Client = db(),
+): Promise<GroupRef | null> {
+  const token = await client.apiToken.findFirst({
+    where: {
+      id: tokenId,
+      vaultId: ctx.vaultId,
+      isGroup: false,
+      revokedAt: null,
+    },
+    select: { groupId: true },
+  })
+
+  if (!token?.groupId) {
+    return null
+  }
+
+  const group = await client.apiToken.findFirst({
+    where: { id: token.groupId, vaultId: ctx.vaultId, isGroup: true },
+    select: TOKEN_NAME_SELECT,
+  })
+
+  return group ? { id: group.id, name: tokenName(ctx, group) } : null
+}
+
+/** What an assistant whose token is in no group is told of a group's folder. */
+export function inNoGroup(): PcpError {
+  return invalid(
+    "This token is in no group now, so it has no @group folder. Only the owner puts a token in a group; propose_token_group asks them.",
+  )
 }
 
 /** Refuses "All tokens" for a level the token's group decides. */

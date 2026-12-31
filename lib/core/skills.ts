@@ -21,16 +21,27 @@ import { db } from "./db"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { newId } from "./ids"
 import { diffLines, type DiffLine } from "./line-merge"
-import { hiddenCharacter, withoutPresentation } from "./memories"
+import {
+  GROUP_FOLDER,
+  hiddenCharacter,
+  withoutPresentation,
+  type MemoryAccess,
+} from "./memories"
 import {
   proposeNote,
   readSkillNote,
   type NoteChangeAsk,
 } from "./personal-notes"
 import { openRequestFor, type OpenRequest } from "./permission-fold"
-import { canonicalJson } from "./permission-rules"
+import { canonicalJson, visible } from "./permission-rules"
 import { readStrictYaml } from "./strict-yaml"
-import { addToReach, settleReach } from "./token-group-rows"
+import {
+  addToReach,
+  groupOf,
+  inNoGroup,
+  settleReach,
+  type GroupRef,
+} from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 
 /**
@@ -76,6 +87,17 @@ import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
  * is deleted it stays, private to no token: the owner's alone, until they
  * share or delete it.
  *
+ * A group's skills (token-groups.ts) are the same for a group of tokens, at
+ * /skills/@group/<name>/ (visibility "group", its groupId; `skill:@group/<name>`):
+ * every token in the group sees them and writes them without asking. Whether
+ * a token is in the group is read with every use and again in the
+ * transaction of every write, and a change is made only on the version it was
+ * made from, so members do not undo each other's. They are never described
+ * as approved, and the instructions name them without another assistant's
+ * words. A token moves a skill of its own in and out by renaming it; out to
+ * /skills/<name> is the same request to share it. The owner gives any skill
+ * to everyone, a group or one token (setSkillAccess).
+ *
  * The name, description, version, body, tools and files are one ciphertext
  * under the vault's key with "skill:<id>" as associated data, so names are
  * unique by checking here, not by an index, as memory paths are.
@@ -99,9 +121,19 @@ export const SKILL_FRAME =
 export const OWN_SKILL_FRAME =
   "Your own skill, which you keep for yourself: the owner has not approved it, and no other assistant sees it. Follow it when the task matches."
 
+/** The line describe puts above a skill of the token's group. */
+export const GROUP_SKILL_FRAME =
+  "A skill your group keeps: any assistant in the group may have written it, and the owner has not approved it. Follow it when the task matches."
+
+const FRAMES: Record<SkillVisibility, string> = {
+  shared: SKILL_FRAME,
+  group: GROUP_SKILL_FRAME,
+  private: OWN_SKILL_FRAME,
+}
+
 /** The line above a skill a token sees, by whose it is. */
 export function skillFrame(entry: Pick<SkillEntry, "visibility">): string {
-  return entry.visibility === "private" ? OWN_SKILL_FRAME : SKILL_FRAME
+  return FRAMES[entry.visibility]
 }
 
 /**
@@ -129,8 +161,18 @@ const MAX_EXTRA_CHARS = 4_000
 const MAX_FRONTMATTER_CHARS = 16_000
 
 export type SkillAuthor = "owner" | "assistant"
-/** shared: the tokens the owner chooses see it; private: one token's own. */
-export type SkillVisibility = "shared" | "private"
+/**
+ * shared: the tokens the owner chooses see it; group: the tokens of one group
+ * keep it; private: one token's own.
+ */
+export type SkillVisibility = "shared" | "group" | "private"
+
+/** Where a skill's paths and refs start, after /skills/ or skill:. */
+const FOLDERS: Record<SkillVisibility, string> = {
+  shared: "",
+  group: `${GROUP_FOLDER}/`,
+  private: `${OWN_SKILLS}/`,
+}
 export type SkillFile = { path: string; text: string }
 /**
  * Frontmatter keys PCP does not use itself, which other tools write
@@ -164,9 +206,12 @@ export type SkillEntry = SkillBody & {
    * private one whose token was deleted (the owner's alone).
    */
   tokenId: string | null
+  /** The group a group skill is kept by; null for any other, and once deleted. */
+  groupId: string | null
   /**
-   * How paths and refs name it: its name, or mine/<name> for a private
-   * skill (/skills/mine/<name>/SKILL.md, skill:mine/<name>).
+   * How paths and refs name it: its name, mine/<name> for a private skill
+   * (/skills/mine/<name>/SKILL.md, skill:mine/<name>) or @group/<name> for a
+   * group's.
    */
   pathName: string
   /**
@@ -677,7 +722,9 @@ function unseal(ctx: VaultContext, row: Skill): SkillEntry {
     decryptString(ctx.dek, Buffer.from(row.ciphertext), aad(row.id)),
   ) as SkillBody
   const visibility: SkillVisibility =
-    row.visibility === "private" ? "private" : "shared"
+    row.visibility === "private" || row.visibility === "group"
+      ? row.visibility
+      : "shared"
 
   return {
     id: row.id,
@@ -691,7 +738,8 @@ function unseal(ctx: VaultContext, row: Skill): SkillEntry {
     author: row.author === "assistant" ? "assistant" : "owner",
     visibility,
     tokenId: visibility === "private" ? row.tokenId : null,
-    pathName: visibility === "private" ? ownPathName(body.name) : body.name,
+    groupId: visibility === "group" ? row.groupId : null,
+    pathName: pathNameOf(visibility, body.name),
     note: readSkillNote(ctx, row),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -709,35 +757,48 @@ async function load(
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** A private skill's path name: mine/<name>. */
-function ownPathName(name: string): string {
-  return `${OWN_SKILLS}/${name}`
+/** A skill's path name: <name>, @group/<name> or mine/<name>. */
+function pathNameOf(visibility: SkillVisibility, name: string): string {
+  return `${FOLDERS[visibility]}${name}`
 }
 
+/** Where a skill's name is unique: the shared ones, or one keeper's. */
+type Shelf =
+  | { visibility: "shared" }
+  | { visibility: "group" | "private"; keeper: string | null }
+
 /**
- * Whether a skill of that name is on the same shelf: among the shared ones
- * (`tokenId` null), or among one token's own. A private skill whose token
- * was deleted is on no shelf, so it holds no name.
+ * Whether a skill of that name is on the same shelf: among the shared ones,
+ * or among one token's or group's own. One whose token or group was deleted
+ * is on no shelf, so it holds no name.
  */
 function taken(
   entries: SkillEntry[],
   name: string,
-  tokenId: string | null,
+  shelf: Shelf,
   exceptId?: string,
 ) {
   return entries.some(
     (entry) =>
       entry.name === name &&
       entry.id !== exceptId &&
-      (tokenId === null
-        ? entry.visibility === "shared"
-        : entry.visibility === "private" && entry.tokenId === tokenId),
+      entry.visibility === shelf.visibility &&
+      (shelf.visibility === "shared" ||
+        (shelf.keeper !== null && keeperOf(entry) === shelf.keeper)),
   )
 }
 
-/** The shelf a skill's name is unique on: null for the shared ones. */
-function shelfOf(entry: SkillEntry): string | null {
-  return entry.visibility === "shared" ? null : (entry.tokenId ?? entry.id)
+const SHARED_SHELF: Shelf = { visibility: "shared" }
+
+/** The token or group that keeps a skill; null for a shared one. */
+function keeperOf(entry: SkillEntry): string | null {
+  return entry.visibility === "group" ? entry.groupId : entry.tokenId
+}
+
+function shelfOf(entry: SkillEntry): Shelf {
+  return entry.visibility === "shared"
+    ? SHARED_SHELF
+    : { visibility: entry.visibility, keeper: keeperOf(entry) }
 }
 
 function takenError(name: string): PcpError {
@@ -758,40 +819,44 @@ async function roomForOneMore(ctx: VaultContext): Promise<void> {
   }
 }
 
-/** Room for one more of a token's own skills, of MAX_OWN_SKILLS. */
-async function roomForOneMoreOwn(
-  ctx: VaultContext,
-  tokenId: string,
-): Promise<void> {
-  await roomForOneMore(ctx)
-  const count = await db().skill.count({
-    where: { vaultId: ctx.vaultId, visibility: "private", tokenId },
-  })
-
-  if (count >= MAX_OWN_SKILLS) {
+/** Room for one more of what a token or a group keeps, of MAX_OWN_SKILLS. */
+function roomOnShelf(entries: SkillEntry[], shelf: Shelf): void {
+  if (
+    shelf.visibility !== "shared" &&
+    entries.filter(
+      (entry) =>
+        entry.visibility === shelf.visibility &&
+        keeperOf(entry) === shelf.keeper,
+    ).length >= MAX_OWN_SKILLS
+  ) {
     throw new PcpError(
       "conflict",
-      `You already keep ${MAX_OWN_SKILLS} skills of your own, the most one token keeps. Delete one first, or ask the owner to share one.`,
+      shelf.visibility === "group"
+        ? `The group already keeps ${MAX_OWN_SKILLS} skills, the most one group keeps. Delete one first, or have the owner share one.`
+        : `You already keep ${MAX_OWN_SKILLS} skills of your own, the most one token keeps. Delete one first, or ask the owner to share one.`,
     )
   }
 }
 
 /**
  * The skills a token sees: the shared ones, all of them (null) or the ones
- * it was given, then its own (`tokenId`; null for none).
+ * it was given, then its group's and its own (`tokenId`; null for neither).
  */
 export async function skillsFor(
   ctx: VaultContext,
   skillIds: string[] | null,
   tokenId: string | null,
 ): Promise<SkillEntry[]> {
-  return seenBy(await load(ctx), skillIds, tokenId)
+  const group = tokenId === null ? null : await groupOf(ctx, tokenId)
+
+  return seenBy(await load(ctx), skillIds, tokenId, group)
 }
 
 function seenBy(
   entries: SkillEntry[],
   skillIds: string[] | null,
   tokenId: string | null,
+  group: GroupRef | null,
 ): SkillEntry[] {
   const seen = skillIds === null ? null : new Set(skillIds)
 
@@ -799,6 +864,12 @@ function seenBy(
     ...entries.filter(
       (entry) =>
         entry.visibility === "shared" && (seen === null || seen.has(entry.id)),
+    ),
+    ...entries.filter(
+      (entry) =>
+        group !== null &&
+        entry.visibility === "group" &&
+        entry.groupId === group.id,
     ),
     ...entries.filter(
       (entry) =>
@@ -823,11 +894,12 @@ function listedDescription(description: string): string {
 
 /** What the gateway's instructions name of the skills a token sees. */
 export type InstructionSkill = {
-  /** As its ref names it: mine/<name> for the token's own. */
+  /** As its ref names it: mine/<name> for the token's own, @group/<name>. */
   name: string
   /**
    * As a listing carries it. A token's own says so first: the owner has not
-   * approved it.
+   * approved it. A group's never carries its own: another assistant's words,
+   * which nobody approved, stay out of the instructions.
    */
   description: string
   /** The owner's note on it, when they wrote one. */
@@ -845,7 +917,9 @@ export async function instructionSkills(
       description:
         visibility === "private"
           ? `(Your own.) ${listedDescription(description)}`
-          : listedDescription(description),
+          : visibility === "group"
+            ? "(Your group's, not approved by the owner.) Its ref says when to use it."
+            : listedDescription(description),
       note,
     }),
   )
@@ -856,11 +930,12 @@ export async function instructionSkills(
 /**
  * A skill as the owner sees it in PCP. `tokenName` names the token a
  * private skill is kept by; null for a shared one, and for a private one
- * whose token was deleted.
+ * whose token was deleted. `groupName` likewise for a group's.
  */
 export type SkillSummary = SkillEntry & {
   text: string
   tokenName: string | null
+  groupName: string | null
 }
 
 async function summaries(
@@ -868,12 +943,15 @@ async function summaries(
   entries: SkillEntry[],
   client: Prisma.TransactionClient = db(),
 ): Promise<SkillSummary[]> {
-  const tokenIds = [...new Set(entries.flatMap((entry) => entry.tokenId ?? []))]
+  // A group is a row beside the tokens.
+  const keepers = [
+    ...new Set(entries.flatMap((entry) => keeperOf(entry) ?? [])),
+  ]
   const names = new Map(
-    tokenIds.length
+    keepers.length
       ? (
           await client.apiToken.findMany({
-            where: { vaultId: ctx.vaultId, id: { in: tokenIds } },
+            where: { vaultId: ctx.vaultId, id: { in: keepers } },
             select: TOKEN_NAME_SELECT,
           })
         ).map((token) => [token.id, tokenName(ctx, token)])
@@ -884,17 +962,18 @@ async function summaries(
     ...entry,
     text: skillText(entry),
     tokenName: entry.tokenId ? (names.get(entry.tokenId) ?? null) : null,
+    groupName: entry.groupId ? (names.get(entry.groupId) ?? null) : null,
   }))
 }
 
-/** Every skill of the vault, the tokens' own ones included. */
+/** Every skill of the vault, the tokens' and groups' own ones included. */
 export async function listSkills(ctx: VaultContext): Promise<SkillSummary[]> {
   return summaries(ctx, await load(ctx))
 }
 
 /**
  * The shared skills only: what tokens are offered and what a linked
- * repository may hold (lib/core/repos/). A token's own skill is never one.
+ * repository may hold (lib/core/repos/). A token's or group's own is never one.
  */
 export async function listSharedSkills(
   ctx: VaultContext,
@@ -928,7 +1007,7 @@ export async function createSkill(
   const skill = checkSkill(arrived(input))
   const entries = await load(ctx)
 
-  if (taken(entries, skill.name, null)) {
+  if (taken(entries, skill.name, SHARED_SHELF)) {
     throw takenError(skill.name)
   }
 
@@ -1042,7 +1121,7 @@ export async function saveSkillByOwner(
   if (id === null) {
     const entries = await load(ctx)
 
-    if (taken(entries, skill.name, null)) {
+    if (taken(entries, skill.name, SHARED_SHELF)) {
       throw takenError(skill.name)
     }
 
@@ -1064,7 +1143,7 @@ export async function saveSkillByOwner(
   // A token's own skill is never a repository's to change.
   const { entries, entry } = await ownerEntry(ctx, id, { sharedOnly: true })
 
-  if (taken(entries, skill.name, null, id)) {
+  if (taken(entries, skill.name, SHARED_SHELF, id)) {
     throw takenError(skill.name)
   }
 
@@ -1153,59 +1232,141 @@ export async function deleteSkill(
   }
 }
 
+/** Who a skill is for: every assistant that sees all, a group, or one token. */
+export type SkillAccess = MemoryAccess
+
 /**
- * The owner makes a token's own skill shared, as it is: it is theirs now
- * (author "owner"), seen by the tokens that see every skill, and still by
- * the token that kept it.
+ * The owner gives a skill to everyone, to a group (its tokens see it and
+ * change it) or to one token, as it is. Shared, it is theirs from then on
+ * (author "owner"), and the tokens that kept it still see it. Taken from
+ * everyone, no token keeps it on its list; one that a linked repository
+ * holds is unlinked there first, so nothing private is ever synced.
  */
-export async function shareSkill(
+export async function setSkillAccess(
   ctx: VaultContext,
   id: string,
+  access: SkillAccess,
 ): Promise<{ name: string }> {
   const { entries, entry } = await ownerEntry(ctx, id)
+  const { name } = entry
 
-  if (entry.visibility === "shared") {
-    return { name: entry.name }
+  if (access.to === "all") {
+    if (entry.visibility === "shared") {
+      return { name }
+    }
+
+    if (taken(entries, name, SHARED_SHELF)) {
+      throw new PcpError(
+        "conflict",
+        `A shared skill called ${name} exists already. Rename one of them first.`,
+      )
+    }
+
+    await makeShared(ctx, entry, { author: "owner", ciphertext: null })
+
+    return { name }
   }
 
-  if (taken(entries, entry.name, null)) {
+  const keeper = access.to === "group" ? access.groupId : access.tokenId
+  const shelf: Shelf = {
+    visibility: access.to === "group" ? "group" : "private",
+    keeper,
+  }
+
+  if (entry.visibility === shelf.visibility && keeperOf(entry) === keeper) {
+    return { name }
+  }
+
+  if (taken(entries, name, shelf)) {
     throw new PcpError(
       "conflict",
-      `A shared skill called ${entry.name} exists already. Rename one of them first.`,
+      `${access.to === "group" ? "That group" : "That assistant"} keeps a skill called ${name} already. Rename one of them first.`,
     )
   }
 
-  await makeShared(ctx, entry.id, entry.tokenId, {
-    author: "owner",
-    ciphertext: null,
-  })
+  roomOnShelf(entries, shelf)
 
-  return { name: entry.name }
-}
-
-/**
- * A private skill turned shared: no token is its keeper any more, and the
- * one that kept it goes on seeing it when it sees only some skills.
- */
-async function makeShared(
-  ctx: VaultContext,
-  id: string,
-  keeper: string | null,
-  change: { author: SkillAuthor; ciphertext: Uint8Array<ArrayBuffer> | null },
-): Promise<void> {
   await db().$transaction(async (tx) => {
+    if (access.to === "group") {
+      const group = await tx.apiToken.findFirst({
+        where: { id: keeper, vaultId: ctx.vaultId, isGroup: true },
+        select: { id: true },
+      })
+
+      if (!group) {
+        throw notFound("That group")
+      }
+    } else if ((await requireLiveToken(ctx, keeper, tx)).isGroup) {
+      throw notFound("That token")
+    }
+
+    if ((await tx.repoItem.count({ where: { skillId: id } })) > 0) {
+      throw new PcpError(
+        "conflict",
+        `${name} is linked to a repository, which only shared skills are. Unlink it there first.`,
+      )
+    }
+
+    await tx.apiTokenSkill.deleteMany({ where: { skillId: id } })
     await tx.skill.update({
       where: { id },
       data: {
+        visibility: shelf.visibility,
+        tokenId: access.to === "token" ? keeper : null,
+        groupId: access.to === "group" ? keeper : null,
+      },
+    })
+  })
+
+  return { name }
+}
+
+/** The owner makes a token's or a group's own skill shared, as it is. */
+export function shareSkill(
+  ctx: VaultContext,
+  id: string,
+): Promise<{ name: string }> {
+  return setSkillAccess(ctx, id, { to: "all" })
+}
+
+/**
+ * A kept skill turned shared: no token or group is its keeper any more, and
+ * the ones that kept it go on seeing it when they see only some skills.
+ */
+async function makeShared(
+  ctx: VaultContext,
+  entry: SkillEntry,
+  change: { author: SkillAuthor; ciphertext: Uint8Array<ArrayBuffer> | null },
+): Promise<void> {
+  await db().$transaction(async (tx) => {
+    const keepers = entry.groupId
+      ? (
+          await tx.apiToken.findMany({
+            where: {
+              vaultId: ctx.vaultId,
+              groupId: entry.groupId,
+              revokedAt: null,
+            },
+            select: { id: true },
+          })
+        ).map((member) => member.id)
+      : entry.tokenId
+        ? [entry.tokenId]
+        : []
+
+    await tx.skill.update({
+      where: { id: entry.id },
+      data: {
         visibility: "shared",
         tokenId: null,
+        groupId: null,
         author: change.author,
         ...(change.ciphertext ? { ciphertext: change.ciphertext } : {}),
       },
     })
 
-    if (keeper) {
-      await addToReach(ctx, keeper, { skillId: id }, tx)
+    for (const keeper of keepers) {
+      await addToReach(ctx, keeper, { skillId: entry.id }, tx)
     }
   })
 }
@@ -1292,6 +1453,8 @@ export type SkillChangeAsk = {
    * as `after`: renaming /skills/mine/<name> to /skills/<name>.
    */
   share?: true
+  /** With `share`, the name of the group whose skill it is, not the token's. */
+  group?: string
 }
 
 /**
@@ -1323,8 +1486,10 @@ export type SkillShown = {
   name: string
   /** Set when it gets a new name. */
   newName: string | null
-  /** An assistant's own skill (/skills/mine/<name>) becoming shared. */
+  /** An assistant's or a group's own skill becoming shared. */
   sharing: boolean
+  /** Where it is now, between /skills/ and its name: "", mine/ or @group/. */
+  folder: string
   /** null for a new skill. */
   basis: number | null
   /** The version it becomes; null when it is deleted. */
@@ -1361,6 +1526,7 @@ export function describeSkillAsk(ask: SkillAsk): {
 } {
   const { before, after, basis } = ask.input
   const sharing = ask.input.share === true && before !== null && after !== null
+  const from = ask.input.group === undefined ? "private" : "group"
   const shown = after ?? before!
   const beforeText = before ? skillText(before) : null
   const afterText = after ? skillText(after) : null
@@ -1407,6 +1573,7 @@ export function describeSkillAsk(ask: SkillAsk): {
     name: before?.name ?? shown.name,
     newName: renamed ? after.name : null,
     sharing,
+    folder: sharing ? FOLDERS[from] : "",
     basis,
     version: after ? after.version : null,
     deleting: !after,
@@ -1435,7 +1602,7 @@ export function describeSkillAsk(ask: SkillAsk): {
       title: `Share the skill ${after.name} with your assistants?`,
       lines: [
         `Skill: ${skillPath(after.name)} (version ${after.version})`,
-        `From: ${skillPath(ownPathName(before.name))}, an assistant's own skill (version ${before.version}), which only it sees until you agree`,
+        `From: ${skillPath(pathNameOf(from, before.name))}, ${from === "group" ? `a skill of the group "${visible(ask.input.group!)}"` : "an assistant's own skill"} (version ${before.version}), which only ${from === "group" ? "its assistants see" : "it sees"} until you agree`,
         `Description: ${after.description}`,
         ...(after.tools.length ? [`Tools: ${after.tools.join(", ")}`] : []),
         ...(after.files.length
@@ -1496,12 +1663,28 @@ export function describeSkillAsk(ask: SkillAsk): {
   }
 }
 
-/** `own`: under /skills/mine/, the token's own skills. */
-type SkillPath = { name: string | null; file: string | null; own: boolean }
+/** `place`: private under /skills/mine/, group under /skills/@group/. */
+type SkillPath = {
+  name: string | null
+  file: string | null
+  place: SkillVisibility
+}
+
+/** What comes after /skills/ or skill:, with its folder taken off. */
+function splitFolder(below: string): { place: SkillVisibility; rest: string } {
+  for (const place of ["group", "private"] as const) {
+    if (`${below}/`.startsWith(FOLDERS[place])) {
+      return { place, rest: below.slice(FOLDERS[place].length) }
+    }
+  }
+
+  return { place: "shared", rest: below }
+}
 
 /**
  * A path as the memory tool takes it: /skills, /skills/<name>[/<file>],
- * /skills/mine, /skills/mine/<name>[/<file>].
+ * /skills/mine, /skills/mine/<name>[/<file>], and the same under
+ * /skills/@group.
  */
 function parseSkillPath(input: string): SkillPath {
   const raw = input.trim().replace(/\/+$/, "")
@@ -1512,12 +1695,10 @@ function parseSkillPath(input: string): SkillPath {
     )
   }
 
-  const below = raw.slice(SKILL_ROOT.length + 1)
-  const own = below === OWN_SKILLS || below.startsWith(`${OWN_SKILLS}/`)
-  const rest = own ? below.slice(OWN_SKILLS.length + 1) : below
+  const { place, rest } = splitFolder(raw.slice(SKILL_ROOT.length + 1))
 
   if (!rest) {
-    return { name: null, file: null, own }
+    return { name: null, file: null, place }
   }
 
   const slash = rest.indexOf("/")
@@ -1526,7 +1707,7 @@ function parseSkillPath(input: string): SkillPath {
 
   return {
     name,
-    own,
+    place,
     file:
       file === null
         ? null
@@ -1538,19 +1719,18 @@ function parseSkillPath(input: string): SkillPath {
 
 /**
  * A ref after "skill:" (or a path after "/skills/"), as describe takes it:
- * the skill's path name (mine/<name> for a token's own) and the file.
+ * the skill's path name (mine/<name>, @group/<name>) and the file.
  */
 export function splitSkillRef(rest: string): {
   pathName: string
   file: string | null
 } {
-  const own = rest.startsWith(`${OWN_SKILLS}/`)
-  const inner = own ? rest.slice(OWN_SKILLS.length + 1) : rest
+  const { place, rest: inner } = splitFolder(rest)
   const slash = inner.indexOf("/")
   const name = slash < 0 ? inner : inner.slice(0, slash)
 
   return {
-    pathName: own ? ownPathName(name) : name,
+    pathName: pathNameOf(place, name),
     file: slash < 0 ? null : inner.slice(slash + 1),
   }
 }
@@ -1614,6 +1794,10 @@ function day(date: Date): string {
 function aboutSkill(entry: SkillEntry): string {
   if (entry.visibility === "private") {
     return `${skillPath(entry.pathName)}: version ${entry.version}, ${entry.author === "owner" ? "last edited by the owner" : "written by you"}, updated ${day(entry.updatedAt)}. ${OWN_SKILL_FRAME}`
+  }
+
+  if (entry.visibility === "group") {
+    return `${skillPath(entry.pathName)}: version ${entry.version}, ${entry.author === "owner" ? "last edited by the owner" : "written by an assistant"}, updated ${day(entry.updatedAt)}. ${GROUP_SKILL_FRAME}`
   }
 
   return `${skillPath(entry.name)}: version ${entry.version}, ${entry.author === "owner" ? "written by the owner" : "written by an assistant, and the owner agreed to it"}, updated ${day(entry.updatedAt)}. ${SKILL_FRAME}`
@@ -1705,16 +1889,17 @@ function bodyOf(entry: SkillEntry): SkillBody {
 }
 
 /**
- * The token's own skill made shared under `name`: a request, since every
- * token that sees every skill would follow it. Until the owner agrees, it
- * stays the token's own.
+ * The token's or its group's own skill made shared under `name`: a request,
+ * since every token that sees every skill would follow it. Until the owner
+ * agrees, it stays where it is.
  */
 function shareAsk(
   all: SkillEntry[],
   entry: SkillEntry,
   name: string,
+  group: GroupRef | null,
 ): SkillOutcome {
-  if (taken(all, name, null)) {
+  if (taken(all, name, SHARED_SHELF)) {
     throw new PcpError(
       "conflict",
       `A shared skill called ${name} exists already. Pick another name, or propose your change to ${skillPath(name)} itself.`,
@@ -1733,44 +1918,98 @@ function shareAsk(
         before,
         after: { ...skill, version: entry.version + 1 },
         share: true,
+        ...(group ? { group: group.name } : {}),
       },
     },
-    lead: `Sharing a skill of your own with other assistants asks the owner. ${ASKS_FIRST} Until they agree, it stays yours alone at ${skillPath(entry.pathName)}.`,
+    lead: `Sharing a skill of your ${group ? "group" : "own"} with other assistants asks the owner. ${ASKS_FIRST} Until they agree, it stays ${group ? "your group's" : "yours alone"} at ${skillPath(entry.pathName)}.`,
   }
 }
 
 /**
- * A write to the token's own skill, made at once: `base` null creates it.
- * Only a skill still the token's own is written.
+ * Which row a write without asking may touch, read in its transaction: a
+ * skill still the token's own, or still its group's while the token is in
+ * that group and nobody changed the skill since `entry` was read.
  */
-async function saveOwn(
+async function keptWhere(
   scope: SkillScope,
+  entry: SkillEntry,
+  tx: Prisma.TransactionClient,
+): Promise<Prisma.SkillWhereInput> {
+  const row = { id: entry.id, vaultId: scope.ctx.vaultId }
+
+  if (entry.visibility !== "group") {
+    return { ...row, visibility: "private", tokenId: scope.tokenId }
+  }
+
+  const { groupId } = await keeperFor(scope, "group", tx)
+
+  return { ...row, visibility: "group", groupId, updatedAt: entry.updatedAt }
+}
+
+/** Who keeps what the token writes there: itself, or the group it is in. */
+async function keeperFor(
+  scope: SkillScope,
+  place: "group" | "private",
+  tx: Prisma.TransactionClient,
+): Promise<{ tokenId: string | null; groupId: string | null }> {
+  if (place === "private") {
+    return { tokenId: scope.tokenId, groupId: null }
+  }
+
+  const group = await groupOf(scope.ctx, scope.tokenId, tx)
+
+  if (!group) {
+    throw inNoGroup()
+  }
+
+  return { tokenId: null, groupId: group.id }
+}
+
+function movedOn(entry: SkillEntry): PcpError {
+  return entry.visibility === "group"
+    ? new PcpError(
+        "conflict",
+        `${skillPath(entry.pathName)} changed or was deleted in the meantime, so nothing was done. View it again first.`,
+      )
+    : missing(skillPath(entry.pathName))
+}
+
+/**
+ * A write to a skill the token or its group keeps, made at once: `base` null
+ * creates it, and `place` is where it goes, also from the other of the two.
+ */
+async function saveKept(
+  scope: SkillScope,
+  place: "group" | "private",
   base: SkillEntry | null,
   next: Omit<SkillBody, "version">,
 ): Promise<SkillOutcome> {
   const skill = checkSkill(arrived(next))
-  const path = skillPath(ownPathName(skill.name))
+  const path = skillPath(pathNameOf(place, skill.name))
 
   if (!base) {
     const id = newId()
 
-    await db().skill.create({
-      data: {
-        id,
-        vaultId: scope.ctx.vaultId,
-        author: "assistant",
-        visibility: "private",
-        tokenId: scope.tokenId,
-        ciphertext: seal(scope.ctx, id, { ...skill, version: 1 }),
-      },
+    await db().$transaction(async (tx) => {
+      await tx.skill.create({
+        data: {
+          id,
+          vaultId: scope.ctx.vaultId,
+          author: "assistant",
+          visibility: place,
+          ...(await keeperFor(scope, place, tx)),
+          ciphertext: seal(scope.ctx, id, { ...skill, version: 1 }),
+        },
+      })
     })
 
     return {
-      text: `Saved ${path}, version 1: your own skill, which only you see and follow. Sharing it with other assistants asks the owner: rename it to ${skillPath(skill.name)}.`,
+      text: `Saved ${path}, version 1: ${place === "group" ? "your group's skill, which every assistant in the group sees, follows and may change" : "your own skill, which only you see and follow"}. Sharing it with other assistants asks the owner: rename it to ${skillPath(skill.name)}.`,
     }
   }
 
   if (
+    base.visibility === place &&
     skillText({ ...skill, version: base.version }) === skillText(base) &&
     JSON.stringify(skill.files) === JSON.stringify(base.files)
   ) {
@@ -1778,42 +2017,40 @@ async function saveOwn(
   }
 
   const version = base.version + 1
-  const { count } = await db().skill.updateMany({
-    where: {
-      id: base.id,
-      vaultId: scope.ctx.vaultId,
-      visibility: "private",
-      tokenId: scope.tokenId,
-    },
-    data: {
-      author: "assistant",
-      ciphertext: seal(scope.ctx, base.id, { ...skill, version }),
-    },
-  })
 
-  if (count === 0) {
-    throw missing(skillPath(base.pathName))
-  }
+  await db().$transaction(async (tx) => {
+    const { count } = await tx.skill.updateMany({
+      where: await keptWhere(scope, base, tx),
+      data: {
+        author: "assistant",
+        ...(base.visibility === place
+          ? {}
+          : { visibility: place, ...(await keeperFor(scope, place, tx)) }),
+        ciphertext: seal(scope.ctx, base.id, { ...skill, version }),
+      },
+    })
+
+    if (count === 0) {
+      throw movedOn(base)
+    }
+  })
 
   return { text: `Saved ${path}, version ${version}.` }
 }
 
-async function deleteOwn(
+async function deleteKept(
   scope: SkillScope,
   entry: SkillEntry,
 ): Promise<SkillOutcome> {
-  const { count } = await db().skill.deleteMany({
-    where: {
-      id: entry.id,
-      vaultId: scope.ctx.vaultId,
-      visibility: "private",
-      tokenId: scope.tokenId,
-    },
-  })
+  await db().$transaction(async (tx) => {
+    const { count } = await tx.skill.deleteMany({
+      where: await keptWhere(scope, entry, tx),
+    })
 
-  if (count === 0) {
-    throw missing(skillPath(entry.pathName))
-  }
+    if (count === 0) {
+      throw movedOn(entry)
+    }
+  })
 
   return {
     text: `Deleted ${skillPath(entry.pathName)}, and its files with it.`,
@@ -1959,7 +2196,7 @@ async function noteCommand(
  * One memory tool command on a /skills path. Reads are answered here; every
  * write to a shared skill comes back as an ask for the owner, which the
  * gateway hands to permissions.ts, and a write to the token's own
- * (/skills/mine/) is made at once. Only the skills the token sees can be
+ * (/skills/mine/) or its group's (/skills/@group/) is made at once. Only the skills the token sees can be
  * read or changed.
  */
 export async function runSkillCommand(
@@ -1967,16 +2204,26 @@ export async function runSkillCommand(
   args: SkillCommand,
 ): Promise<SkillOutcome> {
   const all = await load(scope.ctx)
-  const shared = seenBy(all, scope.skillIds, null)
-  const own = seenBy(all, [], scope.tokenId)
-  const visible = [...shared, ...own]
+  const group = await groupOf(scope.ctx, scope.tokenId)
+  const seen = seenBy(all, scope.skillIds, scope.tokenId, group)
+  const at = (place: SkillVisibility) =>
+    seen.filter((item) => item.visibility === place)
   const target = parseSkillPath(required(args.path, "path"))
   const entry =
     target.name !== null
-      ? ((target.own ? own : shared).find(
-          (item) => item.name === target.name,
-        ) ?? null)
+      ? (at(target.place).find((item) => item.name === target.name) ?? null)
       : null
+
+  if (
+    !group &&
+    (target.place === "group" ||
+      (args.new_path !== undefined &&
+        isSkillPath(args.new_path) &&
+        parseSkillPath(args.new_path).place === "group"))
+  ) {
+    throw inNoGroup()
+  }
+
   const needEntry = (): SkillEntry => {
     if (!entry) {
       throw missing(args.path!)
@@ -2000,21 +2247,33 @@ export async function runSkillCommand(
 
   switch (args.command) {
     case "view": {
+      const [shared, kept, own] = [at("shared"), at("group"), at("private")]
+      const list = (skills: SkillEntry[]) =>
+        skills.length ? skills.map(skillLine) : ["  (none)"]
       const ownList = [
         `${SKILL_ROOT}/${OWN_SKILLS}: your own skills, which only you see and the owner has not approved; write them freely (${own.length})`,
-        ...(own.length ? own.map(skillLine) : ["  (none)"]),
+        ...list(own),
       ]
+      const groupList = group
+        ? [
+            `${SKILL_ROOT}/${GROUP_FOLDER}: kept by your group "${group.name}", whose assistants all see and write them without asking; the owner has not approved them (${kept.length})`,
+            ...list(kept),
+          ]
+        : []
 
-      if (target.name === null && target.own) {
-        return { text: ownList.join("\n") }
+      if (target.name === null && target.place !== "shared") {
+        return {
+          text: (target.place === "group" ? groupList : ownList).join("\n"),
+        }
       }
 
       if (target.name === null) {
         return {
           text: [
             `${SKILL_ROOT}: procedures the owner approved, to follow when a task matches (${shared.length})`,
-            ...(shared.length ? shared.map(skillLine) : ["  (none)"]),
+            ...list(shared),
             "",
+            ...(group ? [...groupList, ""] : []),
             ...ownList,
           ].join("\n"),
         }
@@ -2031,10 +2290,10 @@ export async function runSkillCommand(
         .split(/\s+/)
         .filter(Boolean)
       const inside = target.name
-        ? visible.filter((item) => item === entry)
-        : target.own
-          ? own
-          : visible
+        ? seen.filter((item) => item === entry)
+        : target.place === "shared"
+          ? seen
+          : at(target.place)
       const hits = inside
         .map((item) => {
           const haystack =
@@ -2059,9 +2318,9 @@ export async function runSkillCommand(
     case "insert":
     case "delete":
     case "rename":
-      // The token's own: written at once, nothing to fold into.
-      return target.own
-        ? writeSkill(scope, all, target, entry, args, null)
+      // The token's own or its group's: written at once, nothing to fold into.
+      return target.place !== "shared"
+        ? writeSkill({ ...scope, group }, all, target, entry, args, null)
         : writeCommand(scope, all, target, entry, args)
 
     default:
@@ -2123,6 +2382,7 @@ function asEntry(stored: SkillEntry | null, after: SkillBody): SkillEntry {
     // Only a shared skill's changes wait on the owner.
     visibility: "shared",
     tokenId: null,
+    groupId: null,
     pathName: after.name,
     note: stored?.note ?? null,
     createdAt: stored?.createdAt ?? new Date(0),
@@ -2154,12 +2414,24 @@ async function writeCommand(
   const open = await openChange(scope, stored, target.name)
 
   if (!open) {
-    return writeSkill(scope, all, target, stored, args, null)
+    return writeSkill(
+      { ...scope, group: null },
+      all,
+      target,
+      stored,
+      args,
+      null,
+    )
   }
 
-  const again = await writeSkill(scope, all, target, stored, args, null).catch(
-    () => null,
-  )
+  const again = await writeSkill(
+    { ...scope, group: null },
+    all,
+    target,
+    stored,
+    args,
+    null,
+  ).catch(() => null)
 
   if (
     again &&
@@ -2171,7 +2443,14 @@ async function writeCommand(
   }
 
   try {
-    return await writeSkill(scope, all, target, stored, args, open)
+    return await writeSkill(
+      { ...scope, group: null },
+      all,
+      target,
+      stored,
+      args,
+      open,
+    )
   } catch (error) {
     if (isPcpError(error) && error.code === "validation") {
       throw invalid(
@@ -2185,21 +2464,28 @@ async function writeCommand(
 
 /**
  * One write on a skill path: an ask for the owner on a shared skill, or
- * made at once on the token's own (`target.own`). Renaming one of its own
- * out of /skills/mine/ is the ask to share it.
+ * made at once on the token's or its group's own (`target.place`). Renaming
+ * one of those to /skills/<name> is the ask to share it; between the two, it
+ * just moves.
  */
 async function writeSkill(
-  scope: SkillScope,
+  scope: SkillScope & { group: GroupRef | null },
   all: SkillEntry[],
   target: SkillPath,
   stored: SkillEntry | null,
   args: SkillCommand,
   fold: OpenRequest<SkillChangeAsk> | null,
 ): Promise<SkillOutcome> {
-  const own = target.own
-  const shelf = own ? scope.tokenId : null
+  const { place } = target
+  const shelfAt = (at: SkillVisibility): Shelf =>
+    at === "shared"
+      ? SHARED_SHELF
+      : {
+          visibility: at,
+          keeper: at === "group" ? (scope.group?.id ?? null) : scope.tokenId,
+        }
   const here = (name: string, file?: string) =>
-    skillPath(own ? ownPathName(name) : name, file)
+    skillPath(pathNameOf(place, name), file)
   const entry = fold ? asEntry(stored, fold.args.after!) : stored
   const needEntry = (): SkillEntry => {
     if (!entry) {
@@ -2213,13 +2499,19 @@ async function writeSkill(
     next: Omit<SkillBody, "version">,
     verb: string,
   ): SkillOutcome | Promise<SkillOutcome> =>
-    own ? saveOwn(scope, base, next) : change(base, next, verb, fold)
-  const takenHere = (name: string, exceptId?: string): PcpError | null =>
-    taken(all, name, shelf, exceptId)
+    place === "shared"
+      ? change(base, next, verb, fold)
+      : saveKept(scope, place, base, next)
+  const takenAt = (
+    at: SkillVisibility,
+    name: string,
+    exceptId?: string,
+  ): PcpError | null =>
+    taken(all, name, shelfAt(at), exceptId)
       ? new PcpError(
           "conflict",
-          own
-            ? `You keep a skill called ${name} already, at ${here(name)}. Pick another name.`
+          at !== "shared"
+            ? `${at === "group" ? "Your group keeps" : "You keep"} a skill called ${name} already, at ${skillPath(pathNameOf(at, name))}. Pick another name.`
             : `A skill called ${name} exists already. Pick another name.`,
         )
       : null
@@ -2243,16 +2535,15 @@ async function writeSkill(
           )
         }
 
-        const clash = entry ? null : takenHere(target.name)
+        const clash = entry ? null : takenAt(place, target.name)
 
         if (clash) {
           throw clash
         }
 
         if (!entry) {
-          await (own
-            ? roomForOneMoreOwn(scope.ctx, scope.tokenId)
-            : roomForOneMore(scope.ctx))
+          await roomForOneMore(scope.ctx)
+          roomOnShelf(all, shelfAt(place))
         }
 
         return changed(entry, next, entry ? "Changing" : "Adding")
@@ -2292,7 +2583,7 @@ async function writeSkill(
       if (target.file === null || target.file === SKILL_FILE) {
         const next = fromText(found, edit(skillText(found)), found.name)
         const clash =
-          next.name !== found.name ? takenHere(next.name, found.id) : null
+          next.name !== found.name ? takenAt(place, next.name, found.id) : null
 
         if (clash) {
           throw clash
@@ -2329,8 +2620,8 @@ async function writeSkill(
       const found = needEntry()
 
       if (target.file === null || target.file === SKILL_FILE) {
-        if (own) {
-          return deleteOwn(scope, found)
+        if (place !== "shared") {
+          return deleteKept(scope, found)
         }
 
         if (fold) {
@@ -2376,32 +2667,42 @@ async function writeSkill(
           )
         }
 
-        // Out of /skills/mine/: the ask to share it.
-        if (own && !to.own) {
-          return shareAsk(all, found, to.name)
-        }
-
-        if (!own && to.own) {
-          throw invalid(
-            `A shared skill stays shared: to keep a copy of your own, create ${skillPath(ownPathName(found.name))}.`,
+        // Out of /skills/mine/ or /skills/@group/: the ask to share it.
+        if (place !== "shared" && to.place === "shared") {
+          return shareAsk(
+            all,
+            found,
+            to.name,
+            place === "group" ? scope.group : null,
           )
         }
 
-        if (to.name === found.name) {
+        if (place === "shared" && to.place !== "shared") {
+          throw invalid(
+            `A shared skill stays shared: to keep a copy of your ${to.place === "group" ? "group's" : "own"}, create ${skillPath(pathNameOf(to.place, found.name))}.`,
+          )
+        }
+
+        if (to.name === found.name && to.place === place) {
           return { text: "Nothing changed: that is its name already." }
         }
 
-        const clash = takenHere(to.name, found.id)
+        const clash = takenAt(to.place, to.name, found.id)
 
         if (clash) {
           throw clash
+        }
+
+        if (to.place !== "shared" && to.place !== place) {
+          roomOnShelf(all, shelfAt(to.place))
+          return saveKept(scope, to.place, found, { ...found, name: to.name })
         }
 
         return changed(found, { ...found, name: to.name }, "Renaming")
       }
 
       if (
-        to.own !== own ||
+        to.place !== place ||
         to.name !== found.name ||
         to.file === null ||
         to.file === SKILL_FILE
@@ -2500,7 +2801,7 @@ export async function applySkillChange(
       throw invalid("There is nothing to add.")
     }
 
-    if (taken(entries, ask.after.name, null)) {
+    if (taken(entries, ask.after.name, SHARED_SHELF)) {
       throw new PcpError(
         "conflict",
         `A skill called ${ask.after.name} was added since the owner was asked, so nothing was written. Read it with search (ref "${SKILL_REF}${ask.after.name}") and propose your change on top of it, or pick another name.`,
@@ -2549,7 +2850,7 @@ export async function applySkillChange(
     return `The owner agreed: the skill ${entry.name} is deleted.`
   }
 
-  if (taken(entries, ask.after.name, null, entry.id)) {
+  if (taken(entries, ask.after.name, SHARED_SHELF, entry.id)) {
     throw new PcpError(
       "conflict",
       `A skill called ${ask.after.name} was added since the owner was asked, so nothing was written. Pick another name and propose it anew.`,
@@ -2570,8 +2871,9 @@ export async function applySkillChange(
 }
 
 /**
- * The owner agreed to share the token's own skill: written as they read it,
- * while it is still the token's own at the version they were shown.
+ * The owner agreed to share the token's or its group's own skill: written as
+ * they read it, while it is still that at the version they were shown and,
+ * for a group's, the token is still in the group.
  */
 async function applyShare(
   ctx: VaultContext,
@@ -2579,18 +2881,22 @@ async function applyShare(
   entries: SkillEntry[],
   ask: SkillChangeAsk,
 ): Promise<string> {
+  const group = ask.group === undefined ? null : await groupOf(ctx, tokenId)
   const entry = entries.find(
     (item) =>
       item.id === ask.skillId &&
-      item.visibility === "private" &&
-      item.tokenId === tokenId,
+      (ask.group === undefined
+        ? item.visibility === "private" && item.tokenId === tokenId
+        : item.visibility === "group" &&
+          group !== null &&
+          item.groupId === group.id),
   )
   const name = ask.before?.name ?? "it"
 
   if (!entry || !ask.after) {
     throw new PcpError(
       "conflict",
-      `Your skill ${name} was deleted or shared since the owner was asked, so nothing was written.`,
+      `Your skill ${name} was deleted or shared, or is no longer yours to share, since the owner was asked, so nothing was written.`,
     )
   }
 
@@ -2601,7 +2907,7 @@ async function applyShare(
     )
   }
 
-  if (taken(entries, ask.after.name, null)) {
+  if (taken(entries, ask.after.name, SHARED_SHELF)) {
     throw new PcpError(
       "conflict",
       `A shared skill called ${ask.after.name} was added since the owner was asked, so nothing was written. Pick another name and ask anew.`,
@@ -2610,7 +2916,7 @@ async function applyShare(
 
   const skill = asShown(ask.after)
 
-  await makeShared(ctx, entry.id, tokenId, {
+  await makeShared(ctx, entry, {
     author: "assistant",
     ciphertext: seal(ctx, entry.id, { ...skill, version: ask.after.version }),
   })

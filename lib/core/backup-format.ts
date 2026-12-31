@@ -384,6 +384,8 @@ const MemoryRow = z.strictObject({
   author: str,
   visibility: str,
   always: z.boolean(),
+  // Added with memories a group keeps: absent from older files.
+  groupId: id.nullable().default(null),
   ciphertext: bytes,
   createdAt: date,
   updatedAt: date,
@@ -398,6 +400,8 @@ const SkillRow = z.strictObject({
   // shared.
   visibility: str.default("shared"),
   tokenId: id.nullable().default(null),
+  // Added with skills a group keeps: absent from older files.
+  groupId: id.nullable().default(null),
   ciphertext: bytes,
   // The owner's note, added with definitions: absent from older files.
   personalNote: bytesOrNull.default(null),
@@ -1206,10 +1210,20 @@ export function checkReferences(payload: ExportPayload): void {
 
   for (const memory of tables.memories) {
     pointsAt(memory.tokenId, tokens, "a token")
+    pointsAt(memory.groupId, tokenGroups, "a memory's group")
+
+    if (memory.visibility !== "group" && memory.groupId !== null) {
+      throw problem("a memory no group keeps names one")
+    }
   }
 
   for (const skill of tables.skills) {
     pointsAt(skill.tokenId, tokens, "a token")
+    pointsAt(skill.groupId, tokenGroups, "a skill's group")
+
+    if (skill.visibility !== "group" && skill.groupId !== null) {
+      throw problem("a skill no group keeps names one")
+    }
 
     if (skill.visibility === "shared" && skill.tokenId !== null) {
       throw problem("a shared skill names a token")
