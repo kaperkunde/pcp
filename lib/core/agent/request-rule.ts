@@ -3,10 +3,12 @@ import type { ToolLevel } from "../constants"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { invalid, notFound } from "../errors"
+import { decisionsFor } from "../permission-rules"
 import { getPermissionView, type PermissionView } from "../permissions"
 import { openServer } from "../server-meta"
 import { readGrouping } from "../tool-groups/rows"
 import { effectiveLevel, loadToolAccess, setToolAccess } from "../tool-access"
+import { toolTier } from "../tool-tiers"
 import { readAgentConfig, reviewsOn } from "./config"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "./limits"
 import { cleanInstructions, readToolRule, writeToolRule } from "./tool-rules"
@@ -40,6 +42,13 @@ export type ReviewRule = {
    * Agent approves is not offered.
    */
   grouped: boolean
+  /**
+   * The page may show the agent's suggestion to always allow the tool: the
+   * request offers Always allow for the tool itself (not for a group or a
+   * folder), which the token does not have yet, and the tool is not
+   * Destructive, whatever the agent made of it.
+   */
+  alwaysOffered: boolean
   /** The longest instructions it keeps. */
   maxChars: number
 }
@@ -53,14 +62,20 @@ export async function reviewRuleFor(
     return null
   }
 
-  const [rule, stored, grouping, server] = await Promise.all([
+  const [rule, stored, grouping, tier, server] = await Promise.all([
     readToolRule(ctx, view.serverId, view.tool),
     loadToolAccess(ctx, view.tokenId),
     readGrouping(ctx, view.serverId, view.tool),
+    toolTier(ctx, view.serverId, view.tool),
     db().mcpServer.findFirst({
       where: { id: view.serverId, vaultId: ctx.vaultId },
     }),
   ])
+  const level = effectiveLevel(stored, view.serverId, view.tool)
+  // Answers for a group or a folder carry its name in their label.
+  const plainAlways = decisionsFor("call").find(
+    (decision) => decision.value === "always",
+  )?.label
 
   return {
     serverId: view.serverId,
@@ -69,8 +84,16 @@ export async function reviewRuleFor(
     tokenName: view.tokenName,
     instructions: rule.instructions,
     review: rule.review,
-    level: effectiveLevel(stored, view.serverId, view.tool),
+    level,
     grouped: grouping !== null,
+    alwaysOffered:
+      grouping === null &&
+      (level === "ask" || level === "agent") &&
+      tier !== "destructive" &&
+      view.decisions.some(
+        (decision) =>
+          decision.value === "always" && decision.label === plainAlways,
+      ),
     maxChars: AGENT_MAX_INSTRUCTIONS_CHARS,
   }
 }

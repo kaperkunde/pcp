@@ -51,6 +51,13 @@ agent](../../../ARCHITECTURE.md#the-owners-ai-agent). Related rules:
   `propose_tool_access` that names `auto_review` or `instructions` (shown
   whole and editable, written only over the rule it was proposed against,
   `was`).
+  A review that recommends approving may suggest always allowing the tool
+  (`always_allow`, a call's only, kept as `suggestAlways`): a line on the
+  request's page that names the owner's own Always allow answer, never a
+  way of its own to write the level. PCP, not the model, says where it may
+  show (`request-rule.ts` `alwaysOffered`: never a Destructive tool, nor
+  one whose answer is for a group or a folder), and not from a review that
+  was cut short, read only a part or asked for tools.
   A review the agent cannot decide ends at once (#263, `defer_to_owner`,
   offered every turn, winning over anything else in its turn), as does one
   whose answer is unreadable after one reminder or that ran out of turns:

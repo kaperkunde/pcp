@@ -1889,6 +1889,79 @@ describe("auto-review per tool (#254)", () => {
     )
   })
 
+  describe("suggesting to always allow the tool", () => {
+    const suggests = (recommendation = "approve") =>
+      callsTool("submit_review", {
+        summary: "It makes a branch.",
+        recommendation,
+        reasons: [],
+        risks: [],
+        always_allow: true,
+      })
+    const offered = async (id: string) =>
+      (await reviewRuleFor(
+        ctx,
+        (await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }))!,
+      ))!.alwaysOffered
+
+    it("is shown only: the level stays, the request waits, and the owner's Always allow is what writes it", async () => {
+      await agentOn()
+      const scope = await token()
+      const { calls, executor } = stub()
+      const id = await ask(scope)
+      script = () => suggests()
+
+      expect((await review(id, executor))?.review?.suggestAlways).toBe(true)
+      expect((await readReview(ctx, id))?.review?.suggestAlways).toBe(true)
+      expect(await offered(id)).toBe(true)
+      expect(calls).toHaveLength(0)
+      expect((await rowOf(id)).status).toBe("pending")
+      expect(await db().vaultToolAccess.count()).toBe(0)
+      expect(await db().apiTokenToolAccess.count()).toBe(0)
+
+      await decidePermission(
+        ctx,
+        id,
+        "always",
+        { publicUrl: PUBLIC_URL },
+        executor,
+      )
+      expect(calls).toHaveLength(1)
+      expect(await offered(id)).toBe(false)
+    })
+
+    it("counts only with approve, and not from a review that asked for tools", async () => {
+      await agentOn()
+      const scope = await token()
+      const { executor } = stub()
+      const unsure = await ask(scope)
+      script = () => suggests("needs_you")
+      expect((await review(unsure, executor))?.review?.suggestAlways).toBe(
+        false,
+      )
+
+      const short = await ask(scope, { ref: "other" })
+      script = (_request, index) =>
+        index === 1
+          ? callsTool("pcp_request_tools", {
+              tools: [{ tool: "github/get_ref", reason: "To look." }],
+            })
+          : suggests()
+      const shown = await review(short, executor)
+      expect(shown?.review?.asks).toHaveLength(1)
+      expect(shown?.review?.suggestAlways).toBe(false)
+    })
+
+    it("is not offered for a Destructive tool, whatever the agent says", async () => {
+      await agentOn()
+      const scope = await token()
+      const id = await ask(scope)
+      expect(await offered(id)).toBe(true)
+      await setToolTier(ctx, serverId, "create_ref", "destructive")
+      expect(await offered(id)).toBe(false)
+    })
+  })
+
   it("the switch is the owner's for any request of a call, whether the agent is set up or not; anything else is refused", async () => {
     const scope = await token()
     const id = await ask(scope)
