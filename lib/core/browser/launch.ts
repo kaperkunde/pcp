@@ -93,6 +93,13 @@ export function launchArgs(
     // coming from the back-forward cache.
     "--disable-popup-blocking",
     "--disable-back-forward-cache",
+    // One more of Playwright's own that patchright-core leaves out: the
+    // persistent profile, a real one, would start the workers of the
+    // extensions built into Chromium. patchright-core lets go of those once
+    // one answered what it is; where the browser closes meanwhile the answer
+    // is empty, and it reports the worker of a browser that is going away,
+    // which can throw where nothing catches it. PCP uses none of them.
+    "--disable-component-extensions-with-background-pages",
     "--disable-dev-shm-usage",
     // The contexts are off the record (newBrowserContext), so their cache
     // is in memory; this keeps the one of Chromium's own profile, in

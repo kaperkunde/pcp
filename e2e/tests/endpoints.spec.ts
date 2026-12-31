@@ -269,6 +269,7 @@ const GATEWAY_TOOLS = [
   "make_folder",
   "move",
   "delete",
+  "check_call",
   "check_permission",
   "withdraw_request",
   "check_server",

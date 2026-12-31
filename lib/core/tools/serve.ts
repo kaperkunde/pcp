@@ -78,6 +78,21 @@ export type ServeHooks = {
    * structuredAnswers): a JSON answer has it always (withStructuredJson).
    */
   structuredAnswers?: boolean
+  /**
+   * Runs a registered tool's whole call (`run`, its answer as the client gets
+   * it) so that it may answer before it is done (calls/early.ts). `routed` is
+   * the tool it became (Dispatch). Not used for a tool that declares an
+   * output, which an early answer would not fit.
+   */
+  release?: (
+    call: {
+      entry: Tool
+      routed: Tool | null
+      args: unknown
+      signal: AbortSignal
+    },
+    run: (signal: AbortSignal) => Promise<CallToolResult>,
+  ) => Promise<CallToolResult>
 }
 
 /**
@@ -413,29 +428,40 @@ export function registerTool(
     },
     async (args, ctx) => {
       const routed = dispatch?.(args) ?? null
-      const served = await withWhy(whyOf(args), () =>
-        routed
-          ? serveTool(routed.tool, routed.args, ctx, hooks)
-          : serveTool(tool, args, ctx, hooks),
-      )
-      const result = routed?.plain ? withoutRepeatedStructure(served) : served
-      const lead = [note, routed?.note].filter(
-        (line): line is string => typeof line === "string" && line !== "",
-      )
+      const run = async (signal: AbortSignal) => {
+        const request = { ...ctx, mcpReq: { ...ctx.mcpReq, signal } }
+        const served = await withWhy(whyOf(args), () =>
+          routed
+            ? serveTool(routed.tool, routed.args, request, hooks)
+            : serveTool(tool, args, request, hooks),
+        )
+        const result = routed?.plain ? withoutRepeatedStructure(served) : served
+        const lead = [note, routed?.note].filter(
+          (line): line is string => typeof line === "string" && line !== "",
+        )
 
-      const answer =
-        lead.length > 0 ? withLeadText(result, lead.join("\n")) : result
+        const answer =
+          lead.length > 0 ? withLeadText(result, lead.join("\n")) : result
 
-      const shown = hooks.mask
-        ? await masked(
-            answer,
-            hooks.mask,
-            tool.name,
-            tool.output ? () => tool.outputSchema() : undefined,
+        const shown = hooks.mask
+          ? await masked(
+              answer,
+              hooks.mask,
+              tool.name,
+              tool.output ? () => tool.outputSchema() : undefined,
+            )
+          : answer
+
+        return hooks.structuredAnswers ? withStructuredJson(shown) : shown
+      }
+      const { signal } = ctx.mcpReq
+
+      return hooks.release && !tool.output
+        ? hooks.release(
+            { entry: tool, routed: routed?.tool ?? null, args, signal },
+            run,
           )
-        : answer
-
-      return hooks.structuredAnswers ? withStructuredJson(shown) : shown
+        : run(signal)
     },
   )
 }

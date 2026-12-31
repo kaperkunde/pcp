@@ -334,6 +334,23 @@ describe.skipIf(!executable)(
       expect(keptRequests).toBe(0)
     })
 
+    // Their workers can end the process's tests with an error no one catches
+    // when the browser closes right after its start (launchArgs).
+    it("starts none of Chromium's built-in extensions", async () => {
+      await savePersistentSites(ctx, ["127.0.0.2"])
+      await open(`${keptOrigin}/set`)
+
+      const cdp = await vault().browser.newBrowserCDPSession()
+      const { targetInfos } = await cdp.send("Target.getTargets")
+
+      expect(targetInfos.map((target) => target.url)).toContain(
+        `${keptOrigin}/set`,
+      )
+      expect(
+        targetInfos.filter((t) => t.url.startsWith("chrome-extension://")),
+      ).toEqual([])
+    })
+
     it("is not there on a machine with no folder in memory", async () => {
       setMemoryBase(null)
       await savePersistentSites(ctx, ["127.0.0.2"])
