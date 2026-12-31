@@ -6324,7 +6324,8 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   and `memory`'s and `web_fetch`'s calls that only read (view, search,
   every; GET, HEAD). Its structuredContent is dropped when its text already
   is that JSON (`withoutRepeatedStructure`: the entry declares no output
-  schema, so a client would show it twice), and kept for a needs_owner
+  schema, so a client would show it twice; an app that reads only
+  structuredContent gets it back, Client profiles below), and kept for a needs_owner
   answer or when the text says it in words. A tool above the entry's tier,
   an entry's name or a name PCP does not have is refused by the entry
   before anything is checked. For the owner's tool, the entry checks the arguments against
@@ -7158,11 +7159,19 @@ descriptions are the same for every client and every session: a client's
 What does differ per client is in answers, decided by a client profile
 (`lib/core/clients/profiles.ts`): a typed list with the date each app was
 last looked at, so adding one is a data change. A profile says whether the
-app shows the server's instructions (`mirrorInstructions`) and how a link
-for the owner is written (`linkStyle`; every app known today reads a
-markdown link). `claude-ai` (Claude's chat, voice and mobile apps) mirrors,
+app shows the server's instructions (`mirrorInstructions`), whether it reads
+an answer's `structuredContent` and not its text (`structuredAnswers`,
+below), and how a link for the owner is written (`linkStyle`; every app known
+today reads a markdown link). `claude-ai` (Claude's chat, voice and mobile apps) mirrors,
 `claude-code` and `generic` do not, `chatgpt` is assumed to mirror until
-observed. `clients/detect.ts` picks the profile per request from what it
+observed. `chatgpt`, which Codex counts as too, is the one with
+`structuredAnswers`: Codex runs calls from scripts that read
+`structuredContent`, so the last step of every answer (`tools/serve.ts`
+`withStructuredJson`, after masking) puts the JSON its text is there as well.
+Words beside that JSON go under `pcp_notes` in it (a list then under
+`result`); an error, an answer in words and one with a picture stay as they
+are. Every other app gets it only where the text does not already say it.
+`clients/detect.ts` picks the profile per request from what it
 carries (`client-hello.ts requestClient`): the client's name from
 `initialize`, or from a 2026-07-28 request's `_meta`; then the values of the
 headers that label it (`x-anthropic-client`), its user agent, and the name

@@ -6,6 +6,14 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## ChatGPT and Codex get every JSON answer as `structuredContent` too
+
+For a token used from ChatGPT or Codex (its App setting under Advanced), an
+answer whose text is JSON has the same JSON as `structuredContent`, on every
+entry. What PCP says beside it (a reminder, a note on a preview) is in it as
+`pcp_notes`, and a list with such words is under `result`. The text is
+unchanged, and so are errors, answers in words and other apps' answers.
+
 ## A voice line written before the owner's newest words is not said
 
 `speak` and `ask` hand a line back when the owner said more than the session had

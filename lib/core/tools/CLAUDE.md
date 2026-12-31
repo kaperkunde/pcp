@@ -40,7 +40,8 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   typed list with `observed` dates, detected per request from clientInfo,
   label headers, user agent and OAuth client name, the owner's choice per
   token winning): whether the instructions' key rules are repeated, once a
-  session, and link style. The client last seen is `api_token.client_seen`
+  session, whether a JSON answer always has structuredContent
+  (`withStructuredJson`), and link style. The client last seen is `api_token.client_seen`
   (its own name, version, profile, time), never the request log.
 - A client lists PCP's entries only (#113, `tools/serve.ts listOnly`):
   `search` (a query; a `ref`, which is what `describe` was; neither, the

@@ -1771,6 +1771,7 @@ export function buildGatewayServer(
     // Every answer shows the token's pass-only kept values as [kept: id],
     // whatever tool handed them back (#158).
     mask: (result) => maskKeptResult(scope.ctx, scope.tokenId, result),
+    structuredAnswers: scope.client?.profile.structuredAnswers === true,
     log: ({ tool, names, ok: done, ms, error, note }) =>
       void appendRequestLog({
         vaultId: scope.ctx.vaultId,

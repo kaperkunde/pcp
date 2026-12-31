@@ -1538,11 +1538,13 @@ describe("once a session, for the app on the other end (#53)", () => {
     {
       keepMemories = true,
       instructions = false,
+      manageEndpoints = false,
       reuse,
       conversation,
     }: {
       keepMemories?: boolean
       instructions?: boolean
+      manageEndpoints?: boolean
       /** A token made before, for a second session of it. */
       reuse?: { id: string; token: string }
       /** A tool call of this ChatGPT conversation, not an initialize. */
@@ -1555,6 +1557,7 @@ describe("once a session, for the app on the other end (#53)", () => {
         name: profile,
         allowAllServers: true,
         keepMemories,
+        manageEndpoints,
       }))
     made = { id, token }
     const resolved = (await resolveApiToken(token))!
@@ -1622,6 +1625,35 @@ describe("once a session, for the app on the other end (#53)", () => {
       1,
     )
     await forgetful.close()
+  })
+
+  it("gives ChatGPT and Codex a JSON answer as structuredContent every time, and other apps the text alone", async () => {
+    const calls = [
+      ["search", { ref: "check_permission" }],
+      ["execute_read", { tool: "list_secrets" }],
+    ] as const
+
+    for (const profile of ["chatgpt", "generic"] as const) {
+      const app = await connectAs(profile, { manageEndpoints: true })
+
+      for (const [name, args] of [...calls, ...calls]) {
+        const result = await app.callTool({ name, arguments: { ...args } })
+        const [first, ...notes] = (
+          result.content as Array<{ text: string }>
+        ).map((part) => part.text)
+
+        expect(result.structuredContent, `${profile} ${name}`).toEqual(
+          profile === "generic"
+            ? undefined
+            : {
+                ...JSON.parse(first!),
+                ...(notes.length > 0 ? { pcp_notes: notes } : {}),
+              },
+        )
+      }
+
+      await app.close()
+    }
   })
 
   it("repeats the instructions' key rules for Claude's apps, once, and not for Claude Code", async () => {

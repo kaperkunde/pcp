@@ -20,6 +20,7 @@ import {
   registerTool,
   TOOL_REPORTED_ERROR,
   withLeadText,
+  withStructuredJson,
   type CallLine,
 } from "./serve"
 
@@ -426,6 +427,49 @@ describe("a lead in front of an answer (#59)", () => {
       type: "text",
       text: "Answered since: …",
     })
+  })
+})
+
+describe("an answer for an app that reads only structuredContent", () => {
+  const texts = (...lines: string[]) => ({
+    content: lines.map((text) => ({ type: "text" as const, text })),
+  })
+
+  it("has the JSON its text is, and keeps the text", () => {
+    expect(withStructuredJson(texts('{"a":null}'))).toEqual({
+      ...texts('{"a":null}'),
+      structuredContent: { a: null },
+    })
+    expect(withStructuredJson(texts("[1,2]")).structuredContent).toEqual([1, 2])
+  })
+
+  it("has the words beside the JSON too", () => {
+    expect(
+      withStructuredJson(texts("Answered since: …", '{"a":1}', "A reminder."))
+        .structuredContent,
+    ).toEqual({ a: 1, pcp_notes: ["Answered since: …", "A reminder."] })
+    expect(
+      withStructuredJson(texts("[1]", "A reminder.")).structuredContent,
+    ).toEqual({ result: [1], pcp_notes: ["A reminder."] })
+  })
+
+  it("is left as it is where one value cannot stand for it", () => {
+    for (const result of [
+      texts("Done."),
+      texts("null"),
+      texts("3"),
+      texts('{"a":1}', '{"b":2}'),
+      { ...texts('{"a":1}'), isError: true },
+      { ...texts('{"a":1}'), structuredContent: { kind: "needs_owner" } },
+      {
+        content: [
+          ...texts('{"a":1}').content,
+          { type: "image" as const, data: "aa", mimeType: "image/png" },
+        ],
+      },
+    ]) {
+      expect(withStructuredJson(result)).toBe(result)
+    }
   })
 })
 
