@@ -101,9 +101,9 @@ export default async function ReportPage({
         {open ? (
           <p className="text-xs text-muted-foreground">
             {config.direct
-              ? `Send gives it to ${new URL(config.direct.url).host} with your key and a random ID of this PCP.`
+              ? `Send gives it to ${new URL(config.direct.url).host} with your key and a random ID of this PCP, as read by you.`
               : sends
-                ? `Send gives it to ${site}, with your email address if you fill it in and nothing else about you.`
+                ? `Send gives it to ${site}, with the email address below, if there is one, and nothing else about you.`
                 : `It goes to ${site}, by your own hand: PCP copies the text and opens the page, where you paste it and can leave an email address for answers.`}
           </p>
         ) : null}

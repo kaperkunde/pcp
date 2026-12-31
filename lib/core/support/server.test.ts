@@ -9,6 +9,7 @@ import type { VaultContext } from "../context"
 import { db } from "../db"
 import { buildGatewayServer, loadGatewayServers } from "../gateway"
 import { decidePermission, getPermissionView } from "../permissions"
+import { createSecret } from "../secrets"
 import { deleteServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { describedHandle } from "../test-handles"
@@ -160,6 +161,30 @@ describe("asking the owner", () => {
     await allow("send_report")
     expect(text(await call("send_report", args))).toContain("Nothing was sent")
     expect(got).toHaveLength(1)
+  })
+
+  it("goes as read by the owner only where they allowed that call, not where a level did", async () => {
+    const { id: secretId } = await createSecret(ctx, {
+      name: "support",
+      value: "kaido-test-key-0123456789",
+    })
+    await configure({ directUrl: new URL(address).origin, secretId })
+    const send = async (words: string) => {
+      const report = await write(words)
+      return call("send_report", {
+        report: report.id,
+        version: report.basis,
+      })
+    }
+
+    await send("One.")
+    await decidePermission(ctx, await pendingId(), "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    await allow("send_report")
+    await send("Two.")
+
+    expect(got.map((body) => body.reporterTrusted)).toEqual([true, undefined])
   })
 
   it("does nothing on a no, or for a report the owner changed since", async () => {

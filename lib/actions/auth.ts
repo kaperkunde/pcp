@@ -16,6 +16,7 @@ import {
   spendSetupClaim,
 } from "@/lib/core/setup-claim"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
+import { checkEmail, rememberSupportEmail } from "@/lib/core/support/config"
 import { destroySession } from "@/lib/core/sessions"
 import {
   isSetUp,
@@ -78,6 +79,8 @@ export async function setupAction(
       throw invalid("The passwords do not match.")
     }
 
+    // Checked before there is a vault: a refusal leaves nothing half done.
+    const email = checkEmail(field(formData, "email"))
     const { vaultId, dek, recoveryKey } = await setupVault({
       name: field(formData, "name"),
       password,
@@ -85,6 +88,9 @@ export async function setupAction(
     await spendSetupClaim()
     // PCP's own store, there from the start.
     await ensureOwnStore({ vaultId, dek })
+    if (email) {
+      await rememberSupportEmail({ vaultId, dek }, email)
+    }
     await signIn({ vaultId, dek })
     await clearClaimCookie()
 

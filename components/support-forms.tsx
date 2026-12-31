@@ -371,7 +371,7 @@ export function SupportSettingsForm({
       <Field
         label="Send from PCP: key (optional)"
         htmlFor="support-secret"
-        hint="One of your secrets, sent to that address only. It goes with a random ID of this PCP, never your name or email address."
+        hint="One of your secrets, sent to that address only. It goes with a random ID of this PCP, never your name or email address. Where a Kaido lets the key speak for trusted accounts, a report you read and sent, or allowed an assistant to send, counts as a trusted one."
       >
         <SecretPicker
           id="support-secret"

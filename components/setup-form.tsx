@@ -110,6 +110,18 @@ export function SetupForm({ alreadySetUp }: { alreadySetUp: boolean }) {
               minLength={MIN_PASSWORD_LENGTH}
             />
           </Field>
+          <Field
+            label="Email address (optional)"
+            htmlFor="setup-email"
+            hint="For answers to reports about PCP that you send, or an assistant you allow to. It goes nowhere else, and you can change it with each report and on the Support page."
+          >
+            <Input
+              id="setup-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+            />
+          </Field>
         </Card>
         <FormError error={state.status === "error" ? state.error : null} />
         <SubmitButton

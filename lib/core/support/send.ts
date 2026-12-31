@@ -83,7 +83,7 @@ function pageRefusal(status: number, field: unknown): string {
 /** Posts a report; the same `sendKey` again is the same report to Kaido. */
 async function post(
   endpoint: SupportEndpoint,
-  body: Record<string, string>,
+  body: Record<string, string | boolean>,
   sendKey: string,
   signal: AbortSignal,
 ): Promise<Response> {
@@ -133,14 +133,29 @@ function issueNumber(issue: unknown): number | null {
     : null
 }
 
-/** With the owner's key. */
+/**
+ * With the owner's key. `vouched`: the owner read this report and let it go,
+ * so it says `reporterTrusted`, which counts only where an admin of that
+ * Kaido allowed the key to say so.
+ */
 export async function requestReport(
   endpoint: SupportEndpoint,
-  report: { reporter: string; text: string },
+  { vouched, ...report }: { reporter: string; text: string; vouched: boolean },
   sendKey: string,
   signal: AbortSignal,
 ): Promise<{ issue: number | null; merged: boolean }> {
-  const response = await post(endpoint, report, sendKey, signal)
+  let response = await post(
+    endpoint,
+    vouched ? { ...report, reporterTrusted: true } : report,
+    sendKey,
+    signal,
+  )
+
+  // A Kaido from before that field refuses a report that has it.
+  if (vouched && response.status === 400) {
+    await discard(response)
+    response = await post(endpoint, report, sendKey, signal)
+  }
 
   if (response.status < 200 || response.status >= 300) {
     await discard(response)
