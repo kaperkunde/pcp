@@ -30,6 +30,7 @@ import {
   deviceChannel,
   type Leg,
   moveCall,
+  notePage,
   noteTurnOf,
   type SessionRef,
 } from "./channel"
@@ -1030,6 +1031,7 @@ export async function startSession(
   try {
     const done = await pending
     channel.starts.set(key, { done } satisfies Start)
+    notePage(channel, done.session_id, done.url)
 
     if (channel.deleted) {
       if (channel.removeLate) await removeStarted(scope, done)
@@ -1293,7 +1295,7 @@ export async function lookupSession(
 // ---- Status, questions, permission prompts ----------------------------------
 
 export type Status = {
-  session?: { title?: string }
+  session?: { title?: string; url?: string | null }
   state?: string
   recent?: Array<{ tool?: string; tools?: string[] }>
   messages?: Array<{ seq?: number; at?: string; text?: string }>
@@ -1355,6 +1357,7 @@ export async function statusOf(
       await noticeCompaction(scope.ctx, channel, sessionId, last)
     }
 
+    notePage(channel, sessionId, text(status.session?.url, 2000))
     // Not where the owner spoke meanwhile: it may be at work by now.
     channel.settled =
       channel.sessionId === sessionId &&

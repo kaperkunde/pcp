@@ -760,6 +760,18 @@ link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
 
+The assistant's own app can refuse something you asked for in a call. Claude
+Code's auto mode does this when it does not find your approval in the session,
+and what you say in a call does not count there as your own words. The assistant
+then says that it was blocked, and your phone shows two texts and, where PCP knows
+it, a link to the session. The first allows only that action. The second
+says that what comes in through this call is from you, for that session only; it
+is wider, so use it only if you want that. Read the text, copy it, and send it in
+the session yourself: PCP and the assistant never do that for you. Auto mode may
+still refuse. The text answers no permission request of PCP's: those stay on
+PCP's page. With a version of the app that cannot show texts, the assistant asks
+you to open the session and write there what you allow.
+
 If you say something more while the assistant is still working on its answer, PCP
 does not let the older answer through. The assistant gets it back with your new
 words and makes one answer of both. An "okay" or "uh-huh" holds nothing back. If

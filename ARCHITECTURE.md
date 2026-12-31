@@ -5843,6 +5843,30 @@ still holds after PCP restarted. The answer's `shown` is `yes`, `later` (the
 phone is away) or `no`. A snapshot has the last ten minutes' in `shows`, also
 ones the phone has: it knows them by their id.
 
+A session's app may have a safety check of its own, as Claude Code's auto mode,
+that refuses a call unless the owner asked for it. The owner's words from a call
+do not count there. They arrive as a message from another session or as a tool's
+answer, and Claude Code says of both a message from another session and the
+prompt of a scheduled start that it is no consent. PCP knows of no documented
+way to hand a session recognised speech as the owner's own input. A command that
+posts to a cloud session as the signed-in owner exists
+(`claude -p --cloud <id>`), but it would make relayed speech look typed by them,
+and its documentation does not say what auto mode makes of it. So the owner
+writes in the session themselves: `speak` takes `blocked`, the one action that was
+refused, and the phone shows PCP's own words around it
+(`voice/show.ts blockedContent`), with a link to the session where its service
+named one (`channel.ts pageOf`, in memory). They go out as a `show` whose `text`
+has both statements as code, for any app that can show, and whose `statements:
+[{kind: "action" | "call", text}]` has the same for one with a copy button, which
+shows those in place of `text`. `action` allows that action alone; `call` says that
+what comes in through this call is the owner's, for this session only. That one is
+wide: a session tells such words only by their form, `[voice N]` or an answer of
+`listen` or `ask`, so another session that writes to it in that form would be
+believed too. PCP sends neither, and neither answers a permission request of PCP's.
+The call's rules tell the session to say plainly that it was blocked, go on with
+other work, and try again only once the owner wrote there. Auto mode may still
+refuse; whether a statement helps has not been tried in a real call.
+
 A held `listen` or `ask` takes the owner's words only when it can answer with
 them: PCP looks at its token first, and a call whose token was revoked or
 whose client went away leaves them for the next one, so the phone is never

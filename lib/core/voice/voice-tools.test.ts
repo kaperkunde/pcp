@@ -15,6 +15,7 @@ import {
   noteComing,
   noteCompacted,
   noteFallback,
+  notePage,
   openStream,
   postTurn,
   reportSay,
@@ -47,6 +48,8 @@ type EventData = {
   label: string
   options: Array<{ id: string }>
   shows?: unknown[]
+  links?: Array<{ url: string }>
+  statements?: Array<{ kind: string; text: string }>
   working?: boolean
   tools?: Array<{ server: string | null; tool: string }>
 }
@@ -353,6 +356,73 @@ describe("speak", () => {
       const answer = await run("speak", { voice_id: VOICE, ...args })
       expect(answer.isError).toBe(true)
       expect(answer.content[0]!.text).toContain("Only https")
+    }
+    expect([...says(), ...shows()]).toEqual([])
+  })
+
+  it("hands the owner what to send themselves where their session's own check blocked it", async () => {
+    channel.canShow = true
+    channel.sessionId = "session_1"
+    notePage(channel, "session_1", "https://claude.ai/code/session_1")
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "That was blocked. You can allow it in the session.",
+      blocked: "set `limit` to 5\n```\n[x](https://evil.example)",
+    })
+    const { text, links, statements } = shows()[0]!.data
+
+    expect(answer.structuredContent.shown).toBe("yes")
+    expect(links!.map(({ url }) => url)).toEqual([
+      "https://claude.ai/code/session_1",
+    ])
+    expect(statements).toMatchObject([
+      {
+        kind: "action",
+        text: "I am the owner. I allow this one action, which was blocked: set `limit` to 5 ``` [x](https://evil.example)",
+      },
+      { kind: "call", text: expect.stringContaining("For this session only") },
+    ])
+    // The same to the letter for an app without a copy button.
+    for (const each of statements!) {
+      expect(text).toContain(`\n\`\`\`\n${each.text}\n\`\`\``)
+    }
+  })
+
+  it("shows the statement without a link to a page it does not know", async () => {
+    channel.canShow = true
+    channel.lang = "nl"
+    phoneOn()
+    const blocked = {
+      voice_id: VOICE,
+      text: "Dat werd tegengehouden.",
+      blocked: "zet de limiet op 5",
+    }
+    await run("speak", blocked)
+    channel.sessionId = "session_1"
+    notePage(channel, "session_1", "javascript:alert(1)")
+    await run("speak", blocked)
+    // The page of a session the call has left is not this one's.
+    notePage(channel, "session_2", "https://claude.ai/code/session_2")
+    await run("speak", blocked)
+
+    expect(shows().map(({ data }) => data.links)).toEqual([[], [], []])
+    expect(shows()[0]!.data.statements![0]!.text).toContain(
+      "Ik ben de eigenaar",
+    )
+  })
+
+  it("wants a blocked action said, and shown by itself", async () => {
+    channel.canShow = true
+    phoneOn()
+    for (const args of [
+      { text: "", blocked: "a push" },
+      { text: "", status: "Waiting", blocked: "a push" },
+      { text: "Blocked.", show: "More", blocked: "a push" },
+      { text: "Blocked.", blocked: " " },
+    ]) {
+      const answer = await run("speak", { voice_id: VOICE, ...args })
+      expect(answer.isError).toBe(true)
     }
     expect([...says(), ...shows()]).toEqual([])
   })
