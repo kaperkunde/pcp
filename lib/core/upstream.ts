@@ -3969,6 +3969,11 @@ export type CallOptions = {
    */
   folderPass?: FolderPass
   /**
+   * The owner read this very call and allowed it (runCall). Only a report
+   * about PCP looks at it (support/server.ts).
+   */
+  ownerAllowed?: boolean
+  /**
    * Where a wrapper's call may carry the owner's secrets
    * (lib/core/wrappers/placeholders.ts): each {"$secret": name} in the
    * arguments is replaced here, only at a place this names, and the values
@@ -4397,6 +4402,7 @@ async function dispatchKind(
     pace,
     timeoutMs,
     folderPass,
+    ownerAllowed,
   }: CallOptions,
   placed: string[],
   /** A Google server's call again, with its token renewed first. */
@@ -4457,7 +4463,7 @@ async function dispatchKind(
       server,
       toolName,
       open ? await resolveHandles(args, open) : args,
-      { tokenId, publicUrl },
+      { tokenId, publicUrl, ownerAllowed },
     )
   }
 

@@ -7795,9 +7795,11 @@ one they were shown.
 PCP ships no key. By default, on the owner's press, PCP posts the text to the
 app of the support page, whose Kaido takes reports without one (`send.ts
 pageReportsUrl`: `/<org>/<app>` in the page's address). An email address goes
-along only if the owner fills it in: `knownEmails` offers those of their
-servers, and a send with `remember` keeps the address as the setting's `email`
-for the next ones. Where Kaido first wants it confirmed, the
+along only as the owner's page shows it, in a field they can change or empty:
+filled in is the setting's `email`, from setup (optional there, `setupAction`),
+the Support page, or an earlier send with `remember`. While there is none,
+`knownEmails` offers the one given for HTTPS and those of their servers, which
+were given for something else and so are never filled in. Where Kaido first wants it confirmed, the
 report is `sent` with `confirm` set: it arrives once the owner opens the
 mailed link, which PCP cannot see, so its page can send it again. The same
 words and address go under the same `Idempotency-Key`, so a second try is not
@@ -7808,7 +7810,12 @@ Kaido asked with a key says so, else PCP knows it only from another report of
 the vault with that number there. With an address and a text secret
 of theirs (the vault's `support` setting, the secret a `setting` use), PCP
 posts it to that Kaido's intake API (`send.ts`, the header from
-`upstream.ts supportEndpoint`), with a random id as the reporter. Only then
+`upstream.ts supportEndpoint`), with a random id as the reporter. A report the
+owner read and let go, by Send or by allowing an assistant's `send_report`
+themselves (`CallOptions.ownerAllowed`), then says `reporterTrusted`, which
+Kaido counts only for a key an admin there allowed to say so; one that a level,
+the AI agent or "by themselves" let go never does, since nobody read it. A
+Kaido from before that field answers 400, and gets the report without it. Only then
 can the agent's reports be set to go by themselves, and those leave out
 everything the model wrote, since a request it read may have shaped it.
 

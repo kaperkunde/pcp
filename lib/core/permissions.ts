@@ -1164,6 +1164,7 @@ export async function runCall(
       open: tracked.open,
       deadline,
       ...(folderPass ? { folderPass } : {}),
+      ...(ownerAllowed ? { ownerAllowed } : {}),
     })
     // A service that signs in, signed out: its sign-in link instead of the
     // bare error (services/signin.ts), its status read the same way. What

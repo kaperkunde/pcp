@@ -210,7 +210,7 @@ export async function saveSupportConfig(
   return config
 }
 
-/** Keeps the address the owner sent a report with, for the next ones. */
+/** Keeps the address given at setup, or sent with a report, for the next ones. */
 export async function rememberSupportEmail(
   ctx: VaultContext,
   email: string,

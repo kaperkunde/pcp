@@ -123,14 +123,23 @@ export async function syncSupportTools(
   return { status: "ok", message: "", toolCount }
 }
 
-type Scope = { tokenId: string; publicUrl: string }
+type Scope = {
+  tokenId: string
+  publicUrl: string
+  /** The owner read this very call and allowed it. */
+  ownerAllowed: boolean
+}
 
 export async function callSupportTool(
   ctx: VaultContext,
   server: Pick<OpenServer, "slug">,
   toolName: string,
   args: Record<string, unknown>,
-  { tokenId, publicUrl }: { tokenId?: string; publicUrl: string },
+  {
+    tokenId,
+    publicUrl,
+    ownerAllowed = false,
+  }: { tokenId?: string; publicUrl: string; ownerAllowed?: boolean },
 ): Promise<CallToolResult> {
   const label = `${server.slug}/${toolName}`
   const tool = supportTool(toolName)
@@ -151,6 +160,7 @@ export async function callSupportTool(
     return await run(ctx, toolName, checked.args as Args, {
       tokenId,
       publicUrl,
+      ownerAllowed,
     })
   } catch (error) {
     const refusal = refusalOf(error, label)
@@ -275,7 +285,7 @@ async function send(
   ctx: VaultContext,
   report: AssistantReport,
   version: string,
-  { tokenId, publicUrl }: Scope,
+  { tokenId, publicUrl, ownerAllowed }: Scope,
 ): Promise<CallToolResult> {
   if (report.status === "sent") {
     return done(report, `${sentWords(report)} Nothing was sent again.`)
@@ -306,7 +316,7 @@ async function send(
   }
 
   try {
-    const sent = await sendAssistantReport(ctx, report, version)
+    const sent = await sendAssistantReport(ctx, report, version, ownerAllowed)
     return done(sent, sentWords(sent))
   } catch (error) {
     if (isPcpError(error) && error.code === "upstream") {
@@ -371,9 +381,9 @@ export async function supportCallShown(
       toolName === SEND_REPORT
         ? [
             sends === "key"
-              ? `Goes to: ${new URL(config.direct!.url).host}, with your key and a random ID of this PCP`
+              ? `Goes to: ${new URL(config.direct!.url).host}, with your key and a random ID of this PCP, as read by you if you allow it yourself`
               : sends === "page"
-                ? `Goes to: ${new URL(config.page).host}, ${config.email ? "with the email address you set on the Support page" : "without an email address"}`
+                ? `Goes to: ${new URL(config.page).host}, ${config.email ? "with your email address for answers, which the Support page shows" : "without an email address"}`
                 : "Goes nowhere: PCP cannot send to the support page you set",
           ]
         : [],

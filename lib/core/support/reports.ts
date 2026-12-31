@@ -5,6 +5,7 @@ import { db } from "../db"
 import { invalid, notFound, PcpError } from "../errors"
 import { newId } from "../ids"
 import { maskKeptText } from "../kept-masks"
+import { getTlsConfig } from "../network/tls"
 import { vaultOwnerFacts } from "../repos/share-review"
 import { openJson, sealJson } from "../sealed"
 import { supportEndpoint } from "../upstream"
@@ -598,7 +599,7 @@ async function handOver(
   ctx: VaultContext,
   config: SupportConfig,
   report: Report,
-  email: string,
+  { email, vouched }: { email: string; vouched: boolean },
 ): Promise<{
   issue: number | null
   host: string
@@ -616,7 +617,7 @@ async function handOver(
     const endpoint = await supportEndpoint(ctx, config.direct)
     const { issue, merged } = await requestReport(
       endpoint,
-      { reporter: config.reporter, text: report.outgoing },
+      { reporter: config.reporter, text: report.outgoing, vouched },
       sendKey,
       signal,
     )
@@ -649,9 +650,15 @@ async function hasIssue(
     .some((report) => report.issue === issue && report.host === host)
 }
 
-/** The email addresses of the owner's servers, to choose one for answers. */
+/**
+ * Email addresses PCP has of the owner's, to choose one for answers: the one
+ * they gave for HTTPS first, then those of their servers. Offered, never
+ * filled in: they gave them for something else.
+ */
 export async function knownEmails(ctx: VaultContext): Promise<string[]> {
-  return (await vaultOwnerFacts(ctx)).emails
+  const [tls, facts] = await Promise.all([getTlsConfig(), vaultOwnerFacts(ctx)])
+
+  return [...new Set([...(tls?.email ? [tls.email] : []), ...facts.emails])]
     .filter((email) => email.length <= SUPPORT_MAX_EMAIL_CHARS)
     .slice(0, SUPPORT_EMAILS_OFFERED)
 }
@@ -680,14 +687,21 @@ export async function sendReport(
 /**
  * Sends a waiting report for an assistant the owner's level lets through,
  * exactly as it read it (`basis`), with the email address the owner set.
+ * `ownerAllowed`: the owner read this very report on the request and said yes.
  */
 export async function sendAssistantReport(
   ctx: VaultContext,
   report: AssistantReport,
   basis: string,
+  ownerAllowed = false,
 ): Promise<AssistantReport> {
   const { email } = await readSupportConfig(ctx)
-  await deliver(ctx, report.id, { basis, email: email ?? "", assistant: true })
+  await deliver(ctx, report.id, {
+    basis,
+    email: email ?? "",
+    assistant: true,
+    ownerAllowed,
+  })
   return { ...(await readReport(ctx, report.id))!, own: report.own }
 }
 
@@ -706,7 +720,10 @@ function assistantSends(ctx: VaultContext): Promise<number> {
 async function deliver(
   ctx: VaultContext,
   id: string,
-  how: { basis: string; email: string; assistant?: true } | { auto: true },
+  how:
+    | { basis: string; email: string; assistant?: false }
+    | { basis: string; email: string; assistant: true; ownerAllowed: boolean }
+    | { auto: true },
 ): Promise<void> {
   const byAssistant = "basis" in how && how.assistant === true
   const config = await requireOn(ctx)
@@ -780,11 +797,14 @@ async function deliver(
     }
 
     const email = "basis" in how ? how.email : ""
+    // Only what the owner read and let go: never what a level or the AI
+    // agent let through, whose words a stranger's text may have shaped.
+    const vouched = "basis" in how && (!how.assistant || how.ownerAllowed)
     const { issue, host, merged, confirm } = await handOver(
       ctx,
       config,
       report,
-      email,
+      { email, vouched },
     )
     const joined =
       merged || (issue !== null && (await hasIssue(ctx, id, host, issue)))
