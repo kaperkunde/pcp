@@ -814,13 +814,16 @@ secrets, your name) and shows you everything that is sent, to the letter,
 before anything leaves. You can still change the text, or discard it.
 
 Press **Send**, and PCP hands the report to its public support page. Fill in
-your email address if you want answers. The support page may need one: it then
-mails you a link, and the report arrives only once you open it. If no mail
-comes, check the address on the report's page and send it again.
+your email address if you want answers, or pick one your servers use. PCP
+remembers it for the next reports unless you untick that. The support page may
+need one: it then mails you a link, and the report arrives only once you open
+it. If no mail comes, check the address on the report's page and send it again.
+Once it arrived, the report's page says where, under which number, and whether
+PCP knows that it was reported before.
 
-You can also take it there yourself: **Copy and open the support page** copies
-the text and opens the page, where you paste it. Under **Where reports go**
-you can:
+Where PCP cannot send it, you can take it there yourself: **Copy and open the
+support page** copies the text and opens the page, where you paste it. Under
+**Where reports go** you can:
 
 - set another support page, for your own version of PCP;
 - fill in the address and key of a [Kaido](https://github.com/kaperkunde/kaido)

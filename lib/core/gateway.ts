@@ -7752,7 +7752,7 @@ export function buildGatewayServer(
             text:
               report.status === "sent" && report.confirm?.for === "arrives"
                 ? "This report was sent. PCP's support gets it once the owner opens the link that was mailed to them; PCP cannot see whether they did."
-                : REPORT_OUTCOMES[report.status],
+                : `${REPORT_OUTCOMES[report.status]}${report.status === "sent" && report.issue ? ` Its number there is ${report.issue}.` : ""}`,
           },
         )
       }

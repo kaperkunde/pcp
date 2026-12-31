@@ -53,8 +53,9 @@ Consequences worth knowing:
 - A report about PCP itself (Support) leaves your PCP only on your press
   (or an assistant's call you allow, below),
   after you read all of it: PCP sends it to its public support page, with your
-  email address only if you fill it in, or to an address and with a key you
-  filled in; or you carry it to the page yourself.
+  email address only if you fill it in (PCP remembers it for the next ones
+  unless you untick that), or to an address and with a key you filled in; or
+  you carry it to the page yourself where PCP cannot send it.
   PCP takes out what looks private first, but it cannot recognise everything:
   read it. Problems your AI agent runs into go by themselves only if you turn
   that on, and then hold nothing the agent or a request wrote.
