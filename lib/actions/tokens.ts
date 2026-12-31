@@ -281,7 +281,7 @@ export async function setToolAccessAction(
 export async function endAllowanceAction(
   tokenId: string,
   target:
-    | { kind: "tool"; serverId: string; toolName: string }
+    | { kind: "tool"; serverId: string; toolName: string; session?: string }
     | { kind: "site"; host: string }
     | { kind: "secret"; secretId: string; origin: string },
 ): Promise<ActionState> {
@@ -303,6 +303,7 @@ export async function endAllowanceAction(
               kind: "tool",
               serverId: String(target?.serverId),
               toolName: String(target?.toolName),
+              ...(target?.session ? { session: String(target.session) } : {}),
             },
     )
     return {}

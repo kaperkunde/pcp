@@ -865,6 +865,7 @@ export async function wipeVault(
   // Nor are tools and sites allowed for a while: an answer to a request,
   // for the tokens this restore replaces, and over within hours.
   await tx.apiTokenToolAllowance.deleteMany(byToken)
+  await tx.apiTokenSessionAllowance.deleteMany(byToken)
   await tx.apiTokenSiteAllowance.deleteMany(byToken)
   await tx.apiTokenSecretAllowance.deleteMany(byToken)
   await tx.memory.deleteMany(byVault)

@@ -57,7 +57,6 @@ import { getAccessProposal, getPermissionView } from "@/lib/core/permissions"
 import type { PermissionView } from "@/lib/core/permissions"
 import type { ServerKind } from "@/lib/core/servers"
 import { publicUrlFor } from "@/lib/server/public-url"
-import { askerCode } from "@/lib/core/clients/askers"
 import { requireContext } from "@/lib/server/session"
 import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 import { cn } from "@/lib/utils"
@@ -145,7 +144,6 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
-  const session = askerCode(view.askedBy)
 
   // A hand-over is answered on its tab while the tab is open. Only whether
   // it is open is asked: nothing here waits for its page to answer.
@@ -243,7 +241,17 @@ export default async function PermissionPage({
             </Link>{" "}
             {pending ? "is asking" : "asked"} ·{" "}
             <RelativeDate value={view.createdAt} />
-            {session ? ` · Session ${session}` : null}
+            {view.asker ? (
+              <>
+                {` · Session ${view.asker.code}`}
+                {view.asker.app ? ` of ${view.asker.app}` : null}
+                {view.asker.since ? (
+                  <>
+                    , first seen <RelativeDate value={view.asker.since} />
+                  </>
+                ) : null}
+              </>
+            ) : null}
           </span>
         </div>
 
@@ -377,6 +385,7 @@ export default async function PermissionPage({
               id={view.id}
               revision={view.revision}
               decisions={view.decisions}
+              session={view.asker?.code ?? null}
               secret={
                 view.secretChange?.action === "rotate"
                   ? {

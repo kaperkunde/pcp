@@ -24,6 +24,7 @@ import {
   forgetChannels,
   hold,
   noteApproval,
+  pageOf,
   postTurn,
   setCallState,
   speak,
@@ -554,6 +555,13 @@ describe("joining a session that is there", () => {
     const speaker = speakerChannel(ctx.vaultId, "its-token", idIn(message!))
     expect(speaker).toBe(channel())
     expect(speaker.voiceId).toBe(VOICE)
+  })
+
+  it("knows where that session is shown", async () => {
+    const url = "https://claude.ai/code/session_old"
+    one.status = { state: "waiting", session: { id: "session_old", url } }
+    await join("session_old", oneId)
+    expect(pageOf(channel())).toBe(url)
   })
 
   it("refuses one that is over", async () => {

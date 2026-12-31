@@ -3,10 +3,19 @@ import { randomUUID } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  endAllowance,
+  listTokenAllowances,
+  type TokenAllowance,
+} from "./allowances"
 import { createApiToken, resolveApiToken } from "./api-tokens"
 import { writeScriptAccess } from "./browser-scripts"
 import { createBrowserServer } from "./browser/server"
 import { OwnerNeeded } from "./browser/types"
+import { requestClient } from "./client-hello"
+import { detectClient } from "./clients/detect"
+import { makeSessionHandle } from "./clients/session-handle"
+import { SESSION_ALLOW_MINUTES } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { prepareFetch } from "./fetch/request"
@@ -18,6 +27,7 @@ import {
 import {
   checkPermission,
   decidePermission,
+  getPermissionView,
   settledNote,
   withdrawPermission,
   withPermission,
@@ -149,7 +159,7 @@ async function statusOf(id: string): Promise<string> {
 
 function answer(
   id: string,
-  decision: "always" | "allow_for" | "allow_once",
+  decision: "always" | "allow_for" | "allow_session" | "allow_once",
   executor: PermissionExecutor,
   settled?: SettledWith,
 ) {
@@ -609,5 +619,140 @@ describe("an answer that leaves a standing rule for a site", () => {
     await answer(first, "always", executor)
 
     expect(await statusOf(request)).toBe("pending")
+  })
+})
+
+describe("Allow for this session", () => {
+  /** The token as a session with this handle calls it. */
+  const as = (scope: GatewayScope, handle: string): GatewayScope => ({
+    ...scope,
+    client: detectClient(
+      { ...scope, clientProfile: null },
+      requestClient(
+        JSON.stringify({
+          method: "tools/call",
+          params: { arguments: { session: handle } },
+        }),
+        // The same connection for every session: chats may share one.
+        new Headers({ "mcp-session-id": "shared" }),
+      ),
+    ),
+  })
+  const levelFor = async (scope: GatewayScope, tool: string, now?: Date) =>
+    (await loadGatewayServers(scope, now))
+      .find((server) => server.id === serverId)!
+      .tools.find((entry) => entry.name === tool)!.access
+  const offered = async (id: string) =>
+    (await getPermissionView(ctx, id, {
+      publicUrl: PUBLIC_URL,
+    }))!.decisions.map((decision) => decision.value)
+
+  it("covers the session that asked alone, for the tool, until it runs out or ends", async () => {
+    const token_ = await token("Claude")
+    const one = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const two = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const { calls, executor } = stub()
+    const first = await ask(one, "create_ref", { ref: "a" })
+    const mine = await ask(one, "create_ref", { ref: "b" })
+    const theirs = await ask(two, "create_ref", { ref: "c" })
+
+    expect(await offered(first)).toContain("allow_session")
+    await answer(first, "allow_session", executor)
+
+    // It ran, and so did what the same session waited for; not the other's.
+    expect(calls.map((call) => call.args.ref)).toEqual(["a", "b"])
+    expect(await statusOf(mine)).toBe("executed")
+    expect(await statusOf(theirs)).toBe("pending")
+
+    expect(await levelFor(one, "create_ref")).toBe("allowed")
+    expect(await levelFor(one, "delete_ref")).toBe("ask")
+    expect(await levelFor(two, "create_ref")).toBe("ask")
+    expect(await levelFor(token_, "create_ref")).toBe("ask")
+    expect(
+      await levelFor(
+        one,
+        "create_ref",
+        new Date(Date.now() + (SESSION_ALLOW_MINUTES + 1) * 60_000),
+      ),
+    ).toBe("ask")
+
+    // Never over a block.
+    await writeToolAccess(
+      ctx,
+      token_.tokenId,
+      serverId,
+      "create_ref",
+      "blocked",
+    )
+    expect(await levelFor(one, "create_ref")).toBe("blocked")
+    await writeToolAccess(ctx, token_.tokenId, serverId, "create_ref", "ask")
+
+    const [allowance] = await listTokenAllowances(ctx, token_.tokenId)
+    expect(allowance).toMatchObject({ kind: "tool", toolName: "create_ref" })
+    await endAllowance(
+      ctx,
+      token_.tokenId,
+      allowance as Extract<TokenAllowance, { kind: "tool" }>,
+    )
+    expect(await levelFor(one, "create_ref")).toBe("ask")
+  })
+
+  it("is not offered or taken where PCP does not know the one session", async () => {
+    const token_ = await token("Claude")
+    const { calls, executor } = stub()
+    const other = await token("Other")
+    const refused = async (id: string) => {
+      expect(await offered(id)).not.toContain("allow_session")
+      expect(textOf(await answer(id, "allow_session", executor))).toContain(
+        "not one of the answers",
+      )
+    }
+
+    // A connection's id alone, and another token's handle.
+    await refused(await ask(as(token_, "ps_made_up"), "create_ref", { ref: 1 }))
+    await refused(
+      await ask(
+        as(token_, makeSessionHandle(ctx.dek, other.tokenId)),
+        "create_ref",
+        { ref: 2 },
+      ),
+    )
+
+    // Asked by a second session while the owner had the page open.
+    const one = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const two = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const id = await ask(one, "create_ref", { ref: 3 })
+    expect(await offered(id)).toContain("allow_session")
+    expect(await ask(two, "create_ref", { ref: 3 })).toBe(id)
+    await refused(id)
+
+    expect(calls).toEqual([])
+    expect(await db().apiTokenSessionAllowance.count()).toBe(0)
+  })
+
+  it("shows the owner the session and keeps its handle to itself", async () => {
+    const token_ = await token("Claude")
+    const handle = makeSessionHandle(ctx.dek, token_.tokenId, Date.now() - 5000)
+    const scope = as(token_, handle)
+    const id = await ask(
+      { ...scope, client: { ...scope.client!, name: "claude-ai" } },
+      "create_ref",
+      { ref: "a" },
+    )
+    const view = (await getPermissionView(ctx, id, { publicUrl: PUBLIC_URL }))!
+
+    expect(view.asker).toMatchObject({ app: "claude-ai" })
+    expect(view.asker!.code).toMatch(/^[0-9A-F]{4}$/)
+    expect(Date.now() - view.asker!.since!.getTime()).toBeGreaterThan(4000)
+    expect(JSON.stringify(view)).not.toContain(handle)
+
+    // Over another connection it is still its own request.
+    const again: GatewayScope = {
+      ...scope,
+      client: { ...scope.client!, sessionKey: `${token_.tokenId}\nelsewhere` },
+    }
+    expect(
+      textOf(await checkPermission(again, id, { waitMs: 1 })),
+    ).not.toContain("another")
   })
 })

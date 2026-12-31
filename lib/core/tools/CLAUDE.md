@@ -44,8 +44,12 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   (`withStructuredJson`), and link style. The client last seen is `api_token.client_seen`
   (its own name, version, profile, time), never the request log.
 - Sessions that share a token are told apart where their client gives
-  anything to tell by (`lib/core/clients/askers.ts`): a request keeps who
-  asked, and whatever tells an assistant of a request (a note, a list, the
+  anything to tell by (`lib/core/clients/askers.ts`), else by the session
+  handle `search` gives and every entry takes as `session`
+  (`clients/session-handle.ts`: an HMAC under the vault key, bound to the
+  token). A handle is read with the request (`clients/detect.ts`), goes to no
+  tool, log, page or stored row (a hash of it does), and is never required. A
+  request keeps who asked, and whatever tells an assistant of a request (a note, a list, the
   phone) goes by `whose`: another conversation's is left out, and one that may
   be another session's is said to be, never "yours".
 - A client lists PCP's entries only (#113, `tools/serve.ts listOnly`):

@@ -52,6 +52,17 @@ describe("the machine's own Chromium", () => {
     ).toBe("/mine")
   })
 
+  it("is not named where the variable is set to nothing", () => {
+    writeFileSync(machines, "")
+
+    expect(
+      named({
+        PLAYWRIGHT_BROWSERS_PATH: dir,
+        PLAYWRIGHT_CHROMIUM_EXECUTABLE: "",
+      }),
+    ).toBe("")
+  })
+
   it("is not named where the machine has none", () => {
     expect(named({ PLAYWRIGHT_BROWSERS_PATH: dir })).toBeUndefined()
     expect(named({})).toBeUndefined()

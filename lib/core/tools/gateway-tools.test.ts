@@ -17,6 +17,7 @@ import {
   STANDING_LEAD,
   TRY_PROGRAM_RULE,
   type GatewayScope,
+  SESSION_HANDLE_LEAD,
 } from "../gateway"
 import { db } from "../db"
 import { decidePermission } from "../permissions"
@@ -775,7 +776,7 @@ describe("PCP's own tools", () => {
       '"limit" is 500, but the inputSchema says at most 50.',
     )
     expect(text).toContain(
-      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit, schemas, searches).',
+      '"colour" is not an argument of this tool (it takes: query, ref, server, kind, limit, schemas, session, searches).',
     )
     expect(appendRequestLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1546,6 +1547,7 @@ describe("once a session, for the app on the other end (#53)", () => {
       manageEndpoints = false,
       reuse,
       conversation,
+      session,
     }: {
       keepMemories?: boolean
       instructions?: boolean
@@ -1554,6 +1556,8 @@ describe("once a session, for the app on the other end (#53)", () => {
       reuse?: { id: string; token: string }
       /** A tool call of this ChatGPT conversation, not an initialize. */
       conversation?: string
+      /** A tool call that passes this session handle. */
+      session?: string
     } = {},
   ): Promise<Client> {
     const { id, token } =
@@ -1581,10 +1585,12 @@ describe("once a session, for the app on the other end (#53)", () => {
                   method: "tools/call",
                   params: { _meta: { "openai/session": conversation } },
                 }
-              : {
-                  method: "initialize",
-                  params: { clientInfo: { name: `app-${profile}` } },
-                }),
+              : session
+                ? { method: "tools/call", params: { arguments: { session } } }
+                : {
+                    method: "initialize",
+                    params: { clientInfo: { name: `app-${profile}` } },
+                  }),
           }),
           new Headers(),
         ),
@@ -1602,9 +1608,76 @@ describe("once a session, for the app on the other end (#53)", () => {
     name: string,
     args: Record<string, unknown>,
   ): Promise<string[]> {
+    return (await allTexts(on, name, args)).flatMap((text) => {
+      if (!text.startsWith(SESSION_HANDLE_LEAD)) return [text]
+      // A text of its own, or the standing rules' first line.
+      const rest = text.split("\n").slice(1).join("\n")
+      return rest ? [rest] : []
+    })
+  }
+
+  /** The same with the session handle a search gives. */
+  async function allTexts(
+    on: Client,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<string[]> {
     const result = await on.callTool(entryCall(name, args))
     return (result.content as Array<{ text: string }>).map((part) => part.text)
   }
+
+  it("gives a search a session handle until it passes one, but not where the client names the conversation", async () => {
+    const app = await connectAs("generic", { keepMemories: false })
+    const handleIn = (texts: string[]) =>
+      /\bps_[a-z2-7]+/.exec(texts.join("\n"))?.[0]
+
+    // With the standing rules, and with any other search.
+    expect(handleIn(await allTexts(app, "search", {}))).toBeDefined()
+    const handle = handleIn(await allTexts(app, "search", { query: "memory" }))
+    expect(handle).toBeDefined()
+    await app.close()
+
+    // The request that passes it is known by it: it gets no other, beside a
+    // ref and a list of searches too.
+    const known = await connectAs("generic", {
+      keepMemories: false,
+      reuse: made,
+      session: handle,
+    })
+    for (const args of [
+      {},
+      { query: "memory" },
+      { ref: "check_permission" },
+      { searches: [{ query: "memory" }] },
+    ]) {
+      const said = await allTexts(known, "search", { ...args, session: handle })
+      expect(said).toHaveLength(1)
+      expect(said[0]).not.toContain("ps_")
+      expect(said[0]).not.toContain("do not fit")
+    }
+    expect(
+      (
+        await allTexts(known, "search", {
+          ref: "check_permission",
+          limit: 3,
+          session: handle,
+        })
+      )[0],
+    ).toContain("do not fit")
+    // One of PCP's own tools by name takes it as well, and never sees it.
+    const listed = await known.callTool({
+      name: "execute_read",
+      arguments: { tool: "list_token_groups", session: handle },
+    })
+    expect(listed.isError).not.toBe(true)
+    await known.close()
+
+    const chatgpt = await connectAs("chatgpt", { conversation: "v1/one" })
+    expect(
+      handleIn(await allTexts(chatgpt, "search", { query: "memory" })),
+    ).toBeUndefined()
+    await chatgpt.close()
+  })
 
   it("reminds search once to read the owner's rules, until search with no arguments runs", async () => {
     const generic = await connectAs("generic")

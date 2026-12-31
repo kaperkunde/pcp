@@ -61,6 +61,10 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   only, each link apart with the site it opens, no link left in the text, a
   `show` event and never an `approval`, only to an app that said it can
   (`show`).
+  What the session's own app refused (auto mode, `speak`'s `blocked`) only the
+  owner clears, in that session and by hand: PCP words the statement
+  (`show.ts blockedContent`) and never sends it, nor passes relayed words off as
+  typed by them, and it answers no request of PCP's.
   A line the session wrote before it read the owner's newest words is not said
   (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
   per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if

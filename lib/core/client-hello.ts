@@ -38,6 +38,15 @@ const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
  */
 const CONVERSATION_META = "openai/session"
 /**
+ * Codex's ids on a tool call: `sessionId` at the top of `_meta`, and the same
+ * in the turn's metadata, which only Codex sends. sessionId is a common name,
+ * so it is read only beside that. A subagent has a thread id of its own and
+ * its parent's session id, and counts as its parent.
+ */
+const CODEX_TURN_META = "x-codex-turn-metadata"
+const CODEX_SESSION_META = "sessionId"
+const CODEX_TURN_SESSION = "session_id"
+/**
  * The id PCP gives a connection at initialize, which MCP has the client send
  * back on every later request (until revision 2026-07-28, which has none).
  */
@@ -84,10 +93,19 @@ function capabilities(declared: unknown): Record<string, string[]> {
 /**
  * The conversation a request's `_meta` names, as a hash (the id itself is
  * kept nowhere), or undefined without a usable id. The client's own word: it
- * picks what PCP says once (clients/sessions.ts) and grants nothing.
+ * picks what PCP says once (clients/sessions.ts) and which session the owner
+ * allowed a tool for (allowances.ts), always within the token.
  */
 function conversation(meta: Record<string, unknown>): string | undefined {
-  return hashedId(meta[CONVERSATION_META])
+  const turn = meta[CODEX_TURN_META]
+
+  return (
+    hashedId(meta[CONVERSATION_META]) ??
+    (isObject(turn)
+      ? (hashedId(meta[CODEX_SESSION_META]) ??
+        hashedId(turn[CODEX_TURN_SESSION]))
+      : undefined)
+  )
 }
 
 function hashedId(id: unknown): string | undefined {
@@ -163,7 +181,7 @@ export type ClientSeen = {
   client?: ClientInfo
   protocolVersion?: string
   capabilities?: Record<string, string[]>
-  /** It named its conversation (`CONVERSATION_META`); never the id. */
+  /** It named its conversation (`conversation`); never the id. */
   conversation?: true
   userAgent?: string
   /** The values of `LABEL_HEADERS` the request carried. */
@@ -220,13 +238,16 @@ export function clientSeen(
  * in the request's `_meta`, its user agent and the values of the headers
  * that label it. Whether it is an initialize, which starts a session, and
  * the conversation it names and the connection it came over, hashed, where
- * the client sends one. `given` is the id PCP is giving this initialize.
+ * the client sends one. `session` is what a tool call passed as its session
+ * handle, unchecked (clients/session-handle.ts). `given` is the id PCP is
+ * giving this initialize.
  */
 export type RequestClient = {
   initialize: boolean
   client?: ClientInfo
   conversation?: string
   connection?: string
+  session?: string
   userAgent?: string
   labels: Record<string, string>
 }
@@ -250,12 +271,17 @@ export function requestClient(
         : undefined
   const named = conversation(meta)
   const connection = hashedId(given ?? headers.get(CONNECTION_HEADER))
+  const args =
+    message?.method === "tools/call" && isObject(params.arguments)
+      ? params.arguments
+      : {}
 
   return {
     initialize,
     ...(client?.name ? { client } : {}),
     ...(named ? { conversation: named } : {}),
     ...(connection ? { connection } : {}),
+    ...(typeof args.session === "string" ? { session: args.session } : {}),
     userAgent: text(headers.get("user-agent") ?? undefined),
     labels,
   }

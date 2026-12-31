@@ -193,6 +193,25 @@ describe("requestClient", () => {
     ).toBeNull()
   })
 
+  it("reads Codex's session id, by the turn metadata only Codex sends", () => {
+    const call = (meta: Record<string, unknown>) =>
+      requestClient(
+        JSON.stringify({ method: "tools/call", params: { _meta: meta } }),
+        new Headers(),
+      ).conversation
+    const turn = { session_id: "s-1", thread_id: "t-2" }
+    const id = call({
+      sessionId: "s-1",
+      threadId: "t-2",
+      "x-codex-turn-metadata": turn,
+    })
+
+    expect(id).toMatch(/^[0-9a-f]{64}$/)
+    expect(call({ "x-codex-turn-metadata": turn })).toBe(id)
+    // Another client's sessionId may mean anything, a connection say.
+    expect(call({ sessionId: "s-1" })).toBeUndefined()
+  })
+
   it.each([
     [""],
     ["  "],
