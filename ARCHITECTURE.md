@@ -2192,6 +2192,16 @@ another one reads:
   and are read by it alone. Writing one needs nobody's say: it is that
   assistant's own notebook, no more trusted than the client's built-in
   memory.
+- **Group memories** (`/memories/@group/…`, `visibility` `group` with
+  `memory.group_id`) are kept by a group of tokens: its members read, write,
+  rename and delete them without asking, since the owner put them together,
+  and no other token sees them. `groupOf` (`token-group-rows.ts`) reads which
+  group a token is in with every read, and again in the transaction of every
+  write, so a token taken out loses them at once; a write also goes only onto
+  the memory as the writer read it. `@group` starts with a character no path
+  may start with, so it hides no memory there was. Renaming moves one between
+  a token's own and its group's. When the group is deleted they stay
+  (`ON DELETE SET NULL`), the owner's alone. `token_id` says who wrote one last.
 - **Shared memories** (`/memories/shared/…`) are read by every token that
   keeps memories. An assistant can only ask: creating one, sharing one of its
   own, and changing, renaming or deleting a shared one are permission
@@ -2203,8 +2213,8 @@ another one reads:
   `decideMemoryAsk` re-reads the memory and writes only if it is still what
   the owner was shown. The owner writes, moves and deletes memories freely on
   the Memories page, one at a time or picked together: `setMemoriesAccess`
-  gives the picked memories to all tokens (`visibility = shared`) or to one
-  token that is alive and keeps memories (`private`, `token_id` set to it), and
+  gives the picked memories to all tokens (`visibility = shared`), to a group
+  that keeps memories (`group`, `group_id` set to it) or to one token that is alive and keeps memories (`private`, `token_id` set to it), and
   `deleteMemories` deletes them. Only the audience changes, so nothing is
   re-encrypted. It is one transaction, checked first against the vault as it
   would be after the change (a path taken, a text too long to share), so it
@@ -2232,8 +2242,8 @@ another one reads:
   keep it for the assistant that asked. An assistant can only ask for it
   (`create` under `/memories/shared/` with `every: true` starts the toggle
   ticked); the mark is the owner's answer, never the assistant's ask. A
-  shared one goes into every keeping token's instructions, a private one
-  into its own token's.
+  shared one goes into every keeping token's instructions, a group's into its
+  members', a private one into its own token's.
   Its text is at most 2,000 characters, and the instructions carry at most
   8,000 characters of them and name the rest. Clients do not always pass
   the instructions on whole (Claude Code cuts them short; claude.ai showed
@@ -2348,7 +2358,7 @@ the owner's or one they read:
   name one `skill:mine/<name>`, the instructions list it as "(Your own.)",
   and search's ref frames it as the assistant's own, never as approved), and the
   owner, on the Skills page, marked with the token's name, where they read,
-  edit, delete and share it (`shareSkill`: theirs from then on). An own
+  edit, delete and give it to others (`setSkillAccess`: shared, it is theirs from then on). An own
   skill's name is unique among that token's own (at most `MAX_OWN_SKILLS`,
   which count toward `MAX_SKILLS`) and may be a shared skill's too: the path
   tells them apart, and `mine` is no skill's name. Renaming one out of
@@ -2362,7 +2372,19 @@ the owner's or one they read:
   named (a review, an exclusion, an import onto it). A deleted token's own
   skills stay (`ON DELETE SET NULL`), seen by no token and holding no name:
   the owner's alone, marked "From a deleted token".
-- **Exported** as rows (`skill` with its `visibility` and `token_id`,
+- **A group's skills.** The same for a group of tokens, at
+  `/skills/@group/<name>/` (`visibility` `group`, `skill.group_id`; the ref
+  `skill:@group/<name>`): every member sees and writes them at once, with
+  membership read as for a group's memories and each write only onto the
+  version it was made from. The frame says the owner has not approved it, and
+  the instructions name it without its description, which another assistant
+  wrote. Names are unique per group (at most `MAX_OWN_SKILLS`). Renaming moves
+  one between a member's own and the group's, or asks the owner to share it
+  (`skill_change` with `share` and `group`), refused if the asker left the
+  group meanwhile. The owner gives any skill to everyone, a group or one token
+  on its page (`setSkillAccess`): one taken from everyone leaves every token's
+  list, and has to be unlinked from a linked repository first.
+- **Exported** as rows (`skill` with its `visibility`, `token_id` and `group_id`,
   `api_token_skill`, `all_skills`); an older file restores with none, every
   token seeing every skill, and an older file's skills as shared. Deleting
   the vault wipes them.

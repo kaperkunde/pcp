@@ -14,8 +14,9 @@ export const metadata: Metadata = { title: "Skills" }
 /**
  * The owner's skills: procedures assistants follow when a task matches.
  * Each one opens on a page of its own, where it is edited. An assistant's
- * own skills (lib/core/skills.ts, /skills/mine/) are listed too, marked
- * with the token that keeps them.
+ * own skills (lib/core/skills.ts, /skills/mine/) and a group's
+ * (/skills/@group/) are listed too, marked with the token or group that
+ * keeps them.
  */
 export default async function SkillsPage() {
   const ctx = await requireContext()
@@ -25,7 +26,7 @@ export default async function SkillsPage() {
     <>
       <PageHeader
         title="Skills"
-        description="Procedures your assistants follow when a task matches: how you want a kind of task done. Each assistant sees them by name and description, and reads one whole before such a task. An assistant changes a skill only after you agree to exactly what it would become. An assistant that keeps memories may also keep skills of its own, which only it sees, marked here with its name."
+        description="Procedures your assistants follow when a task matches: how you want a kind of task done. Each assistant sees them by name and description, and reads one whole before such a task. An assistant changes a skill only after you agree to exactly what it would become. An assistant that keeps memories may also keep skills of its own, which only it sees, and a group of assistants skills that all of them see and change; both are marked here with the name."
         action={<SkillAddDialog />}
       />
       <ListSection
@@ -52,13 +53,17 @@ export default async function SkillsPage() {
                 href={`/skills/${skill.id}`}
                 icon={<IconTile icon={ListChecks} />}
                 title={
-                  skill.visibility === "private" ? (
+                  skill.visibility !== "shared" ? (
                     <span className="flex flex-wrap items-center gap-2">
                       {skill.name}
                       <Badge variant="secondary">
-                        {skill.tokenName
-                          ? `${skill.tokenName}'s own`
-                          : "From a deleted token"}
+                        {skill.visibility === "group"
+                          ? skill.groupName
+                            ? `Group ${skill.groupName}`
+                            : "From a deleted group"
+                          : skill.tokenName
+                            ? `${skill.tokenName}'s own`
+                            : "From a deleted token"}
                       </Badge>
                     </span>
                   ) : (

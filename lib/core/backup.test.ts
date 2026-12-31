@@ -1731,6 +1731,54 @@ describe("restoring", { timeout: 60_000 }, () => {
     ).rejects.toThrow("a token is missing")
   })
 
+  it("carries what a group keeps with its group, and refuses one no group keeps", async () => {
+    const { ctx, token } = await populate()
+    const { tokenId } = (await resolveApiToken(token))!
+    const { id: groupId } = await createTokenGroup(ctx, {
+      name: "Chats",
+      baseId: tokenId,
+    })
+    await runMemoryCommand(
+      { ctx, tokenId },
+      { command: "create", path: "/memories/@group/a.md", file_text: "Hi." },
+    )
+    await runSkillCommand(
+      { ctx, tokenId, skillIds: null },
+      {
+        command: "create",
+        path: "/skills/@group/diary/SKILL.md",
+        file_text: "---\nname: diary\ndescription: Keep a diary.\n---\nWrite.",
+      },
+    )
+    const before = [await listMemories(ctx), await listSkills(ctx)]
+    expect(before[1]![0]).toMatchObject({ visibility: "group", groupId })
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const { payload } = await readExport(file, EXPORT_PASSWORD)
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect([await listMemories(ctx), await listSkills(ctx)]).toEqual(before)
+
+    for (const [groupIdNow, visibility] of [
+      [tokenId, "group"],
+      [groupId, "shared"],
+    ]) {
+      const broken = await openRaw(file, EXPORT_PASSWORD)
+      Object.assign((broken.tables.skills as Record<string, unknown>[])[0]!, {
+        groupId: groupIdNow,
+        visibility,
+      })
+      await expect(
+        readExport(
+          await encodeExport(broken, EXPORT_PASSWORD),
+          EXPORT_PASSWORD,
+        ),
+      ).rejects.toThrow(/group/)
+    }
+  })
+
   it("refuses a file whose token sees a skill it does not carry", async () => {
     const { ctx, token } = await populate()
     const { tokenId } = (await resolveApiToken(token))!

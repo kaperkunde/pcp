@@ -187,6 +187,68 @@ test("a site is shared with the group only with a level of its own", async ({
   await expect(row.getByText("from its group")).toBeVisible()
 })
 
+test("the group keeps memories and skills its assistants write, which the owner gives away", async ({
+  page,
+  baseURL,
+}) => {
+  const memory = `/memories/@group/plan-${RUN}.md`
+  const skill = `plan-${RUN}`
+  const run = async (token: string, args: Record<string, unknown>) =>
+    toolText(await callTool(baseURL!, token, "memory", args))
+
+  await page.goto(groupPath)
+  await page.getByRole("switch", { name: /^Keep memories/ }).check()
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved." }),
+  ).toBeVisible()
+
+  // One writes, the other changes it: nobody is asked.
+  expect(
+    await run(first.token, {
+      command: "create",
+      path: memory,
+      file_text: "Post the cards on Monday.",
+    }),
+  ).toContain(`Saved ${memory}`)
+  expect(
+    await run(second.token, {
+      command: "str_replace",
+      path: memory,
+      old_str: "Monday",
+      new_str: "Tuesday",
+    }),
+  ).toContain(`Saved ${memory}`)
+  expect(
+    await run(first.token, {
+      command: "create",
+      path: `/skills/@group/${skill}/SKILL.md`,
+      file_text: `---\nname: ${skill}\ndescription: Plan the cards.\n---\n\n1. Count them.\n`,
+    }),
+  ).toContain("your group's skill")
+
+  await page.goto("/memories")
+  const row = page.getByTestId("memory").filter({ hasText: memory })
+  await expect(row).toContainText(`Group ${GROUP}`)
+  await expect(row).toContainText("Post the cards on Tuesday.")
+
+  await page.goto("/skills")
+  await page.getByRole("link", { name: new RegExp(skill) }).click()
+  await expect(page.getByText(`kept by the group ${GROUP}`)).toBeVisible()
+  await page.getByLabel("Who the skill is for").selectOption({
+    label: `Only ${SECOND}`,
+  })
+  acceptNextDialog(page)
+  await page.getByRole("button", { name: "Give access" }).click()
+  await expect(page.getByText(`${SECOND}'s own`)).toBeVisible()
+  expect(
+    await run(first.token, { command: "view", path: "/skills" }),
+  ).not.toContain(skill)
+  expect(
+    await run(second.token, { command: "view", path: "/skills/mine" }),
+  ).toContain(skill)
+})
+
 test("deleting the group changes nothing for its assistants", async ({
   page,
   baseURL,

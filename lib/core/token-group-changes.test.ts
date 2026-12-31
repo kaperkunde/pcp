@@ -225,6 +225,7 @@ describe("propose_token_group", () => {
             "Mail, Ask you first → Allowed: send",
             "Run code",
             "Web pages, GET: Ask you first → Allowed",
+            "The memories and skills the group Chats keeps, to read, change and delete without asking",
           ],
           loses: [
             "Mail, Allowed → Ask you first: wipe",

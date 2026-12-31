@@ -202,8 +202,14 @@ test("an assistant keeps a skill of its own, which the owner sees and shares", a
   await row.click()
   await expect(page.getByRole("heading", { name: own })).toBeVisible()
   page.once("dialog", (dialog) => void dialog.accept())
-  await clickHydrated(page.getByRole("button", { name: "Make shared" }))
-  await expect(page.getByRole("button", { name: "Make shared" })).toBeHidden()
+  await expect(async () => {
+    await page.getByLabel("Who the skill is for").selectOption("all")
+    await expect(page.getByRole("button", { name: "Give access" })).toBeEnabled(
+      { timeout: 1_000 },
+    )
+  }).toPass()
+  await page.getByRole("button", { name: "Give access" }).click()
+  await expect(page.getByText(`${TOKEN_NAME}'s own`)).toBeHidden()
 
   const shared = await callTool(baseURL!, token, "describe", {
     ref: `skill:${own}`,
