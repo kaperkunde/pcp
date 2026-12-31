@@ -97,6 +97,45 @@ export function tellsOfLine(turn: KeptTurn, line: string): boolean {
   )
 }
 
+/** How the phone names a line it holds and means to say after these words. */
+const STILL_SAID = /^still said:/i
+/** And one that it drops. */
+const NOT_STARTED = /^not started:/i
+
+/** Whether the phone holds this line, to say it after the owner's words. */
+export function stillSays(turn: KeptTurn, line: string): boolean {
+  const start = bare(line).slice(0, 40)
+  return (
+    start !== "" &&
+    turn.local.some(
+      ({ text }) =>
+        STILL_SAID.test(text) &&
+        bare(text.replace(STILL_SAID, "")).slice(0, 40) === start,
+    )
+  )
+}
+
+/**
+ * The phone's own lines of a turn once these lines were taken back from it:
+ * without the word that it still says them, and without the line it explains
+ * its list with, which comes right before it, where nothing of that is left.
+ */
+export function withoutStillSaid(
+  turn: KeptTurn,
+  lines: string[],
+): KeptTurn["local"] {
+  const listed = ({ text }: { text: string }) =>
+    STILL_SAID.test(text) || NOT_STARTED.test(text)
+  const left = turn.local.filter(
+    (each) =>
+      !lines.some((line) => stillSays({ ...turn, local: [each] }, line)),
+  )
+  if (left.some(listed)) return left
+
+  const explains = turn.local[turn.local.findIndex(listed) - 1]
+  return left.filter((each) => each !== explains || each.kind !== "reply")
+}
+
 /**
  * What was sent along. How to open one stands with it, since most calls have
  * none and a session's rules may be long gone.

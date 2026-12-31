@@ -80,8 +80,9 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   A line the session wrote before it read the owner's newest words is not said
   (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
   per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
-  nothing takes its place; a nod holds nothing back (`turn-text.ts
-changesAnswer`), and a new way to speak goes through it, with a test.
+  nothing takes its place, but for one the phone held and would still say
+  (`turn-text.ts stillSays`), which only the session says again; a nod holds
+  nothing back (`turn-text.ts changesAnswer`), and a new way to speak goes through it, with a test.
   Words that went to a busy session as a message free it by fixed rules in
   `voice/background.ts` alone: its shell work through `background_work`, its
   calls at PCP by answering early (`calls/early.ts releaseCalls`), only those of

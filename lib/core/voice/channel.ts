@@ -42,9 +42,11 @@ import {
   type FallbackLine,
   type SaidLine,
   saidLateNote,
+  stillSays,
   tellsOfLine,
   turnMessage,
   wantsReply,
+  withoutStillSaid,
 } from "./turn-text"
 import {
   type FallbackBody,
@@ -106,7 +108,7 @@ type SayEntry = {
   sentAt: number
   expiresAt: number
   waiters: Set<() => void>
-  /** Taken back unheard, since a turn of the owner's crossed it. */
+  /** Taken back unheard, since the owner spoke before it began. */
   crossed?: boolean
 }
 
@@ -1389,27 +1391,42 @@ function takeBack(channel: Channel, entries: SayEntry[]): void {
 }
 
 /**
- * Lines on their way to the phone as the owner's turn was on its way here:
- * it says them, since it had none to hold when they spoke. They are taken
- * back and the turn tells of them. One that began, or that the phone tells of
- * itself, is left to it.
+ * Lines the owner had not begun to hear when they spoke, which are taken back
+ * so that the first thing they hear next answers them; the turn tells the
+ * session. Some were on their way to the phone as the turn was on its way
+ * here: it had none to hold when they spoke. Those are kept for when the
+ * session says nothing. Others the phone holds, and would say first
+ * (stillSays): those only the session says again. One that began, or that the
+ * phone tells of in another way, is left to it.
  */
 function takeBackCrossed(channel: Channel, turn: KeptTurn): void {
   if (!changesAnswer(turn)) return
 
   const now = Date.now()
-  const crossed = waitingSays(channel).filter(
-    ({ state: at, sentAt, say }) =>
-      at === "waiting" &&
-      now - sentAt < CROSSED_LINE_MS &&
-      turn.answer_to !== say.say_id &&
-      !tellsOfLine(turn, say.text),
+  const waiting = waitingSays(channel).filter(
+    ({ state, say }) => state === "waiting" && turn.answer_to !== say.say_id,
   )
+  const held = waiting.filter(({ say }) => stillSays(turn, say.text))
+  const crossed = waiting.filter(
+    ({ sentAt, say }) =>
+      now - sentAt < CROSSED_LINE_MS && !tellsOfLine(turn, say.text),
+  )
+  const back = waiting.filter(
+    (entry) => held.includes(entry) || crossed.includes(entry),
+  )
+  if (back.length === 0) return
+
+  for (const entry of back) entry.crossed = true
+  takeBack(channel, back)
+  turn.not_said = back.map(({ say }) => firstWords(say.text))
+  if (held.length > 0) {
+    turn.local = withoutStillSaid(
+      turn,
+      held.map(({ say }) => say.text),
+    )
+  }
   if (crossed.length === 0) return
 
-  for (const entry of crossed) entry.crossed = true
-  takeBack(channel, crossed)
-  turn.not_said = crossed.map(({ say }) => firstWords(say.text))
   keep(
     channel,
     // What came with them is on the screen already.

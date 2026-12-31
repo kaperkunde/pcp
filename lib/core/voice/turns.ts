@@ -158,7 +158,7 @@ export type KeptTurn = {
   answer_to: string | null
   option: { id: string; label: string } | null
   files?: TurnFile[]
-  /** The start of each line that crossed it on the way and was taken back. */
+  /** The start of each line taken back, since they spoke before it began. */
   not_said?: string[]
 }
 

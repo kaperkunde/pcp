@@ -5962,6 +5962,10 @@ itself and news without words hold back nothing. A line that was already on its
 way to the phone when the turn came, sent at most `CROSSED_LINE_MS` before and
 not begun, is taken back with `say_cancel`, and the turn names it in `not_said`;
 not where the turn's `local` tells of it, as an app does that holds it itself.
+Where it says there that it will still say the line (`Still said: <text>`), PCP
+takes that back too, however long ago it was sent, so that the first thing the
+owner hears answers what they said last. The turn then has it in `not_said`, no
+longer in `local`, and PCP does not keep it: only the session says it again.
 
 The line is kept, in memory: the session's next line takes its place. If none
 comes in `KEPT_LINE_AFTER_MS`, or the session listens again though it was told,
