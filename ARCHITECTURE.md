@@ -3439,6 +3439,9 @@ folder, holds nothing to speak of; in the container image `/tmp` is a tmpfs
 `--disable-popup-blocking` and `--disable-back-forward-cache`, which
 patchright-core leaves out (script-opened popups reach the gate, and a back
 navigation always loads a document, so the check watch sees its response).
+`--disable-component-extensions-with-background-pages`, left out there too,
+keeps Chromium's built-in extensions from starting workers in the persistent
+profile, which patchright-core trips over when the browser closes early.
 Its user agent is a desktop one without "Headless" when headless, and
 Chromium's own, with its complete client hints, when there is a window (on
 the virtual display or in the desktop app); headless, its `platformVersion`
