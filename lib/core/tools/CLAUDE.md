@@ -50,9 +50,9 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   downloaded from OpenAI's file host alone, its address never repeated or
   logged). Every other tool of PCP's is not registered
   under its name, found by `search` (kind `pcp`) and run by name through the
-  `execute_<tier>` of its own tier (`tool`, with only `arguments` beside
-  it), served as its own call (its validator, its log line, the lead); an
-  entry's tier is its name, never the owner's choice. A new tool of PCP's
+  `execute_<tier>` of its own tier (`tool`, with `arguments` and, for its
+  answer, `fields` and `decode` beside it, never `keep`), served as its own
+  call (its validator, its log line, the lead); an entry's tier is its name, never the owner's choice. A new tool of PCP's
   is one of those behind them, not a new entry. The old names (`describe`,
   `call_tool_<tier>`, `run_code_<tier>`, and each of PCP's own tools by
   its name) are retired: refused as unknown tools, and PCP's own tools

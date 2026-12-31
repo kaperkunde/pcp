@@ -1127,13 +1127,80 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
     expect(both.code).toBe("invalid_arguments")
     expect((await said("execute_read", {})).code).toBe("invalid_arguments")
 
-    // The owner's tools' options are not one of PCP's own tools'.
-    const shaped = await said("execute_read", {
+    // keep is for the owner's tools alone.
+    const kept = await said("execute_read", {
       tool: "check_permission",
-      fields: ["kind"],
+      keep: ["kind"],
     })
-    expect(shaped.code).toBe("invalid_arguments")
-    expect(shaped.texts.join("")).toContain("With tool, execute takes only")
+    expect(kept.code).toBe("invalid_arguments")
+    expect(kept.texts.join("")).toContain("With tool, execute takes only")
+
+    const path = await said("execute_read", {
+      tool: "check_permission",
+      fields: ["requests..id"],
+    })
+    expect(path.isError).toBe(true)
+    expect(path.texts.join("")).toContain("Each of fields is a path of keys")
+  })
+
+  it("cuts the answer of one of PCP's own tools to fields, without the words beside it", async () => {
+    const whole = await said("execute_read", { tool: "get_version" })
+    const { version, channel } = whole.structured as Record<string, unknown>
+    expect(version).toEqual(expect.any(String))
+
+    const cut = await said("execute_read", {
+      tool: "get_version",
+      fields: ["version", "channel"],
+    })
+    expect(cut.isError).toBe(false)
+    expect(cut.texts).toEqual([JSON.stringify({ version, channel })])
+    expect(cut.structured).toBeUndefined()
+
+    // The keys are its outputSchema's, whatever its words are.
+    const listed = await said("execute_read", {
+      tool: "check_permission",
+      fields: ["requests", "kind"],
+    })
+    expect(listed.texts).toEqual([
+      JSON.stringify({ requests: [], kind: "requests" }),
+    ])
+
+    // A path it does not have is named, beside the ones it has.
+    const missing = await said("execute_read", {
+      tool: "get_version",
+      fields: ["version", "nothing"],
+      decode: ["version"],
+    })
+    expect(missing.texts[0]).toContain("Not in the answer: nothing.")
+    expect(missing.texts.join("\n")).toContain("not base64 text")
+    expect(missing.texts.at(-1)).toBe(JSON.stringify({ version }))
+  })
+
+  it("leaves an error, an ask of the owner and an answer in words as they are, whatever fields says", async () => {
+    const failed = await said("execute_read", {
+      tool: "get_wrapper",
+      arguments: { wrapper: "none" },
+      fields: ["name"],
+    })
+    expect(failed.code).toBe("not_found")
+
+    const asked = await said("execute_write", {
+      tool: "request_secret",
+      arguments: { name: "API_KEY", purpose: "To call the API." },
+      fields: ["nothing"],
+    })
+    expect(asked.isError).toBe(false)
+    expect(asked.structured).toMatchObject({ kind: "needs_owner" })
+    expect(asked.texts.join("\n")).toContain(`${PUBLIC_URL}/permissions/`)
+
+    const words = await said("execute_destructive", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+      fields: ["name"],
+    })
+    expect(words.isError).toBe(false)
+    expect(words.texts[0]).toContain("fields was not applied")
+    expect(words.texts.length).toBeGreaterThan(1)
   })
 
   it("refuses PCP's own tools and the old entries by their old names as unknown tools (retired)", async () => {

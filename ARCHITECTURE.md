@@ -6292,13 +6292,16 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   the schema marks base64 (`format: byte`) shows as `string (base64)`.
   First in its answer is the tool's `call_handle` (below).
 - `execute_read`, `execute_write` and `execute_destructive`
-  (`call_handle, arguments, fields?, decode?, keep?`, or `tool, arguments`),
-  one per tier (Tool tiers, below), take no server name. One of the owner's
-  tools is named only by the handle `search` gave with its schema, so a tool is
+  (`call_handle, arguments, fields?, decode?, keep?`, or
+  `tool, arguments, fields?, decode?`), one per tier (Tool tiers, below), take
+  no server name. One of the owner's tools is named only by the handle `search` gave with its schema, so a tool is
   always looked up before it is called; one of PCP's own tools is named by
   `tool`, its bare name (`pcp/<name>` and an app's prefix read as it), with
-  its own `arguments` (and, on `execute_write` and `execute_destructive`,
-  `rerun` with a `reason`) and nothing else. That call is served as the
+  its own `arguments`, `fields` and `decode` for its answer (and, on
+  `execute_write` and `execute_destructive`, `rerun` with a `reason`) and
+  nothing else: `keep` is refused. `fields` and `decode` shape its structured
+  value alone, without the words beside it (`shapedOwnTool`), and leave an
+  error or an answer that asks the owner as it is. That call is served as the
   tool's own (`registerTool`'s `dispatch`): its own validator, its line in
   the request log under its own name, the lead. A Write or Destructive one
   goes through the duplicate guard as a server's tool does (`guardCall` on
