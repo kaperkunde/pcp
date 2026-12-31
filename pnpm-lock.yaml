@@ -209,8 +209,8 @@ importers:
         specifier: 0.2.1
         version: 0.2.1(react@19.3.1)
       '@kaperkunde/pcpgg-protocol':
-        specifier: 0.2.4
-        version: 0.2.4
+        specifier: 0.3.0
+        version: 0.3.0
       '@kaperkunde/security':
         specifier: 0.7.0
         version: 0.7.0
@@ -753,8 +753,8 @@ packages:
       react:
         optional: true
 
-  '@kaperkunde/pcpgg-protocol@0.2.4':
-    resolution: {integrity: sha512-OlaXV6+lddMsABpPgO0Se1J9/uwG11ny81DTB5uAoTQsbv3DgNYjrOpFDwv3SckMPfi8HIzsfJrc9PsHoKPMfQ==}
+  '@kaperkunde/pcpgg-protocol@0.3.0':
+    resolution: {integrity: sha512-h4uoC51J8L21SnNyNs3p/qWqg3yRBQwtPFmne0NeYXCBc/kCmHKk4+Mu8FQ1DLzLEVluZh4b4W1nC1ZFWVLeqA==}
     engines: {node: '>=24'}
 
   '@kaperkunde/security@0.7.0':
@@ -4727,7 +4727,7 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@kaperkunde/pcpgg-protocol@0.2.4':
+  '@kaperkunde/pcpgg-protocol@0.3.0':
     dependencies:
       '@kaperkunde/security': 0.7.0
       ws: 8.23.4
