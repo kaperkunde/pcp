@@ -7,8 +7,9 @@ PCP](../../../ARCHITECTURE.md#reports-about-pcp).
 - Reports about PCP (`lib/core/support/`, the Support page): PCP ships no key
   for a support system. On the owner's press a report goes without one to the
   app of the support page (`support/limits.ts DEFAULT_SUPPORT_PAGE`, `send.ts
-pageReportsUrl`), with an email address only if they fill it in, or they
-  carry it there; or with an address and text secret of the owner's (the
+pageReportsUrl`), with an email address only if they fill it in
+  (one is kept for the next reports only where they left that ticked), or they
+  carry it there where PCP cannot send it; or with an address and text secret of the owner's (the
   vault's `support` setting, the owner's alone; the header from `upstream.ts
 supportEndpoint`), without which nothing goes by itself. Every text
   goes through `scrub.ts`, and leaves only as the owner was shown it

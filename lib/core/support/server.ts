@@ -268,7 +268,7 @@ function done(report: AssistantReport, text: string): CallToolResult {
 function sentWords(report: AssistantReport): string {
   return report.confirm?.for === "arrives"
     ? "Sent, but PCP's support gets it only once the owner opens the link that was mailed to them. Tell them; PCP cannot see whether they did."
-    : `Sent: PCP's support has it${report.issue ? ` as number ${report.issue}` : ""}.`
+    : `Sent: PCP's support has it${report.issue ? ` as number ${report.issue}` : ""}.${report.joined ? " It was reported before, and this was added to it." : ""}`
 }
 
 async function send(

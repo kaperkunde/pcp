@@ -7777,12 +7777,17 @@ one they were shown.
 PCP ships no key. By default, on the owner's press, PCP posts the text to the
 app of the support page, whose Kaido takes reports without one (`send.ts
 pageReportsUrl`: `/<org>/<app>` in the page's address). An email address goes
-along only if the owner fills it in. Where Kaido first wants it confirmed, the
+along only if the owner fills it in: `knownEmails` offers those of their
+servers, and a send with `remember` keeps the address as the setting's `email`
+for the next ones. Where Kaido first wants it confirmed, the
 report is `sent` with `confirm` set: it arrives once the owner opens the
 mailed link, which PCP cannot see, so its page can send it again. The same
 words and address go under the same `Idempotency-Key`, so a second try is not
-a second report. The owner's browser can still take the text to the page, and
-does where the page's address names no app or takes no reports. With an address and a text secret
+a second report. The owner's browser can take the text to the page instead,
+offered where the page's address names no app or a send failed. A report that
+arrived keeps the host, its number and whether it `joined` an older issue: a
+Kaido asked with a key says so, else PCP knows it only from another report of
+the vault with that number there. With an address and a text secret
 of theirs (the vault's `support` setting, the secret a `setting` use), PCP
 posts it to that Kaido's intake API (`send.ts`, the header from
 `upstream.ts supportEndpoint`), with a random id as the reporter. Only then

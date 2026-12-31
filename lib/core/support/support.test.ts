@@ -306,6 +306,53 @@ describe("a report sent without a key", () => {
     ])
   })
 
+  it("keeps the address for the next reports only where the owner said so, once it went", async () => {
+    await toPage()
+    const report = await write()
+    const send = (id: string, basis: string, remember: boolean) =>
+      sendReport(ctx, id, basis, "ada@example.org", remember)
+    const kept = async () => (await readSupportConfig(ctx)).email
+
+    status = 404
+    await expect(send(report.id, report.basis, true)).rejects.toThrow(/404/)
+    expect(await kept()).toBeNull()
+
+    status = 201
+    answer = { outcome: "received", issue: 4 }
+    await send(report.id, report.basis, false)
+    expect(await kept()).toBeNull()
+
+    const before = await readSupportConfig(ctx)
+    const next = await write("Another one.")
+    await send(next.id, next.basis, true)
+    expect(await readSupportConfig(ctx)).toEqual({
+      ...before,
+      email: "ada@example.org",
+    })
+  })
+
+  it("says that a report joined one of before only at the same host", async () => {
+    await toPage()
+    answer = { outcome: "received", issue: 4 }
+    const sent = async (text: string) => {
+      const { id, basis } = await write(text)
+      return sendReport(ctx, id, basis)
+    }
+    const host = new URL(url).host
+
+    expect(await sent("First.")).toMatchObject({ host, joined: false })
+    expect(await sent("Second.")).toMatchObject({ host, joined: true })
+
+    url = url.replace("127.0.0.1", "localhost")
+    await toPage()
+    expect(await sent("Third.")).toMatchObject({ issue: 4, joined: false })
+
+    // With a key, the other side says it itself.
+    await direct()
+    answer = { id: "r", issue: 30, outcome: "merged" }
+    expect(await sent("Fourth.")).toMatchObject({ issue: 30, joined: true })
+  })
+
   it("asks for an address where the page needs one, and refuses a broken one unsent", async () => {
     await toPage()
     status = 400

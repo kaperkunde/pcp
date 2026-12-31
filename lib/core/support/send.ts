@@ -139,7 +139,7 @@ export async function requestReport(
   report: { reporter: string; text: string },
   sendKey: string,
   signal: AbortSignal,
-): Promise<{ issue: number | null }> {
+): Promise<{ issue: number | null; merged: boolean }> {
   const response = await post(endpoint, report, sendKey, signal)
 
   if (response.status < 200 || response.status >= 300) {
@@ -148,7 +148,11 @@ export async function requestReport(
   }
 
   // It arrived; its number is a nicety.
-  return { issue: issueNumber((await readAnswer(response)).issue) }
+  const answer = await readAnswer(response)
+  return {
+    issue: issueNumber(answer.issue),
+    merged: answer.outcome === "merged",
+  }
 }
 
 /**
