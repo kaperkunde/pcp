@@ -1021,8 +1021,11 @@ with that very list, started by the assistant within 30 minutes: inside it,
 each listed call runs without asking, up to its count. It writes no level,
 answers no other request, and nothing else is covered: a call outside the
 list, or past its count, asks you as before, a blocked tool or group stays
-blocked, a repeated Write call is still held back, and every call still has
-its own line in the log. A program that sends no `requires` runs exactly as
+blocked, a Write call repeated within the run is still held back, and every
+call still has its own line in the log. When the run fails and certainly did
+nothing (the server turned the call down, say), your yes is not used up: the
+assistant may try the very same run again within those 30 minutes. If anything
+happened, or PCP cannot tell, it asks you again. A program that sends no `requires` runs exactly as
 above.
 
 **Shell and Python programs.** Where PCP runs in Docker or Podman from a

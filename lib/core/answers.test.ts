@@ -1193,6 +1193,6 @@ describe("answerValue", () => {
         keepers,
         { max: MAX },
       ),
-    ).toEqual({ ok: false, error: "Not found." })
+    ).toEqual({ ok: false, error: "Not found.", reported: true })
   })
 })

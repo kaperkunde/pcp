@@ -83,7 +83,8 @@ export const MAX_DECLARED_ARGS_CHARS = 2_000
 /**
  * How long the owner's yes to a declaration waits for the run it is for:
  * the same program with the same declaration, sent again through the same
- * entry by the same token. The first such run uses it; none after.
+ * entry by the same token. The first such run uses it, and none after,
+ * unless that run certainly did nothing (permissions.ts keepApprovedRun).
  */
 export const RUN_APPROVAL_MS = 30 * 60_000
 /** Tool calls of one run under way at the same time; the rest wait. */

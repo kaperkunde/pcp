@@ -3055,6 +3055,16 @@ three parts:
   still refuses first, `restoreKept` is never covered, the duplicate guard
   and the request log see every call, and the answer says what of the
   declaration was used. It writes no level and settles no other request.
+  A run that failed, or whose declared call did, gives its yes back
+  (`keepApprovedRun`, the same `reuseUntil`, never longer) when it certainly
+  did nothing: `RunCoverage.watch` hears of every call, and `unused` is false
+  once one that changes things succeeded, was left under way, or failed in a
+  way that may have got part of the way (`calls/guard.ts didNothing`: only
+  PCP's own refusal, an MCP tool's error and an API's 4xx count as nothing
+  done; a timeout, a 5xx, a wrapper's error and the like do not). The answer
+  then says the yes still holds. While a yes waits, the same program having
+  run a moment ago does not hold the run back (`runCode`'s `allowed`), but
+  one still running does.
 
 **Images and videos** (`code/media.ts`, the bridge's `media` operation) are
 there so an assistant looks at a small picture rather than a large one.
@@ -6617,7 +6627,11 @@ repeats to the permission flow while that flow answers them (the request
 still waiting or running, or the run the owner allowed once while its
 answer is there to take, `reuseUntil`); once that answer was taken, or the
 allowed run failed, the next identical call is held back rather than
-asking the owner again unaware.
+asking the owner again unaware. A call the owner allowed as declared for its
+run (`requires`) is not held back by the same call from before their yes,
+whatever came of it, nor by one that failed under that yes in an earlier
+try (`beforeTheYes`): they allowed it again. One that may still be running,
+or was made in this same run, holds it back as ever.
 
 An assistant repeats a call on purpose with `rerun: true` and a `reason`
 (required with it, under `allOf`) on `execute_write` and

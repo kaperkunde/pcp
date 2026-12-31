@@ -299,10 +299,44 @@ export type RunCoverage = {
   ) => boolean
   /** How many of each entry's calls were made under the owner's yes. */
   lines: () => string[]
+  /** When the owner said yes, and when this run took that yes. */
+  allowed: RunAllowed
+  /**
+   * Told of every call the run makes, declared or not, as it starts; what it
+   * returns is told how the call ended. One that never says so may have
+   * done something.
+   */
+  watch: (server: string, tool: string) => (end: WatchedEnd) => void
+  /**
+   * Whether the run certainly did nothing the yes was for, so it may be
+   * used again: the run failed, or a declared call did, and no call changed
+   * anything, or may have, or read what the owner was asked about.
+   */
+  unused: (failed: boolean) => boolean
 }
 
-export function runCoverage(entries: AskedEntry[]): RunCoverage {
+/** The owner's yes to a run, for the duplicate guard (calls/guard.ts). */
+export type RunAllowed = { at: Date; takenAt: Date }
+
+/** How a call of the run ended, as RunCoverage.watch is told. */
+export type WatchedEnd = {
+  ok: boolean
+  /** It asked the owner instead of running. */
+  asked: boolean
+  /** It is in the Read tier. */
+  read: boolean
+  /** It certainly did nothing (calls/guard.ts didNothing). */
+  nothing: boolean
+}
+
+export function runCoverage(
+  entries: AskedEntry[],
+  allowed: RunAllowed,
+): RunCoverage {
   const used = entries.map(() => 0)
+  // Calls that did something, or may have; one under way is among them.
+  let effects = 0
+  let missed = false
   // The entry that fixes the most first, so a call that fits a narrow
   // entry does not use up a wider one's count.
   const order = entries
@@ -314,6 +348,22 @@ export function runCoverage(entries: AskedEntry[]): RunCoverage {
     )
 
   return {
+    allowed,
+    watch(server, tool) {
+      const declared = entries.some(
+        (entry) => entry.slug === server && entry.tool === tool,
+      )
+      effects += 1
+
+      return ({ ok, asked, read, nothing }) => {
+        if (asked || nothing || (read && !(ok && declared))) {
+          effects -= 1
+        }
+
+        missed ||= declared && !ok && !asked
+      }
+    },
+    unused: (failed) => effects === 0 && (failed || missed),
     take(serverId, tool, args) {
       for (const { entry, index } of order) {
         if (
@@ -443,7 +493,7 @@ export function describeRunAsk(ask: RunAsk): {
               : `${others} other tools the declaration names run without asking: your levels allow them already.`,
           ]
         : []),
-      `Your yes is for one run of this ${ask.language} program through ${ask.entry}, started within ${RUN_APPROVAL_MS / 60_000} minutes: it sets no level, and a later run asks again. A call the declaration does not name, or one past its count, asks you on its own, and so does one with a kept value to put back.`,
+      `Your yes is for one run of this ${ask.language} program through ${ask.entry}, started within ${RUN_APPROVAL_MS / 60_000} minutes: it sets no level, and a later run asks again. Only when the run fails and certainly did nothing may the same run be tried again on your yes in that time. A call the declaration does not name, or one past its count, asks you on its own, and so does one with a kept value to put back.`,
       ...ownerOnly,
     ],
     warning:
@@ -457,5 +507,5 @@ export function describeRunAsk(ask: RunAsk): {
 
 /** What the owner's yes answers, for check_permission. */
 export function approvedRunText(ask: RunAsk): string {
-  return `The owner allowed this run. Call ${ask.entry} again now with the same code${ask.language === "javascript" ? "" : " and language"} and the same requires, within ${RUN_APPROVAL_MS / 60_000} minutes: that run makes the declared calls the owner was asked about without stopping, each up to its count. Only the first such run has this yes; a call outside the declaration still asks.`
+  return `The owner allowed this run. Call ${ask.entry} again now with the same code${ask.language === "javascript" ? "" : " and language"} and the same requires, within ${RUN_APPROVAL_MS / 60_000} minutes: that run makes the declared calls the owner was asked about without stopping, each up to its count. Only one such run has this yes, and it holds for another try only when the run's answer says so; a call outside the declaration still asks.`
 }
