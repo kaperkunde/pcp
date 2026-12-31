@@ -11,6 +11,7 @@ import {
   type ResolvedSession,
 } from "@/lib/core/sessions"
 import { isSetUp } from "@/lib/core/vault"
+import { loginPath, REQUESTED_PATH_HEADER } from "@/lib/server/return-path"
 
 /**
  * The browser's session, from the cookie. One lookup per request (React's
@@ -26,7 +27,10 @@ export const currentSession = cache(
   },
 )
 
-/** Signed in, or sent to /login (or /setup before the first sign-in). */
+/**
+ * Signed in, or sent to /login (or /setup before the first sign-in), which
+ * goes on to the page asked for when proxy.ts named it.
+ */
 export async function requireSession(): Promise<ResolvedSession> {
   const session = await currentSession()
 
@@ -34,7 +38,11 @@ export async function requireSession(): Promise<ResolvedSession> {
     return session
   }
 
-  redirect((await isSetUp()) ? "/login" : "/setup")
+  if (!(await isSetUp())) {
+    redirect("/setup")
+  }
+
+  redirect(loginPath((await headers()).get(REQUESTED_PATH_HEADER)))
 }
 
 export async function requireContext(): Promise<VaultContext> {

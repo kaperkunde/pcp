@@ -66,13 +66,30 @@ test("locks, refuses a wrong password and unlocks", async ({ page }) => {
 
   // Locked out: the dashboard sends the browser back to sign in.
   await page.goto("/servers")
-  await expect(page).toHaveURL(/\/login$/)
+  await expect(page).toHaveURL(/\/login\?next=%2Fservers$/)
 
   await page.getByLabel("Password").fill("not the password")
   await page.getByRole("button", { name: "Unlock" }).click()
   await expect(page.locator("p[role=alert]")).toHaveText(/not right/)
 
   await unlock(page)
+})
+
+test("goes on to the page asked for after signing in", async ({ page }) => {
+  // As a permission link opened where nobody is signed in.
+  await page.goto("/permissions/none?from=link")
+  await expect(page).toHaveURL(/\/login\?next=/)
+  await expect(
+    page.getByText("Enter your password to unlock the vault."),
+  ).toBeVisible()
+
+  await page.getByLabel("Password").fill(OWNER_PASSWORD)
+  await page.getByRole("button", { name: "Unlock" }).click()
+
+  await expect(page).toHaveURL(/\/permissions\/none\?from=link$/)
+  await expect(
+    page.getByText("There is no request waiting for you at this link."),
+  ).toBeVisible()
 })
 
 // Each project that starts signed in gets a session of its own, as if it
