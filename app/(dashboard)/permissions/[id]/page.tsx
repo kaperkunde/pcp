@@ -648,8 +648,10 @@ function PendingNote({ view }: { view: PermissionView }) {
         <p className={note}>
           Allow this run lets this one run of the program make the calls above,
           each up to its count, without stopping to ask you. It sets no level:
-          the next run asks again, and a call the program did not declare still
-          asks you on its own. Your levels on{" "}
+          the next run asks again, unless this one fails and certainly did
+          nothing: then the same run may be tried again on your yes while it
+          lasts. A call the program did not declare still asks you on its own.
+          Your levels on{" "}
           <Link href={`/tokens/${view.tokenId}`} className="underline">
             the token&apos;s page
           </Link>{" "}

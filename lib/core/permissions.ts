@@ -1365,6 +1365,8 @@ export type CodeCallOutcome =
        * answer in time), so it may have gone through.
        */
       transit?: boolean
+      /** The tool itself answered with this error. */
+      reported?: true
       /**
        * "paced": its turn under pacing was too far off; nothing was sent.
        * Otherwise the tool error's own code, when it gave one ("timeout",
@@ -4260,28 +4262,16 @@ export async function answeredCall(
  * The owner's yes to a run (#226): whether one is waiting for this very run
  * (the token's, the same program, entry, language and declaration, the
  * same calls asking), and if so takes it, so it covers this run and no
- * other. Its id, or null when there is none to take. The owner's own
+ * other. Null when there is none to take. The owner's own
  * answer only: nothing else answers a `run` request (permission-cover.ts
  * never settles one, and the AI agent only reviews it).
  */
 export async function claimApprovedRun(
-  { ctx, tokenId }: PermissionScope,
+  scope: PermissionScope,
   ask: RunAsk,
   now = new Date(),
-): Promise<string | null> {
-  const { target, args } = describeAsk({ kind: "run", input: ask })
-  const found = await db().permissionRequest.findFirst({
-    where: {
-      vaultId: ctx.vaultId,
-      tokenId,
-      kind: "run",
-      argsHash: requestHash(ctx.dek, "run", target, args),
-      status: "executed",
-      reuseUntil: { gt: now },
-    },
-    orderBy: { decidedAt: "desc" },
-    select: { id: true },
-  })
+): Promise<ApprovedRun | null> {
+  const found = await findApprovedRun(scope, ask, now)
 
   if (!found) {
     return null
@@ -4293,7 +4283,64 @@ export async function claimApprovedRun(
     data: { reuseUntil: null },
   })
 
-  return count === 1 ? found.id : null
+  return count === 1 ? found : null
+}
+
+/** The owner's yes to a run: its request, when they gave it, until when. */
+export type ApprovedRun = { id: string; allowedAt: Date; until: Date }
+
+/** The yes claimApprovedRun would take, left where it is. */
+export async function findApprovedRun(
+  { ctx, tokenId }: PermissionScope,
+  ask: RunAsk,
+  now = new Date(),
+): Promise<ApprovedRun | null> {
+  const { target, args } = describeAsk({ kind: "run", input: ask })
+  const found = await db().permissionRequest.findFirst({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      kind: "run",
+      argsHash: requestHash(ctx.dek, "run", target, args),
+      status: "executed",
+      reuseUntil: { gt: now },
+    },
+    orderBy: { decidedAt: "desc" },
+    select: { id: true, decidedAt: true, reuseUntil: true },
+  })
+
+  return found?.decidedAt && found.reuseUntil
+    ? { id: found.id, allowedAt: found.decidedAt, until: found.reuseUntil }
+    : null
+}
+
+/**
+ * Gives back a yes a run took and certainly did nothing with
+ * (RunCoverage.unused), for the same run to take again until the time it
+ * always had. False when that time is over.
+ */
+export async function keepApprovedRun(
+  { ctx, tokenId }: PermissionScope,
+  taken: ApprovedRun,
+  now = new Date(),
+): Promise<boolean> {
+  if (taken.until <= now) {
+    return false
+  }
+
+  const { count } = await db().permissionRequest.updateMany({
+    where: {
+      id: taken.id,
+      vaultId: ctx.vaultId,
+      tokenId,
+      kind: "run",
+      status: "executed",
+      reuseUntil: null,
+    },
+    data: { reuseUntil: taken.until },
+  })
+
+  return count === 1
 }
 
 function readResultJson(

@@ -19,7 +19,9 @@ twice](../../../ARCHITECTURE.md#the-same-call-twice). Related rules:
   web_fetch's reading calls; no note about a call with other arguments), never in `upstream.ts`.
   Never guarded: the browser, SSH and storage kinds, a capability's calls
   to its provider, a wrapper's calls in a run the owner approved, and
-  executions from the owner's page. The lookup and the record are one
+  executions from the owner's page. A declared call the owner allowed for its
+  run passes the same call from before their yes (`beforeTheYes`), never one
+  under way or of the same run. The lookup and the record are one
   transaction. `call_record` keeps only an HMAC of the arguments and one of
   the server and tool under the vault key (`crypto.ts keyedHash`,
   `recordedTool`) and a short answer encrypted, never a

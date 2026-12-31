@@ -289,8 +289,18 @@ export type RunCodeOptions = RunOptions & {
    * not run at all (a declaration the owner has to answer first, #226).
    */
   before?: () => Promise<CallToolResult | null>
-  /** Lines every answer of the run ends its text with (#226's counts). */
-  lines?: () => string[]
+  /**
+   * Whether the owner's yes waits for this very run (#226): then the same
+   * program having run a moment ago does not hold it back. One still
+   * running does.
+   */
+  allowed?: () => Promise<boolean>
+  /**
+   * Called once the run ended, before it answers (failed: it did not
+   * finish, nor stop for the owner): lines every answer of the run ends its
+   * text with (#226's counts).
+   */
+  after?: (failed: boolean) => Promise<string[]>
 }
 
 export type RunProgress = { runId: string; elapsedMs: number; calls: number }
@@ -324,7 +334,8 @@ export async function runCode(
     progressMs = RUN_PROGRESS_MS,
     progress,
     before,
-    lines = () => [],
+    allowed,
+    after = async () => [],
     ...options
   }: RunCodeOptions,
 ): Promise<CallToolResult> {
@@ -353,7 +364,10 @@ export async function runCode(
       DUPLICATE_RUN_MS,
     )
 
-    if (earlier) {
+    if (
+      earlier &&
+      (earlier.state === "running" || !allowed || !(await allowed()))
+    ) {
       return duplicateAnswer(earlier)
     }
   }
@@ -388,10 +402,16 @@ export async function runCode(
     .then(
       async (run): Promise<{ answer: CallToolResult } | { busy: string }> => {
         if ("busy" in run) {
-          return run
+          return { busy: [run.busy, ...(await after(true))].join("\n\n") }
         }
 
-        const answer = await answerFor(scope, run, input, limits, lines())
+        const answer = await answerFor(
+          scope,
+          run,
+          input,
+          limits,
+          await after(run.state === "failed"),
+        )
         record.state = run.state
         record.reason = run.reason
         record.endedAt = Date.now()

@@ -93,6 +93,8 @@ let client: Client
 let ran: Array<{ tool: string; args: Record<string, unknown> }>
 /** How long slow_send takes. */
 let slowMs = 0
+/** Whether "broken" does what it is asked after all. */
+let brokenWorks = false
 
 const CARDS = Array.from({ length: 500 }, (_, index) => ({
   id: index,
@@ -117,6 +119,9 @@ const executor: PermissionExecutor = {
           ],
         }
       case "broken":
+        if (brokenWorks) {
+          return { content: [{ type: "text", text: "printed" }] }
+        }
         return {
           content: [{ type: "text", text: "The printer is on fire." }],
           isError: true,
@@ -215,6 +220,7 @@ beforeEach(async () => {
   })
   ran = []
   slowMs = 0
+  brokenWorks = false
   vi.mocked(appendRequestLog).mockClear()
 })
 
@@ -2982,6 +2988,115 @@ describe("a program's declared calls (#226)", () => {
     })
     expect(put.restoreKept).toBe(true)
     expect(result.text).toContain("- postcards/send_postcard: 2 of 3 made")
+  })
+
+  describe("the owner's yes after a run that failed", () => {
+    /** The tool asks, as a call the declaration is for does. */
+    async function asks(...tools: string[]) {
+      const serverId = await postcardsId()
+      for (const tool of tools) {
+        await writeToolAccess(ctx, scope.tokenId, serverId, tool, "ask")
+      }
+      await rebuild()
+    }
+
+    const requires = (tool: string) => [{ server: "postcards", tool }]
+    const calls = (tool: string) => `await pcp.call("postcards", "${tool}", {})`
+    const waiting = () =>
+      db().permissionRequest.count({
+        where: { kind: "run", reuseUntil: { not: null } },
+      })
+
+    it("holds for the same run, without a rerun, when its call was turned down, and is gone once it worked", async () => {
+      await asks("broken")
+      await run(calls("broken"), { requires: requires("broken") })
+      const id = await allowRun()
+      const { reuseUntil } = await db().permissionRequest.findUniqueOrThrow({
+        where: { id },
+      })
+
+      const first = await run(calls("broken"), { requires: requires("broken") })
+      expect(first.isError).toBe(true)
+      expect(first.text).toContain("the owner's yes still holds")
+      // No longer than it always did.
+      expect(
+        (await db().permissionRequest.findUniqueOrThrow({ where: { id } }))
+          .reuseUntil,
+      ).toEqual(reuseUntil)
+
+      // Another program does not get it.
+      const other = await run(`${calls("broken")} // other`, {
+        requires: requires("broken"),
+      })
+      expect(other.text).toContain("Nothing of the program ran")
+      expect(ran).toHaveLength(1)
+
+      // The same run again: neither a repeated run nor a repeated call.
+      brokenWorks = true
+      const second = await run(calls("broken"), {
+        requires: requires("broken"),
+      })
+      expect(second.text).toContain("finished")
+      expect(second.text).not.toContain("still holds")
+      expect(ran).toHaveLength(2)
+      expect(await waiting()).toBe(0)
+
+      const third = await run(calls("broken"), {
+        requires: requires("broken"),
+        rerun: true,
+      })
+      expect(third.text).toContain("Nothing of the program ran")
+      expect(ran).toHaveLength(2)
+    })
+
+    it("holds when the program caught the error", async () => {
+      await asks("broken")
+      const program = `try { ${calls("broken")} } catch { return "caught" }`
+      await run(program, { requires: requires("broken") })
+      await allowRun()
+      const result = await run(program, { requires: requires("broken") })
+      expect(result.text).toContain("finished")
+      expect(result.text).toContain("the owner's yes still holds")
+    })
+
+    it("is used up when a call may have gone through, or another one did", async () => {
+      await asks("broken", "flaky")
+      for (const [program, tool] of [
+        [calls("flaky"), "flaky"],
+        [`${calls("archive")}; ${calls("broken")}`, "broken"],
+        // Left under way when the program failed.
+        [
+          `pcp.call("postcards", "slow_send", {}); ${calls("broken")}`,
+          "broken",
+        ],
+      ] as const) {
+        slowMs = 300
+        await run(program, { requires: requires(tool) })
+        await allowRun()
+        const result = await run(program, { requires: requires(tool) })
+        expect(result.isError, program).toBe(true)
+        expect(result.text, program).not.toContain("still holds")
+        expect(await waiting(), program).toBe(0)
+      }
+    })
+
+    it("lets a call through that the owner allowed again after it ran, once", async () => {
+      await asks("archive")
+      const program = `
+        ${calls("archive")}
+        try { ${calls("archive")} } catch (error) { return error.code }
+      `
+      const twice = [{ server: "postcards", tool: "archive", times: 2 }]
+
+      for (const count of [1, 2]) {
+        await run(program, { requires: twice, rerun: true })
+        await allowRun()
+        // As the answer to the yes says it: the same code and requires.
+        const result = await run(program, { requires: twice })
+        expect(returned(result.text)).toBe("duplicate_call")
+        expect(ran).toHaveLength(count)
+      }
+    })
   })
 
   it("decides a grouped tool's declared call by its fixed value, and one left free as a value PCP cannot read", async () => {

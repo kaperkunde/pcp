@@ -186,6 +186,8 @@ import {
 import {
   askCodeCall,
   claimApprovedRun,
+  findApprovedRun,
+  keepApprovedRun,
   checkPermission,
   checkPermissions,
   defaultExecutor,
@@ -206,6 +208,7 @@ import {
   type RegisterArgs,
   type GroupAsk,
   type RegisterSigning,
+  type ApprovedRun,
 } from "./permissions"
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
 import { ANSWERED_WINDOW_MS, MAX_ANSWERED_NOTED } from "./permission-rules"
@@ -227,6 +230,7 @@ import {
   RERUN_IN_CODE,
   RERUN_ON_CALL,
   asRerun,
+  didNothing,
   endCall,
   endOfAnswer,
   endOfOutcome,
@@ -4242,9 +4246,13 @@ export function buildGatewayServer(
             rerun: guarding.rerun,
             asking: asks,
             again: RERUN_IN_CODE,
+            // Allowed again since the earlier one: not a repeat (#226).
+            ...(declared && !asks && covered
+              ? { allowed: covered.allowed }
+              : {}),
           },
         )
-      : { ticket: null, warning: null }
+      : { ticket: null, warning: null, repeats: false }
 
     if ("duplicate" in guarded) {
       return {
@@ -4295,16 +4303,18 @@ export function buildGatewayServer(
           })
         : // A run's own signal, not the request's: a run that goes on past
           // its call keeps its calls (and a wrapper's) going.
-          await asRerun(guarding?.rerun === true, () =>
-            runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
-              client: scope.client,
-              publicUrl: scope.publicUrl,
-              tokenId: scope.tokenId,
-              max,
-              executor: callsFor(run?.signal ?? signal),
-              ...(run ? { run } : {}),
-              ...shape,
-            }),
+          await asRerun(
+            guarding?.rerun === true || guarded.repeats === true,
+            () =>
+              runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
+                client: scope.client,
+                publicUrl: scope.publicUrl,
+                tokenId: scope.tokenId,
+                max,
+                executor: callsFor(run?.signal ?? signal),
+                ...(run ? { run } : {}),
+                ...shape,
+              }),
           )
       const end = endOfOutcome(outcome, before)
       await endCall(
@@ -12026,17 +12036,59 @@ export function buildGatewayServer(
               )
             }
 
-            const declared: { coverage: RunCoverage | null } = {
-              coverage: null,
+            const declared: {
+              coverage: RunCoverage | null
+              taken: ApprovedRun | null
+            } = { coverage: null, taken: null }
+            let plan: ReturnType<typeof planDeclaration> | undefined
+            const planOnce = (entries: DeclaredCall[]) =>
+              (plan ??= planDeclaration(entries, tier, ctx.signal))
+            const askFor = (entries: DeclaredCall[], asked: AskedEntry[]) => ({
+              entry: runEntryFor(tier),
+              tier,
+              language: shell ?? "javascript",
+              code: args.code,
+              declared: entries,
+              asked,
+            })
+            const allowed =
+              declaration && declaration.ok
+                ? async (): Promise<boolean> => {
+                    const planned = await planOnce(declaration.entries)
+
+                    return (
+                      "asked" in planned &&
+                      planned.asked.length > 0 &&
+                      (await findApprovedRun(
+                        scope,
+                        askFor(declaration.entries, planned.asked),
+                      )) !== null
+                    )
+                  }
+                : undefined
+            const after = async (failed: boolean): Promise<string[]> => {
+              const { coverage, taken } = declared
+
+              if (!coverage || !taken) {
+                return []
+              }
+
+              const kept =
+                coverage.unused(failed) && (await keepApprovedRun(scope, taken))
+
+              return [
+                ...coverage.lines(),
+                ...(kept
+                  ? [
+                      `Nothing happened in this run, so the owner's yes still holds: to try again, call ${runEntryFor(tier)} with the same code and requires within ${Math.max(1, Math.floor((taken.until.getTime() - Date.now()) / 60_000))} minutes, without asking them again. Read first why it failed: what stood in the way may still be there.`,
+                    ]
+                  : []),
+              ]
             }
             const before =
               declaration && declaration.ok
                 ? async (): Promise<CallToolResult | null> => {
-                    const planned = await planDeclaration(
-                      declaration.entries,
-                      tier,
-                      ctx.signal,
-                    )
+                    const planned = await planOnce(declaration.entries)
 
                     if ("refused" in planned) {
                       return {
@@ -12050,18 +12102,16 @@ export function buildGatewayServer(
                       return null
                     }
 
-                    const ask = {
-                      entry: runEntryFor(tier),
-                      tier,
-                      language: shell ?? "javascript",
-                      code: args.code,
-                      declared: declaration.entries,
-                      asked: planned.asked,
-                    }
+                    const ask = askFor(declaration.entries, planned.asked)
+                    const taken = await claimApprovedRun(scope, ask)
 
                     // The owner said yes to this very run: it takes that yes.
-                    if (await claimApprovedRun(scope, ask)) {
-                      declared.coverage = runCoverage(planned.asked)
+                    if (taken) {
+                      declared.taken = taken
+                      declared.coverage = runCoverage(planned.asked, {
+                        at: taken.allowedAt,
+                        takenAt: new Date(),
+                      })
                       return null
                     }
 
@@ -12110,12 +12160,13 @@ export function buildGatewayServer(
                   ...(before
                     ? {
                         before,
-                        lines: () => declared.coverage?.lines() ?? [],
+                        after,
+                        ...(allowed ? { allowed } : {}),
                       }
                     : {}),
                   list,
                   describe: describeForCode,
-                  call: ({
+                  call: async ({
                     server: slug,
                     tool: name,
                     args: callArgs,
@@ -12123,8 +12174,11 @@ export function buildGatewayServer(
                     lookedUp,
                     rerun,
                     ...shape
-                  }) =>
-                    forwardCall(slug, name, callArgs, {
+                  }) => {
+                    let read = false
+                    // Left untold when it throws: it may have gone through.
+                    const ended = declared.coverage?.watch(slug, name)
+                    const outcome = await forwardCall(slug, name, callArgs, {
                       tier,
                       guard: { rerun: rerun === true },
                       // Above the program's tier: refused before its arguments
@@ -12134,12 +12188,28 @@ export function buildGatewayServer(
                       fix: (found, tool) =>
                         `Fix them; pcp.describe("${found.slug}", "${tool.name}") gives its inputSchema.`,
                       run,
-                      lookedUp,
+                      lookedUp: (readOnly) => {
+                        read = readOnly
+                        lookedUp?.(readOnly)
+                      },
                       shape,
                       ...(declared.coverage
                         ? { covered: declared.coverage }
                         : {}),
-                    }),
+                    })
+                    const asked = "owner" in outcome
+                    ended?.({
+                      ok: !asked && outcome.ok,
+                      asked,
+                      read,
+                      nothing:
+                        !asked &&
+                        !outcome.ok &&
+                        didNothing(bySlug.get(slug)?.kind, outcome),
+                    })
+
+                    return outcome
+                  },
                 },
               ),
             )

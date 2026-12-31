@@ -33,6 +33,10 @@ Related rules: [lib/core/wrappers/CLAUDE.md](../wrappers/CLAUDE.md).
   socket, and everything of theirs is killed and removed after each run
   (`scripts/sandbox.test.ts` pins the compose file). New limits go in
   `code/limits.ts`, and a new bridge operation gets a test.
+- A yes to a run (`requires`) is for one run; it is given back only when that
+  run certainly did nothing (`RunCoverage.unused`, `calls/guard.ts
+didNothing`), until the time it always had. What is not known to have done
+  nothing uses it up: a new kind of error or server counts as unknown.
 - PCP's own tools in programs (#164, `lib/core/program-tools.ts`): a
   wrapper's program and a `run_<tier>` program call PCP's own tools only from
   that one list (data tools, never an admin or owner tool) and only those the

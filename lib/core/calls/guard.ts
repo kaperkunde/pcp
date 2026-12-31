@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import type { Prisma } from "@/lib/generated/prisma/client"
+import type { RunAllowed } from "../code/declared"
 import { MAY_HAVE_GONE_THROUGH } from "../code/runs"
 import type { VaultContext } from "../context"
 import { asBytes, decryptString, encryptString, keyedHash } from "../crypto"
@@ -10,6 +11,7 @@ import { db } from "../db"
 import { isPcpError } from "../errors"
 import { newId } from "../ids"
 import { maskKeptText } from "../kept-masks"
+import { turnedDown } from "../openapi/call"
 import { pacedRetryAfter } from "../pacing/pace"
 import { canonicalJson } from "../permission-rules"
 import type { CodeCallOutcome } from "../permissions"
@@ -101,8 +103,10 @@ export type GuardResult =
   /**
    * Go ahead. `ticket` is null when the call is not guarded; `warning`
    * names a call of the same tool with other arguments within the window.
+   * `repeats` when the owner's yes let it past an earlier same call: the
+   * calls made under it repeat too (asRerun).
    */
-  | { ticket: CallTicket | null; warning: string | null }
+  | { ticket: CallTicket | null; warning: string | null; repeats?: boolean }
 
 type CallRow = {
   id: string
@@ -277,11 +281,57 @@ async function earlierLines(
 }
 
 /**
+ * Whether an earlier same call does not hold back one the owner allowed for
+ * its run (#226): it ended before they said yes, so they allowed it again;
+ * or it failed after that and before this run took the yes, which is only
+ * still there when the tries before did nothing. One that may be running
+ * now always holds it back.
+ */
+async function beforeTheYes(
+  client: Client,
+  scope: GuardScope,
+  row: CallRow,
+  { at, takenAt }: RunAllowed,
+  now: Date,
+): Promise<boolean> {
+  if (row.status === "running") {
+    return (
+      row.startedAt < at &&
+      now.getTime() - row.startedAt.getTime() > STALE_RUNNING_MS
+    )
+  }
+
+  if (row.status === "asked") {
+    const request = row.requestId
+      ? await client.permissionRequest.findFirst({
+          where: {
+            id: row.requestId,
+            vaultId: scope.ctx.vaultId,
+            tokenId: scope.tokenId,
+          },
+          select: { status: true, decidedAt: true },
+        })
+      : null
+
+    return (
+      row.startedAt < at &&
+      request?.status !== "running" &&
+      !(request?.decidedAt && request.decidedAt >= at)
+    )
+  }
+
+  const ended = row.finishedAt ?? row.startedAt
+
+  return ended < at || (row.status === "failed" && ended < takenAt)
+}
+
+/**
  * Checks a call against the token's recent ones and, when it is guarded
  * and not a repeat, records it as running. `asking` is a call that will ask
  * the owner (the permission flow then finds its own earlier request).
  * `again` says how to make the call again on purpose, in the caller's
- * words (rerun on execute_*, options on pcp.call).
+ * words (rerun on execute_*, options on pcp.call). `allowed` is the
+ * owner's yes to the run it is a declared call of (beforeTheYes).
  */
 export async function guardCall(
   scope: GuardScope,
@@ -291,10 +341,12 @@ export async function guardCall(
     rerun = false,
     asking = false,
     again,
+    allowed,
     now = new Date(),
   }: {
     rerun?: boolean
     asking?: boolean
+    allowed?: RunAllowed
     again: string
     now?: Date
   },
@@ -316,6 +368,7 @@ export async function guardCall(
   const since = new Date(now.getTime() - windowMs)
   const id = newId()
   const name = `${target.server.slug}/${target.tool}`
+  let repeats = false
 
   // Looked up and recorded in one transaction, which SQLite runs one at a
   // time: of two identical calls, whichever comes second finds the first,
@@ -329,6 +382,11 @@ export async function guardCall(
       })
 
       for (const row of earlier) {
+        if (allowed && (await beforeTheYes(tx, scope, row, allowed, now))) {
+          repeats = true
+          continue
+        }
+
         const lines = await earlierLines(tx, scope, row, { asking, now })
 
         if (lines) {
@@ -394,6 +452,7 @@ export async function guardCall(
     warning: near
       ? `Note: you called ${name} ${ago(Math.max(0, now.getTime() - near.startedAt.getTime()))} ago with other arguments, and it is not known whether that one went through; if this is the same action, check that it did not already happen.`
       : null,
+    ...(repeats ? { repeats } : {}),
   }
 }
 
@@ -530,6 +589,43 @@ export function endOfOutcome(
   return outcome.transit || outcome.code === "timeout"
     ? { status: "may_have_happened" }
     : { status: "failed" }
+}
+
+/**
+ * Whether a program's call certainly did nothing, so the owner's yes to it
+ * may be used again: PCP refused it, or its tool said no. A wrapper's error
+ * may come after some of its calls went through, and a kind of server PCP
+ * drives itself, or an API's own fault (5xx), may have got part of the way.
+ */
+export function didNothing(
+  kind: string | undefined,
+  outcome: Extract<CodeCallOutcome, { ok: false }>,
+): boolean {
+  if (outcome.refused) {
+    return true
+  }
+
+  if (kind === undefined || kind === "wrapper" || outcome.transit) {
+    return false
+  }
+
+  if (
+    outcome.code === "paced" ||
+    (outcome.code && NOTHING_DONE.has(outcome.code))
+  ) {
+    return true
+  }
+
+  if (
+    !outcome.reported ||
+    outcome.code === "timeout" ||
+    outcome.code === "upstream" ||
+    outcome.code === "internal"
+  ) {
+    return false
+  }
+
+  return kind === "mcp" || (kind === "openapi" && turnedDown(outcome.error))
 }
 
 /** How a call that threw ended. */

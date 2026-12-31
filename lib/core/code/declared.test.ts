@@ -41,6 +41,8 @@ const DROP: AskedEntry = {
   times: 1,
 }
 
+const ALLOWED = { at: new Date(0), takenAt: new Date(0) }
+
 describe("a declaration as an assistant sends it", () => {
   it("takes each entry's tool, fixed arguments and count, 1 when left out", () => {
     expect(
@@ -170,7 +172,7 @@ describe("matching a call to an entry", () => {
 describe("what one approved run covers", () => {
   it("counts each entry's calls, the narrowest entry first, and nothing past them", () => {
     const wide: AskedEntry = { ...SEND, args: null, times: 1 }
-    const covered = runCoverage([wide, SEND])
+    const covered = runCoverage([wide, SEND], ALLOWED)
 
     // Fits both: the narrow entry is used first.
     expect(covered.take("srv_1", "move_email", { mailbox: "Follow up" })).toBe(
@@ -195,7 +197,7 @@ describe("what one approved run covers", () => {
   })
 
   it("says nothing for a run with nothing declared to cover", () => {
-    expect(runCoverage([]).lines()).toEqual([])
+    expect(runCoverage([], ALLOWED).lines()).toEqual([])
   })
 })
 

@@ -44,6 +44,15 @@ export function statusLine(response: Response): string {
   return `HTTP ${response.status}${text ? ` ${text}` : ""}`
 }
 
+/**
+ * Whether a call's error (its statusLine first) is the API turning the
+ * request down (4xx), so it did nothing. Not a 408, nor a 5xx or a redirect:
+ * those say nothing of how far the request got.
+ */
+export function turnedDown(error: string): boolean {
+  return /^HTTP 4(?!08)\d\d\b/.test(error)
+}
+
 export function mediaType(response: Response): string {
   return (response.headers.get("content-type") ?? "")
     .split(";")[0]!
