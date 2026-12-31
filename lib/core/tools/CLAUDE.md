@@ -52,7 +52,10 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   under its name, found by `search` (kind `pcp`) and run by name through the
   `execute_<tier>` of its own tier (`tool`, with `arguments` and, for its
   answer, `fields` and `decode` beside it, never `keep`), served as its own
-  call (its validator, its log line, the lead); an entry's tier is its name, never the owner's choice. A new tool of PCP's
+  call (its validator, its log line, the lead); a reading call of a tool above
+  the entry's tier runs as a call of the Read tool that takes the same one,
+  where its registration names it (`tools/guard.ts` `through`: `memory`'s view
+  is `read_memory`'s), never as the tool itself; an entry's tier is its name, never the owner's choice. A new tool of PCP's
   is one of those behind them, not a new entry. The old names (`describe`,
   `call_tool_<tier>`, `run_code_<tier>`, and each of PCP's own tools by
   its name) are retired: refused as unknown tools, and PCP's own tools

@@ -471,6 +471,25 @@ describe("the execute entries", () => {
 })
 
 describe("read_memory", () => {
+  it("takes memory's reading calls for execute_read only at a tier it runs", async () => {
+    const view = () =>
+      client.callTool({
+        name: "execute_read",
+        arguments: {
+          tool: "memory",
+          arguments: { command: "view", path: "/memories" },
+        },
+      })
+    expect((await view()).isError).toBeFalsy()
+
+    await reconnect({ ownTiers: { read_memory: "write" } })
+    const refused = await view()
+    expect(refused.isError).toBe(true)
+    expect((refused.content as Array<{ text: string }>)[0]!.text).toContain(
+      "memory is a Destructive tool",
+    )
+  })
+
   it("reads what memory wrote, and takes no command that writes", async () => {
     await call("memory", {
       command: "create",

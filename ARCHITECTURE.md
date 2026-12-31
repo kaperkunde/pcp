@@ -2177,7 +2177,9 @@ owner turns it on) gets one more tool, `memory`, with the commands of Claude's
 memory tool (view, create, str_replace, insert, delete, rename, over files
 under `/memories`) plus search and every, a second one, `read_memory`, with
 only every, view and search, and a paragraph in the instructions saying when
-to use them. Both run through `execute_<tier>` by name (#113); `search`
+to use them. Both run through `execute_<tier>` by name (#113), and `memory`
+named with every, view or search to an entry below its tier runs as
+`read_memory` (`gateway.ts runnableOwn`); `search`
 with no arguments gives what `read_memory every` does, and `search` and
 `execute_read` (the entry for a tool in the Read tier, below) are marked
 read-only, so a client that holds back other tools, as Claude Code's plan

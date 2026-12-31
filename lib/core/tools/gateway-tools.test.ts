@@ -1070,7 +1070,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
       (
         await said("execute_write", {
           tool: "memory",
-          arguments: { command: "view", path: "/memories" },
+          arguments: { command: "delete", path: "/memories/none.md" },
         })
       ).code,
     ).toBe("forbidden")
@@ -1082,6 +1082,58 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         })
       ).isError,
     ).toBe(false)
+  })
+
+  it("runs memory's reading commands below its tier through read_memory, and refuses the others as before", async () => {
+    const write = (path: string) => ({
+      tool: "memory",
+      arguments: { command: "create", path, file_text: "Prefers oolong." },
+    })
+    expect(
+      (await said("execute_destructive", write("/memories/tea.md"))).isError,
+    ).toBe(false)
+
+    for (const entry of ["execute_read", "execute_write"]) {
+      for (const args of [
+        { command: "view", path: "/memories/tea.md" },
+        { command: "search", query: "oolong" },
+        { command: "every" },
+      ]) {
+        const read = await said(entry, { tool: "memory", arguments: args })
+        expect(read.isError, `${entry} ${args.command}`).toBe(false)
+        expect(read.texts.join("\n")).toContain("/memories/tea.md")
+      }
+
+      const refused = await said(entry, write("/memories/other.md"))
+      expect(refused.code).toBe("forbidden")
+      expect(refused.texts.join("\n")).toContain(
+        "run it with execute_destructive",
+      )
+    }
+
+    // It is a call of the Read tool: its line in the log, its own arguments.
+    expect(appendRequestLog).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: "read_memory", ok: true }),
+    )
+    const mixed = await said("execute_read", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories", file_text: "No." },
+    })
+    expect(mixed.code).toBe("invalid_arguments")
+
+    // What execute itself refuses says why, not that the tier is wrong.
+    const kept = await said("execute_read", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+      keep: ["a"],
+    })
+    expect(kept.code).toBe("invalid_arguments")
+
+    const all = await said("execute_destructive", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+    })
+    expect(all.texts.join("\n")).not.toContain("other.md")
   })
 
   it("refuses a placeholder for a kept value in a change of its own, and lets reading calls pass (#206)", async () => {
