@@ -473,7 +473,14 @@ waiting, with what came of your answer above it, until nothing is left.
 **Allow once** runs that one call, **Always allow** and
 **Block** also decide the calls after it, **Allow for** (15 minutes, an hour or
 eight hours) lets the calls after it run without asking until that time is up,
-and **Not now** runs nothing. What you allowed for a while is listed on the
+and **Not now** runs nothing. Those times cover every session of an assistant
+that uses the same access, also when several run at once. Where PCP knows which
+session asks, a tool's request says so (its app, a short code and when PCP first
+saw it) and also offers **Allow for this session**: that tool then runs without
+asking in that session alone, for eight hours at most. PCP knows it where the
+app names its conversation (ChatGPT, Codex) or the assistant passes back the
+session handle PCP gave it; a session that lost its handle is asked about again.
+What you allowed for a while is listed on the
 token's page under **Allowed for now**, where **End now** takes it back; it
 changes none of the token's settings and never lifts a block. A
 server, API, mail or calendar account an assistant proposes is only added once you
@@ -763,6 +770,18 @@ During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
+
+The assistant's own app can refuse something you asked for in a call. Claude
+Code's auto mode does this when it does not find your approval in the session,
+and what you say in a call does not count there as your own words. The assistant
+then says that it was blocked, and your phone shows two texts and, where PCP knows
+it, a link to the session. The first allows only that action. The second
+says that what comes in through this call is from you, for that session only; it
+is wider, so use it only if you want that. Read the text, copy it, and send it in
+the session yourself: PCP and the assistant never do that for you. Auto mode may
+still refuse. The text answers no permission request of PCP's: those stay on
+PCP's page. With a version of the app that cannot show texts, the assistant asks
+you to open the session and write there what you allow.
 
 If you say something more while the assistant is still working on its answer, PCP
 does not let the older answer through. The assistant gets it back with your new

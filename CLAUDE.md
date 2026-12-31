@@ -146,7 +146,9 @@ so in the summary; the bump itself waits for the request.
   the token's own always wins. An owner's answer to a request writes the
   token's own level. "Allow for" (`lib/core/allowances.ts`) is not a level:
   it is read only where the levels come out at "ask", lifts that to allowed
-  until it ends, never lifts a block, and is not exported. An answer that
+  until it ends, never lifts a block, and is not exported. "Allow for this
+  session" is one for a single session of the token, given only where
+  `clients/askers.ts isOneSession` (never on an Mcp-Session-Id). An answer that
   leaves a standing rule (Always allow, Allow for, a site's, an exit's,
   scripts at a site, a secret at a site) then settles the token's other
   waiting requests the levels as they stand no longer ask about

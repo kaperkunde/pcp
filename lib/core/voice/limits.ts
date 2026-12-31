@@ -97,6 +97,8 @@ export const MAX_SHOW_CHARS = 4_000
 export const MAX_SHOW_LINKS = 8
 export const MAX_SHOW_URL_CHARS = 2_000
 export const MAX_KEPT_SHOWS = 20
+/** The action a session's own safety check blocked, as `speak` names it. */
+export const MAX_BLOCKED_CHARS = 500
 
 /** What a session a call moves to may be told of what was said before. */
 export const MAX_HANDOVER_LINES = 12

@@ -375,6 +375,8 @@ const PermissionRequestRow = z.strictObject({
   // Added with an assistant saying what a request is for: absent from older
   // files, whose requests say nothing of it.
   whyCiphertext: bytesOrNull.default(null),
+  // Added with naming that session's app: absent from older files.
+  askerCiphertext: bytesOrNull.default(null),
   createdAt: date,
   expiresAt: date,
   decidedAt: dateOrNull,

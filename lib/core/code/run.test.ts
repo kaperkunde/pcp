@@ -1492,6 +1492,7 @@ describe("the sandbox's languages", () => {
     expect(Object.keys(await schema())).toEqual([
       "code",
       "rerun",
+      "session",
       "requires",
       "why",
     ])

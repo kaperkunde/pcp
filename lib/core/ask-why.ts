@@ -22,7 +22,7 @@ export const whyInput = z
   .max(MAX_WHY_CHARS)
   .optional()
   .describe(
-    'What this call is for, in one short sentence in the owner\'s language ("To invite Sam to dinner on Friday"): they read it if the call asks them. Give it whenever it may ask.',
+    "Whenever the call may ask the owner: what it is for, in one short sentence in their language.",
   )
 
 /** Whether `why` is one an entry takes, or left out. */

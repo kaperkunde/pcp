@@ -1,6 +1,11 @@
 import { requireToken } from "./api-tokens"
 import { endSecretAllowance, listSecretAllowances } from "./browser-secrets"
-import { ALLOW_FOR_MINUTES, type AllowForMinutes } from "./constants"
+import { askerCode, isOneSession, type Asker } from "./clients/askers"
+import {
+  ALLOW_FOR_MINUTES,
+  SESSION_ALLOW_MINUTES,
+  type AllowForMinutes,
+} from "./constants"
 import type { VaultContext } from "./context"
 import { keyedHash } from "./crypto"
 import { db } from "./db"
@@ -20,8 +25,14 @@ import { accessKey } from "./tool-access"
  * When it runs out the levels decide again, as they were, so a token's own
  * "ask" over an "allowed" for all tokens is still asked about afterwards.
  *
- * The gateway has no sessions (app/mcp/route.ts), and nothing an MCP client
- * sends names a conversation, so a time is what "for now" can mean.
+ * An allowance covers every session of the token. "Allow for this session"
+ * is one for a single session, where PCP knows which one asks: a
+ * conversation its client names, or the session handle PCP gave it
+ * (clients/askers.ts isOneSession). A connection's id (Mcp-Session-Id) is
+ * neither and never counts: PCP does not check it, and chats may share one.
+ * It ends after SESSION_ALLOW_MINUTES, as nothing says a session is over,
+ * and a session that lost its handle is asked about again.
+ *
  * Allowances are not exported: like kept results, they are short-lived and
  * bound to the tokens a restore replaces.
  *
@@ -37,6 +48,10 @@ export type TokenAllowance =
       serverId: string
       serverName: string
       toolName: string
+      /** The one session it is for (its asker); none for every session. */
+      session?: string
+      /** What that session is called on the owner's screen. */
+      sessionCode?: string | null
       until: Date
     }
   | { kind: "site"; host: string; until: Date }
@@ -97,6 +112,49 @@ export async function allowToolFor(
       update: { until },
     }),
   ])
+
+  return until
+}
+
+/** The owner of a session allowance's sealed name. */
+function sessionOwner(tokenId: string, session: string, serverId: string) {
+  return `${tokenId}:${session}:${serverId}`
+}
+
+/** Lets one session of a token run one tool without asking, for a while. */
+export async function allowToolForSession(
+  ctx: VaultContext,
+  tokenId: string,
+  session: string,
+  serverId: string,
+  toolName: string,
+  now = new Date(),
+): Promise<Date> {
+  if (!isOneSession(session)) {
+    throw invalid("PCP cannot tell which session that is.")
+  }
+
+  const until = new Date(now.getTime() + SESSION_ALLOW_MINUTES * 60_000)
+  const { key, sealed } = sealedLevelName(
+    ctx,
+    "api_token_session_allowance",
+    sessionOwner(tokenId, session, serverId),
+    serverId,
+    toolName,
+  )
+
+  await db().apiTokenSessionAllowance.upsert({
+    where: {
+      tokenId_session_serverId_toolName: {
+        tokenId,
+        session,
+        serverId,
+        toolName: key,
+      },
+    },
+    create: { tokenId, session, serverId, toolName: key, sealed, until },
+    update: { until },
+  })
 
   return until
 }
@@ -168,22 +226,71 @@ export async function allowSiteFor(
   return until
 }
 
-/** The token's tools allowed for now, keyed by accessKey(), to when. */
+/**
+ * The token's tools allowed for now, keyed by accessKey(), to when: for
+ * every session, and for `session` where that is one PCP knows.
+ */
 export async function loadToolAllowances(
   ctx: VaultContext,
   tokenId: string,
   now = new Date(),
+  session: Asker = null,
 ): Promise<Map<string, number>> {
-  const rows = await db().apiTokenToolAllowance.findMany({
-    where: { tokenId, until: { gt: now } },
-    select: { serverId: true, toolName: true, sealed: true, until: true },
-  })
+  const select = { serverId: true, toolName: true, sealed: true, until: true }
+  const [rows, own] = await Promise.all([
+    db().apiTokenToolAllowance.findMany({
+      where: { tokenId, until: { gt: now } },
+      select,
+    }),
+    isOneSession(session)
+      ? db().apiTokenSessionAllowance.findMany({
+          where: { tokenId, session, until: { gt: now } },
+          select: { ...select, session: true },
+        })
+      : [],
+  ])
+  const allowed = new Map<string, number>()
 
-  return new Map(
-    rows.map((row) => [
-      accessKey(row.serverId, openAllowanceName(ctx, tokenId, row)),
-      row.until.getTime(),
-    ]),
+  for (const [serverId, name, until] of [
+    ...rows.map(
+      (row) =>
+        [
+          row.serverId,
+          openAllowanceName(ctx, tokenId, row),
+          row.until.getTime(),
+        ] as const,
+    ),
+    ...own.map(
+      (row) =>
+        [
+          row.serverId,
+          openSessionAllowanceName(ctx, tokenId, row),
+          row.until.getTime(),
+        ] as const,
+    ),
+  ]) {
+    const key = accessKey(serverId, name)
+    allowed.set(key, Math.max(until, allowed.get(key) ?? 0))
+  }
+
+  return allowed
+}
+
+function openSessionAllowanceName(
+  ctx: VaultContext,
+  tokenId: string,
+  row: {
+    session: string
+    serverId: string
+    toolName: string
+    sealed: Uint8Array
+  },
+): string {
+  return openLevelName(
+    ctx,
+    "api_token_session_allowance",
+    sessionOwner(tokenId, row.session, row.serverId),
+    { key: row.toolName, sealed: row.sealed },
   )
 }
 
@@ -232,8 +339,12 @@ export async function listTokenAllowances(
 ): Promise<TokenAllowance[]> {
   await requireToken(ctx, tokenId)
 
-  const [tools, sites, secrets] = await Promise.all([
+  const [tools, sessions, sites, secrets] = await Promise.all([
     db().apiTokenToolAllowance.findMany({
+      where: { tokenId, until: { gt: now } },
+      include: { server: { select: SERVER_META_SELECT } },
+    }),
+    db().apiTokenSessionAllowance.findMany({
       where: { tokenId, until: { gt: now } },
       include: { server: { select: SERVER_META_SELECT } },
     }),
@@ -249,6 +360,15 @@ export async function listTokenAllowances(
       serverId: row.serverId,
       serverName: serverName(ctx, row.server),
       toolName: openAllowanceName(ctx, tokenId, row),
+      until: row.until,
+    })),
+    ...sessions.map((row): TokenAllowance => ({
+      kind: "tool",
+      serverId: row.serverId,
+      serverName: serverName(ctx, row.server),
+      toolName: openSessionAllowanceName(ctx, tokenId, row),
+      session: row.session,
+      sessionCode: askerCode(row.session),
       until: row.until,
     })),
     ...sites.map((row): TokenAllowance => ({
@@ -271,12 +391,15 @@ export async function listTokenAllowances(
   )
 }
 
-/** The owner ends an allowance before its time: that tool or site asks again. */
+/**
+ * The owner ends an allowance before its time: that tool or site asks again.
+ * With `session`, the one that session has.
+ */
 export async function endAllowance(
   ctx: VaultContext,
   tokenId: string,
   target:
-    | { kind: "tool"; serverId: string; toolName: string }
+    | { kind: "tool"; serverId: string; toolName: string; session?: string }
     | { kind: "site"; host: string }
     | { kind: "secret"; secretId: string; origin: string },
 ): Promise<void> {
@@ -287,6 +410,17 @@ export async function endAllowance(
       tokenId,
       secretId: target.secretId,
       origin: target.origin,
+    })
+  } else if (target.kind === "tool" && target.session !== undefined) {
+    await db().apiTokenSessionAllowance.deleteMany({
+      where: {
+        tokenId,
+        session: target.session,
+        serverId: target.serverId,
+        toolName: {
+          in: levelNameKeys(ctx, target.serverId, target.toolName),
+        },
+      },
     })
   } else if (target.kind === "tool") {
     await db().apiTokenToolAllowance.deleteMany({
@@ -308,12 +442,13 @@ export async function endAllowance(
 /** Deletes allowances that have run out. */
 export async function pruneAllowances(now = new Date()): Promise<number> {
   const where = { until: { lte: now } }
-  const [tools, sites, secrets] = await Promise.all([
+  const [tools, sessions, sites, secrets] = await Promise.all([
     db().apiTokenToolAllowance.deleteMany({ where }),
+    db().apiTokenSessionAllowance.deleteMany({ where }),
     db().apiTokenSiteAllowance.deleteMany({ where }),
     // "Always" ones have no end, and stay.
     db().apiTokenSecretAllowance.deleteMany({ where }),
   ])
 
-  return tools.count + sites.count + secrets.count
+  return tools.count + sessions.count + sites.count + secrets.count
 }

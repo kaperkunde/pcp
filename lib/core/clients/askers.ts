@@ -1,3 +1,4 @@
+import type { KnownSession } from "./session-handle"
 import { conversationId } from "./sessions"
 
 /**
@@ -5,18 +6,26 @@ import { conversationId } from "./sessions"
  * gives PCP anything to tell by. Kept on the request (asked_by), so one
  * agent's requests are not told to another that shares its token.
  *
- * Two kinds are known: a conversation the client names itself (certain), and
- * the connection PCP gave an Mcp-Session-Id to at initialize. A connection is
+ * Three kinds are known: a conversation the client names itself (certain), a
+ * session PCP gave a handle to (session-handle.ts), which the assistant
+ * passes back, and the connection PCP gave an Mcp-Session-Id to at
+ * initialize. A handle is one session's for certain, over a reconnect too,
+ * but a session that lost its handle gets another. A connection is
  * weaker both ways: a client that connects again gets a new one in the same
  * conversation, and one app may use one for several. So a request of another
  * connection is never hidden, only told as perhaps another session's. A
  * subagent uses its parent's connection, and counts as its parent.
  *
- * The client's own word: it decides what is told to whom, never what a
- * token may do or read.
+ * It decides what is told to whom. It decides what a token may do in one
+ * place only, "Allow for this session" (allowances.ts), which lifts an ask
+ * for the session the owner gave it to: never for a connection, which PCP
+ * neither checks nor requires (isOneSession).
  */
 
-/** "conversation:<hash>" or "connection:<hash>"; null when not known. */
+/**
+ * "conversation:<hash>", "session:<hash>" or "connection:<hash>"; null when
+ * not known.
+ */
 export type Asker = string | null
 
 /** How a request stands to the session it is told to. */
@@ -25,12 +34,14 @@ export type Whose =
   | "own"
   /** Another conversation's, for certain. */
   | "other"
-  /** Another connection's: another session's, or its own from before. */
+  /** Another connection's or handle's: another session's, or its own from before. */
   | "apart"
   /** One of the two gives nothing to tell by. */
   | "unknown"
 
 const CONVERSATION = "conversation:"
+const SESSION = "session:"
+const CONNECTION = "connection:"
 const HASH_CHARS = 32
 
 /** The asker a session's key (sessions.ts) stands for. */
@@ -40,9 +51,50 @@ export function askerOf(sessionKey: string | null | undefined): Asker {
   return named && `${named.kind}:${named.hash.slice(0, HASH_CHARS)}`
 }
 
+/** What a request's client says of its session (detect.ts). */
+export type AskingClient = {
+  sessionKey: string
+  /** The session handle the request passed, where it passed one. */
+  session?: KnownSession
+}
+
+/**
+ * The asker of a request, by the surest thing it shows: the conversation its
+ * client names (detect.ts then reads no handle), its handle, its connection.
+ */
+export function askerOfClient(client: AskingClient | undefined): Asker {
+  return client?.session
+    ? `${SESSION}${client.session.hash.slice(0, HASH_CHARS)}`
+    : askerOf(client?.sessionKey)
+}
+
+/** Whether an asker is one session and no other: what a grant may be given to. */
+export function isOneSession(asker: Asker | undefined): asker is string {
+  return Boolean(asker?.startsWith(CONVERSATION) || asker?.startsWith(SESSION))
+}
+
+/**
+ * How a request stands to the client a call comes from: its own by the
+ * handle or by the connection, as a session may have asked before it had
+ * its handle, or left it out.
+ */
+export function whoseOfClient(client: AskingClient, asker: Asker): Whose {
+  return whose(askerOf(client.sessionKey), asker) === "own"
+    ? "own"
+    : whose(askerOfClient(client), asker)
+}
+
 export function whose(session: Asker, asker: Asker): Whose {
   if (!session || !asker) return "unknown"
   if (session === asker) return "own"
+
+  // One went by a handle and the other by its connection: nothing to compare.
+  if (
+    [session, asker].some((each) => each.startsWith(SESSION)) &&
+    [session, asker].some((each) => each.startsWith(CONNECTION))
+  ) {
+    return "unknown"
+  }
 
   return session.startsWith(CONVERSATION) && asker.startsWith(CONVERSATION)
     ? "other"

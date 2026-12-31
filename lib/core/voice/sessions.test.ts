@@ -12,6 +12,7 @@ import { createSkill } from "../skills"
 import { writeCallSkills } from "./call-skills"
 import {
   deviceChannel,
+  pageOf,
   forgetChannels,
   speakerChannel,
   takeRules,
@@ -242,12 +243,33 @@ describe("starting a session", () => {
       START_LOOKUP.delayMs = delay
     }
 
+    expect(pageOf(deviceChannel(ctx.vaultId, phone.tokenId, voiceId))).toBe(
+      "https://claude.ai/code/session_1",
+    )
     expect(await lookupSession(phone.scope, "routine_1")).toMatchObject({
       session_id: "session_1",
     })
     expect(await lookupSession(phone.scope, "routine_2")).toMatchObject({
       session_id: null,
     })
+  })
+
+  it("tells it to leave what its own check blocked to the owner, shown where the app can", async () => {
+    const other = `vc_${"b".repeat(26)}`
+    await startSession(phone.scope, start)
+    await startSession(phone.scope, {
+      ...start,
+      voiceId: other,
+      canShow: true,
+    })
+    const [plain, shown] = made("start_session").map(({ args }) => args.task)
+
+    for (const task of [plain, shown]) {
+      expect(task).toContain("If your own app refuses something they asked for")
+      expect(task).toContain("Never send such a statement yourself")
+    }
+    expect(plain).not.toContain('speak with "blocked"')
+    expect(shown).toContain('speak with "blocked"')
   })
 
   it("asks the owner where the phone's level asks, and is blocked where they blocked", async () => {

@@ -73,6 +73,8 @@ export type WaitingRequest = {
   allowForFixed?: boolean
   /** A memory to share: the toggle for reading it in every conversation. */
   every: { asked: boolean } | null
+  /** The short code of the session that asked, where PCP knows it. */
+  session: string | null
   /** A proposed server at a private address: "Allow private addresses". */
   privateAddresses: boolean
 }
@@ -84,6 +86,9 @@ export type AllowanceItem =
       serverId: string
       serverName: string
       toolName: string
+      /** The one session it is for, and its short code; none for all. */
+      session?: string
+      sessionCode?: string | null
       until: string
     }
   | { kind: "site"; host: string; until: string }
@@ -104,7 +109,7 @@ function allowanceKey(allowance: AllowanceItem): string {
     case "secret":
       return `secret:${allowance.secretId}:${allowance.origin}`
     default:
-      return `tool:${allowance.serverId}/${allowance.toolName}`
+      return `tool:${allowance.serverId}/${allowance.toolName}/${allowance.session ?? ""}`
   }
 }
 
@@ -158,6 +163,7 @@ export function TokenWaiting({ waiting }: { waiting: WaitingRequest[] }) {
                 id={item.id}
                 revision={item.revision}
                 decisions={item.decisions}
+                session={item.session}
                 secret={item.secret}
                 valueFrom={item.valueFrom}
                 every={item.every}
@@ -202,6 +208,7 @@ export function TokenAllowances({
                   kind: "tool",
                   serverId: allowance.serverId,
                   toolName: allowance.toolName,
+                  ...(allowance.session ? { session: allowance.session } : {}),
                 },
         ),
       )
@@ -241,8 +248,12 @@ export function TokenAllowances({
                 )
               ) : (
                 <>
-                  {allowance.kind === "site" ? "Site" : "Tool"}, until{" "}
-                  <LocalDate value={allowance.until} />
+                  {allowance.kind === "site"
+                    ? "Site"
+                    : allowance.session
+                      ? `Tool, in session ${allowance.sessionCode} only`
+                      : "Tool"}
+                  , until <LocalDate value={allowance.until} />
                 </>
               )
             }

@@ -278,6 +278,8 @@ export type Channel = {
   canShow: boolean
   /** What was shown lately, for a snapshot: the phone knows it by its id. */
   shows: Array<{ show: Show; expiresAt: number }>
+  /** Where each session of the call is shown, by its id, as its service said. */
+  pages: Map<string, string>
   inbox: Map<string, TurnEntry>
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
@@ -454,6 +456,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     ring: [],
     says: new Map(),
     canShow: false,
+    pages: new Map(),
     shows: [],
     inbox: new Map(),
     delivered: new Map(),
@@ -674,6 +677,19 @@ export function moveCall(channel: Channel, leg: Leg): void {
     if (leg.guest) channel.guests.add(leg.sessionId)
   }
 }
+
+/** Where the owner opens a session, once its service said so. */
+export function notePage(
+  channel: Channel,
+  sessionId: string | null,
+  url: string | null | undefined,
+): void {
+  if (sessionId && url) channel.pages.set(sessionId, url)
+}
+
+/** The page of the session the call is at; null when PCP does not know it. */
+export const pageOf = ({ sessionId, pages }: Channel): string | null =>
+  (sessionId && pages.get(sessionId)) || null
 
 /** The guests to tell that the call left them, each once. */
 export const takeFarewells = (channel: Channel): Channel["farewells"] =>

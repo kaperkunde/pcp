@@ -183,6 +183,7 @@ export default async function TokenPage({
               full: request.full,
               warning: request.warning,
               decisions: request.decisions,
+              session: request.asker?.code ?? null,
               secret: request.secretToEnter,
               valueFrom: request.valueFrom,
               allowForFixed:

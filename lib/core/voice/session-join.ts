@@ -5,6 +5,7 @@ import {
   type Channel,
   deviceChannel,
   type Leg,
+  notePage,
   setCallState,
   takeFarewells,
 } from "./channel"
@@ -67,6 +68,7 @@ export async function joinSession(
   if (input.canShow) channel.canShow = true
   const { server } = await requireProvider(scope, input.provider)
   const status = await statusOf(scope, sessionId, 1, server.id)
+  notePage(channel, sessionId, text(status.session?.url, 2000))
   const answer: Joined = {
     provider: server.id,
     session_id: sessionId,

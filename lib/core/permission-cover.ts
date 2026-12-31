@@ -7,6 +7,7 @@ import type {
   ScriptUseAsk,
   SecretUseAsk,
 } from "./browser/types"
+import type { Asker } from "./clients/askers"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import type { FetchMethodGroup } from "./constants"
@@ -61,6 +62,8 @@ export type CoverableRequest = {
   serverId: string | null
   toolName: string
   restoreKept: boolean
+  /** The session that asked: what was allowed for it alone covers it too. */
+  askedBy?: Asker
   args: unknown
   /**
    * The canonical id the request's call made when it asked because of a
@@ -88,12 +91,13 @@ export function coverage(
   const servers = new Map<string, Promise<GatewayServer[]>>()
   const sites = new Map<string, Promise<FetchRuleSet>>()
 
-  const serversOf = (tokenId: string) => {
-    let found = servers.get(tokenId)
+  const serversOf = (tokenId: string, asker: Asker) => {
+    const key = `${tokenId}\n${asker ?? ""}`
+    let found = servers.get(key)
 
     if (!found) {
-      found = loadServers(ctx, tokenId)
-      servers.set(tokenId, found)
+      found = loadServers(ctx, tokenId, asker)
+      servers.set(key, found)
     }
 
     return found
@@ -148,7 +152,7 @@ export function coverage(
 
     switch (request.kind) {
       case "call": {
-        const server = (await serversOf(tokenId)).find(
+        const server = (await serversOf(tokenId, request.askedBy ?? null)).find(
           (entry) => entry.id === request.serverId,
         )
         const tool = server?.tools.find(
@@ -270,6 +274,7 @@ export function coverage(
 async function loadServers(
   ctx: VaultContext,
   tokenId: string,
+  asker: Asker = null,
 ): Promise<GatewayServer[]> {
   const token = await db().apiToken.findFirst({
     where: { id: tokenId, vaultId: ctx.vaultId },
@@ -283,6 +288,7 @@ async function loadServers(
   return loadGatewayServers({
     ctx,
     tokenId,
+    asker,
     serverIds: token.allowAllServers
       ? null
       : token.servers.map((link) => link.serverId),
