@@ -287,10 +287,11 @@ import {
   clientPrefixNote,
   asksForService,
   describeOwnTool,
+  leftOutNote,
   LIST_PAGE_SIZE,
   listTools,
   ownerNotesFor,
-  searchEverything,
+  rankEverything,
   summarize,
   type SearchKind,
   type SearchResult,
@@ -2533,7 +2534,7 @@ export function buildGatewayServer(
       : (await similaritiesFor(items, [args.query]))[0]!
     // PCP's own tools listed whole when asked for by kind alone.
     const everyOwn = args.kind === "pcp" && args.query.trim() === ""
-    const results = searchEverything(items, args.query, {
+    const { results, leftOut } = rankEverything(items, args.query, {
       limit:
         args.limit ?? (everyOwn ? Math.max(10, ownTools.length) : undefined),
       server: args.server,
@@ -2570,6 +2571,7 @@ export function buildGatewayServer(
         text(
           [
             `Nothing matches "${args.query}". Try other words, or list_tools for every tool on a server.`,
+            ...(leftOut ? ["", leftOutNote(leftOut)] : []),
             ...(serviceLine ? ["", serviceLine] : []),
           ].join("\n"),
         ),
@@ -2610,6 +2612,7 @@ export function buildGatewayServer(
           (result) =>
             `${result.kind} ${result.ref}${result.title ? ` (${result.title})` : ""}${result.tier ? ` [${result.kind === "tool" || result.kind === "pcp" ? `${result.tier}: ${callEntryFor(result.tier)}` : result.tier}]` : ""} — ${result.description}`,
         ),
+        ...(leftOut ? ["", leftOutNote(leftOut)] : []),
         ...(notes.length ? ["", ...notes] : []),
         ...(signins.length ? ["", ...signins] : []),
         ...(missing.length ? ["", ...missing] : []),

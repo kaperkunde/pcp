@@ -6276,7 +6276,15 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   listed unless `limit` says fewer. `server` keeps to one server's
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
-  the query is added to its keyword score.
+  the query is added to its keyword score. When nothing has one of the
+  query's words (a product's name; a word that only asks, such as "show",
+  aside), a result that has only a common one of the others ("server") is
+  left out, unless the provider finds it near, and the answer says which word
+  nothing has and which common word to search for alone (`rankEverything`,
+  `leftOutNote`). Common is a word that more tools say (their server's
+  description aside) than a search shows,
+  on at least three servers and a third of them all, so a search narrowed to
+  one server leaves nothing out this way.
   With `schemas: true`, each tool found (the owner's and PCP's own) is also
   described after the result lines, one line of JSON each: what its `ref`
   gives but for its outputSchema, annotations and icons, its inputSchema and
