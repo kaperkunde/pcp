@@ -38,4 +38,5 @@ registerTool` runs every entry's call through `serveReleasable`, so the work,
   that answer was read, for the unguarded kinds too. A tool of PCP's own that
   only waits and then says how things stand goes in `gateway.ts
 YIELDING_CHECKS` and waits on `untilReleased(ctx.signal)`; an entry that
-  declares an output never answers early.
+  declares an output never answers early, nor does `search`, whose session
+  handle is never stored.

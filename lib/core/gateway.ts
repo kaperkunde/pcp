@@ -1803,9 +1803,10 @@ export function buildGatewayServer(
     structuredAnswers: scope.client?.profile.structuredAnswers === true,
     // A call may answer before it is done, when the owner speaks to its
     // session on a voice call (calls/early.ts). speak, listen and ask are
-    // that conversation itself.
+    // that conversation itself, and search is short and may hand out a session
+    // handle, which is never stored: an early answer's result is.
     release: ({ entry, routed, args, signal }, run) =>
-      VOICE_TOOLS.has(routed?.name ?? "")
+      entry.name === "search" || VOICE_TOOLS.has(routed?.name ?? "")
         ? run(signal)
         : serveReleasable(
             scope,

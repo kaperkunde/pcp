@@ -123,6 +123,17 @@ const collect = (id: string) =>
   `call check_call with id "${id}" (through execute_read)`
 
 /**
+ * What a call does, without who makes it: with its session handle
+ * (clients/session-handle.ts) or without, it is the same call.
+ */
+function withoutSession(args: unknown): unknown {
+  if (typeof args !== "object" || args === null) return args
+
+  const { session: _session, ...rest } = args as Record<string, unknown>
+  return rest
+}
+
+/**
  * Runs one call of an entry so that releaseCalls can have it answer early.
  */
 export async function serveReleasable(
@@ -154,7 +165,7 @@ export async function serveReleasable(
   const { vaultId } = scope.ctx
   const key = changes
     ? createHash("sha256")
-        .update(`${entry}\n${canonicalJson(args)}`)
+        .update(`${entry}\n${canonicalJson(withoutSession(args))}`)
         .digest("hex")
     : null
   const same = key && uncollected(scope, key)

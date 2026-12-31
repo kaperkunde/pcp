@@ -8,6 +8,7 @@ import { afterAnswerScope } from "../after-answer"
 import { createApiToken, resolveApiToken } from "../api-tokens"
 import { requestClient } from "../client-hello"
 import { detectClient } from "../clients/detect"
+import { makeSessionHandle } from "../clients/session-handle"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { buildGatewayServer, loadGatewayServers } from "../gateway"
@@ -212,6 +213,23 @@ describe("a call the session of a voice call has open", () => {
     await started(2)
     upstream[1]!.end("Built again.")
     expect(textOf(await onPurpose)).toContain("Built again.")
+  })
+
+  it("is the same call with and without the session handle", async () => {
+    const mine = await session("one")
+    const building = mine.build()
+    await started()
+    mine.release()
+    const id = idIn(await building)
+
+    const again = await mine.build({
+      session: makeSessionHandle(ctx.dek, tokenId),
+    })
+    expect(again.isError).toBe(true)
+    expect(textOf(again)).toContain(`is still running as ${id}`)
+    upstream[0]!.end("Built.")
+    await mine.check(id)
+    expect(upstream).toHaveLength(1)
   })
 
   it("answers as ever when it ends in a moment", async () => {

@@ -6186,7 +6186,8 @@ that session has open at PCP answer early, and their work goes on.
 - `run_<tier>` and `check_run` answer that the run goes on, as they do after 45
   seconds. The other checks that wait (`check_permission`, `check_server`,
   `check_upload`, `check_call`) answer with how things stand. `speak`, `listen`
-  and `ask` are left alone.
+  and `ask` are left alone, and so is `search`, which is short and may hand out a
+  session handle that is never stored.
 - A call that ends within half a second of its start just answers.
 
 Whose a call is goes by the token and the client conversation the session last

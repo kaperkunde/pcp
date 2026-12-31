@@ -78,7 +78,10 @@ export async function describedHandle(
     throw new Error(`search ${server}/${tool}: ${text}`)
   }
 
-  return (JSON.parse(text) as { call_handle: string }).call_handle
+  // The JSON is a text of its own: a session handle may stand after it.
+  const [answer] = (result as { content: Array<{ text: string }> }).content
+
+  return (JSON.parse(answer!.text) as { call_handle: string }).call_handle
 }
 
 /**
