@@ -7,6 +7,7 @@ import {
   resolveApiToken,
   resolveTokenForOwner,
 } from "./api-tokens"
+import { withWhy } from "./ask-why"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import {
@@ -668,6 +669,26 @@ describe("several changes to one shared memory while a request waits", () => {
     expect((await listMemories(ctx)).find((m) => m.id === id)?.text).toBe(
       "SI units.\nCelsius.\n24-hour clock.",
     )
+  })
+
+  it("says what the change as it is now is for, never the version before", async () => {
+    await createMemory(ctx, { path: "units.md", text: "Metric units." })
+    const edit = (from: string, to: string, why: string | null) =>
+      withWhy(why, () =>
+        ask(bob, { command: "str_replace", path, old_str: from, new_str: to }),
+      )
+    const why = async () => {
+      const [request] = await pending(bob.tokenId)
+      return (await getPermissionView(ctx, request!.id, web))!.why
+    }
+
+    await edit("Metric", "SI", "To name the units right")
+    expect(await why()).toBe("To name the units right")
+    await edit("SI", "Imperial", "To match your last trip")
+    expect(await why()).toBe("To match your last trip")
+    await edit("Imperial", "Nautical", null)
+    expect(await why()).toBeNull()
+    expect(await pending(bob.tokenId)).toHaveLength(1)
   })
 
   it("folds edits into a memory still waiting to be shared", async () => {

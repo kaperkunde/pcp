@@ -488,6 +488,10 @@ server, API, mail or calendar account an assistant proposes is only added once y
 agree; an OAuth one is then connected from a link to its page in PCP, where
 PCP registers itself with the provider if the provider lets apps do that.
 
+An assistant can say in one short sentence what a call is for. The request then
+shows it above the details, as the assistant's own words, and your phone gets it
+during a call, after what PCP itself says the request does. PCP does not check it: go by what PCP itself says will be sent.
+
 **An AI agent of your own.** On **Settings → AI agent**, connect a model
 through any OpenAI-compatible API: Anthropic (an API key from the Claude
 Console; a Claude subscription's `claude setup-token` sign-in does not work
@@ -1111,7 +1115,9 @@ tab and a link into that list, where you watch it live and **Take over**:
 your mouse and keyboard go to the page, with the timing you made them, and
 the assistant's tools leave the tab alone until you **Hand back** to the
 token you choose (the one whose tab it was, unless you pick another; a tab
-you opened is no token's until you hand it to one). `hand_over` asks you the
+you opened is no token's until you hand it to one). On a phone, a swipe on the
+picture scrolls the site in it, a tap clicks, and a finger held still for a
+moment drags like a mouse. `hand_over` asks you the
 same way any request does, and its link, the bell and Home all lead to the
 tab, where the assistant's message waits on it: **Done** gives it back, and
 **Not now** gives it back undone.

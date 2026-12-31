@@ -4315,6 +4315,14 @@ export download does. A WebSocket would answer a little sooner, but needs a
 server of its own around Next; the input's format is the same whatever
 carries it.
 
+A finger on the picture, while the owner has the tab, is not sent as a mouse
+dragging: it scrolls the site, as wheel events that follow the finger, and
+PCP's page around the picture stays where it is (`touch-action`; two fingers
+still zoom it, except in full screen). A tap clicks. A finger held still for
+half a second presses the mouse there until it is lifted, for a slider, a
+selection or a button that wants holding. While the owner only watches, a
+finger on the picture scrolls PCP's page as anywhere else.
+
 A canvas takes no on-screen keyboard and no long press to paste, so on a
 phone (`pointer: coarse`) the view also has a **Keyboard** and a **Paste**
 button. Keyboard focuses a hidden text box beside the canvas. A soft keyboard
@@ -6054,6 +6062,27 @@ no `details`, so that an app that does not know the field says the label. A
 request of another conversation, where the client names them, is not sent at
 all.
 
+`facts`, on `approval`, is what the request does, for the app to say first
+(`voice/approval-facts.ts`): `{text, more}`, a short English text of at most
+`MAX_FACTS_CHARS`. Every sentence is PCP's, made from the request itself: the
+tool in plain words, its server and tier, then the arguments, those that say
+whom, what or how much first (an order by their names, never a filter). Text
+the request carries is always in double quotes, which nothing inside can end:
+the app reads it as a quote, also when it translates the rest. What an
+assistant wrote about the request (a reason, a note to the owner) is not in
+it, nor what only the owner reads. `more` says that something was cut short or
+left out: the app then says that there is more on the screen. A new request
+kind goes there too.
+
+`why`, on `approval`, is what the assistant that asks says the call is for
+(`why` on its entry, `lib/core/ask-why.ts`): one line of at most 160
+characters in the owner's language, left out when it gave none. It is the
+assistant's word and not PCP's, so the app says it after `facts` and as such
+("It says: …"), also for `another` and `unknown`. PCP never sends it without
+`facts`.
+
+`details` has:
+
 | Field         | What it is                                                                                                                                                                                      |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
@@ -6065,7 +6094,7 @@ all.
 | `calls`       | How many tool calls a yes covers at most; null for a wrapper's, whose program decides                                                                                                           |
 | `items`       | How many things: the emails, events or reminders a call names by id; the tool levels, tiers and rules of `access`; the settings of `settings_change`; the sites and servers of a secret's scope |
 
-They are made from the request, never from the assistant's words: the name of
+The details are made from the request, never from the assistant's words: the name of
 a new server, a wrapper's new name and any reason stay out, as do arguments,
 sites, secrets' names, and what only the owner reads on the page (that a group
 or a folder asks). A waiting request that comes to ask something else, because
@@ -7504,10 +7533,22 @@ waiting, as does another token's request (an answer writes this token's
 level only); at most `MAX_SETTLED_WITH` are settled, and the owner's page
 names them and counts the rest it covers.
 
+**What a request is for** (`lib/core/ask-why.ts`). Every `execute_<tier>` and
+`run_<tier>` takes `why`, one short sentence of at most `MAX_WHY_CHARS`. It
+travels with the call in async context, so whatever asks the owner under it
+(a tool's level, a site, a secret, a proposal, a call of a program) keeps it
+with its request (`why_ciphertext`, sealed). The request's page shows it above
+PCP's own lines as the assistant's words, and the owner's phone gets it with
+the `approval`. It is not part of `args_hash`: the same call with other words
+finds its row, whose first words stay; a change folded into a request
+replaces them, or clears them when it gives none. Nothing decides by it: the
+AI agent's review is not given it, and a call without it asks as ever.
+
 A call to an "ask" tool becomes a `permission_request` row
 (`lib/core/permissions.ts`): the
 arguments encrypted under the vault's key with the row id as associated
-data, a hash of the call so the same call asked twice finds the same row
+data, what the assistant said the call is for (`why`, above), a hash of the
+call so the same call asked twice finds the same row
 (`args_hash`: an HMAC of the kind, target and canonical arguments under a key
 derived from the vault's, prefixed `h1:`, so the column and a backup's copy
 cannot confirm a guess at the arguments; `keyedHash` in `crypto.ts`, as

@@ -178,6 +178,7 @@ export default async function TokenPage({
                 tokenName,
               })),
               title: request.title,
+              why: request.why,
               lines: request.lines,
               full: request.full,
               warning: request.warning,

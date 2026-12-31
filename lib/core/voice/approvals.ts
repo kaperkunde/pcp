@@ -8,7 +8,9 @@ import { onOwnerAsked, onRequestEnded } from "./link"
  * session pinned to its conversation, shown as a card with the link, and
  * when they end. The label is the one the assistant's own link got, and the
  * details are PCP's own facts to say aloud (approval-details.ts); nothing
- * the owner alone reads (a group's or folder's name) is ever in either. A
+ * the owner alone reads (a group's or folder's name) is ever in either. What
+ * the request does goes beside them as `facts` (approval-facts.ts), and after
+ * it what the assistant said it is for as `why`, its own words. A
  * spoken yes answers nothing: the owner presses the button on PCP's page.
  *
  * Every stream, turn and voice tool calls watchApprovals; subscribing again
@@ -29,6 +31,9 @@ export function watchApprovals(): void {
           request_id: asked.requestId,
           label: asked.label,
           ...(asked.details ? { details: asked.details } : {}),
+          ...(asked.facts ? { facts: asked.facts } : {}),
+          // Never the assistant's word alone: only beside the facts.
+          ...(asked.facts && asked.why ? { why: asked.why } : {}),
           url: asked.url,
           at: new Date().toISOString(),
         },

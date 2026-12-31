@@ -242,6 +242,7 @@ import {
   DUPLICATE_WINDOW_WORDS,
   MAX_RERUN_REASON_CHARS,
 } from "./calls/limits"
+import { whyFits, whyInput } from "./ask-why"
 import { CLEANUP_SCHEDULES } from "./cleanup/limits"
 import {
   requireEncryptedOrPrivate as requireCalDavEncryptedOrPrivate,
@@ -2171,9 +2172,7 @@ export function buildGatewayServer(
     .string()
     .max(MAX_SESSION_CHARS)
     .optional()
-    .describe(
-      'This conversation\'s session handle ("ps_…"), once search gave you one.',
-    )
+    .describe('This conversation\'s session handle ("ps_…"), from search.')
 
   /** What one search takes. */
   const searchItem = {
@@ -4589,6 +4588,7 @@ export function buildGatewayServer(
         decode,
         rerun,
         reason,
+        why,
         session,
         ...rest
       } = sent as Record<string, unknown>
@@ -4597,6 +4597,7 @@ export function buildGatewayServer(
         typeof name !== "string" ||
         (session !== undefined && typeof session !== "string") ||
         Object.keys(rest).length > 0 ||
+        !whyFits(why) ||
         (args !== undefined &&
           (typeof args !== "object" || args === null || Array.isArray(args)))
       ) {
@@ -4960,7 +4961,7 @@ export function buildGatewayServer(
     readFields(decode, "decode")
 
     return failure(
-      `With tool, execute takes only arguments, fields, decode and session beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
+      `With tool, execute takes only arguments, fields, decode, session and why beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
       "invalid_arguments",
     )
   }
@@ -4993,8 +4994,9 @@ export function buildGatewayServer(
               .max(200)
               .optional()
               .describe(
-                'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments; fields and decode work too, keep does not.',
+                'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments; keep is not for these.',
               ),
+            why: whyInput,
             session: sessionArg,
           })
           .meta({
@@ -11964,14 +11966,14 @@ export function buildGatewayServer(
               .min(1)
               .max(MAX_CODE_CHARS)
               .describe(
-                'The program: the body of an async function. await works at the top, return hands back a value (as JSON), console.log(...) prints. For example: const issues = await pcp.call("github", "list_issues", { repo: "pcp" }); return issues.filter((issue) => issue.labels.length === 0).map((issue) => issue.number). pcp.call(server, tool, args, { fields, decode, keep }) takes names, not a call_handle, and returns the whole answer, parsed JSON or text; an error or a refusal throws, as does a Write or Destructive call already made with the same arguments (error.code "duplicate_call"). await pcp.describe(server, tool) gives a tool\'s inputSchema; read it before calling one you have not seen.',
+                'The program: the body of an async function. await works at the top, return hands back a value (as JSON), console.log(...) prints. For example: return (await pcp.call("github", "list_issues", { repo: "pcp" })).map((issue) => issue.number). pcp.call(server, tool, args, { fields, decode, keep }) takes names, not a call_handle, and returns the whole answer, parsed JSON or text; an error or a refusal throws, as does a Write or Destructive call already made with the same arguments (error.code "duplicate_call"). await pcp.describe(server, tool) gives a tool\'s inputSchema; read it before calling one you have not seen.',
               ),
             ...(shells.length > 0 ? { language } : {}),
             rerun: z
               .boolean()
               .optional()
               .describe(
-                "true runs a program again that is running or just ended; check that run first (check_run). Its calls keep their own guard (duplicate_call).",
+                "true runs a program again that is running or just ended; check that run first (check_run).",
               ),
             session: sessionArg,
             requires: requiresInput
@@ -11979,6 +11981,7 @@ export function buildGatewayServer(
               .describe(
                 `The calls the program will make that the owner has not allowed yet, so they answer once for all: one entry per tool, ${MAX_DECLARED_CALLS} calls at most in all. If any asks, nothing runs and you get one link; once they allow it, send the same code and requires again within ${RUN_APPROVAL_MS / 60_000} minutes. It covers that one run only.`,
               ),
+            why: whyInput,
           }),
           annotations: ENTRY_HINTS[tier],
           // The program, what it printed and its errors stay out of the log;
