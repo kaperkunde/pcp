@@ -21,13 +21,18 @@ import {
   reportSay,
   sayKept,
   setCallState,
+  takeTurns,
   turnNotSent,
   turnSent,
   type Channel,
 } from "./channel"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
-import { KEPT_LINE_AFTER_MS, MESSAGE_READ_AFTER_MS } from "./limits"
+import {
+  CROSSED_LINE_MS,
+  KEPT_LINE_AFTER_MS,
+  MESSAGE_READ_AFTER_MS,
+} from "./limits"
 import { sessionTask } from "./session-task"
 import { TURN_BODY, type TurnBody } from "./turns"
 
@@ -1035,6 +1040,63 @@ describe("a line written before the owner's newest words", () => {
       postTurn(channel, turn({ heard: "And the day after?", local }))
       expect(cancelled()).toEqual([])
       expect(channel.kept).toBeNull()
+    })
+
+    it("goes back when the phone would still say it, and is not said by itself", async () => {
+      phoneOn()
+      await speak("[warm] Tomorrow is the dentist.")
+      await speak("At nine.")
+      // Longer ago than one that crosses the words on its way.
+      for (const entry of channel.says.values()) {
+        entry.sentAt -= 2 * CROSSED_LINE_MS
+      }
+      const reply = (text: string) => ({ kind: "reply" as const, text, at: "" })
+      const local = [
+        { kind: "backchannel" as const, text: "Mm-hm.", at: "" },
+        reply("These lines had not started."),
+        reply("Still said: Tomorrow is the dentist."),
+        reply("Still said: At nine."),
+      ]
+      postTurn(channel, turn({ heard: "Okay", local }))
+      expect(cancelled()).toEqual([])
+      takeTurns(channel)
+
+      postTurn(channel, turn({ heard: "And the day after?", local }))
+      expect(cancelled()).toEqual(says().map((each) => each.data.say_id))
+      expect(channel.kept).toBeNull()
+
+      const [heard] = (await listen()).structuredContent.turns
+      expect(heard).toMatchObject({
+        local: [{ kind: "backchannel", text: "Mm-hm." }],
+        not_said: ["[warm] Tomorrow is the dentist.", "At nine."],
+      })
+    })
+
+    it("leaves what the phone drops as it tells it, and keeps only what crossed", async () => {
+      phoneOn()
+      await speak("Tomorrow is the dentist.")
+      await speak("At nine.")
+      await speak("Bring your card.")
+      const local = [
+        "These lines had not started.",
+        "Not started: Tomorrow is the dentist.",
+        "Still said: At nine.",
+      ].map((text) => ({ kind: "reply" as const, text, at: "" }))
+      postTurn(channel, turn({ heard: "And the day after?", local }))
+
+      expect(cancelled()).toEqual(
+        says()
+          .slice(1)
+          .map((each) => each.data.say_id),
+      )
+      expect(channel.kept!.lines.map(({ input }) => input.text)).toEqual([
+        "Bring your card.",
+      ])
+      const [heard] = (await listen()).structuredContent.turns
+      expect(heard).toMatchObject({
+        local: [{ text: local[0]!.text }, { text: local[1]!.text }],
+        not_said: ["At nine.", "Bring your card."],
+      })
     })
 
     it("is no question that the words answer", async () => {

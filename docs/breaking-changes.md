@@ -39,7 +39,9 @@ read: nothing is said, `say_id` or `ask_id` is null, `turns` has what they said
 and `not_spoken` says what to do, which is to make one answer of both. Pass the
 new, optional `turn` with them, the number of the newest turn you have read, so
 that PCP can tell this also for words that went as a message. A turn can have
-`not_said`: the start of a line of yours it crossed on the way.
+`not_said`: the start of a line of yours that they spoke before, which was taken
+back. A line the phone had kept to say later is taken back too, and PCP does not
+say that one by itself: put what still matters of it in your next line.
 
 ## A voice call's turns are shorter
 

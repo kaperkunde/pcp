@@ -125,7 +125,7 @@ export type KeptTurn = {
   interrupted: { say_id: string; spoken: string } | null
   answer_to: string | null
   option: { id: string; label: string } | null
-  /** The start of each line that crossed it on the way and was taken back. */
+  /** The start of each line taken back, since they spoke before it began. */
   not_said?: string[]
 }
 
