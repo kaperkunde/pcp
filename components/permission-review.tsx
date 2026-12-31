@@ -42,7 +42,9 @@ const RECOMMENDATION: Record<
  * What the agent wrote is shown as plain text. For a tool call, below it
  * at all times, running or not, the switch for its reviews of the tool
  * (#254): Disable auto-review for this tool, at one press, which the agent
- * may also suggest; once off, the way to turn it back on.
+ * may also suggest; once off, the way to turn it back on. Where the agent
+ * suggests always allowing the tool, a line says so and names the answer
+ * below that does it: no button of its own.
  */
 export function PermissionReview({
   id,
@@ -76,6 +78,14 @@ export function PermissionReview({
   const review = state.review
   const running =
     reviewOn && (review === null ? pending : review.status === "running")
+
+  const suggestsAlways =
+    !running &&
+    reviewOn &&
+    state.pending &&
+    review?.stale === false &&
+    review.review?.suggestAlways === true &&
+    rule?.alwaysOffered === true
 
   useEffect(() => {
     if (!running || !state.pending) return
@@ -185,6 +195,16 @@ export function PermissionReview({
         </div>
       ) : null}
 
+      {suggestsAlways && rule ? (
+        <p className="text-sm" role="note" data-testid="agent-suggests-always">
+          Your agent suggests always allowing {rule.label}: it judges that no
+          call of it does harm. The request it read may have shaped that. If you
+          agree, answer <strong>Always allow</strong> below, and{" "}
+          {rule.tokenName} uses it without asking you. Nothing changes until you
+          do.
+        </p>
+      ) : null}
+
       {!running && review?.failure ? (
         <p className="text-sm text-muted-foreground" role="note">
           No review: {review.failure}
@@ -267,7 +287,10 @@ export function PermissionReview({
           label={rule.label}
           on={reviewOn}
           suggested={
-            reviewOn && !running && review?.review?.suggestOff === true
+            reviewOn &&
+            !running &&
+            !suggestsAlways &&
+            review?.review?.suggestOff === true
           }
           pending={state.pending}
           onSwitched={(on, next) => {

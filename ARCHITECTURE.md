@@ -7692,7 +7692,12 @@ when the owner turned it off approves nothing. Off is the owner's at one
 press, below the review on the request's page whether a review runs or not
 (`request-rule.ts setRequestToolReview`), and the agent may suggest it
 (`submit_review`'s `stop_reviewing`, a call's only, kept as `suggestOff`
-and shown as that same button); on is the owner's press there or on a
+and shown as that same button); a review that recommends approving may
+instead suggest always allowing the tool (`always_allow`, kept as
+`suggestAlways`), a line that names the page's own Always allow answer,
+shown only where that answer is for the tool itself and the tool is not
+Destructive (`request-rule.ts alwaysOffered`), and never from a review that
+was cut short or asked for tools; on is the owner's press there or on a
 token's page, and Agent approves from the review turns it on. An
 assistant proposes rules in bulk only through `propose_tool_access`
 (`auto_review` and `instructions` per change, never for PCP's own tools):

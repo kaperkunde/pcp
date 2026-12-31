@@ -518,6 +518,11 @@ does it, and nothing changes until you press it. The request's page then
 offers **Turn auto-review back on**, and a token's page has an
 **Auto-review** box beside each tool's level at Ask or Agent.
 
+When your agent recommends approving and judges that no call of the tool could
+do harm, it may suggest always allowing it. The review then says so and points
+to **Always allow** among your answers; nothing changes unless you choose it.
+PCP never shows this for a tool that is Destructive.
+
 When your agent cannot decide, or only you can judge a request, it hands it
 to you at once: the review says **Hands it to you** with its reason in one
 sentence, recommends nothing and never approves, and you decide as usual. It
