@@ -2,6 +2,7 @@ import type { PaceRangeInput } from "../pacing/input"
 import type { PaceRange } from "../pacing/limits"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
+import { currentWhy, withWhy } from "../ask-why"
 import type { ToolTier } from "../constants"
 import { readFields, type AnswerShape } from "../answers"
 import { isConnectResult } from "../connect"
@@ -868,6 +869,9 @@ export async function runProgram(
   const halt: { stop: { at: string; result: CallToolResult } | null } = {
     stop: null,
   }
+  // What the entry that runs it said it is for goes with each of its calls: a
+  // sandbox's arrive over a socket, outside the entry's async context.
+  const why = currentWhy()
   let active = 0
   const queue: Array<() => void> = []
 
@@ -1019,25 +1023,27 @@ export async function runProgram(
         // A note of the call's own, for the request it made; the run itself
         // asked the owner too, so it goes on run_code's note as well.
         traced = await withLogNote(async (note) => ({
-          outcome: await call({
-            server,
-            tool,
-            args: bareHandles(args) as Record<string, unknown>,
-            run: {
-              runId,
-              signal: controller.signal,
-              deadline,
-              onRun: (inner) => {
-                entry.runId = inner
+          outcome: await withWhy(why, () =>
+            call({
+              server,
+              tool,
+              args: bareHandles(args) as Record<string, unknown>,
+              run: {
+                runId,
+                signal: controller.signal,
+                deadline,
+                onRun: (inner) => {
+                  entry.runId = inner
+                },
               },
-            },
-            lookedUp: (readOnly) => {
-              entry.readOnly = readOnly
-            },
-            ...(pace ? { pace } : {}),
-            ...(rerun ? { rerun } : {}),
-            ...shape,
-          }),
+              lookedUp: (readOnly) => {
+                entry.readOnly = readOnly
+              },
+              ...(pace ? { pace } : {}),
+              ...(rerun ? { rerun } : {}),
+              ...shape,
+            }),
+          ),
           note,
         }))
       } catch (error) {

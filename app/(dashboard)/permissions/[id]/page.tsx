@@ -33,6 +33,7 @@ import { PermissionFiles } from "@/components/permission-files"
 import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
+import { PermissionWhy } from "@/components/permission-why"
 import { RefreshWhileRunning } from "@/components/refresh-while-running"
 import { PermissionReview } from "@/components/permission-review"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
@@ -261,6 +262,8 @@ export default async function PermissionPage({
             {view.title}
           </h1>
         </div>
+
+        {view.why ? <PermissionWhy why={view.why} /> : null}
 
         {/* Your agent's review first, over the request's details (#252). */}
         {reviewing || review || (pending && agentRule) ? (

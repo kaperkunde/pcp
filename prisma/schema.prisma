@@ -656,6 +656,10 @@ model PermissionRequest {
   /// a hash of the handle PCP gave it. Null when the client gives nothing to
   /// tell by, or several sessions asked the same.
   askedBy              String?           @map("asked_by")
+  /// What the assistant said the call is for (ask-why.ts), AES-256-GCM under
+  /// the vault's data key with "permission_request:<id>:why" as associated
+  /// data. Null when it said nothing.
+  whyCiphertext        Bytes?            @map("why_ciphertext")
   /// That session's app, in its own words, and when it was first seen, as
   /// JSON, AES-256-GCM under the vault's data key with
   /// "permission_request:<id>:asker" as associated data.

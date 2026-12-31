@@ -1494,6 +1494,7 @@ describe("the sandbox's languages", () => {
       "rerun",
       "session",
       "requires",
+      "why",
     ])
 
     const dir = mkdtempSync(path.join(tmpdir(), "pcp-runner-"))

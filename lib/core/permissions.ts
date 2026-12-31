@@ -456,7 +456,9 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { currentWhy } from "./ask-why"
 import { approvalDetails } from "./voice/approval-details"
+import { approvalFacts } from "./voice/approval-facts"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -887,6 +889,11 @@ export type PermissionView = {
   serverKind: string | null
   tool: string
   title: string
+  /**
+   * What the assistant said it is for (ask-why.ts), null when it did not:
+   * its own words, which may be wrong, so never among PCP's `lines`.
+   */
+  why: string | null
   lines: string[]
   /**
    * The lines the owner reads and the assistant is not told: whether a
@@ -1913,6 +1920,31 @@ function sealFolderAsk(
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
   )
+}
+
+function sealWhy(
+  ctx: VaultContext,
+  id: string,
+  why: string,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(encryptString(ctx.dek, why, `${aad(id)}:why`))
+}
+
+/** What the assistant said the request is for (ask-why.ts), or null. */
+function readWhy(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "whyCiphertext">,
+): string | null {
+  return row.whyCiphertext
+    ? visible(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.whyCiphertext),
+          `${aad(row.id)}:why`,
+        ),
+        { oneLine: true },
+      )
+    : null
 }
 
 /** The store folders a call's request asks because of (#238), or null. */
@@ -3132,6 +3164,7 @@ async function toView(
     ...summary,
     // Whatever made the lines, nothing in them hides from the owner.
     title: visible(summary.title),
+    why: readWhy(ctx, row),
     lines: [
       ...summary.lines,
       ...(proposal ? [proposedAccessLine(proposal, row.token.name)] : []),
@@ -3744,6 +3777,7 @@ export async function withPermission(
   const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
   const now = new Date()
   const askedBy = askerOfClient(scope.client)
+  const why = currentWhy()
 
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
@@ -3799,6 +3833,9 @@ export async function withPermission(
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(foldInto))),
         argsHash,
         targetKey: key,
+        // It asks for something else now: words about the version before
+        // would not be about this one.
+        whyCiphertext: why ? sealWhy(scope.ctx, foldInto, why) : null,
         expiresAt: new Date(now.getTime() + PERMISSION_TTL_MS),
       },
     })
@@ -3821,6 +3858,15 @@ export async function withPermission(
       where: { id, vaultId: scope.ctx.vaultId, askedBy: { not: askedBy } },
       data: { askedBy: null, askerCiphertext: null },
     })
+
+    // The first words stay, which the owner may have read; asked again with
+    // some, a request that had none gets them.
+    if (why) {
+      await db().permissionRequest.updateMany({
+        where: { id, vaultId: scope.ctx.vaultId, whyCiphertext: null },
+        data: { whyCiphertext: sealWhy(scope.ctx, id, why) },
+      })
+    }
   } else {
     id = newId()
     const details = await askerDetails(scope, askedBy)
@@ -3883,6 +3929,7 @@ export async function withPermission(
         argsHash,
         targetKey: key,
         askedBy,
+        ...(why ? { whyCiphertext: sealWhy(scope.ctx, id, why) } : {}),
         ...(details
           ? {
               askerCiphertext: asBytes(
@@ -3958,6 +4005,8 @@ export async function withPermission(
       requestId: id,
       label: view.title,
       details: await approvalDetails(scope.ctx, ask, view),
+      facts: await approvalFacts(scope.ctx, ask, view),
+      why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
       // The phone knows its sessions by connection or conversation, never by

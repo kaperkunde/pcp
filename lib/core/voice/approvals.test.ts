@@ -24,6 +24,7 @@ type EventData = {
   label: string
   asker: string
   details?: unknown
+  why?: string
   options: Array<{ id: string }>
 }
 
@@ -48,6 +49,7 @@ const ask = (
   vaultId = "vault",
   expiresAt = Date.now() + 60_000,
   asker: string | null = null,
+  why: string | null = null,
 ) =>
   noteOwnerAskedFor({
     vaultId,
@@ -58,6 +60,8 @@ const ask = (
     url: `https://pcp.test/permissions/${requestId}`,
     expiresAt,
     asker,
+    facts: { text: 'Use the tool "start session".', more: false },
+    why,
     details: {
       kind: "call",
       action: "use",
@@ -98,6 +102,7 @@ describe("requests on the phone", () => {
       "asker",
       "at",
       "details",
+      "facts",
       "label",
       "request_id",
       "url",
@@ -173,6 +178,21 @@ describe("requests of sessions that share the call's token", () => {
       false,
       true,
     ])
+  })
+
+  it("gives the asking assistant's own words as why, another session's too, and new ones again", () => {
+    call("connection")
+    const by = asker("connection", "b")
+    const until = Date.now() + 60_000
+    ask("session", "r1", "vault", until, by, "To book the flight")
+    ask("session", "r1", "vault", until, by, "To book the flight")
+    ask("session", "r1", "vault", until, by, "To cancel it")
+
+    expect(cards().map(({ asker, why }) => [asker, why])).toEqual([
+      ["another", "To book the flight"],
+      ["another", "To cancel it"],
+    ])
+    expect(cards()[0]!.label).not.toContain("flight")
   })
 
   it("keeps those of a session the call left, as another's", () => {

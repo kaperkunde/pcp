@@ -7,6 +7,7 @@ import { useState, useTransition } from "react"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { PermissionConflicts } from "@/components/permission-conflicts"
+import { PermissionWhy } from "@/components/permission-why"
 import { PermissionDecision } from "@/components/permission-decision"
 import { ServerScopeFields } from "@/components/server-scope-fields"
 import { ShownInFull } from "@/components/shown-in-full"
@@ -46,6 +47,8 @@ export type WaitingRequest = {
   /** Other requests waiting on the same item. */
   conflicts: Array<{ id: string; tokenName: string }>
   title: string
+  /** What it is for, in the assistant's words. */
+  why: string | null
   lines: string[]
   /** Everything it carries, when the lines cut it short. */
   full: ShownText[] | null
@@ -131,6 +134,7 @@ export function TokenWaiting({ waiting }: { waiting: WaitingRequest[] }) {
             <span className="text-[15px] font-medium break-words">
               {item.title}
             </span>
+            {item.why ? <PermissionWhy why={item.why} /> : null}
             {item.lines.length > 0 ? (
               <ul className="flex list-disc flex-col gap-1 pl-5 break-words whitespace-pre-wrap text-muted-foreground">
                 {item.lines.map((line, index) => (

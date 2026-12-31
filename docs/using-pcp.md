@@ -487,6 +487,10 @@ server, API, mail or calendar account an assistant proposes is only added once y
 agree; an OAuth one is then connected from a link to its page in PCP, where
 PCP registers itself with the provider if the provider lets apps do that.
 
+An assistant can say in one short sentence what a call is for. The request then
+shows it above the details, as the assistant's own words, and your phone gets it
+during a call, after what PCP itself says the request does. PCP does not check it: go by what PCP itself says will be sent.
+
 **An AI agent of your own.** On **Settings → AI agent**, connect a model
 through any OpenAI-compatible API: Anthropic (an API key from the Claude
 Console; a Claude subscription's `claude setup-token` sign-in does not work

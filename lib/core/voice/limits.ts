@@ -206,5 +206,13 @@ export const COMPACTION_CHECK_WAIT_MS = 1_500
 export const MAX_APPROVAL_LABEL_CHARS = 60
 /** A server's or tool's name in a request's details. */
 export const MAX_APPROVAL_NAME_CHARS = 200
+/**
+ * A request's facts, said aloud (approval-facts.ts): the whole text, one value
+ * in it, a value that says whom, what or how much, and how much of a list.
+ */
+export const MAX_FACTS_CHARS = 600
+export const MAX_FACT_VALUE_CHARS = 80
+export const MAX_KEY_FACT_VALUE_CHARS = 160
+export const MAX_FACT_ITEMS = 3
 /** Requests whose vault PCP remembers, to say when one ends. */
 export const MAX_REMEMBERED_REQUESTS = 500
