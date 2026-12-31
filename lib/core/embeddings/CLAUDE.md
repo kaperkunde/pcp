@@ -25,3 +25,7 @@ embeddingProvider`, which hands `embeddings/provider.ts` the header;
   within `embeddings/limits.ts` (never on a timer), removed by the cleanup
   once unused, in `wipeVault`, never exported. Any provider failure or
   timeout is keyword search, quietly; a name given exactly stays first.
+- Search lifts what the token itself uses (`request-log.ts toolUse`), and only
+  among what the query finds: never by another token's calls, which
+  `read_other_logs` asks the owner about, and never so that a result drops
+  under the cutoff.

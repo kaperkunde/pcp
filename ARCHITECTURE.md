@@ -6432,7 +6432,13 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   listed unless `limit` says fewer. `server` keeps to one server's
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
-  the query is added to its keyword score. When nothing has one of the
+  the query is added to its keyword score. A tool the token itself used on
+  several of the last `TOOL_USE_DAYS` days (`request-log.ts toolUse`, from its
+  own lines of the request log, so nothing more is stored and no other token's
+  calls show) gets up to `USE_WEIGHT` more, by those days and by the share of
+  the query's words it has: use orders what the query finds and lifts it over
+  the cutoff (`SEARCH_CUTOFF`), and never brings in what it does not find, puts
+  a result under the cutoff or passes a name given exactly. When nothing has one of the
   query's words (a product's name; a word that only asks, such as "show",
   aside), a result that has only a common one of the others ("server") is
   left out, unless the provider finds it near, and the answer says which word

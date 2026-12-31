@@ -218,6 +218,7 @@ import {
   appendRequestLog,
   noteOwnerAsked,
   noteRerun,
+  toolUse,
   withLogNote,
 } from "./request-log"
 import { SUPPORT_MAX_TEXT_CHARS } from "./support/limits"
@@ -2546,14 +2547,16 @@ export function buildGatewayServer(
 
   /** What a search ranks for this token. */
   async function searchItems() {
-    const [skills, memories] = await Promise.all([
+    const [skills, memories, use] = await Promise.all([
       skillsFor(scope.ctx, scope.skillIds, scope.tokenId),
       scope.keepMemories
         ? readableMemories(scope.ctx, scope.tokenId)
         : Promise.resolve([]),
+      toolUse(scope.ctx, scope.tokenId),
     ])
 
     return {
+      use,
       tools: candidates(servers),
       pcp: ownTools.map((tool) => ({
         name: tool.name,
@@ -2647,6 +2650,7 @@ export function buildGatewayServer(
       server: args.server,
       kind: args.kind,
       similarities,
+      use: items.use,
     })
 
     // A capability the query names that no tool of this token provides:
