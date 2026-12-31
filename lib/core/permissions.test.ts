@@ -3273,6 +3273,39 @@ describe("a request whose run ended with nothing recorded", () => {
     })
   })
 
+  it("says what kind of fault inside PCP it ran into, with the log's reference", async () => {
+    const { ctx, scope, server } = await setup()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const id = await onlyRequestId()
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const shown = await decidePermission(
+      ctx,
+      id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      {
+        callTool: async () => {
+          throw Object.assign(new Error("secret words"), { code: "P2028" })
+        },
+        syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
+      },
+    )
+    const line = logged.mock.calls.find(
+      ([what]) => what === "[permissions] running an allowed request failed",
+    )![1] as { id: string; reference: string; reason: string }
+    logged.mockRestore()
+
+    expect(line).toMatchObject({ id, reason: "database_busy" })
+    const checked = textOf(await checkPermission(scope, id, { waitMs: 0 }))
+
+    for (const text of [textOf(shown), checked]) {
+      expect(text).toContain("its database was busy")
+      expect(text).toContain(line.reference)
+      expect(text).not.toContain("secret words")
+    }
+  })
+
   it("does not stay running when its outcome cannot be stored, and the owner still sees the answer", async () => {
     const { ctx, scope, server } = await setup()
     await withPermission(scope, call(server, "add_numbers", { a: 1 }))

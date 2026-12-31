@@ -3,6 +3,7 @@ import { addToReach } from "../token-group-rows"
 import { findServer } from "../server-meta"
 import { definitionBasis } from "../definitions"
 import { invalid, isPcpError, PcpError } from "../errors"
+import { internalFault } from "../internal-fault"
 import type { ShownText } from "../permission-rules"
 import { checkPersonalNote, setPersonalNote } from "../personal-notes"
 import {
@@ -592,9 +593,23 @@ export async function applyServiceChange(
     }
 
     if (saved && !(error instanceof KeptFailedLaunch)) {
+      let why: string
+
+      if (isPcpError(error)) {
+        why = error.message
+      } else {
+        const { reference, reason, message } = internalFault(error)
+        console.error("[services] launching a proposed service failed", {
+          reference,
+          reason,
+          error,
+        })
+        why = message
+      }
+
       throw new PcpError(
         isPcpError(error) ? error.code : "upstream",
-        `${isPcpError(error) ? error.message : "Something went wrong inside PCP while launching it."}\nThe new secret is kept in PCP as "${saved.name}": an assistant that asks again can name it, and you can choose it when you launch the service yourself, or delete it on the Secrets page.`,
+        `${why}\nThe new secret is kept in PCP as "${saved.name}": an assistant that asks again can name it, and you can choose it when you launch the service yourself, or delete it on the Secrets page.`,
       )
     }
 

@@ -1734,7 +1734,31 @@ describe("how a run says it ended", () => {
     expect(text).toContain("It printed:\nhalfway")
     expect(text).toContain("Exit reason: PCP failed while running it.")
     expect(text).toContain("- postcards/archive: ok")
+    expect(text).toMatch(/Reference err-[0-9a-f]{8}/)
     expect(text).not.toContain("trapped")
+  })
+
+  it("tells a program of a fault of PCP's by its reference, and logs it", async () => {
+    await connect()
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    const run = await runProgram(
+      scope,
+      {
+        code: `try { await pcp.call("postcards", "archive") } catch (error) { return error.message }`,
+        label: "wrapper",
+      },
+      {
+        call: async () => {
+          throw new Error("secret words")
+        },
+      },
+    )
+    const line = logged.mock.lastCall![1] as { reference: string }
+    logged.mockRestore()
+
+    expect(line.reference).toMatch(/^err-/)
+    expect(JSON.stringify(run)).toContain(line.reference)
+    expect(JSON.stringify(run)).not.toContain("secret words")
   })
 
   it("notices a request already gone when a wrapper's run starts", async () => {
