@@ -29,6 +29,8 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   with its own secret at its own origin (`orqEndpointHeader`). Orq's catalog is
   read without a key, both its lists as untrusted text, bounded and in memory
   for a minute (`voice/orq-models.ts`).
+  PCP never chooses a voice: with none set by the owner it says so and the app
+  chooses, but for an app without `picks_voice=1` (`setup.ts voiceAppOf`).
   A provider's address is never changed afterwards, and an API endpoint of
   the owner's becomes one only by their press on Settings → Voice (the use
   is the grant), for the address and key it had then: `voice/target.ts`,

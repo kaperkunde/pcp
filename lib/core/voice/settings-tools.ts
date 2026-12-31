@@ -23,7 +23,10 @@ const provider = z.string().trim().min(1).max(200)
 
 const Named = z.object({ id: z.string(), name: z.string() })
 
-/** Null: not set, so PCP's own choice for the provider, where it has one. */
+/**
+ * Null: not set. The model is then PCP's own choice, where it has one, and
+ * the voice the app's, which PCP does not see.
+ */
 const Choice = z.object({
   model: z.string().nullable(),
   voice: z.string().nullable(),
@@ -89,7 +92,7 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
       name: LIST_VOICES,
       title: "List voices and speech models",
       description:
-        "Lists the voices and speech models PCP Voice can speak with on the owner's phone: each voice provider set up in PCP, with the model and voice in use, whether it is ready, and the voices kept with it. Pass provider for the models and voices to choose from there, which PCP asks the provider for where it can. Read it before change_voice. Never a key.",
+        "Lists the voices and speech models PCP Voice can speak with on the owner's phone: each voice provider set up in PCP, with the model and voice in use (a voice of null: the app chooses it, and PCP does not know which), whether it is ready, and the voices kept with it. Pass provider for the models and voices to choose from there, which PCP asks the provider for where it can. Read it before change_voice. Never a key.",
       input: z.object({
         provider: provider
           .optional()
@@ -130,7 +133,7 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
           .nullable()
           .optional()
           .describe(
-            "The voice's id at the provider, not its name where the two differ. null for PCP's own choice, where it has one.",
+            "The voice's id at the provider, not its name where the two differ. null to let the app choose.",
           ),
       }),
       rules: [

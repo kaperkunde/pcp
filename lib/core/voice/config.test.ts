@@ -36,11 +36,14 @@ const secret = async (name = "Voice key") =>
   (await createSecret(ctx, { name, value: "sk-voice-0123456789" })).id
 
 const setupNow = () =>
-  voiceSetup({
-    ctx,
-    shareKeys: true,
-    publicUrl: "https://alice.pcp.gg",
-  } as Parameters<typeof voiceSetup>[0])
+  voiceSetup(
+    {
+      ctx,
+      shareKeys: true,
+      publicUrl: "https://alice.pcp.gg",
+    } as Parameters<typeof voiceSetup>[0],
+    { picksVoice: true },
+  )
 
 async function elevenLabs(secretId?: string) {
   const id = secretId ?? (await secret())

@@ -103,7 +103,8 @@ describe("the hand-off", () => {
       key: KEY,
     })
     expect(version).toBe(
-      (await voiceSetup(phone.scope)).providers[0]!.key.version,
+      (await voiceSetup(phone.scope, { picksVoice: true })).providers[0]!.key
+        .version,
     )
 
     const log = await logged()

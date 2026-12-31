@@ -375,10 +375,12 @@ describe("speech from a self-hosted voice", { timeout: 30_000 }, () => {
   })
 
   it("is what GET /voice says of it, with its own voices", async () => {
-    const setup = () =>
-      voiceSetup({ ...scope, shareKeys: true } as Parameters<
-        typeof voiceSetup
-      >[0])
+    const setup = (picksVoice = false) =>
+      voiceSetup(
+        { ...scope, shareKeys: true } as Parameters<typeof voiceSetup>[0],
+        { picksVoice },
+      )
+    expect((await setup(true)).providers[0]!.default_voice).toBeNull()
     expect(await setup()).toMatchObject({
       providers: [
         {

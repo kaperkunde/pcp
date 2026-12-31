@@ -43,10 +43,26 @@ export type WireProvider = {
   ready: boolean
 }
 
+/** What the phone that asks can do, from its request. */
+export type VoiceApp = {
+  /**
+   * It chooses the voice itself where the owner set none in PCP
+   * (`picks_voice=1`). One that does not say so is told a voice.
+   */
+  picksVoice: boolean
+}
+
+export function voiceAppOf(request: Request): VoiceApp {
+  return {
+    picksVoice: new URL(request.url).searchParams.get("picks_voice") === "1",
+  }
+}
+
 function wire(
   provider: VoiceProvider,
   target: VoiceTarget,
   shareKeys: boolean,
+  { picksVoice }: VoiceApp,
 ): WireProvider {
   const state =
     target.driver === "pcp_relay" || !target.secret
@@ -63,7 +79,8 @@ function wire(
     base_url: target.baseUrl,
     models: target.models,
     default_model: target.defaultModel,
-    default_voice: target.defaultVoice,
+    default_voice:
+      target.defaultVoice ?? (picksVoice ? null : target.oldAppVoice),
     key: { state, version: state === "shared" ? target.version : null },
     ready: target.problem === null,
   }
@@ -72,8 +89,14 @@ function wire(
 export async function wireProvider(
   scope: Pick<VoiceScope, "ctx" | "shareKeys">,
   provider: VoiceProvider,
+  app: VoiceApp,
 ): Promise<WireProvider> {
-  return wire(provider, await voiceTarget(scope.ctx, provider), scope.shareKeys)
+  return wire(
+    provider,
+    await voiceTarget(scope.ctx, provider),
+    scope.shareKeys,
+    app,
+  )
 }
 
 async function targets(
@@ -103,7 +126,7 @@ function candidatesAmong(
   )
 }
 
-export async function voiceSetup(scope: VoiceScope) {
+export async function voiceSetup(scope: VoiceScope, app: VoiceApp) {
   const { ctx, shareKeys } = scope
   const page = (path: string) => `${scope.publicUrl.replace(/\/+$/, "")}${path}`
   const [known, endpoints, services] = await Promise.all([
@@ -119,7 +142,7 @@ export async function voiceSetup(scope: VoiceScope) {
   return {
     share_keys: shareKeys,
     providers: known.map(({ provider, target }) =>
-      wire(provider, target, shareKeys),
+      wire(provider, target, shareKeys, app),
     ),
     candidates: candidatesAmong(endpoints, known).map(({ id, name }) => ({
       kind: "endpoint" as const,
@@ -198,11 +221,10 @@ export type VoiceOverview = {
     server: { id: string; name: string } | null
     secret: { id: string; name: string } | null
     models: VoiceModel[]
-    /** As the owner set them, empty for PCP's own choice. */
+    /** As the owner set them; empty: PCP's own model, a voice of the app's. */
     defaultModel: string
     defaultVoice: string
     usualModel: string | null
-    usualVoice: string | null
     voices: Array<{ id: string; name: string }>
     addedByPhone: boolean
     problem: string | null
@@ -264,7 +286,6 @@ export async function voiceOverview(ctx: VaultContext): Promise<VoiceOverview> {
       defaultModel: provider.defaultModel ?? "",
       defaultVoice: provider.defaultVoice ?? "",
       usualModel: target.defaultModel,
-      usualVoice: target.defaultVoice,
       voices: provider.voices ?? [],
       addedByPhone: provider.addedBy === "phone",
       problem: target.problem,

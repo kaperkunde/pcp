@@ -5757,6 +5757,13 @@ it, two at once per phone, for at most a minute, and nothing is kept. Kokoro
 also says when each word was spoken, of the text as it reads it aloud;
 `voice/word-times.ts` puts those times on the words as they were written.
 
+**Which voice speaks** when none is set in PCP is the app's to choose, not
+PCP's: `voice/target.ts` has the owner's voice or none, and so do the page and
+`list_voices`. `default_voice` is null then for an app that says
+`picks_voice=1` as it reads or adds a provider (`voice/setup.ts voiceAppOf`).
+Without it the app is a version that would speak with no voice at all, and is
+told one of `OLD_APP_VOICES` for Orq and Kokoro, as before.
+
 **Changing the voice from a conversation.** Once the vault has a voice
 provider it has one server of kind `voice`, "PCP Voice"
 (`voice/settings-server.ts`), made on its next request as PCP's own store is.
