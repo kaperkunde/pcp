@@ -88,7 +88,10 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   too by the next request that holds the vault's key
   (`lib/core/store-uploads.ts`: check_upload, or `after()` from `/mcp` and
   the owner's pages; never a timer, never over a file there), its folder
-  and path encrypted (`file_link_store_path:<id>`). Kept results stay rows
+  and path encrypted (`file_link_store_path:<id>`). A file the owner sends along
+  from their phone in a voice conversation comes in by
+  `lib/core/voice/files.ts` (rules in `lib/core/voice/CLAUDE.md`), never by a
+  link. Kept results stay rows
   for a day: a file kept for good is `save_file`'s, into a store. The one
   other way a kept result goes over HTTP is to the owner's own page, while
   a call that names it waits for them (`lib/core/permission-files.ts`,

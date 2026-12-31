@@ -51,6 +51,7 @@ import {
   keptTurn,
   type KeptTurn,
   type TurnBody,
+  type TurnFile,
 } from "./turns"
 
 /**
@@ -967,8 +968,8 @@ function takeFallbacks(channel: Channel, body: TurnBody): TurnBody["local"] {
     noteFallback(channel, {
       text,
       at,
-      // With words of the owner's, it was said before them.
-      turn: body.heard === "" ? body.n : body.n - 1,
+      // With words or files of the owner's, it was said before them.
+      turn: body.heard === "" && !body.files?.length ? body.n : body.n - 1,
       waited_ms: fallback.waited_ms,
       reason: fallback.reason,
     })
@@ -1195,7 +1196,8 @@ export function speak(channel: Channel, input: SayInput): Spoken {
  * call once it was posted.
  */
 export function noteComing(channel: Channel, body: TurnBody): () => void {
-  if (!changesAnswer(keptTurn(body, () => null))) return () => {}
+  const files = body.files?.map(({ name }) => ({ name }))
+  if (!changesAnswer(keptTurn(body, () => null, files))) return () => {}
 
   let arrived = () => {}
   const coming = new Promise<void>((resolve) => {
@@ -1667,8 +1669,13 @@ export function noteTurnOf(
  * it went (turnSent, turnNotSent). A turn id seen before changes nothing,
  * except one that could not be sent and is posted again. A turn that only
  * reports what the phone said in the session's place ends no held call.
+ * `files`: what the owner sent along with it, looked up (files.ts).
  */
-export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
+export function postTurn(
+  channel: Channel,
+  body: TurnBody,
+  files: TurnFile[] = [],
+): PostedTurn {
   channel.lastUsed = Date.now()
   const interrupted = body.interrupted
   noteTurnOf(channel, body)
@@ -1686,8 +1693,10 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   }
 
   const local = takeFallbacks(channel, body)
-  const turn = keptTurn({ ...body, local }, (say, option) =>
-    optionLabel(channel, say, option),
+  const turn = keptTurn(
+    { ...body, local },
+    (say, option) => optionLabel(channel, say, option),
+    files,
   )
 
   if (
@@ -1697,7 +1706,8 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     body.handled_locally &&
     !turn.heard &&
     !turn.interrupted &&
-    !turn.option
+    !turn.option &&
+    !turn.files
   ) {
     markDelivered(channel, body.turn_id, turn)
     noteThrough(channel)

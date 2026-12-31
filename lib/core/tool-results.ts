@@ -29,6 +29,7 @@ import {
   sealToText,
   type Sealed,
 } from "./sealed"
+import { mayTakeVoiceFile } from "./voice/file-marks"
 
 /**
  * Answers too long to hand to an assistant in one piece, and files that move
@@ -285,6 +286,7 @@ async function store(
     id?: string
     passOnly?: boolean
     origin?: ResultOrigin[]
+    voiceCall?: string
   },
   now: Date,
 ): Promise<{ id: string; expiresAt: Date }> {
@@ -307,6 +309,7 @@ async function store(
       ciphertext: asBytes(input.ciphertext(id)),
       passOnly: input.passOnly === true,
       origin: sealOrigin(ctx, id, input.origin),
+      voiceCall: input.voiceCall ?? null,
       createdAt: now,
       expiresAt,
     },
@@ -379,6 +382,9 @@ export async function keepBytes(
     name: string | null
     passOnly?: boolean
     origin?: ResultOrigin[]
+    /** A file of a voice conversation (voice/files.ts): its id and mark. */
+    id?: string
+    voiceCall?: string
   },
   now = new Date(),
 ): Promise<KeptResult> {
@@ -405,6 +411,8 @@ export async function keepBytes(
       ciphertext: (id) => encrypt(ctx.dek, input.bytes, aad(id)),
       passOnly: input.passOnly,
       origin: input.origin,
+      id: input.id,
+      voiceCall: input.voiceCall,
     },
     now,
   )
@@ -621,6 +629,41 @@ async function claimUploads(
   }
 }
 
+/**
+ * Files the owner sent along in a voice conversation (voice/files.ts) whose
+ * handles name these ids. The phone's token keeps them, since no session may
+ * be on the call yet: each becomes the result of the first token of that
+ * conversation that uses its handle. The bytes stay as they are, under the
+ * vault's key.
+ */
+async function claimVoiceFiles(
+  ctx: VaultContext,
+  tokenId: string,
+  ids: string[],
+  now: Date,
+): Promise<void> {
+  const rows = await db().toolResult.findMany({
+    where: {
+      id: { in: ids },
+      vaultId: ctx.vaultId,
+      voiceCall: { not: null },
+      token: { voiceDevice: true, revokedAt: null },
+      expiresAt: { gt: now },
+    },
+    select: { id: true, tokenId: true, voiceCall: true },
+  })
+
+  for (const row of rows) {
+    if (!mayTakeVoiceFile(ctx, tokenId, row.voiceCall!)) continue
+
+    const { count } = await db().toolResult.updateMany({
+      where: { id: row.id, tokenId: row.tokenId },
+      data: { tokenId },
+    })
+    if (count > 0) await enforceTokenLimits(tokenId, now)
+  }
+}
+
 /** A kept result, opened for use as an argument or an attachment. */
 export type OpenedResult = {
   id: string
@@ -687,6 +730,7 @@ export async function openResult(
 
   if (!row) {
     await claimUploads(ctx, input.tokenId, [input.id], now)
+    await claimVoiceFiles(ctx, input.tokenId, [input.id], now)
     row = await find()
   }
 
@@ -844,12 +888,9 @@ export async function describeResults(
 
   if (rows.length < ids.length) {
     const found = new Set(rows.map((row) => row.id))
-    await claimUploads(
-      ctx,
-      tokenId,
-      ids.filter((id) => !found.has(id)),
-      now,
-    ).catch((error: unknown) => {
+    const missing = ids.filter((id) => !found.has(id))
+    await claimVoiceFiles(ctx, tokenId, missing, now)
+    await claimUploads(ctx, tokenId, missing, now).catch((error: unknown) => {
       // No room for it yet: it reads as not found until there is.
       if (!(error instanceof KeptFullError)) throw error
     })
