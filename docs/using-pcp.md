@@ -1109,7 +1109,9 @@ tab and a link into that list, where you watch it live and **Take over**:
 your mouse and keyboard go to the page, with the timing you made them, and
 the assistant's tools leave the tab alone until you **Hand back** to the
 token you choose (the one whose tab it was, unless you pick another; a tab
-you opened is no token's until you hand it to one). `hand_over` asks you the
+you opened is no token's until you hand it to one). On a phone, a swipe on the
+picture scrolls the site in it, a tap clicks, and a finger held still for a
+moment drags like a mouse. `hand_over` asks you the
 same way any request does, and its link, the bell and Home all lead to the
 tab, where the assistant's message waits on it: **Done** gives it back, and
 **Not now** gives it back undone.

@@ -512,6 +512,110 @@ test("the live view: Take over and Hand back switch back and forth without a rel
   await expect(live.getByRole("button", { name: /^Close/ })).toBeEnabled()
 })
 
+test("the live view: a finger on the picture scrolls the site, not PCP's page; a tap clicks and a held finger drags", async ({
+  page,
+  baseURL,
+  browser,
+}) => {
+  const opened = toolText(
+    await browse(baseURL!, "tabs", {
+      action: "open",
+      url: `${upstream.browserUrl}/form`,
+    }),
+  )
+  const tab =
+    opened.match(/Opened a new tab: ([^\s.]+)[ .]/)?.[1] ?? tabOf(opened)
+  const context = await browser.newContext({
+    baseURL,
+    storageState: await page.context().storageState(),
+    viewport: { width: 390, height: 664 },
+    hasTouch: true,
+    isMobile: true,
+  })
+
+  try {
+    const phone = await context.newPage()
+    const sent: Array<{ type: string; dy?: number; buttons?: number }> = []
+    phone.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/input")) {
+        sent.push(...request.postDataJSON().events)
+      }
+    })
+    await phone.goto(`/browser?tab=${tab}`)
+    const live = phone.getByRole("region", { name: "Live tab" })
+    const frame = phone.getByTestId("browser-frame")
+    await expect(frame).not.toHaveAttribute("data-frames", "0")
+    await clickHydrated(live.getByRole("button", { name: "Take over" }))
+    await expect(live.getByRole("button", { name: "Hand back" })).toBeVisible()
+
+    // Room for PCP's page to scroll both ways, the picture in its middle.
+    await phone.evaluate(() => {
+      document.body.style.paddingBottom = "1500px"
+    })
+    await frame.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    )
+    const scrolled = () => phone.evaluate(() => window.scrollY)
+    const before = await scrolled()
+    const box = (await frame.boundingBox())!
+    const x = box.x + box.width / 2
+    const top = box.y + box.height / 2
+    const cdp = await context.newCDPSession(phone)
+    const finger = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      y?: number,
+    ) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: y === undefined ? [] : [{ x, y }],
+      })
+    const swipe = async () => {
+      for (let step = 1; step <= 8; step += 1) {
+        await finger("touchMove", top - step * 10)
+      }
+      await finger("touchEnd")
+    }
+
+    // All of the swipe arrives: 80 px on the phone, at the picture's scale.
+    await finger("touchStart", top)
+    await swipe()
+    await expect
+      .poll(() =>
+        sent.reduce(
+          (sum, event) => sum + (event.type === "wheel" ? event.dy! : 0),
+          0,
+        ),
+      )
+      .toBeCloseTo((80 * 1280) / box.width, 0)
+    expect(sent.filter((event) => event.type !== "wheel")).toEqual([])
+    expect(await scrolled()).toBe(before)
+
+    sent.length = 0
+    await finger("touchStart", top)
+    await finger("touchEnd")
+    await expect
+      .poll(() => sent.map((event) => event.type))
+      .toEqual(["move", "down", "up"])
+
+    // Held still first, the finger is a mouse with its button down.
+    sent.length = 0
+    await finger("touchStart", top)
+    await expect
+      .poll(() => sent.map((event) => event.type))
+      .toEqual(["move", "down"])
+    await swipe()
+    await expect.poll(() => sent.at(-1)?.type).toBe("up")
+    const moves = sent.slice(2, -1)
+    expect(moves.length).toBeGreaterThan(0)
+    expect(
+      moves.every((event) => event.type === "move" && event.buttons === 1),
+    ).toBe(true)
+    expect(await scrolled()).toBe(before)
+  } finally {
+    await context.close()
+  }
+})
+
 test("the live view: full screen fits the picture to the screen, keeps overlay buttons, and Escape leaves", async ({
   page,
   baseURL,

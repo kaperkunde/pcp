@@ -1,7 +1,7 @@
 /**
- * Pure rules for the live view's full-screen mode: how big the picture is
- * drawn in the screen, where a point on it is in the tab's viewport, and how
- * a finger dragging on it becomes the page scrolling. The picture is only
+ * Pure rules for the live view's picture: how big it is drawn in full
+ * screen, where a point on it is in the tab's viewport, and how a finger
+ * dragging on it, in full screen or not, becomes the page scrolling. The picture is only
  * scaled for the owner's eyes; the tab keeps its own viewport.
  */
 
@@ -59,6 +59,9 @@ export function mapPoint(
 
 /** A touch that moves less than this many screen pixels is still a tap. */
 export const TAP_SLOP_PX = 8
+
+/** A finger that stays where it came down this long presses the mouse. */
+export const HOLD_MS = 500
 
 export function pastTapSlop(
   from: { x: number; y: number },

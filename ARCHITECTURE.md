@@ -4312,6 +4312,14 @@ export download does. A WebSocket would answer a little sooner, but needs a
 server of its own around Next; the input's format is the same whatever
 carries it.
 
+A finger on the picture, while the owner has the tab, is not sent as a mouse
+dragging: it scrolls the site, as wheel events that follow the finger, and
+PCP's page around the picture stays where it is (`touch-action`; two fingers
+still zoom it, except in full screen). A tap clicks. A finger held still for
+half a second presses the mouse there until it is lifted, for a slider, a
+selection or a button that wants holding. While the owner only watches, a
+finger on the picture scrolls PCP's page as anywhere else.
+
 A canvas takes no on-screen keyboard and no long press to paste, so on a
 phone (`pointer: coarse`) the view also has a **Keyboard** and a **Paste**
 button. Keyboard focuses a hidden text box beside the canvas. A soft keyboard

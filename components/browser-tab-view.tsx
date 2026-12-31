@@ -25,6 +25,7 @@ import {
 import {
   dragToWheel,
   fitSize,
+  HOLD_MS,
   mapPoint,
   OVERLAY_TUCK_MS,
   pastTapSlop,
@@ -47,6 +48,11 @@ import type { ActionState } from "@/lib/server/action-state"
  * focuses it, and what the keyboard does to it goes to the page (see
  * `lib/browser-keyboard.ts`). Paste reads the clipboard, or, where the
  * browser will not give it, takes the text in a box you can paste into.
+ *
+ * A finger on the picture, while the owner has the tab, scrolls the site in
+ * it and never PCP's page around it; a tap clicks, a finger held still first
+ * presses the mouse there (to drag, or for a button that wants holding), and
+ * two fingers still zoom PCP's page.
  *
  * Full screen draws the picture as large as the screen allows (the tab's
  * viewport is not resized; only the picture is scaled, and the pointer is
@@ -131,7 +137,8 @@ export function BrowserTabView({
   const [screen, setScreen] = useState({ width: 0, height: 0 })
   const [tucked, setTucked] = useState(false)
   const tuckTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // A finger on the picture in full screen: a tap clicks, a drag scrolls.
+  // A finger on the picture: a tap clicks, a drag scrolls, and one held
+  // still for HOLD_MS presses the mouse (`down`) until it is lifted.
   const touch = useRef<{
     id: number
     start: { x: number; y: number }
@@ -139,6 +146,7 @@ export function BrowserTabView({
     scrolling: boolean
     down: boolean
   } | null>(null)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // The pictures: one EventSource, drawn newest-first, reconnecting after
   // a dropped connection unless the tab is gone.
@@ -434,6 +442,38 @@ export function BrowserTabView({
   const pushAll = (events: InputEvent[]) => {
     for (const event of events) push(event)
   }
+
+  const stopHoldTimer = () => {
+    if (holdTimer.current) clearTimeout(holdTimer.current)
+    holdTimer.current = null
+  }
+
+  // The finger is no longer one (a second came down to zoom, or the browser
+  // took it): what it pressed is let go, and nothing is clicked.
+  const dropTouch = (t: number) => {
+    stopHoldTimer()
+    const finger = touch.current
+    touch.current = null
+    if (!finger?.down) return
+    push({
+      type: "up",
+      t,
+      ...point({ clientX: finger.last.x, clientY: finger.last.y }),
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+      modifiers: 0,
+    })
+  }
+
+  // A finger still down when the tab changes hands does nothing more.
+  useEffect(
+    () => () => {
+      stopHoldTimer()
+      touch.current = null
+    },
+    [holding],
+  )
 
   const emptyBox = () => {
     if (box.current) box.current.value = ""
@@ -839,7 +879,7 @@ export function BrowserTabView({
           aria-label={`The page in tab ${view.id}: ${view.title || view.url}`}
           data-testid="browser-frame"
           data-frames={frames}
-          className={`block outline-none ${full ? "touch-none" : "h-auto w-full"} ${holding ? "cursor-default focus-visible:ring-2 focus-visible:ring-primary" : "cursor-not-allowed"}`}
+          className={`block outline-none ${full ? "touch-none" : `h-auto w-full ${holding ? "touch-pinch-zoom" : ""}`} ${holding ? "cursor-default select-none focus-visible:ring-2 focus-visible:ring-primary" : "cursor-not-allowed"}`}
           style={
             full && drawn.width > 0
               ? { width: drawn.width, height: drawn.height }
@@ -858,11 +898,15 @@ export function BrowserTabView({
             if (!holding) return
             const finger = touch.current
 
-            if (finger && finger.id === event.pointerId) {
+            if (event.pointerType === "touch" && !finger) return
+            if (finger && finger.id !== event.pointerId) return
+
+            if (finger && !finger.down) {
               const at = { x: event.clientX, y: event.clientY }
               if (!finger.scrolling && pastTapSlop(finger.start, at)) {
+                stopHoldTimer()
                 finger.scrolling = true
-                tuck()
+                if (full) tuck()
               }
 
               if (finger.scrolling) {
@@ -889,6 +933,8 @@ export function BrowserTabView({
               return
             }
 
+            if (finger) finger.last = { x: event.clientX, y: event.clientY }
+
             const native = event.nativeEvent
             const samples = native.getCoalescedEvents?.() ?? []
 
@@ -904,8 +950,14 @@ export function BrowserTabView({
           }}
           onPointerDown={(event) => {
             if (!holding) return
+            const fingered = event.pointerType === "touch"
+
+            if (fingered && !event.isPrimary) {
+              dropTouch(event.timeStamp)
+              return
+            }
+
             typing.current = document.activeElement === box.current
-            const fingered = full && event.pointerType === "touch"
             touch.current = fingered
               ? {
                   id: event.pointerId,
@@ -920,7 +972,7 @@ export function BrowserTabView({
               // What the box holds is about the field before this tap.
               emptyBox()
             } else {
-              event.currentTarget.focus()
+              event.currentTarget.focus({ preventScroll: true })
             }
 
             event.currentTarget.setPointerCapture(event.pointerId)
@@ -932,8 +984,28 @@ export function BrowserTabView({
               Math.abs(at.y - last.y) < 5
             const count = again ? Math.min(last.count + 1, 3) : 1
             lastDown.current = { t: event.timeStamp, ...at, count }
-            // A finger in full screen clicks only if it turns out a tap.
-            if (touch.current) return
+            // A finger clicks only if it turns out a tap, and presses only
+            // once it has stayed where it is.
+            if (touch.current) {
+              const finger = touch.current
+              stopHoldTimer()
+              holdTimer.current = setTimeout(() => {
+                if (touch.current !== finger || finger.scrolling) return
+                finger.down = true
+                const t = performance.now()
+                push({ type: "move", t, ...at, buttons: 0, modifiers: 0 })
+                push({
+                  type: "down",
+                  t,
+                  ...at,
+                  button: "left",
+                  buttons: 1,
+                  clickCount: 1,
+                  modifiers: 0,
+                })
+              }, HOLD_MS)
+              return
+            }
             push({
               type: "down",
               t: event.timeStamp,
@@ -946,10 +1018,21 @@ export function BrowserTabView({
           }}
           onPointerUp={(event) => {
             if (!holding) return
-            if (typing.current) box.current?.focus()
             const finger = touch.current
 
-            if (finger && finger.id === event.pointerId) {
+            // One of two fingers, or one that was dropped.
+            if (event.pointerType === "touch" && finger?.id !== event.pointerId)
+              return
+            if (typing.current) box.current?.focus()
+
+            if (finger?.down) {
+              finger.last = { x: event.clientX, y: event.clientY }
+              dropTouch(event.timeStamp)
+              return
+            }
+
+            if (finger) {
+              stopHoldTimer()
               touch.current = null
               if (finger.scrolling) return
               const at = point(event)
@@ -976,6 +1059,11 @@ export function BrowserTabView({
               clickCount: lastDown.current.count,
               modifiers: MODIFIERS(event),
             })
+          }}
+          onPointerCancel={(event) => {
+            if (touch.current?.id === event.pointerId) {
+              dropTouch(event.timeStamp)
+            }
           }}
           onKeyDown={(event) => {
             if (!holding) return
