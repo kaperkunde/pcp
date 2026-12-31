@@ -19,12 +19,13 @@ import { entryCall } from "../test-handles"
 import { visible } from "../permission-rules"
 import { setupVault } from "../vault"
 import { installSignalFile } from "./host-signal"
+import { ASSISTANT_RECHECK_MS } from "./limits"
 import { setUpdateFetch } from "./runtime"
 import { getUpdateStatus, saveUpdateConfig, saveUpdateStatus } from "./state"
 
 // get_version and update_pcp through the gateway, as an assistant calls
-// them: behind execute_read and execute_write, from what PCP holds, the
-// install only ever on the owner's yes.
+// them: behind execute_read and execute_write, the first from what PCP
+// holds, the second after a check of its own, the install only ever on the owner's yes.
 
 // The running build, for a test that is a build of develop.
 const build = vi.hoisted(() => ({ version: "" }))
@@ -52,19 +53,28 @@ let scope: GatewayScope
 let client: Client | null = null
 let asked: number
 /**
- * What GitHub answers to the check the owner's yes makes; null while no
- * request should reach it (an assistant's call never makes one).
+ * What GitHub answers to update_pcp's check and to the owner's yes; null while no
+ * request should reach it (get_version never makes one).
  */
 let github: string | null
+let notes: string
+/** The checks GitHub answered. */
+let checks: number
 
 beforeEach(async () => {
   build.version = ""
   asked = 0
   github = null
+  notes = NOTES
+  checks = 0
   setUpdateFetch((async () => {
     if (github) {
+      checks++
+      const release = { tag_name: github, body: notes, assets: [] }
+
+      // The develop channel reads a list.
       return new Response(
-        JSON.stringify({ tag_name: github, body: NOTES, assets: [] }),
+        JSON.stringify(github.includes("-dev.") ? [release] : release),
         { status: 200 },
       )
     }
@@ -254,20 +264,75 @@ describe("update_pcp", () => {
     expect(off.text).toContain("Check now")
 
     await saveUpdateConfig({ check: true })
-    await found("0.0.1")
+    github = "v0.0.1"
     const current = await own("update_pcp")
     expect(current.isError).toBe(true)
     expect(current.text).toContain("is up to date on the stable channel")
 
-    await saveUpdateStatus({})
-    const unknown = await own("update_pcp")
-    expect(unknown.text).toContain("has not found the stable channel's newest")
+    expect(checks).toBe(1)
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("asks about what a fresh check finds, not what the last one did, with its commit", async () => {
+    const commit = "510d73ec5789f599a38af5198e370250f80b0074"
+    build.version = "999.0.0-dev.3"
+    installerContainer()
+    vi.stubEnv("PCP_HOST_UPDATER", "2")
+    await found("999.0.0-dev.4")
+    github = "v999.0.0-dev.5"
+    notes = `A build of develop.\n\nBuilt from ${commit}.\n\n- A fix`
+
+    const ask = await own("update_pcp")
+
+    expect(ask.structured).toMatchObject({ kind: "needs_owner" })
+    expect(ask.text).toMatch(
+      new RegExp(
+        `^The request is to install PCP v999\\.0\\.0-dev\\.5, the newest on the develop channel, built from commit ${commit};`,
+      ),
+    )
+    // The owner's link is still the last thing said.
+    expect(ask.text.trim()).toMatch(/\]\(http:\/\/localhost:3000\/[^)]+\)$/)
+    const row = await db().permissionRequest.findFirstOrThrow()
+    const view = (await getPermissionView(ctx, row.id, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(view.title).toBe("Install PCP v999.0.0-dev.5 and restart?")
+    expect(view.lines).toContain("Built from commit 510d73ec5789.")
+  })
+
+  it("does not check again right after a check, and does once it is older", async () => {
+    installerContainer()
+    github = "v0.0.1"
+    await own("update_pcp")
+    await own("update_pcp")
+    expect(checks).toBe(1)
+
+    await saveUpdateStatus({
+      ...(await getUpdateStatus()),
+      lastCheckedAt: new Date(Date.now() - ASSISTANT_RECHECK_MS).toISOString(),
+    })
+    await own("update_pcp")
+    expect(checks).toBe(2)
+  })
+
+  it("asks nothing of the owner when the check fails", async () => {
+    installerContainer()
+    await found("999.0.0")
+    setUpdateFetch((async () => {
+      throw new Error("offline")
+    }) as unknown as typeof fetch)
+
+    const failed = await own("update_pcp")
+
+    expect(failed.isError).toBe(true)
+    expect(failed.text).toContain("PCP could not reach GitHub")
+    expect(failed.text).toContain("nothing was asked of the owner")
     expect(await db().permissionRequest.count()).toBe(0)
   })
 
   it("asks the owner whatever the tier, installs on their yes, and get_version tells how it went", async () => {
     installerContainer()
-    await found("999.0.0")
+    github = "v999.0.0"
     // The owner's own choice of tier for it takes nothing away from the ask.
     await chooseOwnToolTier(ctx, "update_pcp", "read")
 
@@ -288,7 +353,11 @@ describe("update_pcp", () => {
     expect(view.warning).toMatch(/may drop the assistant's connection/)
     expect(view.warning).toMatch(/check_permission or get_version/)
     expect(view.full).toEqual([
-      { label: "Release notes, as GitHub has them", text: SHOWN },
+      {
+        label: "Release notes, as GitHub has them",
+        // The check drops what does not show as it reads the answer.
+        text: NOTES.replace("\u200b", ""),
+      },
     ])
     expect(view.decisions.map((decision) => decision.label)).toEqual([
       "Install and restart",
@@ -300,11 +369,11 @@ describe("update_pcp", () => {
     expect(await db().permissionRequest.count()).toBe(1)
 
     // The owner's yes checks again first: GitHub still says v999.0.0.
-    github = "v999.0.0"
+    expect(checks).toBe(1)
     const answer = await decidePermission(ctx, row.id, "allow_once", {
       publicUrl: PUBLIC_URL,
     })
-    github = null
+    expect(checks).toBe(2)
     expect(answer.isError).not.toBe(true)
     expect((answer.content as Array<{ text: string }>)[0].text).toMatch(
       /^Installing v999\.0\.0, the newest on the stable channel as of the check just made: PCP is installing v999\.0\.0/,
@@ -326,7 +395,8 @@ describe("update_pcp", () => {
 
     // Once that one restarted into its version, a newer one is asked anew.
     build.version = "999.0.0"
-    await found("999.1.0")
+    await found("999.0.0")
+    github = "v999.1.0"
     const next = await own("update_pcp")
     expect(next.structured).toMatchObject({ kind: "needs_owner" })
     expect(

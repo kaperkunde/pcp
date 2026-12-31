@@ -208,3 +208,27 @@ describe("the owner's note in search's answers", () => {
     }
   })
 })
+
+describe("a search for a product nothing has", () => {
+  it("says so in place of tools that share only a common word", async () => {
+    for (const name of ["Cloud", "Panel", "Chat"]) {
+      await createEndpoint(ctx, {
+        name,
+        description: "",
+        baseUrl: "https://api.example.com/v1",
+        specSource: "upload",
+        specText: operations(["createServer", "deleteServer"]),
+        readOnly: false,
+        authType: "none",
+      })
+    }
+
+    const say = await connect("five")
+    const text = await say("search", { query: "zzqx server" })
+
+    expect(text).toContain('Nothing has "zzqx".')
+    expect(text).not.toMatch(/^tool /m)
+    expect(text).not.toMatch(/^pcp /m)
+    expect(await say("search", { query: "server" })).toMatch(/^pcp /m)
+  })
+})

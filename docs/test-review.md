@@ -78,6 +78,22 @@ Most of the time was not in what the tests check but in how they ran.
   smallest cost an export may ask for (N = 2^14): the parameters are stored
   with each grant and read back, so every path is the one PCP runs.
   `crypto.test.ts` pins the real cost.
+- **One Prisma client per test file.** `resetDb` (`lib/core/db.ts`) closes the
+  connection and keeps the client, which reads the data directory again as it
+  connects: a new client per test compiled every query again, about a sixth
+  of the processor time of the core's tests.
+- **No Node process per fake `docker` call.** The services' tests still run
+  PCP's commands in a real `sh`, but the engine on its PATH is a few lines of
+  sh that hand their words to the test's process
+  (`lib/core/services/fake-docker.ts`): `services.test.ts` took 142 s in a
+  whole run and takes 78 s.
+- **Compiled packages kept.** `vitest.config.mts` sets `NODE_COMPILE_CACHE`:
+  each test file has a process of its own, and each compiled the same
+  packages. With the two above, the suite went from 333 s to 266 s with the
+  cache empty at the start (5,391 tests, 4 processors, without Chromium).
+- **Tried and left out: `isolate: false`.** Files then share mocks and what
+  PCP keeps on `globalThis`; tests failed in 2 of the 20 files it was tried
+  on, depending on what ran before them.
 - **One worker per processor.** The Chromium suites wait more than they
   compute; `maxWorkers: "100%"` was a sixth faster than Vitest's default.
 - **Shorter waits where the test's page answers at once or never.** An

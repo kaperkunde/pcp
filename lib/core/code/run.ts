@@ -6,6 +6,7 @@ import type { ToolTier } from "../constants"
 import { readFields, type AnswerShape } from "../answers"
 import { isConnectResult } from "../connect"
 import { isPcpError, passOnlyMessage } from "../errors"
+import { internalFault } from "../internal-fault"
 import { maskKeptText } from "../kept-masks"
 import { bareType, isTextType } from "../media-types"
 import type { CodeCallOutcome, PermissionScope } from "../permissions"
@@ -400,7 +401,11 @@ export async function runCode(
     .catch((error: unknown) => {
       // PCP failed around the run (its answer could not be put together):
       // the run is over all the same, and what it did is still said.
+      const { reference, reason, message } = internalFault(error)
       console.error("[run_code] a run failed inside PCP", {
+        run: record.id,
+        reference,
+        reason,
         error: error instanceof Error ? error.message : "unknown",
       })
       record.state = "failed"
@@ -411,7 +416,7 @@ export async function runCode(
         answer: text(
           [
             `Run ${record.id}: failed. Exit reason: ${reasonLabel("internal")}.`,
-            "Something went wrong inside PCP.",
+            message,
             ...effectLines(record.trace),
           ].join("\n\n"),
           true,
@@ -1654,7 +1659,7 @@ export async function runProgram(
     return { ok: true, value: null }
   }
 
-  const bridge: Bridge = async (op, payload) => {
+  const handle: Bridge = async (op, payload) => {
     if (++requests > MAX_REQUESTS_PER_RUN) {
       overCalls = true
       return refuse(TOO_MANY_REQUESTS)
@@ -1694,6 +1699,23 @@ export async function runProgram(
     }
   }
 
+  /** Every request, with a fault of PCP's told to the program by reference. */
+  const bridge: Bridge = async (op, payload) => {
+    try {
+      return await handle(op, payload)
+    } catch (error) {
+      const { reference, reason, message } = internalFault(error)
+      console.error("[run_code] a program's request failed inside PCP", {
+        label,
+        op,
+        reference,
+        reason,
+        error: error instanceof Error ? error.message : "unknown",
+      })
+      return refuse(message)
+    }
+  }
+
   let result: RunResult
   let internal = false
 
@@ -1707,14 +1729,17 @@ export async function runProgram(
     })
   } catch (error) {
     // A failure of PCP's, not the program's: what it printed so far stays.
+    const { reference, reason, message } = internalFault(error)
     console.error("[run_code] the executor failed", {
       label,
+      reference,
+      reason,
       error: error instanceof Error ? error.message : "unknown",
     })
     internal = true
     result = {
       kind: "error",
-      message: "Something went wrong inside PCP while the program ran.",
+      message,
       output: output.text(),
       dropped: output.dropped,
     }

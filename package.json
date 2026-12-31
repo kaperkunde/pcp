@@ -28,6 +28,7 @@
     "db:studio": "prisma studio",
     "prepare": "husky",
     "test:e2e:reset": "node e2e/scripts/reset.mjs",
+    "test:e2e:screens": "node e2e/scripts/screens.mjs",
     "version:bump": "node scripts/version.mjs bump"
   },
   "dependencies": {

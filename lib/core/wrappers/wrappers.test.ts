@@ -318,6 +318,7 @@ describe("proposing a wrapper", () => {
     expect(tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
         "get_wrapper",
+        "list_wrappers",
         "create_wrapper",
         "update_wrapper",
         "delete_wrapper",
@@ -896,6 +897,35 @@ describe("what a wrapper replaces", () => {
       arguments: { key: "mine", q: "x" },
     })
     expect(direct.isError).toBe(false)
+  })
+})
+
+describe("list_wrappers", () => {
+  it("gives each tool with what it calls, and only those that call a server or tool", async () => {
+    await approvedWrapper()
+    const listed = async (args: Record<string, unknown> = {}) =>
+      JSON.parse((await call("list_wrappers", args)).text) as {
+        wrappers: Array<{ slug: string; tools: unknown[] }>
+      }
+    const all = await listed()
+
+    expect(all.wrappers).toEqual([
+      {
+        name: expect.any(String),
+        slug: "lookup",
+        tools: [{ name: "lookup", calls: ["things/echo"] }],
+      },
+    ])
+    expect(await listed({ calls: "things" })).toEqual(all)
+    expect(await listed({ calls: "things/echo" })).toEqual(all)
+
+    for (const calls of ["thing", "things/ech", "things/count", "lookup"]) {
+      expect(await listed({ calls }), calls).toEqual({ wrappers: [] })
+    }
+
+    // Only the wrappers the token sees.
+    scope = { ...scope, serverIds: [] }
+    expect(await listed()).toEqual({ wrappers: [] })
   })
 })
 

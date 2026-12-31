@@ -632,6 +632,10 @@ function buildServer(
         args: { to, message, ...(cc ? { cc } : {}) },
         authorization: authorization(),
       })
+      // Slow for "Tortoise", so the owner's page is seen while it runs.
+      if (to === "Tortoise") {
+        await new Promise((resolve) => setTimeout(resolve, 12_000))
+      }
       return { content: [{ type: "text", text: `Sent to ${to}: ${message}` }] }
     },
   )

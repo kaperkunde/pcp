@@ -665,6 +665,7 @@ describe("trouble with PCP itself", () => {
     expect(shown?.status).toBe("failed")
     const [report] = await listReports(ctx)
     expect(report!.outgoing).toContain("failed inside PCP")
+    expect(report!.outgoing).toMatch(/Reference err-[0-9a-f]{8}/)
     expect(report!.outgoing).not.toContain("secret words")
   })
 

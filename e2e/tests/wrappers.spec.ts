@@ -69,6 +69,7 @@ test("the owner adds a server and a token that may propose wrappers", async ({
   expect(tools).toEqual(
     expect.arrayContaining([
       "get_wrapper",
+      "list_wrappers",
       "create_wrapper",
       "update_wrapper",
       "delete_wrapper",

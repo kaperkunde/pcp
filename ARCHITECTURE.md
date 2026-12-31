@@ -2177,7 +2177,9 @@ owner turns it on) gets one more tool, `memory`, with the commands of Claude's
 memory tool (view, create, str_replace, insert, delete, rename, over files
 under `/memories`) plus search and every, a second one, `read_memory`, with
 only every, view and search, and a paragraph in the instructions saying when
-to use them. Both run through `execute_<tier>` by name (#113); `search`
+to use them. Both run through `execute_<tier>` by name (#113), and `memory`
+named with every, view or search to an entry below its tier runs as
+`read_memory` (`gateway.ts runnableOwn`); `search`
 with no arguments gives what `read_memory every` does, and `search` and
 `execute_read` (the entry for a tool in the Read tier, below) are marked
 read-only, so a client that holds back other tools, as Claude Code's plan
@@ -3291,7 +3293,10 @@ reviewInVault`, `secret_binding`, so even a change of text only waits
   out of every wrapper's lists).
 - **Changes** (`admin.ts`). A token made with "propose wrappers"
   (`api_token.manage_wrappers`, off unless the owner turns it on) gets
-  `get_wrapper`, `create_wrapper`, `update_wrapper` and `delete_wrapper`.
+  `get_wrapper`, `list_wrappers`, `create_wrapper`, `update_wrapper` and
+  `delete_wrapper`. `list_wrappers` (`listWrapperCalls`) names what each tool
+  of the wrappers the token sees calls, without programs or schemas, or only
+  the tools that call one server or tool (`calls`).
   Each change is a permission request (`wrapper_change`) and nothing else:
   it is checked as if it were being made, and the owner is shown every
   tool new, changed (with the program before) or removed, every schema,
@@ -5274,7 +5279,8 @@ and a day has passed since the last good check, so a restart asks nothing
 again, and nothing is asked before an owner exists to have been told. A
 failure backs off an hour, four hours, then a day. With the check off there
 is no timer and no request; **Check now** still asks, because the owner
-pressed it (at most five times a minute). What a round finds is
+pressed it (at most five times a minute). An assistant's `update_pcp` checks
+as well while the check is on (below). What a round finds is
 `update.status`, a host setting that never leaves the machine. It is not in
 the request log.
 
@@ -5409,7 +5415,11 @@ a checkout or the dev server), whether it is a build of develop, the owner's
 channel and check, the newest version the last check found (never a new
 request; with the check off, `latest` and `up_to_date` are null), the
 release notes as untrusted text without characters that do not show with a link built from `releasePageUrl`, whether this PCP can
-install an update itself, and the last install. `update_pcp` is a
+install an update itself, and the last install. `update_pcp` checks first
+(`checkForAssistant`: nothing while the check is off, and the last answer, a
+failure too, where that is under two minutes old), so the owner is asked about
+the newest there is, and tells the assistant the version and, for a build of
+develop, the commit its notes name. It is a
 `pcp_update` request, always, whatever the levels (own tools have none, and
 its only answers are **Install and restart** and **Not now**: an "always" or
 "allow for" is refused, never read as a yes): the page shows both versions,
@@ -5426,7 +5436,7 @@ even with the check off) and goes ahead only while the newest on the channel
 the owner was asked on is still the version they were shown; a newer one,
 another channel or a check that fails installs nothing. Pinning an exact
 version would need the installers to take one. Where PCP cannot, or the
-check is off, or nothing newer is known, `update_pcp` refuses at once with
+check is off or fails, or nothing newer is out, `update_pcp` refuses at once with
 those steps and a link to Settings → Updates, and asks nothing.
 `update.status` keeps `lastInstall` (from, to, when) past the restart that
 clears the request, so `get_version` says whether it finished: it did once
@@ -6161,6 +6171,17 @@ connect, an upload link, or a capability to set up, as `structuredContent`
 `{kind: "needs_owner", reason, …}` with the link last in the text), or an answer made elsewhere passed on, in which a
 permission link is recognised and marked the same way.
 
+A fault of PCP's own (anything thrown that is no `PcpError`) is answered as
+"Something went wrong inside PCP: <kind>. Reference err-…"
+(`lib/core/internal-fault.ts`): the kind is one of a closed list worked out
+from the error's codes (its database busy, its disk full, a connection
+failed), and the reference is random and stands in the server log's line
+beside the error, whose own words go nowhere else. A served tool, a program's
+run and its requests, and an answered permission request that failed all say
+it this way; the last keeps it as its outcome, so `check_permission` and the
+owner's page repeat it, and the AI agent's report of a failed review holds it
+too.
+
 The families behind execute are written to the same interface
 (`tools/family.ts`): `defineInnerTool` publishes a browser, mail,
 calendar, SSH or service tool's schema the same way, with its rules across
@@ -6255,7 +6276,15 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   listed unless `limit` says fewer. `server` keeps to one server's
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
-  the query is added to its keyword score.
+  the query is added to its keyword score. When nothing has one of the
+  query's words (a product's name; a word that only asks, such as "show",
+  aside), a result that has only a common one of the others ("server") is
+  left out, unless the provider finds it near, and the answer says which word
+  nothing has and which common word to search for alone (`rankEverything`,
+  `leftOutNote`). Common is a word that more tools say (their server's
+  description aside) than a search shows,
+  on at least three servers and a third of them all, so a search narrowed to
+  one server leaves nothing out this way.
   With `schemas: true`, each tool found (the owner's and PCP's own) is also
   described after the result lines, one line of JSON each: what its `ref`
   gives but for its outputSchema, annotations and icons, its inputSchema and
@@ -6265,7 +6294,11 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   `searches` takes up to `MAX_SEARCHES` searches and refs in one call, each
   with its own arguments and answered as on its own under a `## Search n:`
   heading (`searchMany`), a refused one in its place; what they rank is read
-  once, and their queries are embedded in one request. Such an answer is at
+  once, and their queries are embedded in one request. A ref's tool among
+  them is one line of JSON without its icons, and keeps its outputSchema only
+  where there is room once every answer is in, else says it was left out
+  (`sharedDescription`); its inputSchema, which its handle is for, is whole.
+  Such an answer, and one with `schemas`, is at
   most `MAX_SEARCH_CHARS`: a description that does not fit, or is over
   `MAX_SEARCH_SCHEMA_CHARS`, is left out whole and its ref named, never cut,
   each search's best results first; a search or ref that does not fit says to
@@ -6287,13 +6320,16 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   the schema marks base64 (`format: byte`) shows as `string (base64)`.
   First in its answer is the tool's `call_handle` (below).
 - `execute_read`, `execute_write` and `execute_destructive`
-  (`call_handle, arguments, fields?, decode?, keep?`, or `tool, arguments`),
-  one per tier (Tool tiers, below), take no server name. One of the owner's
-  tools is named only by the handle `search` gave with its schema, so a tool is
+  (`call_handle, arguments, fields?, decode?, keep?`, or
+  `tool, arguments, fields?, decode?`), one per tier (Tool tiers, below), take
+  no server name. One of the owner's tools is named only by the handle `search` gave with its schema, so a tool is
   always looked up before it is called; one of PCP's own tools is named by
   `tool`, its bare name (`pcp/<name>` and an app's prefix read as it), with
-  its own `arguments` (and, on `execute_write` and `execute_destructive`,
-  `rerun` with a `reason`) and nothing else. That call is served as the
+  its own `arguments`, `fields` and `decode` for its answer (and, on
+  `execute_write` and `execute_destructive`, `rerun` with a `reason`) and
+  nothing else: `keep` is refused. `fields` and `decode` shape its structured
+  value alone, without the words beside it (`shapedOwnTool`), and leave an
+  error or an answer that asks the owner as it is. That call is served as the
   tool's own (`registerTool`'s `dispatch`): its own validator, its line in
   the request log under its own name, the lead. A Write or Destructive one
   goes through the duplicate guard as a server's tool does (`guardCall` on
@@ -6303,7 +6339,8 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   and `memory`'s and `web_fetch`'s calls that only read (view, search,
   every; GET, HEAD). Its structuredContent is dropped when its text already
   is that JSON (`withoutRepeatedStructure`: the entry declares no output
-  schema, so a client would show it twice), and kept for a needs_owner
+  schema, so a client would show it twice; an app that reads only
+  structuredContent gets it back, Client profiles below), and kept for a needs_owner
   answer or when the text says it in words. A tool above the entry's tier,
   an entry's name or a name PCP does not have is refused by the entry
   before anything is checked. For the owner's tool, the entry checks the arguments against
@@ -6633,7 +6670,7 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   program's repeat of a call the owner allowed is handed (`askCodeCall`), to
   what the duplicate guard quotes of an earlier answer (`guardCall`), to
   `pcp.read` as text and to the `pcp://results` resource. A masking that
-  fails answers "Something went wrong inside PCP." rather than the answer
+  fails answers that something went wrong inside PCP rather than the answer
   unmasked, and since it runs after the answer was checked against the
   tool's output schema, a structured answer it changed is checked again: one
   that no longer fits answers `pass_only` with how to ask for that part as a
@@ -7137,11 +7174,19 @@ descriptions are the same for every client and every session: a client's
 What does differ per client is in answers, decided by a client profile
 (`lib/core/clients/profiles.ts`): a typed list with the date each app was
 last looked at, so adding one is a data change. A profile says whether the
-app shows the server's instructions (`mirrorInstructions`) and how a link
-for the owner is written (`linkStyle`; every app known today reads a
-markdown link). `claude-ai` (Claude's chat, voice and mobile apps) mirrors,
+app shows the server's instructions (`mirrorInstructions`), whether it reads
+an answer's `structuredContent` and not its text (`structuredAnswers`,
+below), and how a link for the owner is written (`linkStyle`; every app known
+today reads a markdown link). `claude-ai` (Claude's chat, voice and mobile apps) mirrors,
 `claude-code` and `generic` do not, `chatgpt` is assumed to mirror until
-observed. `clients/detect.ts` picks the profile per request from what it
+observed. `chatgpt`, which Codex counts as too, is the one with
+`structuredAnswers`: Codex runs calls from scripts that read
+`structuredContent`, so the last step of every answer (`tools/serve.ts`
+`withStructuredJson`, after masking) puts the JSON its text is there as well.
+Words beside that JSON go under `pcp_notes` in it (a list then under
+`result`); an error, an answer in words and one with a picture stay as they
+are. Every other app gets it only where the text does not already say it.
+`clients/detect.ts` picks the profile per request from what it
 carries (`client-hello.ts requestClient`): the client's name from
 `initialize`, or from a 2026-07-28 request's `_meta`; then the values of the
 headers that label it (`x-anthropic-client`), its user agent, and the name
@@ -7334,7 +7379,10 @@ the link to `/permissions/<id>` to end its reply with, and to call
 owner answers on that page, and only there (the header's bell lists every
 request still waiting, `listPendingRequests`, and links to each); `decidePermission()` claims the row (pending to running, one winner)
 and runs the call once. "Always allow" and "Block" also write the tool's
-level. A run lives in PCP's one process, so a request still marked running
+level. The page waits for a run only a moment (`ANSWER_WAIT_MS`,
+`lib/server/answer-wait.ts`): Next sends a page's Server Actions one at a
+time, so a longer run goes on in `after()`, with the answer saying that it
+does, and the request's page reads itself again until it has ended. A run lives in PCP's one process, so a request still marked running
 as PCP starts, or in a restored export, has nothing running it:
 `endInterruptedRuns` (`permission-close.ts`) ends it as failed with no
 stored outcome, which reads as "it may have run", and `storeOutcome` does

@@ -13,8 +13,9 @@ import {
 
 // How the owner's key pages look, at a desktop window and a phone's width,
 // compared with the pictures in e2e/screenshots (taken in CI, whose Chromium
-// and fonts they belong to). A change to a page's look shows here as a
-// failed comparison; the pictures change only when the look is meant to.
+// and fonts they belong to; elsewhere only `pnpm test:e2e:screens` compares,
+// with the base's pages). A change to a page's look shows here as a failed
+// comparison; the pictures change only when the look is meant to.
 //
 // The project runs right after setup, on the fresh database `pnpm test:e2e`
 // makes, so the pages hold only what this spec adds: one secret, one server

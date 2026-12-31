@@ -26,7 +26,9 @@ import { ERROR_META_KEY } from "./tools/outcome"
  *   mid-string.
  * - JSON is passed on compact, once: structuredContent that repeats the text
  *   is dropped, since the gateway's execute declares no output schema and
- *   a client that shows both would count it twice.
+ *   a client that shows both would count it twice. An app that reads only
+ *   structuredContent gets it back last of all (tools/serve.ts
+ *   withStructuredJson).
  *
  * Text that is not JSON is cut at MAX_ANSWER_CHARS, as before.
  *

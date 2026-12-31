@@ -104,6 +104,7 @@ const OWN_TOOLS = [
   "change_secret_scope",
   "delete_secret",
   "get_wrapper",
+  "list_wrappers",
   "create_wrapper",
   "update_wrapper",
   "delete_wrapper",
@@ -345,6 +346,7 @@ describe("PCP's own tools", () => {
         "get_settings",
         "get_version",
         "get_wrapper",
+        "list_wrappers",
         "import_file",
         "list_secrets",
         "notify",
@@ -566,6 +568,7 @@ describe("PCP's own tools", () => {
       delete_secret: /^Delete a secret from/,
       get_endpoint: /endpoint/,
       get_wrapper: /wrapper/,
+      list_wrappers: /^List wrappers/,
       create_wrapper: /wrapper/,
       update_wrapper: /wrapper/,
       delete_wrapper: /wrapper/,
@@ -1070,7 +1073,7 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
       (
         await said("execute_write", {
           tool: "memory",
-          arguments: { command: "view", path: "/memories" },
+          arguments: { command: "delete", path: "/memories/none.md" },
         })
       ).code,
     ).toBe("forbidden")
@@ -1082,6 +1085,58 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
         })
       ).isError,
     ).toBe(false)
+  })
+
+  it("runs memory's reading commands below its tier through read_memory, and refuses the others as before", async () => {
+    const write = (path: string) => ({
+      tool: "memory",
+      arguments: { command: "create", path, file_text: "Prefers oolong." },
+    })
+    expect(
+      (await said("execute_destructive", write("/memories/tea.md"))).isError,
+    ).toBe(false)
+
+    for (const entry of ["execute_read", "execute_write"]) {
+      for (const args of [
+        { command: "view", path: "/memories/tea.md" },
+        { command: "search", query: "oolong" },
+        { command: "every" },
+      ]) {
+        const read = await said(entry, { tool: "memory", arguments: args })
+        expect(read.isError, `${entry} ${args.command}`).toBe(false)
+        expect(read.texts.join("\n")).toContain("/memories/tea.md")
+      }
+
+      const refused = await said(entry, write("/memories/other.md"))
+      expect(refused.code).toBe("forbidden")
+      expect(refused.texts.join("\n")).toContain(
+        "run it with execute_destructive",
+      )
+    }
+
+    // It is a call of the Read tool: its line in the log, its own arguments.
+    expect(appendRequestLog).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: "read_memory", ok: true }),
+    )
+    const mixed = await said("execute_read", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories", file_text: "No." },
+    })
+    expect(mixed.code).toBe("invalid_arguments")
+
+    // What execute itself refuses says why, not that the tier is wrong.
+    const kept = await said("execute_read", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+      keep: ["a"],
+    })
+    expect(kept.code).toBe("invalid_arguments")
+
+    const all = await said("execute_destructive", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+    })
+    expect(all.texts.join("\n")).not.toContain("other.md")
   })
 
   it("refuses a placeholder for a kept value in a change of its own, and lets reading calls pass (#206)", async () => {
@@ -1127,13 +1182,80 @@ describe("execute_<tier> by name, and the names kept for one release (#113)", ()
     expect(both.code).toBe("invalid_arguments")
     expect((await said("execute_read", {})).code).toBe("invalid_arguments")
 
-    // The owner's tools' options are not one of PCP's own tools'.
-    const shaped = await said("execute_read", {
+    // keep is for the owner's tools alone.
+    const kept = await said("execute_read", {
       tool: "check_permission",
-      fields: ["kind"],
+      keep: ["kind"],
     })
-    expect(shaped.code).toBe("invalid_arguments")
-    expect(shaped.texts.join("")).toContain("With tool, execute takes only")
+    expect(kept.code).toBe("invalid_arguments")
+    expect(kept.texts.join("")).toContain("With tool, execute takes only")
+
+    const path = await said("execute_read", {
+      tool: "check_permission",
+      fields: ["requests..id"],
+    })
+    expect(path.isError).toBe(true)
+    expect(path.texts.join("")).toContain("Each of fields is a path of keys")
+  })
+
+  it("cuts the answer of one of PCP's own tools to fields, without the words beside it", async () => {
+    const whole = await said("execute_read", { tool: "get_version" })
+    const { version, channel } = whole.structured as Record<string, unknown>
+    expect(version).toEqual(expect.any(String))
+
+    const cut = await said("execute_read", {
+      tool: "get_version",
+      fields: ["version", "channel"],
+    })
+    expect(cut.isError).toBe(false)
+    expect(cut.texts).toEqual([JSON.stringify({ version, channel })])
+    expect(cut.structured).toBeUndefined()
+
+    // The keys are its outputSchema's, whatever its words are.
+    const listed = await said("execute_read", {
+      tool: "check_permission",
+      fields: ["requests", "kind"],
+    })
+    expect(listed.texts).toEqual([
+      JSON.stringify({ requests: [], kind: "requests" }),
+    ])
+
+    // A path it does not have is named, beside the ones it has.
+    const missing = await said("execute_read", {
+      tool: "get_version",
+      fields: ["version", "nothing"],
+      decode: ["version"],
+    })
+    expect(missing.texts[0]).toContain("Not in the answer: nothing.")
+    expect(missing.texts.join("\n")).toContain("not base64 text")
+    expect(missing.texts.at(-1)).toBe(JSON.stringify({ version }))
+  })
+
+  it("leaves an error, an ask of the owner and an answer in words as they are, whatever fields says", async () => {
+    const failed = await said("execute_read", {
+      tool: "get_wrapper",
+      arguments: { wrapper: "none" },
+      fields: ["name"],
+    })
+    expect(failed.code).toBe("not_found")
+
+    const asked = await said("execute_write", {
+      tool: "request_secret",
+      arguments: { name: "API_KEY", purpose: "To call the API." },
+      fields: ["nothing"],
+    })
+    expect(asked.isError).toBe(false)
+    expect(asked.structured).toMatchObject({ kind: "needs_owner" })
+    expect(asked.texts.join("\n")).toContain(`${PUBLIC_URL}/permissions/`)
+
+    const words = await said("execute_destructive", {
+      tool: "memory",
+      arguments: { command: "view", path: "/memories" },
+      fields: ["name"],
+    })
+    expect(words.isError).toBe(false)
+    expect(words.texts[0]).toContain("fields was not applied")
+    expect(words.texts.length).toBeGreaterThan(1)
   })
 
   it("refuses PCP's own tools and the old entries by their old names as unknown tools (retired)", async () => {
@@ -1419,11 +1541,13 @@ describe("once a session, for the app on the other end (#53)", () => {
     {
       keepMemories = true,
       instructions = false,
+      manageEndpoints = false,
       reuse,
       conversation,
     }: {
       keepMemories?: boolean
       instructions?: boolean
+      manageEndpoints?: boolean
       /** A token made before, for a second session of it. */
       reuse?: { id: string; token: string }
       /** A tool call of this ChatGPT conversation, not an initialize. */
@@ -1436,6 +1560,7 @@ describe("once a session, for the app on the other end (#53)", () => {
         name: profile,
         allowAllServers: true,
         keepMemories,
+        manageEndpoints,
       }))
     made = { id, token }
     const resolved = (await resolveApiToken(token))!
@@ -1503,6 +1628,35 @@ describe("once a session, for the app on the other end (#53)", () => {
       1,
     )
     await forgetful.close()
+  })
+
+  it("gives ChatGPT and Codex a JSON answer as structuredContent every time, and other apps the text alone", async () => {
+    const calls = [
+      ["search", { ref: "check_permission" }],
+      ["execute_read", { tool: "list_secrets" }],
+    ] as const
+
+    for (const profile of ["chatgpt", "generic"] as const) {
+      const app = await connectAs(profile, { manageEndpoints: true })
+
+      for (const [name, args] of [...calls, ...calls]) {
+        const result = await app.callTool({ name, arguments: { ...args } })
+        const [first, ...notes] = (
+          result.content as Array<{ text: string }>
+        ).map((part) => part.text)
+
+        expect(result.structuredContent, `${profile} ${name}`).toEqual(
+          profile === "generic"
+            ? undefined
+            : {
+                ...JSON.parse(first!),
+                ...(notes.length > 0 ? { pcp_notes: notes } : {}),
+              },
+        )
+      }
+
+      await app.close()
+    }
   })
 
   it("repeats the instructions' key rules for Claude's apps, once, and not for Claude Code", async () => {

@@ -17,6 +17,25 @@ pnpm dev             # http://localhost:3000, data in ./data
 No environment variables. The first visit sets up the owner; `./data` holds
 the database and can be deleted to start over.
 
+### Cloud sessions
+
+A Claude Code cloud container starts with an older Node and no dependencies.
+`scripts/cloud-setup.sh` installs the Node `.nvmrc` names and the pnpm
+`package.json` names, puts them first on the PATH, then runs the two commands
+above. A session runs it itself where `node --version` is not what `.nvmrc`
+says, or `node_modules` or the Prisma client is missing; it is safe to run
+again. `desktop/` needs no install of its own for `pnpm test`.
+
+To have it done before a session starts, the cloud environment can run it too:
+these lines go under Setup script in the environment's settings, in place of
+any Node install there, so that a version bump here needs no change there.
+
+```bash
+if [ -f pcp/scripts/cloud-setup.sh ]; then
+  bash pcp/scripts/cloud-setup.sh || echo "PCP's cloud setup failed" >&2
+fi
+```
+
 ## Checks
 
 ```bash
@@ -27,6 +46,7 @@ pnpm typecheck       # tsc --noEmit
 pnpm build           # next build --webpack (see Desktop app)
 pnpm test            # unit tests (vitest; the browser's skip without Chromium)
 pnpm test:e2e        # Playwright: a production build, then a fresh e2e database
+pnpm test:e2e:screens   # how the pages look, against the base, on this machine
 shellcheck --shell=sh install.sh   # the install script, which the tests run
 ```
 
@@ -273,8 +293,9 @@ Two kinds, held to different bars:
 
 What each test file is kept for, and what was pruned, is in
 [docs/test-review.md](docs/test-review.md). A test earns its place by pinning
-a boundary from CLAUDE.md, a bug that happened, or logic with branches; e2e
-keeps one path per flow; and a test waits on state, never on time.
+a boundary from CLAUDE.md or the rules files it lists, a bug that happened, or
+logic with branches; e2e keeps one path per flow; and a test waits on state,
+never on time.
 
 A bug that regressed gets a test that fails before the fix and passes after
 (red, then green), whichever kind fits. That bar is low on purpose.
