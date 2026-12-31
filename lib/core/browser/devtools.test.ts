@@ -438,9 +438,12 @@ describe.skipIf(!executable)(
         tab,
         script: `setTimeout(() => fetch("${elsewhere.origin}/after", { mode: "no-cors" }), 100); 1`,
       })
-      await new Promise((resolve) => setTimeout(resolve, 600))
-      expect(elsewhere.requests.map((request) => request.url)).toContain(
-        "/after",
+      await vi.waitFor(
+        () =>
+          expect(elsewhere.requests.map((request) => request.url)).toContain(
+            "/after",
+          ),
+        { timeout: 10_000 },
       )
     })
 

@@ -1,6 +1,6 @@
 import http from "node:http"
 import net from "node:net"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { startTestApi, type TestApi } from "../openapi/test-api"
 import {
@@ -160,18 +160,13 @@ describe("the browser's proxy", () => {
   })
 
   it("closes a tunnel to an allowed address that does not answer", async () => {
-    // A port that was just let go: nothing listens there.
-    const closed = await new Promise<number>((resolve) => {
-      const probe = net.createServer().listen(0, "127.0.0.1", () => {
-        const { port } = probe.address() as net.AddressInfo
-        probe.close(() => resolve(port))
-      })
-    })
+    // Nothing listens on port 1, and no test is handed it: a port that was
+    // just let go could be another's by the time the proxy dials it.
     proxy = await startBrowserProxy({ check: () => "ok" })
 
     const answer = await new Promise<string>((resolve, reject) => {
       const socket = net.connect(proxy!.port, "127.0.0.1", () => {
-        socket.write(`CONNECT 127.0.0.1:${closed} HTTP/1.1\r\n\r\n`)
+        socket.write(`CONNECT 127.0.0.1:1 HTTP/1.1\r\n\r\n`)
       })
       let text = ""
       socket.on("data", (chunk) => (text += chunk.toString()))
@@ -261,6 +256,7 @@ describe("an exit's proxy (connect)", () => {
       settled = true
       return answer
     })
+    await vi.waitFor(() => expect(asked).toEqual([site]))
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(settled).toBe(false)
     expect(api.requests).toHaveLength(0)
@@ -268,7 +264,8 @@ describe("an exit's proxy (connect)", () => {
     expect(await plain).toEqual({ status: 200, body: "held" })
 
     const refused = tunnel(site)
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // Only then is `release` this connection's.
+    await vi.waitFor(() => expect(asked).toEqual([site, site]))
     release(false)
     expect(await refused).toBe("HTTP/1.1 403 Forbidden")
     expect(asked).toEqual([site, site])
