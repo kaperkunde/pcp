@@ -34,6 +34,11 @@ export default appVitestConfig({
       // and the whole run was about a sixth faster this way on four
       // processors.
       maxWorkers: "100%",
+      // Vitest gives a test five seconds. With a file on every processor, a
+      // busy CI runner takes four for a few that are right, and one that runs
+      // out goes on under the next tests and fails them too. How fast code
+      // must be is for a test to assert, never for this limit.
+      testTimeout: 20_000,
       // Tests act far faster than a person: pacing (lib/core/pacing/) is
       // off except in the tests that turn it on to check it.
       env: { PCP_PACING: "off" },
