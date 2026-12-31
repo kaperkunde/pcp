@@ -47,7 +47,7 @@ export function TokenClientProfile({
   return (
     <ListRow
       title="App"
-      description="What PCP repeats in its answers for an app that does not show its instructions. Names and descriptions of tools stay the same."
+      description="How PCP's answers are made to suit the app, such as repeating its instructions for one that does not show them. Names and descriptions of tools stay the same."
       trailing={
         <div className="flex flex-wrap items-center gap-2">
           <Select

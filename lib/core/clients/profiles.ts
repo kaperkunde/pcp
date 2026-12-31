@@ -9,6 +9,10 @@
  * - mirrorInstructions: the app does not show the model the server's
  *   instructions, so their key rules are repeated in answers (search with
  *   no arguments, read_memory every, and the first search of a session).
+ * - structuredAnswers: the app reads an answer's structuredContent and not
+ *   its text, so a JSON answer always has it (tools/serve.ts
+ *   withStructuredJson). Off, it is left out where it only repeats the text,
+ *   which an app that shows both would count twice.
  * - linkStyle: how a link for the owner is written. Every app known today
  *   reads a markdown link; another style is added here and in owner-link.ts.
  *
@@ -52,6 +56,7 @@ export type ClientProfile = {
   /** When the app was last seen to behave as this says; null: assumed. */
   observed: string | null
   mirrorInstructions: boolean
+  structuredAnswers: boolean
   linkStyle: LinkStyle
   notes: string
 }
@@ -67,6 +72,7 @@ export const CLIENT_PROFILES: readonly ClientProfile[] = [
     },
     observed: "2026-11-02",
     mirrorInstructions: false,
+    structuredAnswers: false,
     linkStyle: "markdown",
     notes:
       "Shows the server's instructions (their first couple of thousand characters) and loads tools by search; nothing needs repeating.",
@@ -82,23 +88,25 @@ export const CLIENT_PROFILES: readonly ClientProfile[] = [
     },
     observed: "2026-11-02",
     mirrorInstructions: true,
+    structuredAnswers: false,
     linkStyle: "markdown",
     notes:
       "Seen in Claude for iOS voice: the server's instructions never reach the model, each tool is deferred with some 25 characters of its description after the connector's name, and search is by keywords over names and that text. Reads a markdown link's label aloud.",
   },
   {
     id: "chatgpt",
-    label: "ChatGPT",
+    label: "ChatGPT and Codex",
     match: {
-      clientName: /^openai-mcp$|chatgpt/i,
+      clientName: /^openai-mcp$|chatgpt|^codex\b/i,
       userAgent: /\bopenai-mcp\b|chatgpt/i,
       oauthClientName: /chatgpt|openai/i,
     },
     observed: null,
     mirrorInstructions: true,
+    structuredAnswers: true,
     linkStyle: "markdown",
     notes:
-      "Assumed, not yet observed: treated as an app that does not show the server's instructions to the model.",
+      "Codex runs calls from scripts that read an answer's structuredContent, and get null where there is none. Assumed, not yet observed: that the server's instructions do not reach the model, and that Codex connected on its own behaves the same.",
   },
   {
     id: "generic",
@@ -106,6 +114,7 @@ export const CLIENT_PROFILES: readonly ClientProfile[] = [
     match: {},
     observed: null,
     mirrorInstructions: false,
+    structuredAnswers: false,
     linkStyle: "markdown",
     notes:
       "An app PCP does not know: the instructions are given as MCP says, and answers carry nothing extra.",

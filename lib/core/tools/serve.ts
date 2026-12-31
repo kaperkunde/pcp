@@ -72,6 +72,11 @@ export type ServeHooks = {
    * answers that PCP went wrong rather than the answer unmasked.
    */
   mask?: (result: CallToolResult) => Promise<CallToolResult>
+  /**
+   * The app reads structuredContent and not the text (its client profile's
+   * structuredAnswers): a JSON answer has it always (withStructuredJson).
+   */
+  structuredAnswers?: boolean
 }
 
 /**
@@ -254,6 +259,71 @@ export function withoutRepeatedStructure(
   return rest
 }
 
+/** Where withStructuredJson puts the texts beside an answer's JSON. */
+export const STRUCTURED_NOTES_KEY = "pcp_notes"
+
+/**
+ * An answer whose text is JSON with that JSON as structuredContent too, for
+ * an app that reads it in place of the text. Read from the text as it is
+ * sent (shaped, cut, masked), so it never holds more than that says. The
+ * texts beside the JSON (a lead, a reminder, a note on a preview) go in
+ * under `pcp_notes`, or such an app would lose them; a list then goes under
+ * `result`, as an older protocol wraps one. Left as it is: an answer that
+ * has structuredContent, an error, one in words, and one with several JSON
+ * texts or anything but text, which one value cannot stand for.
+ */
+export function withStructuredJson(result: CallToolResult): CallToolResult {
+  if (result.isError === true || result.structuredContent !== undefined) {
+    return result
+  }
+
+  const values: object[] = []
+  const notes: string[] = []
+
+  for (const part of result.content) {
+    if (part.type !== "text") {
+      return result
+    }
+
+    const value = jsonIn(part.text)
+
+    if (value) {
+      values.push(value)
+    } else {
+      notes.push(part.text)
+    }
+  }
+
+  const [value] = values
+
+  if (value === undefined || values.length > 1) {
+    return result
+  }
+
+  const structured =
+    notes.length === 0
+      ? value
+      : {
+          ...(Array.isArray(value) ? { result: value } : value),
+          [STRUCTURED_NOTES_KEY]: notes,
+        }
+
+  return {
+    ...result,
+    structuredContent: structured as CallToolResult["structuredContent"],
+  }
+}
+
+/** The object or list a text is the JSON of; null for anything else. */
+function jsonIn(text: string): object | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === "object" ? value : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * What a tool answers when masking a value kept from the assistant (#158)
  * left its structured answer outside the tool's output schema.
@@ -353,14 +423,16 @@ export function registerTool(
       const answer =
         lead.length > 0 ? withLeadText(result, lead.join("\n")) : result
 
-      return hooks.mask
-        ? masked(
+      const shown = hooks.mask
+        ? await masked(
             answer,
             hooks.mask,
             tool.name,
             tool.output ? () => tool.outputSchema() : undefined,
           )
         : answer
+
+      return hooks.structuredAnswers ? withStructuredJson(shown) : shown
     },
   )
 }
