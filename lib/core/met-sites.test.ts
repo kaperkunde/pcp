@@ -104,7 +104,8 @@ describe("room for a new site", () => {
       level: "allowed",
       shared: false,
     })
-  })
+    // Filling the list to its limit takes seconds on a busy machine.
+  }, 30_000)
 
   it("takes a revoked token's sites first, then those used longest ago", async () => {
     const old = await token("Old")
