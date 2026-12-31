@@ -766,6 +766,11 @@ a session's status without asking you. It then gives the session the rules of
 the call once more, and names these skills again. An assistant can propose
 other skills for this, which you save.
 
+When an assistant needs your permission during a call, your phone shows the
+request with a link to PCP's page. Only there can you allow it. If your version
+of the app has **Decline**, a tap on it says no at once, as **Not now** on the
+page does; what you say aloud never answers a request.
+
 During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one

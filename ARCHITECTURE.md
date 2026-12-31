@@ -6041,7 +6041,20 @@ speech from their phone, said to be so, and it never answers a permission
 request. When a call needs the owner, the phone is told of the request
 (`permissions.ts` says so through `voice/link.ts`) and shows a button that
 opens PCP's page, where they answer signed in. No route of the voice API
-decides one.
+allows one.
+
+Declining can do no harm, so the phone does that itself, on a tap and never from
+speech: `POST /api/voice/v1/permissions/<request_id>/decline`, without a body
+(`voice/decline.ts`). It is Not now on PCP's page, for what the request asks at
+that moment, also when a change was folded into it since: nothing runs, no level
+is written, and the assistant learns of it as from the page. It takes only a
+request this phone was sent as an `approval`, or one its own token made (the
+`request_id` of a `needs_owner`); any other is a 404 `not_found`. Which ones a
+phone was sent is kept in memory (`MAX_REMEMBERED_SENT`), so after a restart of
+PCP an older one of a session's is declined on the page. The answer is 204, also
+for a request that is over already, and the stream sends `approval_done` with
+outcome `declined` for one that waited. Over `DECLINE_RATE` it is a 429 `paced`
+with `retry_after_ms`.
 
 The `approval` event, and each of the snapshot's `approvals`, has a short
 English `label`, the `url`, and optionally `details`

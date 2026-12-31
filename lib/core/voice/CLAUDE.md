@@ -51,7 +51,11 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   session's first message; a turn's own message is `[voice N]` and the words,
   and `needsFull` in `voice/channel.ts` says when it repeats that) and
   never answers a permission request: the phone gets the link
-  (`voice/approvals.ts`) and the owner presses the button on PCP's page.
+  (`voice/approvals.ts`) and the owner presses the button on PCP's page. The
+  one answer from the phone is a no, by a tap and never from speech
+  (`voice/decline.ts`, a route and never a tool): only to a request that phone
+  was sent as an `approval` or its own token made, as Not now on the page.
+  No route allows one or writes a level.
   What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
   from closed lists and the vault's names, never the assistant's words, an
   argument, a site, a secret's name or an `ownerOnly` line; a new request

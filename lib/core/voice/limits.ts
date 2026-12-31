@@ -180,6 +180,8 @@ export const MAX_VOICE_BODY_BYTES = 64 * 1024
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 /** POST /conversations/delete. */
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
+/** POST /permissions/{request_id}/decline. */
+export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 /** PUT /device. */
 export const ANNOUNCE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 export const KEY_HANDOFF_RATE: RateLimit = {
@@ -216,3 +218,5 @@ export const MAX_KEY_FACT_VALUE_CHARS = 160
 export const MAX_FACT_ITEMS = 3
 /** Requests whose vault PCP remembers, to say when one ends. */
 export const MAX_REMEMBERED_REQUESTS = 500
+/** Requests PCP remembers it sent a phone, which that phone may decline. */
+export const MAX_REMEMBERED_SENT = 500

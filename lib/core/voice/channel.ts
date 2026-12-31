@@ -17,6 +17,7 @@ import {
   MAX_KEPT_FALLBACKS,
   MAX_KEPT_SHOWS,
   MAX_REMEMBERED_DELETED,
+  MAX_REMEMBERED_SENT,
   MAX_REPLAY_EVENTS,
   MAX_SHORT_TURN_MESSAGES,
   MAX_WAITING_SAYS,
@@ -372,13 +373,15 @@ type State = {
   channels: Map<string, Channel>
   /** The conversations the owner deleted, oldest first (bounded). */
   deleted: Set<string>
+  /** The requests each phone was sent, oldest first (bounded). */
+  sent: Set<string>
 }
 
 const STATE = Symbol.for("pcp.voice-channels")
 
 function state(): State {
   const holder = globalThis as unknown as { [STATE]?: State }
-  holder[STATE] ??= { channels: new Map(), deleted: new Set() }
+  holder[STATE] ??= { channels: new Map(), deleted: new Set(), sent: new Set() }
   return holder[STATE]
 }
 
@@ -389,6 +392,16 @@ export function forgetChannels(): void {
 }
 
 const keyOf = (vaultId: string, voiceId: string) => `${vaultId}\n${voiceId}`
+
+/** Adds the newest, and drops the oldest over `max`. */
+function remember(set: Set<string>, key: string, max: number): void {
+  set.delete(key)
+  set.add(key)
+  for (const old of set) {
+    if (set.size <= max) break
+    set.delete(old)
+  }
+}
 
 /** Ends what has run out: says, approvals, idle channels. */
 export function sweep(now = Date.now()): void {
@@ -1975,14 +1988,8 @@ export function deleteChannel(
 } | null {
   const key = keyOf(vaultId, voiceId)
   const channel = find(vaultId, voiceId)
-  const { deleted } = state()
 
-  deleted.delete(key)
-  deleted.add(key)
-  for (const old of deleted) {
-    if (deleted.size <= MAX_REMEMBERED_DELETED) break
-    deleted.delete(old)
-  }
+  remember(state().deleted, key, MAX_REMEMBERED_DELETED)
 
   if (!channel) return null
 
@@ -2064,6 +2071,15 @@ export function noteApproval(
 
     if (!speaker && channel.deviceTokenId !== tokenId) continue
     const approval = shownApproval(asked, asker ?? "session")
+
+    if (speaker) {
+      remember(
+        state().sent,
+        sentKey(vaultId, channel.deviceTokenId, approval.request_id),
+        MAX_REMEMBERED_SENT,
+      )
+    }
+
     const known = channel.approvals.get(approval.request_id)
 
     if (known) {
@@ -2089,6 +2105,19 @@ export function noteApproval(
     if (speaker) emit(channel, "approval", approval)
   }
 }
+
+const sentKey = (vaultId: string, deviceTokenId: string, requestId: string) =>
+  `${vaultId}\n${deviceTokenId}\n${requestId}`
+
+/**
+ * Whether this phone was sent that request as an `approval`, also once it is
+ * over or its conversation is: what it may decline (decline.ts).
+ */
+export const sentToPhone = (
+  vaultId: string,
+  deviceTokenId: string,
+  requestId: string,
+): boolean => state().sent.has(sentKey(vaultId, deviceTokenId, requestId))
 
 /** Who asked, as this call sees it; null when it is none of its sessions. */
 function approvalAsker(
