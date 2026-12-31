@@ -448,15 +448,15 @@ describe("PCP's own tools", () => {
     }
   })
 
-  it("let a check be kept in the background once the link is delivered, wherever the rule is given", () => {
+  it("let a check be kept waiting where the owner sees the link meanwhile, wherever the rule is given", () => {
     const rules = [
       everyTool.find((tool) => tool.name === "check_permission")!.description!,
       keyRules({ skills: false, memories: false }).join("\n"),
     ]
 
     for (const rule of rules) {
-      expect(rule).toMatch(/keep (it|that check) running there/)
-      expect(rule).toMatch(/If you are not sure the link stays visible/)
+      expect(rule).toMatch(/keep (it|that check) running/)
+      expect(rule).toMatch(/If you are not sure the owner sees the link/)
     }
   })
 
