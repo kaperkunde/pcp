@@ -29,3 +29,13 @@ twice](../../../ARCHITECTURE.md#the-same-call-twice). Related rules:
   registration (`tools/guard.ts`: `never`, or `reads` by the arguments),
   not a list in the gateway; the owner's per-tool window takes them as
   the server `pcp`.
+- A call can answer before it is done (`calls/early.ts`, only when the owner's
+  words went to a busy voice session: `voice/background.ts`): `tools/serve.ts
+registerTool` runs every entry's call through `serveReleasable`, so the work,
+  its log line and its guard record end as ever, and only the client's answer
+  comes early, with an id for `check_call`. Its masked answer is kept through
+  `tool-results.ts`, never in memory. The same changing call is refused until
+  that answer was read, for the unguarded kinds too. A tool of PCP's own that
+  only waits and then says how things stand goes in `gateway.ts
+YIELDING_CHECKS` and waits on `untilReleased(ctx.signal)`; an entry that
+  declares an output never answers early.

@@ -89,6 +89,12 @@ export const BACKGROUND_AFTER_MS: readonly number[] = [
   6 * SECOND,
   15 * SECOND,
 ]
+/**
+ * How long after those words the calls that session has open at PCP answer
+ * early, the first time: sooner, since PCP needs nobody for it, and long
+ * enough for the words to be there when the answer is.
+ */
+export const EARLY_ANSWER_AFTER_MS = 0.5 * SECOND
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000

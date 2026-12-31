@@ -233,8 +233,10 @@ import {
   guardCall,
   noteBefore,
 } from "./calls/guard"
+import { checkCall, serveReleasable, untilReleased } from "./calls/early"
 import { executeGuide, runGuide } from "./tools/entry-guides"
 import {
+  CHECK_CALL_WAIT_MS,
   DUPLICATE_WINDOW_MINUTES,
   DUPLICATE_WINDOW_WORDS,
   MAX_RERUN_REASON_CHARS,
@@ -1386,6 +1388,18 @@ const CAPABILITY_HINTS: ToolAnnotations = {
   openWorldHint: true,
 }
 
+/**
+ * PCP's own tools that only wait and look: released (calls/early.ts), each
+ * answers with how things stand, so there is nothing to collect later.
+ */
+const YIELDING_CHECKS: ReadonlySet<string> = new Set([
+  "check_call",
+  "check_permission",
+  "check_run",
+  "check_server",
+  "check_upload",
+])
+
 /** Statuses a server has once PCP tried to read its tools. */
 const TOOLS_READ = new Set(["ok", "error", "refused"])
 
@@ -1777,6 +1791,32 @@ export function buildGatewayServer(
     // whatever tool handed them back (#158).
     mask: (result) => maskKeptResult(scope.ctx, scope.tokenId, result),
     structuredAnswers: scope.client?.profile.structuredAnswers === true,
+    // A call may answer before it is done, when the owner speaks to its
+    // session on a voice call (calls/early.ts). speak, listen and ask are
+    // that conversation itself.
+    release: ({ entry, routed, args, signal }, run) =>
+      VOICE_TOOLS.has(routed?.name ?? "")
+        ? run(signal)
+        : serveReleasable(
+            scope,
+            {
+              session: scope.client?.sessionKey ?? null,
+              entry: entry.name,
+              args,
+              changes:
+                entry.name === callEntryFor("write") ||
+                entry.name === callEntryFor("destructive"),
+              yields:
+                entry.name.startsWith("run_") ||
+                YIELDING_CHECKS.has(routed?.name ?? ""),
+              signal,
+              asksOwner: (result) =>
+                permissionLinkIn(result, scope.publicUrl) !== null ||
+                (result.structuredContent as { kind?: unknown } | undefined)
+                  ?.kind === "needs_owner",
+            },
+            run,
+          ),
     log: ({ tool, names, ok: done, ms, error, note }) =>
       void appendRequestLog({
         vaultId: scope.ctx.vaultId,
@@ -6145,7 +6185,7 @@ export function buildGatewayServer(
           told,
         } = await checkPermissions(scope, args.ids, {
           mode: args.mode,
-          signal: ctx.signal,
+          signal: untilReleased(ctx.signal),
         })
 
         // Only those whose outcome was given: the session's note tells the rest.
@@ -6200,7 +6240,7 @@ export function buildGatewayServer(
       }
 
       const checked = await checkPermission(scope, args.id, {
-        signal: ctx.signal,
+        signal: untilReleased(ctx.signal),
       })
       const view = await getPermissionView(scope.ctx, args.id, {
         publicUrl: scope.publicUrl,
@@ -6251,6 +6291,19 @@ export function buildGatewayServer(
         { text: textOf(result) },
       )
     },
+  })
+
+  register({
+    name: "check_call",
+    title: "Check a call",
+    description: `Check a call that PCP answered before it was done, by the id that answer gave (call_…): its result, as the call would have answered it, or that it is still running. PCP answers a call early when the owner speaks to its session on a voice call. One still going is waited for up to ${CHECK_CALL_WAIT_MS / 1000} seconds. Call it rather than making the same call again. Only this token's calls are known, and none from before PCP restarted.`,
+    input: z.object({
+      id: z.string().min(1).max(64).describe("The id, from the early answer."),
+    }),
+    annotations: READS,
+    quiet: true,
+    run: async (args: { id: string }, ctx) =>
+      passOn(await checkCall(scope, args.id, { signal: ctx.signal })),
   })
 
   register({
@@ -6343,7 +6396,7 @@ export function buildGatewayServer(
                   ? now
                   : null
               },
-              { signal: ctx.signal },
+              { signal: untilReleased(ctx.signal) },
             )) ?? (await find()))
           : first
 
@@ -8582,7 +8635,7 @@ export function buildGatewayServer(
                 const now = await read()
                 return !now || !now.open ? now : null
               },
-              { signal: ctx.signal },
+              { signal: untilReleased(ctx.signal) },
             )) ?? (await read()))
           : first
 
@@ -11982,7 +12035,7 @@ export function buildGatewayServer(
                 },
                 {
                   // Only for answering early: the run is not the request's.
-                  signal: ctx.signal,
+                  signal: untilReleased(ctx.signal),
                   ...(runTiming.answerMs !== undefined
                     ? { answerMs: runTiming.answerMs }
                     : {}),
@@ -12053,7 +12106,7 @@ export function buildGatewayServer(
 
         return passOn(
           await checkRun(scope, args.id, {
-            signal: ctx.signal,
+            signal: untilReleased(ctx.signal),
             ...(runTiming.waitMs !== undefined
               ? { waitMs: runTiming.waitMs }
               : {}),

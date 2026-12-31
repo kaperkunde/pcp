@@ -6114,14 +6114,41 @@ never the session or a model:
 - The owner's words went to the session as a message, and it has said nothing
   for 1.5 seconds: before the phone says a line of its own.
 - It is still silent at 6 and at 15 seconds: it was in a call that cannot be
-  moved (one to an MCP server), or read the words and began another long one.
+  moved, or read the words and began another long one.
 - The call joined a session that is at work: the message that tells it so counts
   as the owner's words.
 
 Not for words a held `listen` or `ask` took (the session has them already) or
 the phone answered itself; not once the session spoke or listens, or the call
-ended or went elsewhere. Newer words start the wait again. It runs after the
-phone has its answer, within that request, and keeps nothing. Nothing is ever
+ended or went elsewhere. Newer words start the wait again.
+
+A call to an MCP server cannot be moved that way, and PCP's own are most of what a
+session does on a call. So PCP answers those itself (`calls/early.ts`): half a
+second after the words went, and again at each of the steps above, the calls
+that session has open at PCP answer early, and their work goes on.
+
+- `execute_<tier>` answers that the call goes on, with an id (`call_…`), and that
+  the owner's words come as a `[voice N]` message to answer first. The words
+  themselves are not in it: they are on their way already, and the call might be
+  another session's. `check_call(id)` waits for the end and hands over the whole
+  answer, which is kept until then as a result of the token's. The request log
+  has the call once, when it ended.
+- The same Write or Destructive call sent again before its answer was read is not
+  run but answered with that id, also for the kinds the duplicate guard leaves
+  out (an SSH command); `rerun` with a reason makes it again.
+- `run_<tier>` and `check_run` answer that the run goes on, as they do after 45
+  seconds. The other checks that wait (`check_permission`, `check_server`,
+  `check_upload`, `check_call`) answer with how things stand. `speak`, `listen`
+  and `ask` are left alone.
+- A call that ends within half a second of its start just answers.
+
+Whose a call is goes by the token and the client conversation the session last
+spoke from, as `activity` does. One that has not spoken yet has none that PCP
+can tell. Where two sessions of a token give nothing to tell them apart, both answer
+early: the answer says that the words may be for another, and nothing is lost by it.
+A restart ends the work and forgets the id, as with a program's run.
+
+All of this runs after the phone has its answer, within that request, and keeps nothing. Nothing is ever
 interrupted for it. The tool is the one a phone's token has at Allowed where the
 owner set no level (`defaultToolAccess`); an Ask of theirs is stored then, so
 that it holds. Without the tool, or where the owner set another level than
@@ -6385,6 +6412,8 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
+- `check_call(id)`, for every token, hands over the answer of a call PCP answered
+  early during a voice call (Voice, above). It only reads.
 - `create_notification()`, `wait_for_notification(id, timeout_seconds?)` and
   `notify(id, message)` (`lib/core/notifications.ts`) let one conversation
   wait for a push from another. Nothing wakes an assistant from outside its

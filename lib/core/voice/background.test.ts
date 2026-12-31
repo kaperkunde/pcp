@@ -27,7 +27,11 @@ import {
 } from "./channel"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
-import { BACKGROUND_AFTER_MS, FALLBACK_AFTER_MS } from "./limits"
+import {
+  BACKGROUND_AFTER_MS,
+  EARLY_ANSWER_AFTER_MS,
+  FALLBACK_AFTER_MS,
+} from "./limits"
 import { sessionsSetup } from "./sessions"
 
 vi.mock("../request-log", async (original) => ({
@@ -47,6 +51,7 @@ let channel: Channel
 beforeEach(async () => {
   resetRateLimits()
   forgetChannels()
+  BACKGROUND_WAITS.callsMs = 5
   BACKGROUND_WAITS.afterMs = [10, 20, 30]
   ;({ cleanup } = await scratchDatabase())
   ctx = await setupVault({ name: "Ada", password: "correct horse battery" })
@@ -55,6 +60,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  BACKGROUND_WAITS.callsMs = EARLY_ANSWER_AFTER_MS
   BACKGROUND_WAITS.afterMs = BACKGROUND_AFTER_MS
   forgetChannels()
   await fake.close()

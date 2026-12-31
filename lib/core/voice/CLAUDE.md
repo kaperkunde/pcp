@@ -66,6 +66,11 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
   nothing takes its place; a nod holds nothing back (`turn-text.ts
 changesAnswer`), and a new way to speak goes through it, with a test.
+  Words that went to a busy session as a message free it by fixed rules in
+  `voice/background.ts` alone: its shell work through `background_work`, its
+  calls at PCP by answering early (`calls/early.ts releaseCalls`), only those of
+  the token and client conversation it last spoke from. That answer never holds
+  the owner's words, and never says for certain that they are for that session.
   A session whose context was compacted (`voice/compaction.ts`, from
   `session_status`'s `last_compaction`; read only where the phone's level
   allows it outright, never failing or long holding a turn) gets the call's
