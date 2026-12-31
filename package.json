@@ -38,7 +38,7 @@
     "@kaperkunde/jwt-auth": "0.1.0",
     "@kaperkunde/mcp": "0.7.0",
     "@kaperkunde/next-kit": "0.2.1",
-    "@kaperkunde/pcpgg-protocol": "0.2.4",
+    "@kaperkunde/pcpgg-protocol": "0.3.0",
     "@kaperkunde/security": "0.7.0",
     "@kaperkunde/ui": "0.3.1",
     "@mixmark-io/domino": "^2.3.0",

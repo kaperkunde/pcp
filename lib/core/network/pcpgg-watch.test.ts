@@ -132,7 +132,14 @@ describe("a connection to pcp.gg that dies without closing", () => {
 
     // A cable pulled, or another network and address: new connections work.
     lost.dead = true
-    await vi.advanceTimersByTimeAsync(MINUTE)
+    let waited = 0
+
+    // Answered as it is made: left alone, an attempt ends and another follows.
+    while (FakeSocket.all.length === 1 && waited < MINUTE) {
+      await vi.advanceTimersByTimeAsync(1_000)
+      waited += 1_000
+    }
+
     expect(FakeSocket.all.length).toBe(2)
     socket().online()
     expect(await shownState()).toBe("online")
