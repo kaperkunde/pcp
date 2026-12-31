@@ -6166,6 +6166,17 @@ connect, an upload link, or a capability to set up, as `structuredContent`
 `{kind: "needs_owner", reason, …}` with the link last in the text), or an answer made elsewhere passed on, in which a
 permission link is recognised and marked the same way.
 
+A fault of PCP's own (anything thrown that is no `PcpError`) is answered as
+"Something went wrong inside PCP: <kind>. Reference err-…"
+(`lib/core/internal-fault.ts`): the kind is one of a closed list worked out
+from the error's codes (its database busy, its disk full, a connection
+failed), and the reference is random and stands in the server log's line
+beside the error, whose own words go nowhere else. A served tool, a program's
+run and its requests, and an answered permission request that failed all say
+it this way; the last keeps it as its outcome, so `check_permission` and the
+owner's page repeat it, and the AI agent's report of a failed review holds it
+too.
+
 The families behind execute are written to the same interface
 (`tools/family.ts`): `defineInnerTool` publishes a browser, mail,
 calendar, SSH or service tool's schema the same way, with its rules across
@@ -6638,7 +6649,7 @@ hand the value back, so PCP looks for it (#158, `lib/core/kept-masks.ts`):
   program's repeat of a call the owner allowed is handed (`askCodeCall`), to
   what the duplicate guard quotes of an earlier answer (`guardCall`), to
   `pcp.read` as text and to the `pcp://results` resource. A masking that
-  fails answers "Something went wrong inside PCP." rather than the answer
+  fails answers that something went wrong inside PCP rather than the answer
   unmasked, and since it runs after the answer was checked against the
   tool's output schema, a structured answer it changed is checked again: one
   that no longer fits answers `pass_only` with how to ask for that part as a

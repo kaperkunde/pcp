@@ -25,7 +25,9 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   (`tools/outcome.ts`: `ok`, `toolError` with its code in
   `_meta["gg.pcp/error"]`, `needsOwner`, passed on): a family throws only
   for a failure on the way (`upstream`) or a sign-in (`unauthorized`), never
-  for arguments, an unknown tool or read-only. Arguments are snake_case; a
+  for arguments, an unknown tool or read-only. A fault of PCP's own is told
+  with `internalFault` (`internal-fault.ts`: a kind from its closed list and
+  a reference), logged with the same reference, never the error's words. Arguments are snake_case; a
   renamed one is an alias for one release with a note (and a wrapper's
   answer says how to change its program), then `retired`, refused with the
   name to use. Each rename goes in `docs/breaking-changes.md`.

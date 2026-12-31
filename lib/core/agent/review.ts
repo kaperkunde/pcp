@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import type { VaultContext } from "../context"
 import { asBytes, decryptString, encryptString } from "../crypto"
 import { db } from "../db"
+import { internalFault } from "../internal-fault"
 import { maskKeptText } from "../kept-masks"
 import { openRequestTool } from "../level-names"
 import { agentCovers } from "../permission-cover"
@@ -833,11 +834,14 @@ async function reviewClaimed(
           : { kind: "failed", reason: "unreachable" }
 
     if (!(error instanceof AgentError || error instanceof ReviewStopped)) {
+      const { reference, reason, message } = internalFault(error)
       console.error("[agent] a review failed inside PCP", {
         requestId,
+        reference,
+        reason,
         error: error instanceof Error ? error.message : "unknown",
       })
-      troubles.push({ trouble: "internal_error", tool: null })
+      troubles.push({ trouble: "internal_error", tool: null, fault: message })
     }
   }
 
@@ -1029,7 +1033,7 @@ async function noteTroubles(
     return
   }
 
-  for (const { trouble, tool, details } of troubles) {
+  for (const { trouble, tool, details, fault } of troubles) {
     await agentTrouble(ctx, {
       trouble,
       facts: [
@@ -1042,6 +1046,7 @@ async function noteTroubles(
                 : "The tool that broke is one of the owner's servers'.",
             ]
           : []),
+        ...(fault ? [fault] : []),
       ],
       same: [trouble, view.kind, row.serverId, view.tool, tool],
       details,

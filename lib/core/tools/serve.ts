@@ -12,11 +12,11 @@ import type {
   ServerContext,
 } from "@modelcontextprotocol/server"
 
+import { internalFault, type InternalFault } from "../internal-fault"
 import { withLogNote, type LogNote } from "../request-log"
 import { publishedSchema, type Tool } from "./define"
 import {
   expectedPcpError,
-  INTERNAL_MESSAGE,
   NOTES_META_KEY,
   PCP_META,
   toCallToolResult,
@@ -31,8 +31,9 @@ import { RESULT_HANDLE, validate } from "./validate"
  * mapped to a result and checked against the output the tool declares, and
  * its line in the request log. What PCP adds:
  *
- * - its meta keys, its words for a fault ("Something went wrong inside
- *   PCP."), and a PcpError as a refusal in its own words;
+ * - its meta keys, its words for a fault (its kind and a reference that is
+ *   in the server log too, internal-fault.ts), and a PcpError as a refusal
+ *   in its own words;
  * - a kept result's handle standing for a string in the arguments;
  * - its permission links recognised in an answer passed on, and marked as
  *   needsOwner's are (permissionLinkIn);
@@ -87,18 +88,24 @@ export function permissionLinkIn(
   }) as NeedsOwner | null
 }
 
-/** What PCP's server log says of what no client hears. */
-function report(event: ServeEvent): void {
+/**
+ * What PCP's server log says of what no client hears; `fault` is what the
+ * client was told instead, whose reference finds the line.
+ */
+function report(event: ServeEvent, fault: InternalFault): void {
   switch (event.kind) {
     case "threw":
       console.error("[gateway] tool failed", {
         tool: event.tool,
+        reference: fault.reference,
+        reason: fault.reason,
         error: event.error,
       })
       break
     case "output_mismatch":
       console.error("[gateway] answer does not fit the output schema", {
         tool: event.tool,
+        reference: fault.reference,
         problems: event.problems,
       })
       break
@@ -109,17 +116,31 @@ function report(event: ServeEvent): void {
   }
 }
 
-/** The package's options for PCP's hooks. */
+/** The package's options for PCP's hooks, for one call. */
 function serveOptions(hooks: ServeHooks): ServeOptions<unknown, LogNote> {
+  // The package words a fault itself only for an answer outside its schema.
+  const mismatch = internalFault(null, "answer_shape")
+  let thrown = mismatch
+
   return {
     meta: PCP_META,
-    expectedError: expectedPcpError,
-    internalMessage: INTERNAL_MESSAGE,
+    expectedError: (error) => {
+      const expected = expectedPcpError(error)
+
+      if (expected) {
+        return expected
+      }
+
+      thrown = internalFault(error)
+      return { message: thrown.message, code: "internal" }
+    },
+    internalMessage: mismatch.message,
     placeholders: [RESULT_HANDLE],
     ownerLink: (result) => permissionLinkIn(result, hooks.publicUrl),
     log: hooks.log,
     scope: withLogNote,
-    report,
+    report: (event) =>
+      report(event, event.kind === "threw" ? thrown : mismatch),
   }
 }
 
@@ -258,8 +279,14 @@ export async function masked(
   try {
     out = await mask(result)
   } catch (error) {
-    console.error("[gateway] an answer could not be masked", { tool, error })
-    return toCallToolResult(toolError(INTERNAL_MESSAGE, { code: "internal" }))
+    const { reference, reason, message } = internalFault(error)
+    console.error("[gateway] an answer could not be masked", {
+      tool,
+      reference,
+      reason,
+      error,
+    })
+    return toCallToolResult(toolError(message, { code: "internal" }))
   }
 
   if (

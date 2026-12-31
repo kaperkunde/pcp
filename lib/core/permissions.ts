@@ -145,6 +145,7 @@ import { MAX_CALLS_PER_RUN } from "./code/limits"
 import type { CallRun } from "./code/run"
 import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
+import { internalFault } from "./internal-fault"
 import { fetchWeb } from "./fetch/fetch"
 import type { FetchArgs } from "./fetch/request"
 import { newId } from "./ids"
@@ -5160,15 +5161,8 @@ export async function decidePermission(
                                                                   chosenLimits,
                                                                 )
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] running an allowed request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("running an allowed request failed", row.id, error),
       true,
     )
   }
@@ -5424,15 +5418,8 @@ async function runSettled(
                   ? await executeSecretUse(ctx, row, null, publicUrl, executor)
                   : text("This request cannot be run.", true)
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] running a covered request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("running a covered request failed", row.id, error),
       true,
     )
   }
@@ -5550,21 +5537,30 @@ export async function approveByAgent(
       ownerAllowed: false,
     })
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] a call the AI agent allowed failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("a call the AI agent allowed failed", row.id, error),
       true,
     )
   }
 
   await recordRun(ctx, row, "call", "allow_once", result, answered)
   return true
+}
+
+/**
+ * Why an answered request failed, as its outcome says it: a PcpError's own
+ * words, or a fault of PCP's by its kind and reference (internal-fault.ts),
+ * which the server log has beside the error. The outcome is kept on the
+ * request, so check_permission and the owner's page say the same.
+ */
+function failureText(what: string, id: string, error: unknown): string {
+  if (isPcpError(error)) {
+    return error.message
+  }
+
+  const { reference, reason, message } = internalFault(error)
+  console.error(`[permissions] ${what}`, { id, reference, reason, error })
+  return message
 }
 
 /**
@@ -6555,18 +6551,9 @@ async function decideMemory(
       choice,
     )
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] a memory request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     outcome = {
       status: "failed",
-      text: isPcpError(error)
-        ? error.message
-        : "Something went wrong inside PCP.",
+      text: failureText("a memory request failed", row.id, error),
     }
   }
 
@@ -7628,18 +7615,9 @@ export async function applyAccessRequest(
       )}`,
     }
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] saving tool levels failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     outcome = {
       failed: true,
-      text: `${
-        isPcpError(error) ? error.message : "Something went wrong inside PCP."
-      } Nothing of this proposal was saved.`,
+      text: `${failureText("saving tool levels failed", row.id, error)} Nothing of this proposal was saved.`,
     }
   }
 

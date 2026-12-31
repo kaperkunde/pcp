@@ -267,7 +267,7 @@ describe("serveTool", () => {
   })
 
   it("keeps a PcpError's code, and says nothing of any other error", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {})
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
 
     const known = await call("fails", { pcp: true })
     expect(known.texts.at(-1)).toBe("No such thing.")
@@ -275,12 +275,22 @@ describe("serveTool", () => {
     expect(lines.at(-1)).toMatchObject({ ok: false, error: "No such thing." })
 
     const bug = await call("fails", { pcp: false })
-    expect(bug.texts.at(-1)).toBe("Something went wrong inside PCP.")
+    const told = bug.texts.at(-1)!
+    expect(told).toMatch(
+      /^Something went wrong inside PCP: an unexpected error\. Reference err-[0-9a-f]{8}, also in PCP's server log\.$/,
+    )
+    // The same reference in the server log and on the request log's line.
+    const reference = /err-[0-9a-f]{8}/.exec(told)![0]
+    expect(logged).toHaveBeenLastCalledWith(
+      "[gateway] tool failed",
+      expect.objectContaining({ reference, reason: "unexpected" }),
+    )
+    expect(lines.at(-1)!.error).toContain(reference)
     expect(bug.result._meta?.[ERROR_META_KEY]).toEqual({ code: "internal" })
   })
 
   it("answers structured values, and never one that does not fit", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {})
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
 
     const fits = await call("count", {})
     expect(fits.result.structuredContent).toEqual({ n: 3 })
@@ -288,6 +298,9 @@ describe("serveTool", () => {
 
     const wrong = await call("count", { wrong: true })
     expect(wrong.isError).toBe(true)
+    expect(logged.mock.lastCall![1]).toMatchObject({
+      reference: /err-[0-9a-f]{8}/.exec(wrong.texts.at(-1)!)![0],
+    })
     expect(wrong.result._meta?.[ERROR_META_KEY]).toEqual({ code: "internal" })
   })
 
