@@ -315,7 +315,8 @@ and these tools, which are all its app lists:
 
 With `schemas: true`, a search gives each tool it finds with its schema and
 `call_handle` at once, so it can run without a second look; `searches` makes
-several searches in one call, each with its own limit.
+several searches in one call, each with its own limit. Such an answer keeps to
+40,000 characters: what does not fit is named, to be looked up alone.
 
 Behind them are PCP's own tools, which `search` finds and the `execute`
 tool of each one's tier runs by name, `{"tool": "check_permission",
@@ -400,6 +401,7 @@ described further down (`run_read`, `run_write`, `run_destructive` and
 | `update_endpoint`                          | **read and change API endpoints**                   | Changes an endpoint's name, description, schema or edits, base URL, read-only setting or tool descriptions, or reads its schema URL again; asks you for your note on it or an MCP server, or to detach one. |
 | `list_secrets`                             | **read and change API endpoints**                   | Lists your secrets by name, with what uses each, so an assistant can name one when it proposes an endpoint; never a value.                                                                                  |
 | `get_wrapper`                              | **propose wrappers**                                | Reads a wrapper's tools as you approved them: each one's program, schemas, the tools it calls, and where a secret goes in (by name).                                                                        |
+| `list_wrappers`                            | **propose wrappers**                                | Lists the wrappers it sees, each tool with the tools it calls and no programs; `calls` keeps to those that call one server or tool.                                                                         |
 | `create_wrapper`                           | **propose wrappers**                                | Proposes a wrapper, a server whose tools are short programs over your other tools, or another wrapper of one it sees (`definition`); you read every program first.                                          |
 | `update_wrapper`                           | **propose wrappers**                                | Proposes a change to a wrapper (a program whole, or as edits to the one it has), shown to you in full before and after; asks you for your note on it, or to detach one.                                     |
 | `delete_wrapper`                           | **propose wrappers**                                | Proposes deleting a wrapper.                                                                                                                                                                                |

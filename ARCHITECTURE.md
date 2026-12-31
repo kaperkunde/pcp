@@ -3293,7 +3293,10 @@ reviewInVault`, `secret_binding`, so even a change of text only waits
   out of every wrapper's lists).
 - **Changes** (`admin.ts`). A token made with "propose wrappers"
   (`api_token.manage_wrappers`, off unless the owner turns it on) gets
-  `get_wrapper`, `create_wrapper`, `update_wrapper` and `delete_wrapper`.
+  `get_wrapper`, `list_wrappers`, `create_wrapper`, `update_wrapper` and
+  `delete_wrapper`. `list_wrappers` (`listWrapperCalls`) names what each tool
+  of the wrappers the token sees calls, without programs or schemas, or only
+  the tools that call one server or tool (`calls`).
   Each change is a permission request (`wrapper_change`) and nothing else:
   it is checked as if it were being made, and the owner is shown every
   tool new, changed (with the program before) or removed, every schema,
@@ -6283,7 +6286,11 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   `searches` takes up to `MAX_SEARCHES` searches and refs in one call, each
   with its own arguments and answered as on its own under a `## Search n:`
   heading (`searchMany`), a refused one in its place; what they rank is read
-  once, and their queries are embedded in one request. Such an answer is at
+  once, and their queries are embedded in one request. A ref's tool among
+  them is one line of JSON without its icons, and keeps its outputSchema only
+  where there is room once every answer is in, else says it was left out
+  (`sharedDescription`); its inputSchema, which its handle is for, is whole.
+  Such an answer, and one with `schemas`, is at
   most `MAX_SEARCH_CHARS`: a description that does not fit, or is over
   `MAX_SEARCH_SCHEMA_CHARS`, is left out whole and its ref named, never cut,
   each search's best results first; a search or ref that does not fit says to
