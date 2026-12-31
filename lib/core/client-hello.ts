@@ -37,6 +37,11 @@ const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
  * documents it for tool calls only, so an initialize or a listing has none.
  */
 const CONVERSATION_META = "openai/session"
+/**
+ * The id PCP gives a connection at initialize, which MCP has the client send
+ * back on every later request (until revision 2026-07-28, which has none).
+ */
+export const CONNECTION_HEADER = "mcp-session-id"
 /** What such an id may look like: visible ASCII, bounded. */
 const CONVERSATION_ID = /^[\x21-\x7e]{1,200}$/
 
@@ -82,8 +87,10 @@ function capabilities(declared: unknown): Record<string, string[]> {
  * picks what PCP says once (clients/sessions.ts) and grants nothing.
  */
 function conversation(meta: Record<string, unknown>): string | undefined {
-  const id = meta[CONVERSATION_META]
+  return hashedId(meta[CONVERSATION_META])
+}
 
+function hashedId(id: unknown): string | undefined {
   return typeof id === "string" && CONVERSATION_ID.test(id)
     ? sha256Hex(id)
     : undefined
@@ -212,17 +219,23 @@ export function clientSeen(
  * (clients/detect.ts): the client named by initialize or, under 2026-07-28,
  * in the request's `_meta`, its user agent and the values of the headers
  * that label it. Whether it is an initialize, which starts a session, and
- * the conversation it names, hashed, where the client sends one.
+ * the conversation it names and the connection it came over, hashed, where
+ * the client sends one. `given` is the id PCP is giving this initialize.
  */
 export type RequestClient = {
   initialize: boolean
   client?: ClientInfo
   conversation?: string
+  connection?: string
   userAgent?: string
   labels: Record<string, string>
 }
 
-export function requestClient(body: string, headers: Headers): RequestClient {
+export function requestClient(
+  body: string,
+  headers: Headers,
+  given: string | null = null,
+): RequestClient {
   const message = parse(body)
   const params = isObject(message?.params) ? message.params : {}
   const meta = isObject(params._meta) ? params._meta : {}
@@ -236,11 +249,13 @@ export function requestClient(body: string, headers: Headers): RequestClient {
         ? clientInfo(meta[CLIENT_INFO_META])
         : undefined
   const named = conversation(meta)
+  const connection = hashedId(given ?? headers.get(CONNECTION_HEADER))
 
   return {
     initialize,
     ...(client?.name ? { client } : {}),
     ...(named ? { conversation: named } : {}),
+    ...(connection ? { connection } : {}),
     userAgent: text(headers.get("user-agent") ?? undefined),
     labels,
   }

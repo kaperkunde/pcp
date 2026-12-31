@@ -193,7 +193,9 @@ import {
   isTransitFailure,
   askValues,
   listAnsweredRequests,
+  anotherSessionNote,
   ownRequests,
+  withLeadNote,
   runCall,
   runCodeCall,
   withdrawPermission,
@@ -3957,6 +3959,7 @@ export function buildGatewayServer(
     try {
       const answer = await asRerun(guarding?.rerun === true, () =>
         runCall(scope.ctx, target, tool.name, unfit.args, {
+          client: scope.client,
           publicUrl: scope.publicUrl,
           tokenId: scope.tokenId,
           fields,
@@ -4199,6 +4202,7 @@ export function buildGatewayServer(
           // its call keeps its calls (and a wrapper's) going.
           await asRerun(guarding?.rerun === true, () =>
             runCodeCall(scope.ctx, found.server, found.tool.name, sent, {
+              client: scope.client,
               publicUrl: scope.publicUrl,
               tokenId: scope.tokenId,
               max,
@@ -6038,7 +6042,7 @@ export function buildGatewayServer(
   register({
     name: "check_permission",
     title: "Check a permission request",
-    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour.`,
+    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour; another session using the same access may have asked some, said apart.`,
     input: z
       .object({
         id: z
@@ -6110,6 +6114,8 @@ export function buildGatewayServer(
             title: z.string(),
             url: z.string(),
             asked: z.string(),
+            /** Asked in this session; false when another may have. */
+            own: z.boolean(),
           }),
         ),
         /** Those the owner answered in the last hour, newest first. */
@@ -6121,6 +6127,8 @@ export function buildGatewayServer(
             status: z.string(),
             answered: z.string(),
             outcome: z.string(),
+            /** Asked in this session; false when another may have. */
+            own: z.boolean(),
           }),
         ),
       }),
@@ -6175,6 +6183,7 @@ export function buildGatewayServer(
               title: view.title,
               url: view.url,
               asked: view.createdAt.toISOString(),
+              own: view.own,
             })),
             answered: answered.map((request) => ({
               id: request.id,
@@ -6183,15 +6192,22 @@ export function buildGatewayServer(
               status: request.status,
               answered: request.decidedAt.toISOString(),
               outcome: request.outcome,
+              own: request.own,
             })),
           },
           { text: said },
         )
       }
 
-      const result = await checkPermission(scope, args.id, {
+      const checked = await checkPermission(scope, args.id, {
         signal: ctx.signal,
       })
+      const view = await getPermissionView(scope.ctx, args.id, {
+        publicUrl: scope.publicUrl,
+        tokenId: scope.tokenId,
+      })
+      const another = view && anotherSessionNote(scope, view.askedBy)
+      const result = another ? withLeadNote(checked, another) : checked
 
       const structured = result.structuredContent as
         { kind?: unknown; server?: ServerState } | undefined
@@ -6205,11 +6221,6 @@ export function buildGatewayServer(
       ) {
         return passOn(result)
       }
-
-      const view = await getPermissionView(scope.ctx, args.id, {
-        publicUrl: scope.publicUrl,
-        tokenId: scope.tokenId,
-      })
 
       // Its outcome is read here: the session's note does not tell it again,
       // unless it was still running: that is told once it has finished.

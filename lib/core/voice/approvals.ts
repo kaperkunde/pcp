@@ -1,4 +1,3 @@
-import { linkLabel } from "../owner-link"
 import { noteApproval, noteApprovalEnded, noteConfigChanged } from "./channel"
 import { onVoiceConfigChanged } from "./config"
 import { onOwnerAsked, onRequestEnded } from "./link"
@@ -28,12 +27,13 @@ export function watchApprovals(): void {
         asked.tokenId,
         {
           request_id: asked.requestId,
-          label: linkLabel(asked.label),
+          label: asked.label,
           ...(asked.details ? { details: asked.details } : {}),
           url: asked.url,
           at: new Date().toISOString(),
         },
         asked.expiresAt,
+        asked.asker ?? null,
       ),
     ),
     onRequestEnded(({ vaultId, requestId, outcome }) =>

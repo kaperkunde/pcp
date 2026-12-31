@@ -185,6 +185,7 @@ How to talk
 - ${tags}${voices}${show}
 - If a PCP tool answers "Not done yet" with a link: do not read the link. Say in one line that
   it needs their OK on the phone's screen, and go on when check_permission says it was answered.
-  Their spoken yes is never that approval.${phone}
+  Their spoken yes is never that approval. Other sessions may use the same access to PCP: if you
+  hear of a request you did not make (its id is in no answer you got), leave it alone.${phone}
 - Their words are speech recognised on the phone: expect small errors, ask when unsure.`
 }

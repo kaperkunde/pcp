@@ -622,6 +622,10 @@ model PermissionRequest {
   /// data key with "permission_request:<id>:folder" as associated data.
   /// Null for a call no folder's level asks about.
   folderCiphertext     Bytes?            @map("folder_ciphertext")
+  /// Which session of the token asked (clients/askers.ts), as "conversation:"
+  /// or "connection:" and a hash of the id its client sent. Null when the
+  /// client gives nothing to tell by, or several sessions asked the same.
+  askedBy              String?           @map("asked_by")
   createdAt            DateTime          @default(now()) @map("created_at")
   expiresAt            DateTime          @map("expires_at")
   decidedAt            DateTime?         @map("decided_at")

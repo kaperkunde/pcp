@@ -4,10 +4,11 @@
  * rules repeated for an app that does not show them (profiles.ts), and the
  * owner's answers to the token's requests, each told once.
  *
- * /mcp is stateless: MCP gives a request no session id, in either protocol
- * era. Where the client names the conversation itself (ChatGPT's
- * `openai/session` on a tool call, client-hello.ts), a session is a token
- * and that conversation. Otherwise it is a token and the client it came from
+ * /mcp keeps nothing it needs between requests. Where the client names the
+ * conversation itself (ChatGPT's `openai/session` on a tool call,
+ * client-hello.ts), a session is a token and that conversation. Else, where
+ * it sends back the Mcp-Session-Id PCP gave its initialize, a token and that
+ * connection. Otherwise it is a token and the client it came from
  * (its name, or its profile without one), begun again by an initialize; two
  * conversations of such an app on one token at once share a session, which
  * is accepted. Either is forgotten after SESSION_IDLE_MS without a request,
@@ -81,6 +82,25 @@ export function sessionKey(tokenId: string, client: string): string {
  */
 export function conversationKey(tokenId: string, conversation: string): string {
   return `${tokenId}\nconversation\n${conversation}`
+}
+
+/** The key of one connection of a token, by its Mcp-Session-Id's hash. */
+export function connectionKey(tokenId: string, connection: string): string {
+  return `${tokenId}\nconnection\n${connection}`
+}
+
+/** The conversation or connection a key names; null for a client's alone. */
+export function conversationId(
+  key: string,
+): { kind: "conversation" | "connection"; hash: string } | null {
+  const named = /^[^\n]*\n(conversation|connection)\n([0-9a-f]{64})$/.exec(key)
+
+  return (
+    named && {
+      kind: named[1] as "conversation" | "connection",
+      hash: named[2]!,
+    }
+  )
 }
 
 function fresh(now: number): SessionState {

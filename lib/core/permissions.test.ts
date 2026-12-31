@@ -3127,6 +3127,67 @@ describe("an assistant withdrawing its own request", () => {
     ).toBe(3)
   })
 
+  it("tells each session of a token its own requests, and says which may be another's", async () => {
+    const { ctx, scope, server } = await setup()
+    const session = (kind: string, letter: string) => ({
+      ...scope,
+      client: {
+        sessionKey: `${scope.tokenId}\n${kind}\n${letter.repeat(64)}`,
+      } as GatewayScope["client"],
+    })
+    const ids = async (of: GatewayScope) => {
+      const { open, answered, text } = await ownRequests(of)
+      const listed = [...open, ...answered].map(({ id, own }) => [id, own])
+      return { listed, text }
+    }
+    const askFor = async (of: GatewayScope, a: number) => {
+      await withPermission(of, call(server, "add_numbers", { a }))
+      return db().permissionRequest.findFirstOrThrow({
+        orderBy: { createdAt: "desc" },
+      })
+    }
+
+    // Conversations its client names: neither hears of the other's.
+    const one = session("conversation", "a")
+    const two = session("conversation", "b")
+    const first = await askFor(one, 1)
+    expect(first.askedBy).toBe(`conversation:${"a".repeat(32)}`)
+    expect((await ids(one)).listed).toEqual([[first.id, true]])
+    expect((await ids(two)).listed).toEqual([])
+
+    // Connections, and a client that gives nothing: told apart.
+    const wire = session("connection", "c")
+    const other = session("connection", "d")
+    expect((await ids(other)).listed).toEqual([[first.id, false]])
+    expect((await ids(other)).text).toContain(
+      "Another session using this access may have asked these",
+    )
+
+    // Asked by two sessions, it is no longer the first one's alone.
+    await askFor(two, 1)
+    expect((await ids(one)).listed).toEqual([[first.id, false]])
+    expect(await db().permissionRequest.count()).toBe(1)
+
+    // The answers go the same way.
+    await decidePermission(ctx, first.id, "decline", { publicUrl: PUBLIC_URL })
+    await db().permissionRequest.delete({ where: { id: first.id } })
+    const mine = await askFor(wire, 2)
+    await decidePermission(ctx, mine.id, "decline", { publicUrl: PUBLIC_URL })
+    expect((await ids(wire)).listed).toEqual([[mine.id, true]])
+    expect((await ids(other)).listed).toEqual([[mine.id, false]])
+    const note = async (of: GatewayScope) => {
+      const { answered, more } = await listAnsweredRequests(of, {
+        since: new Date(Date.now() - 60_000),
+      })
+      return answeredNote(answered, more)
+    }
+    expect(await note(wire)).not.toContain("may have asked")
+    expect(await note(other)).toContain("may have asked")
+    expect((await checkPermissions(other, [mine.id])).text).toContain(
+      "over another connection",
+    )
+  })
+
   it("lists the token's requests answered in the last hour after the open ones (#59)", async () => {
     const { ctx, scope, server } = await setup()
     const other = await otherScope(ctx)

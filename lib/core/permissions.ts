@@ -254,6 +254,13 @@ import {
 } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
+import {
+  type Asker,
+  askerOf,
+  maybeAskedBy,
+  whose,
+  type Whose,
+} from "./clients/askers"
 import { placeholdersIn } from "./masked-placeholders"
 import { collectHandleIds, restoreKeptPlaceholders } from "./result-handles"
 import {
@@ -546,7 +553,15 @@ export type PermissionScope = {
   ctx: VaultContext
   tokenId: string
   publicUrl: string
+  /** The app asking and its session; none outside an assistant's request. */
+  client?: SessionClient
 }
+
+type SessionClient = { sessionKey: string }
+
+/** How a request stands to the session it is told to (clients/askers.ts). */
+const whoseRequest = (scope: PermissionScope, askedBy: Asker): Whose =>
+  scope.client ? whose(askerOf(scope.client.sessionKey), askedBy) : "own"
 
 /**
  * A new server as an assistant asked for it; never a secret's value. With
@@ -841,6 +856,8 @@ export type PermissionView = {
   status: PermissionStatus | "expired"
   tokenId: string
   tokenName: string
+  /** Which session of the token asked, where known (clients/askers.ts). */
+  askedBy: Asker
   serverId: string | null
   serverName: string | null
   /** The server's kind, for the page's note on what allowing does. */
@@ -1089,6 +1106,7 @@ export async function runCall(
     decode,
     keep,
     ownerAllowed = false,
+    client,
     executor = defaultExecutor,
     deadline = callDeadline(),
     handles,
@@ -1100,6 +1118,8 @@ export async function runCall(
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
+    /** The session making it, for what it may have to ask the owner. */
+    client?: SessionClient
     /**
      * The store folders and kept files the owner allowed once for this
      * call, as its request named them (#238).
@@ -1234,7 +1254,13 @@ export async function runCall(
       )
     }
 
-    const owner = await ownerFirst(error, { ctx, tokenId, publicUrl, server })
+    const owner = await ownerFirst(error, {
+      ctx,
+      tokenId,
+      publicUrl,
+      server,
+      client,
+    })
 
     if (owner) {
       return owner
@@ -1249,7 +1275,10 @@ export async function runCall(
  * that ends with a link keeps it last (linkLastText), and a client that
  * reads only the first part reads the note too.
  */
-function withLeadNote(result: CallToolResult, note: string): CallToolResult {
+export function withLeadNote(
+  result: CallToolResult,
+  note: string,
+): CallToolResult {
   const [first, ...rest] = result.content
 
   return first?.type === "text"
@@ -1266,12 +1295,12 @@ function withLeadNote(result: CallToolResult, note: string): CallToolResult {
  */
 async function ownerFirst(
   error: unknown,
-  { ctx, tokenId, publicUrl, server }: PermissionScope & { server: OpenServer },
+  { server, ...scope }: PermissionScope & { server: OpenServer },
 ): Promise<CallToolResult | null> {
   // The browser needs the owner first: a site to allow, or a tab handed
   // over. Asked like any other request.
   if (isOwnerNeeded(error)) {
-    const asked = await withPermission({ ctx, tokenId, publicUrl }, error.ask)
+    const asked = await withPermission(scope, error.ask)
 
     return error.note ? withLeadNote(asked, error.note) : asked
   }
@@ -1281,7 +1310,7 @@ async function ownerFirst(
     error.code === "unauthorized" &&
     (server.authType === "oauth" || server.authType === "google")
   ) {
-    return connectResult(server, publicUrl)
+    return connectResult(server, scope.publicUrl)
   }
 
   return null
@@ -1340,11 +1369,14 @@ export async function runCodeCall(
     max,
     secrets,
     run,
+    client,
     executor = defaultExecutor,
     folderPass,
   }: {
     publicUrl: string
     tokenId: string
+    /** The session making it, for what it may have to ask the owner. */
+    client?: SessionClient
     /** The store folders and kept files the owner allowed (#238). */
     folderPass?: FolderPass
     /** The most characters of JSON the program is handed. */
@@ -1414,7 +1446,13 @@ export async function runCodeCall(
     )
   } catch (thrown) {
     const error = tracked.scrubError(thrown)
-    const owner = await ownerFirst(error, { ctx, tokenId, publicUrl, server })
+    const owner = await ownerFirst(error, {
+      ctx,
+      tokenId,
+      publicUrl,
+      server,
+      client,
+    })
 
     if (owner) {
       return { owner }
@@ -2970,6 +3008,7 @@ async function toView(
     status,
     tokenId: row.tokenId,
     tokenName: row.token.name,
+    askedBy: row.askedBy,
     serverId: row.serverId,
     serverName: row.server?.name ?? null,
     serverKind: row.server?.kind ?? null,
@@ -3583,6 +3622,7 @@ export async function withPermission(
   const { target, args } = describeAsk(ask)
   const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
   const now = new Date()
+  const askedBy = askerOf(scope.client?.sessionKey)
 
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
@@ -3653,7 +3693,14 @@ export async function withPermission(
     folded = true
   }
 
-  if (!id) {
+  if (id) {
+    // Another session asked for it before this one: it is no longer one's
+    // alone, so neither is told that it is.
+    await db().permissionRequest.updateMany({
+      where: { id, vaultId: scope.ctx.vaultId, askedBy: { not: askedBy } },
+      data: { askedBy: null },
+    })
+  } else {
     id = newId()
     const requestServerId =
       ask.kind === "call"
@@ -3713,6 +3760,7 @@ export async function withPermission(
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
+        askedBy,
         expiresAt: new Date(now.getTime() + PERMISSION_TTL_MS),
       },
     })
@@ -3779,6 +3827,7 @@ export async function withPermission(
       details: await approvalDetails(scope.ctx, ask, view),
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
+      asker: view.askedBy,
     })
   }
 
@@ -6821,6 +6870,26 @@ export async function listPendingRequests(
 }
 
 /**
+ * What an answer about one request says first when another session of the
+ * token asked it: its outcome is then nothing for this one to go on with.
+ * Null for its own, and where PCP cannot tell: the id came from somewhere,
+ * most often the answer that asked.
+ */
+export function anotherSessionNote(
+  scope: PermissionScope,
+  askedBy: Asker,
+): string | null {
+  switch (whoseRequest(scope, askedBy)) {
+    case "other":
+      return "Another conversation using this access asked this, not yours: leave it to that one."
+    case "apart":
+      return "This was asked over another connection with this access: another session's, unless you asked it yourself before reconnecting. If you did not, leave it to that one."
+    default:
+      return null
+  }
+}
+
+/**
  * check_permission: where a request stands. While it is still waiting for
  * the owner, the call is held until they answer or `waitMs` pass.
  */
@@ -6979,7 +7048,13 @@ export async function checkPermissions(
     if (!view) {
       entries.push({ id, status: "unknown" })
       lines.push(`Request ${id}: there is no permission request with that id.`)
-    } else if (open(view)) {
+      continue
+    }
+
+    const note = anotherSessionNote(scope, view.askedBy)
+    if (note) lines.push(`Request ${id}: ${note}`)
+
+    if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
         `Request ${id}: ${
@@ -7081,6 +7156,8 @@ export type AnsweredRequest = {
   decidedAt: Date
   /** What it came to, in a line: the first of check_permission's answer. */
   outcome: string
+  /** This session asked it; false when another one may have. */
+  own: boolean
 }
 
 /** The most characters of an answered request's outcome line. */
@@ -7119,6 +7196,8 @@ export async function listAnsweredRequests(
       tokenId: scope.tokenId,
       status: { in: [...ANSWERED_STATUSES] },
       decidedAt: { gte: since },
+      // Another conversation's answers are told to that one.
+      ...maybeAskedBy(askerOf(scope.client?.sessionKey)),
     },
     select: { id: true, decidedAt: true, status: true },
     orderBy: { decidedAt: "desc" },
@@ -7187,6 +7266,7 @@ export async function listAnsweredRequests(
       status: view.status,
       decidedAt,
       outcome: kept ? `${clipped} ${kept}` : clipped,
+      own: whoseRequest(scope, view.askedBy) === "own",
     })
   }
 
@@ -7222,6 +7302,10 @@ export function answeredLine(
 export const ANSWERED_NOTE_LEAD =
   "Answered by the owner since PCP last told you"
 
+/** Before requests PCP cannot tell to be this session's. */
+const PERHAPS_ANOTHERS =
+  "Another session using this access may have asked these, PCP cannot tell. Act only on one whose id an answer to you gave when you asked; leave the others alone:"
+
 /**
  * What a session's next answer says of requests the owner answered since
  * it last heard (clients/sessions.ts), once each; null for none.
@@ -7235,7 +7319,13 @@ export function answeredNote(
     return null
   }
 
-  const lines = answered.map((request) => answeredLine(request, now))
+  const mine = answered.filter((request) => request.own)
+  const perhaps = answered.filter((request) => !request.own)
+  const lines = [
+    ...mine.map((request) => answeredLine(request, now)),
+    ...(perhaps.length > 0 ? [PERHAPS_ANOTHERS] : []),
+    ...perhaps.map((request) => answeredLine(request, now)),
+  ]
   const rest =
     more > 0
       ? [`- and ${more} more: check_permission with no id lists them.`]
@@ -7248,42 +7338,68 @@ export function answeredNote(
  * check_permission with no id: the token's own requests still waiting for
  * the owner, oldest first, each with its id, kind, title, age and link;
  * then those the owner answered in the last ANSWERED_WINDOW_MS, newest
- * first, each with its id, kind, title and outcome. Only reads.
+ * first, each with its id, kind, title and outcome. Another conversation's
+ * are left out; those that may be another session's are said apart. Only reads.
  */
 export async function ownRequests(
   scope: PermissionScope,
   now = new Date(),
 ): Promise<{
-  open: PermissionView[]
+  /** `own`: this session asked it; false when another one may have. */
+  open: Array<PermissionView & { own: boolean }>
   answered: AnsweredRequest[]
   text: string
 }> {
-  const [open, { answered, more }] = await Promise.all([
+  const [all, { answered, more }] = await Promise.all([
     listOpenPermissions(scope.ctx, scope.tokenId, scope.publicUrl),
     listAnsweredRequests(scope, {
       since: new Date(now.getTime() - ANSWERED_WINDOW_MS),
     }),
   ])
 
+  const open = all
+    .map((view) => ({ ...view, whose: whoseRequest(scope, view.askedBy) }))
+    .filter((view) => view.whose !== "other")
+    .map((view) => ({ ...view, own: view.whose === "own" }))
+  const mine = open.filter((view) => view.own)
+  const perhaps = open.filter((view) => !view.own)
+  const openLine = (view: PermissionView) =>
+    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
+  const counted =
+    mine.length === 0
+      ? perhaps.length === 0
+        ? "You have no requests waiting for the owner."
+        : "PCP knows of no request waiting for the owner that is certainly yours."
+      : `${
+          mine.length === 1
+            ? "1 request of yours is"
+            : `${mine.length} requests of yours are`
+        } waiting for the owner.`
   const waiting =
     open.length === 0
-      ? "You have no requests waiting for the owner."
-      : `${
-          open.length === 1
-            ? "1 request of yours is"
-            : `${open.length} requests of yours are`
-        } waiting for the owner. check_permission with an id says where one stands; withdraw_request with an id takes back one you no longer need. Hand a link to the owner as a markdown link with its label, never the bare address.\n\n${open
-          .map(
-            (view) =>
-              `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`,
-          )
-          .join("\n")}`
+      ? counted
+      : [
+          `${counted} check_permission with an id says where one stands; withdraw_request with an id takes back one you no longer need. Hand a link to the owner as a markdown link with its label, never the bare address.`,
+          ...(mine.length > 0 ? [mine.map(openLine).join("\n")] : []),
+          ...(perhaps.length > 0
+            ? [`${PERHAPS_ANOTHERS}\n${perhaps.map(openLine).join("\n")}`]
+            : []),
+        ].join("\n\n")
 
   if (answered.length === 0) {
     return { open, answered, text: waiting }
   }
 
-  const listed = answered.map((request) => answeredLine(request, now))
+  const listed = [
+    ...answered.filter((request) => request.own),
+    ...answered.filter((request) => !request.own),
+  ].map((request) => answeredLine(request, now))
+  const firstPerhaps = answered.filter((request) => request.own).length
+
+  if (firstPerhaps < answered.length) {
+    listed.splice(firstPerhaps, 0, PERHAPS_ANOTHERS)
+  }
+
   const rest = more > 0 ? [`- and ${more} more, not listed.`] : []
 
   return {

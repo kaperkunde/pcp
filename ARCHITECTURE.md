@@ -5988,6 +5988,15 @@ call's language. The app reads them leniently: `details` may be missing, any
 field but `kind` and `action` may be null (PCP does not know, or does not say),
 and a value it does not know is one it falls back to the label for.
 
+`asker`, on `approval` and `approval_done`, says whose the request is:
+`session` (the one on the call), `another` (one the call left, or another
+connection of the same token) or `unknown` (nothing to tell by). Only
+`session` may be told to the session as its own. The label of the other two
+starts with "Another session:" or "Maybe another session:", and `another` has
+no `details`, so that an app that does not know the field says the label. A
+request of another conversation, where the client names them, is not sent at
+all.
+
 | Field         | What it is                                                                                                                                                                                      |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kind`        | The kind of request (`PermissionKind`): `call`, `run`, `fetch`, `register`, `wrapper_change` and so on                                                                                          |
@@ -7202,14 +7211,20 @@ header but the client's label, and it is not the request log, which lists
 calls.
 
 Sessions are kept in memory too (`clients/sessions.ts`), as /mcp is
-stateless and MCP gives a request no session id. A client may name the
+stateless: no request needs anything kept from the one before. A client may name the
 conversation itself: OpenAI documents `_meta["openai/session"]`, an
 anonymized conversation id, on ChatGPT's tool calls (and on nothing else, so
 not on `initialize`). With one, a session is a token and that conversation,
 whatever other conversations or an `initialize` without an id do; only the
-id's hash is kept, in memory, and it decides only what is said once, never
-what a token may do or read. Without a usable one (visible ASCII, at most 200
-characters), a session is a token and its client, begun again by an
+id's hash is kept, in memory and on the requests it makes of the owner, and
+it decides only what is said to whom, never what a token may do or read.
+Without a usable one (visible ASCII, at most 200 characters), a session is a
+token and its connection: PCP's answer to an `initialize` carries a random
+`Mcp-Session-Id`, which MCP has a client send back on every later request.
+PCP never requires it, checks it or ends it, and keeps no list of them, so a
+restart or a client that ignores it breaks nothing. Without that either (a
+client that connected before, and protocol revision 2026-07-28, which has no
+such header), a session is a token and its client, begun again by an
 `initialize`; two conversations at once then share one, which is accepted.
 Either is forgotten after half an hour without a request. Which of OpenAI's
 apps send the id has not been observed: the server log's `[mcp] client` line
@@ -7234,7 +7249,21 @@ from and the ids it told (`answeredCursor`, `lookedForAnswers`); its first
 look reaches back `ANSWERED_WINDOW_MS`, so a conversation begun after the
 owner answered still hears of it, and each later one starts
 `ANSWERED_SLACK_MS` before the last, skipping what it told by id. A request
-`check_permission` read or listed counts as told. One query per answer, on
+`check_permission` read or listed counts as told.
+
+**Whose request it is** (`clients/askers.ts`). A request keeps which session
+asked it (`permission_request.asked_by`: the kind of id and a hash of it), or
+null where nothing told. Another conversation's (both named by their client)
+is left out of the note and of `check_permission`'s list. Another
+connection's may be this session's own from before it connected again, and one
+of an unknown session may be anyone's: neither is hidden, both are listed
+apart under a line saying that another session may have asked (`own: false`),
+to act on only with an id the session was given. The same request asked by a
+second session is nobody's alone, so it becomes unknown. A subagent that uses
+its parent's connection is its parent. The request's page shows the owner a
+short code of the session, the same for all it asks; nothing where unknown.
+
+The note takes one query per answer, on
 the token's rows by `decidedAt` (an index of its own); the rows it names
 are read in full only when there is something new. A scope without a
 client (the owner's pages, tests) says none of these.
