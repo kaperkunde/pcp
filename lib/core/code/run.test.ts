@@ -1489,7 +1489,12 @@ describe("the sandbox's languages", () => {
         (tool) => tool.name === "run_destructive",
       )!.inputSchema.properties as Record<string, { enum?: string[] }>
 
-    expect(Object.keys(await schema())).toEqual(["code", "rerun", "requires"])
+    expect(Object.keys(await schema())).toEqual([
+      "code",
+      "rerun",
+      "session",
+      "requires",
+    ])
 
     const dir = mkdtempSync(path.join(tmpdir(), "pcp-runner-"))
     const socketPath = path.join(dir, "sandbox.sock")
