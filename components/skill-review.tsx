@@ -21,7 +21,7 @@ export function SkillReview({ skill }: { skill: SkillShown }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         <code className="break-all">
-          /skills/{skill.sharing ? "mine/" : ""}
+          /skills/{skill.folder}
           {skill.name}/SKILL.md
         </code>
         {skill.newName || skill.sharing ? (

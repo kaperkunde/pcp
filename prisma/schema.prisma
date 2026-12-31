@@ -227,8 +227,10 @@ model ApiToken {
   toolGroupAccess    ApiTokenToolGroupAccess[]
   folderLevels       FolderLevel[]
   permissionRequests PermissionRequest[]
-  memories           Memory[]
-  privateSkills      Skill[]
+  memories           Memory[]                  @relation("MemoryToken")
+  groupMemories      Memory[]                  @relation("MemoryGroup")
+  privateSkills      Skill[]                   @relation("SkillToken")
+  groupSkills        Skill[]                   @relation("SkillGroup")
   webFetchRules      WebFetchRule[]
   toolResults        ToolResult[]
   callRecords        CallRecord[]
@@ -709,10 +711,16 @@ model Memory {
   /// The token that wrote it. Null for the owner's own, and once the token
   /// is deleted: the memory stays, it is the owner's.
   tokenId    String?   @map("token_id")
-  token      ApiToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  token      ApiToken? @relation("MemoryToken", fields: [tokenId], references: [id], onDelete: SetNull)
+  /// The group of tokens (an api_token row with is_group) that keeps a group
+  /// memory: its members read and write it without asking. Null for any
+  /// other, and once the group is deleted: the memory stays, the owner's
+  /// alone.
+  groupId    String?   @map("group_id")
+  group      ApiToken? @relation("MemoryGroup", fields: [groupId], references: [id], onDelete: SetNull)
   /// assistant | owner
   author     String    @default("assistant")
-  /// private | shared
+  /// private | group | shared
   visibility String    @default("private")
   /// Read in every conversation: its text goes into the gateway's
   /// instructions. Only the owner sets it, and an assistant's change to one
@@ -726,6 +734,7 @@ model Memory {
 
   @@index([vaultId, visibility])
   @@index([tokenId])
+  @@index([groupId])
   @@map("memory")
 }
 
@@ -739,19 +748,25 @@ model Skill {
   vault        Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
   /// owner | assistant: who wrote the text as it is now.
   author       String    @default("owner")
-  /// shared | private. A shared skill is seen by the tokens the owner
+  /// shared | group | private. A shared skill is seen by the tokens the owner
   /// chooses (allSkills, ApiTokenSkill); a private one only by the token
   /// that keeps it (`tokenId`), which writes it without asking, and by the
-  /// owner. A private one is never in a linked repository.
+  /// owner; a group one by the tokens of the group that keeps it
+  /// (`groupId`), which write it without asking. Only a shared one is ever in
+  /// a linked repository.
   visibility   String    @default("shared")
   /// The token a private skill is kept by. Null for a shared skill, and for
   /// a private one once its token is deleted: it stays, the owner's alone,
   /// seen by no token.
   tokenId      String?   @map("token_id")
-  token        ApiToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  token        ApiToken? @relation("SkillToken", fields: [tokenId], references: [id], onDelete: SetNull)
+  /// The group of tokens a group skill is kept by. Null for any other, and
+  /// once the group is deleted: it stays, the owner's alone.
+  groupId      String?   @map("group_id")
+  group        ApiToken? @relation("SkillGroup", fields: [groupId], references: [id], onDelete: SetNull)
   /// The name, description, version, body, tools and files as JSON,
   /// AES-256-GCM under the vault's data key with "skill:<id>" as associated
-  /// data. Shared names are unique per vault, a private skill's per token,
+  /// data. Shared names are unique per vault, others per token or group,
   /// by checking, as memory paths are.
   ciphertext   Bytes
   /// The owner's own note on the skill (its one instance), at most 300
@@ -769,6 +784,7 @@ model Skill {
 
   @@index([vaultId])
   @@index([tokenId])
+  @@index([groupId])
   @@map("skill")
 }
 
