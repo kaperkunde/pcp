@@ -8,6 +8,7 @@ import type { ToolErrorCode } from "../../tools/outcome"
 import { DEVICE_CALL_TIMEOUT_MS, MAX_DEVICE_MESSAGE_CHARS } from "../limits"
 import { callDevice, type DeviceErrorCode } from "../link"
 import { deviceTool } from "./catalogue"
+import { phoneToolName } from "./names"
 import { readDevice } from "./server"
 
 /**
@@ -90,7 +91,7 @@ export async function callDeviceTool(
   })
   const answer = token
     ? await callDevice(ctx.vaultId, token.id, {
-        tool: toolName,
+        tool: phoneToolName(tool.name, device),
         arguments: checked.args,
         timeoutMs: DEVICE_CALL_TIMEOUT_MS,
         ...(signal ? { signal } : {}),

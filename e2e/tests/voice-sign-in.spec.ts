@@ -213,7 +213,7 @@ test("the token's page shows the phone, and its switch asks for the password to 
   await expect(card.getByText("Not in a call")).toBeVisible()
   await expect(card.getByText("Not allowed on the phone")).toBeVisible()
   await expect(page.getByText("get_time")).toBeVisible()
-  await expect(card.getByText("Call log", { exact: true })).toBeVisible()
+  await expect(card.getByText("Session log", { exact: true })).toBeVisible()
   await expect(page.getByText("get_location")).toBeHidden()
 })
 

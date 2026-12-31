@@ -8,19 +8,26 @@ import {
   revokeApiToken,
 } from "../../api-tokens"
 import type { VaultContext } from "../../context"
+import { readToolRule, writeToolInstructions } from "../../agent/tool-rules"
+import { allowToolFor, loadToolAllowances } from "../../allowances"
+import { openRequestTool, sealedLevelName } from "../../level-names"
+import { openTool, sealedToolAbout, toolNameWhere } from "../../tool-rows"
 import { db } from "../../db"
 import { buildGatewayServer, loadGatewayServers } from "../../gateway"
 import { deleteServer, getServer } from "../../servers"
 import { scratchDatabase } from "../../test-db"
-import { withCallHandle } from "../../test-handles"
+import { catalogueHandle, withCallHandle } from "../../test-handles"
 import {
   effectiveAccess,
   loadToolAccess,
   setToolAccess,
   setToolAccessShared,
+  writeToolAccess,
 } from "../../tool-access"
-import { loadToolTiers } from "../../tool-tiers"
+import { readGrouping, saveGrouping } from "../../tool-groups/rows"
+import { loadToolTiers, setToolTier } from "../../tool-tiers"
 import { setupVault } from "../../vault"
+import { applyWrapperChange, proposeWrapper } from "../../wrappers/admin"
 import {
   announce,
   announcement,
@@ -32,7 +39,12 @@ import { DEVICE_CALL_TIMEOUT_MS } from "../limits"
 import { deviceOnline, forgetVoiceLink, pendingDeviceCalls } from "../link"
 import { DEVICE_GROUPS, deviceTool, deviceTools } from "./catalogue"
 import { callDeviceTool } from "./dispatch"
-import { ANNOUNCEMENT, announceDevice, describeDevice } from "./server"
+import {
+  ANNOUNCEMENT,
+  announceDevice,
+  describeDevice,
+  ensureSessionLogName,
+} from "./server"
 
 // The owner's phone as a server: what it announces becomes PCP's own tools,
 // their calls go to it over its stream, and nothing it says is taken on
@@ -71,10 +83,12 @@ async function assistant() {
   const { id, token } = await createApiToken(ctx, {
     name: "Claude",
     allowAllServers: true,
+    runCode: true,
   })
 
   return {
     id,
+    token,
     connect: async () => {
       const scope = {
         ...(await resolveApiToken(token))!,
@@ -120,7 +134,7 @@ describe("the catalogue", () => {
     const lead = (name: string) => deviceTool(name)!.description.slice(0, 25)
     expect(lead("get_time")).toContain("time")
     expect(lead("get_location")).toContain("location")
-    expect(lead("get_call_log")).toContain("call's log")
+    expect(lead("get_session_log")).toContain("session log")
     for (const tool of deviceTools()) {
       if (tool.group === "calendar") {
         expect(lead(tool.name)).toContain("calendar")
@@ -152,8 +166,8 @@ describe("the catalogue", () => {
     ["update_reminder", { reminder_id: "r1" }],
     ["delete_event", {}],
     ["get_time", { zone: "UTC" }],
-    ["get_call_log", { calls_ago: 5 }],
-    ["get_call_log", { after: -1 }],
+    ["get_session_log", { calls_ago: 5 }],
+    ["get_session_log", { after: -1 }],
   ]
   it.each(refused)("refuses %s with %j", (name, args) => {
     expect(deviceTool(name)!.check(args, { handles: false }).fits).toBe(false)
@@ -168,8 +182,8 @@ describe("the catalogue", () => {
       { title: "Trip", start: "2026-10-12", end: "2026-10-13", all_day: true },
     ],
     ["update_reminder", { reminder_id: "r1", due: null }],
-    ["get_call_log", {}],
-    ["get_call_log", { calls_ago: 4, after: 1_200 }],
+    ["get_session_log", {}],
+    ["get_session_log", { calls_ago: 4, after: 1_200 }],
   ]
   it.each(taken)("takes %s with %j", (name, args) => {
     expect(deviceTool(name)!.check(args, { handles: false })).toMatchObject({
@@ -423,7 +437,7 @@ describe("a call of a phone's tool", () => {
   })
 })
 
-describe("the log of a call", () => {
+describe("the session log", () => {
   const LOG = {
     calls: 2,
     lines: [
@@ -451,7 +465,7 @@ describe("the log of a call", () => {
     const { server } = await announce(phone)
     const { slug } = await getServer(ctx, server.id)
     const { calls } = openPhone(phone, {
-      get_call_log: { ok: true, result: LOG },
+      get_session_log: { ok: true, result: LOG },
     })
     const client = await (await assistant()).connect()
 
@@ -459,7 +473,7 @@ describe("the log of a call", () => {
       name: "execute_read",
       arguments: await withCallHandle(client, {
         server: slug,
-        tool: "get_call_log",
+        tool: "get_session_log",
         arguments: { calls_ago: 1 },
       }),
     })
@@ -468,7 +482,7 @@ describe("the log of a call", () => {
     const [answer] = ran.content as Array<{ text: string }>
     expect(JSON.parse(answer!.text)).toEqual(LOG)
     expect(calls).toMatchObject([
-      { tool: "get_call_log", arguments: { calls_ago: 1 } },
+      { tool: "get_session_log", arguments: { calls_ago: 1 } },
     ])
     await client.close()
   })
@@ -482,30 +496,30 @@ describe("the log of a call", () => {
       ANNOUNCEMENT.parse({ ...announcement({ catalogue: 1 }), capabilities }),
     )
     const { id } = await assistant()
-    expect(await levelOf(id, server.id, "get_call_log")).toBe("ask")
+    expect(await levelOf(id, server.id, "get_session_log")).toBe("ask")
     expect(
       (await getServer(ctx, server.id)).tools.map((tool) => tool.name),
-    ).not.toContain("get_call_log")
+    ).not.toContain("get_session_log")
 
     await announce(phone)
-    expect(await levelOf(id, server.id, "get_call_log")).toBe("allowed")
+    expect(await levelOf(id, server.id, "get_session_log")).toBe("allowed")
     expect(await levelOf(id, server.id, "get_location")).toBe("ask")
 
     // Theirs for this token, and then no level for all tokens any more.
-    await setToolAccess(ctx, id, server.id, "get_call_log", "blocked")
-    await setToolAccessShared(ctx, id, server.id, "get_call_log", false)
+    await setToolAccess(ctx, id, server.id, "get_session_log", "blocked")
+    await setToolAccessShared(ctx, id, server.id, "get_session_log", false)
     await announce(phone, { capabilities: { logs: "off" } })
     await announce(phone)
-    expect(await levelOf(id, server.id, "get_call_log")).toBe("blocked")
+    expect(await levelOf(id, server.id, "get_session_log")).toBe("blocked")
     const other = await assistant()
-    expect(await levelOf(other.id, server.id, "get_call_log")).toBe("ask")
+    expect(await levelOf(other.id, server.id, "get_session_log")).toBe("ask")
   })
 
   it("says so when there is no log of that call", async () => {
     const phone = await signInPhone(ctx)
     const { server } = await announce(phone)
     openPhone(phone, {
-      get_call_log: {
+      get_session_log: {
         ok: false,
         error: { code: "not_found", message: "No log of that call." },
       },
@@ -514,10 +528,229 @@ describe("the log of a call", () => {
     const answer = await callDeviceTool(
       ctx,
       await getServer(ctx, server.id),
-      "get_call_log",
+      "get_session_log",
       { calls_ago: 3 },
     )
     expect(code(answer)).toBe("not_found")
     expect(said(answer)).toContain("It says: No log of that call.")
+  })
+})
+
+describe("the session log's former name", () => {
+  const PAGE = { calls: 0, lines: [], next: null }
+  const levelOf = async (tokenId: string, serverId: string, tool: string) =>
+    effectiveAccess(await loadToolAccess(ctx, tokenId), serverId, tool)
+
+  /** The phone's server as the release before left it: the old name alone. */
+  async function fromBefore() {
+    const phone = await signInPhone(ctx)
+    const { server } = await announce(phone, { session_log: false })
+    const row = await db().mcpTool.findFirstOrThrow({
+      where: toolNameWhere(ctx, server.id, "get_session_log"),
+    })
+    await db().mcpTool.update({
+      where: { id: row.id },
+      data: sealedToolAbout(ctx, row.id, server.id, {
+        ...openTool(ctx, row),
+        name: "get_call_log",
+      }),
+    })
+    const { key, sealed } = sealedLevelName(
+      ctx,
+      "vault_tool_access",
+      server.id,
+      server.id,
+      "get_call_log",
+    )
+    await db().vaultToolAccess.updateMany({
+      where: { serverId: server.id },
+      data: { toolName: key, sealed },
+    })
+    return { phone, serverId: server.id, toolId: row.id }
+  }
+
+  it("gives way to the new one on the next request, with all the owner set", async () => {
+    const { serverId, toolId } = await fromBefore()
+    const [blocked, plain] = [await assistant(), await assistant()]
+    await writeToolAccess(ctx, blocked.id, serverId, "get_call_log", "blocked")
+    await allowToolFor(ctx, plain.id, serverId, "get_call_log", 60)
+    await setToolTier(ctx, serverId, "get_call_log", "write")
+    await writeToolInstructions(ctx, serverId, "get_call_log", "Flag it.")
+    await saveGrouping(ctx, serverId, "get_call_log", {
+      argument: "/calls_ago",
+      canonical: "return args.value",
+      label: "return args.id",
+      calls: [],
+      groups: [{ name: "This one", values: [{ id: "0" }] }],
+    })
+    const asked = sealedLevelName(
+      ctx,
+      "permission_request",
+      "r1:tool",
+      serverId,
+      "get_call_log",
+    )
+    await db().permissionRequest.create({
+      data: {
+        id: "r1",
+        vaultId: ctx.vaultId,
+        tokenId: plain.id,
+        kind: "call",
+        serverId,
+        toolName: asked.key,
+        toolSealed: asked.sealed,
+        argsCiphertext: new Uint8Array(1),
+        argsHash: "h1:x",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    })
+
+    await ensureSessionLogName(ctx)
+    // Once more finds nothing to do.
+    await ensureSessionLogName(ctx)
+
+    const { tools } = await getServer(ctx, serverId)
+    const names = tools.map((tool) => tool.name)
+    expect(names).toContain("get_session_log")
+    expect(names).not.toContain("get_call_log")
+    expect(tools.find((tool) => tool.name === "get_session_log")!.id).toBe(
+      toolId,
+    )
+    expect(await levelOf(blocked.id, serverId, "get_session_log")).toBe(
+      "blocked",
+    )
+    expect(await levelOf(plain.id, serverId, "get_session_log")).toBe("allowed")
+    expect(await db().vaultToolAccess.count({ where: { serverId } })).toBe(1)
+    expect(
+      JSON.stringify([...(await loadToolAllowances(ctx, plain.id)).keys()]),
+    ).toContain("get_session_log")
+    expect(
+      (await loadToolTiers(ctx, [await getServer(ctx, serverId)])).get(
+        `${serverId}/get_session_log`,
+      )?.tier,
+    ).toBe("write")
+    expect(
+      (await readToolRule(ctx, serverId, "get_session_log")).instructions,
+    ).toBe("Flag it.")
+    expect(await readGrouping(ctx, serverId, "get_session_log")).toMatchObject({
+      tool: "get_session_log",
+      arguments: ["/calls_ago"],
+      groups: [{ name: "This one" }],
+    })
+    expect(
+      openRequestTool(
+        ctx,
+        await db().permissionRequest.findUniqueOrThrow({ where: { id: "r1" } }),
+      ),
+    ).toBe("get_session_log")
+  })
+
+  it("moves as the phone announces itself too, never over what is new", async () => {
+    const { phone, serverId } = await fromBefore()
+    const { id } = await assistant()
+    await writeToolAccess(ctx, id, serverId, "get_call_log", "allowed")
+    await writeToolAccess(ctx, id, serverId, "get_session_log", "blocked")
+
+    await announce(phone)
+
+    expect(await levelOf(id, serverId, "get_session_log")).toBe("blocked")
+    expect(await levelOf(id, serverId, "get_call_log")).toBe("ask")
+  })
+
+  it.each([
+    [false, "get_call_log"],
+    [true, "get_session_log"],
+  ])(
+    "is what a phone is sent that does not know the new one (%s)",
+    async (session_log, name) => {
+      const phone = await signInPhone(ctx)
+      const { server, tools } = await announce(phone, { session_log })
+      expect(tools.map((tool) => tool.name)).toContain(name)
+      const { calls } = openPhone(phone, { [name]: { ok: true, result: PAGE } })
+
+      const answer = await callDeviceTool(
+        ctx,
+        await getServer(ctx, server.id),
+        "get_session_log",
+        {},
+      )
+
+      expect(answer.isError, said(answer)).toBeFalsy()
+      expect(calls).toMatchObject([{ tool: name }])
+    },
+  )
+
+  it("still finds and runs the tool, and says the new name", async () => {
+    const { phone, serverId } = await fromBefore()
+    const { slug } = await getServer(ctx, serverId)
+    const one = await assistant()
+    const handle = await catalogueHandle(
+      { ctx, tokenId: one.id },
+      slug,
+      "get_call_log",
+    )
+    await ensureSessionLogName(ctx)
+    const { calls } = openPhone(phone, {
+      get_call_log: { ok: true, result: PAGE },
+    })
+    const client = await one.connect()
+    const renamed =
+      "get_call_log was renamed to get_session_log; use get_session_log."
+    const run = async (name: string, args: Record<string, unknown>) => {
+      const answer = await client.callTool({ name, arguments: args })
+      expect(answer.isError, said(answer)).toBeFalsy()
+      return said(answer)
+    }
+
+    expect(await run("search", { ref: `${slug}/get_call_log` })).toContain(
+      renamed,
+    )
+    // A handle made before the change.
+    await run("execute_read", { call_handle: handle, arguments: {} })
+    expect(calls).toHaveLength(1)
+    expect(
+      await run("run_read", {
+        code: `return await pcp.call("${slug}", "get_call_log", {})`,
+      }),
+    ).toContain(renamed)
+    expect(calls).toHaveLength(2)
+
+    const ask = await proposeWrapper(
+      ctx,
+      {
+        name: "Why silent",
+        description: "Reads the log.",
+        tools: [
+          {
+            name: "read",
+            description: "Reads the log.",
+            inputSchema: { type: "object" },
+            program: `return await pcp.call("${slug}", "get_call_log", {})`,
+            calls: [`${slug}/get_call_log`],
+          },
+        ],
+      },
+      await loadGatewayServers({
+        ...(await resolveApiToken(one.token))!,
+        publicUrl: FAKE_PUBLIC_URL,
+      }),
+    )
+    const made = { ids: [] as string[] }
+    await applyWrapperChange(ctx, ask, { tokenId: one.id, made })
+    await writeToolAccess(ctx, one.id, made.ids[0]!, "read", "allowed")
+    await client.close()
+    const again = await one.connect()
+    const answer = await again.callTool({
+      name: "execute_read",
+      arguments: await withCallHandle(again, {
+        server: "why-silent",
+        tool: "read",
+        arguments: {},
+      }),
+    })
+    expect(answer.isError, said(answer)).toBeFalsy()
+    expect(said(answer)).toContain(`was renamed to ${slug}/get_session_log`)
+    expect(calls).toHaveLength(3)
+    await again.close()
   })
 })

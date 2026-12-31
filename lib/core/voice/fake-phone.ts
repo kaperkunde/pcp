@@ -119,6 +119,7 @@ export function announcement(
     locale: "en-GB",
     time_zone: "Europe/Amsterdam",
     catalogue: DEVICE_CATALOGUE,
+    session_log: true,
     ...over,
     capabilities: {
       time: "granted",

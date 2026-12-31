@@ -136,7 +136,7 @@ export function VoiceDeviceSection({
           <ListRow
             href={`/servers/${server.id}`}
             title={server.name}
-            description="Its own tools: the time, where it is, its calendars and reminders, and the log of your calls. They run while the phone is in a call."
+            description="Its own tools: the time, where it is, its calendars and reminders, and the app's own log of your voice sessions. They run while the phone is in a call."
           />
         ) : (
           <ListRow

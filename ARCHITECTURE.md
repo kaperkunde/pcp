@@ -5839,13 +5839,17 @@ words in front of an assistant as a tool's text. Otherwise it is an ordinary
 server: found by `search`, each tool at the owner's levels (asking to start
 with), watched by the duplicate guard, paced and gated.
 
-`get_call_log` is the one that starts at allowed, for all tokens: the log is
-the app's own, of the owner's call, and what an assistant in that call needs to
-say why it went wrong. The level is an ordinary one, written once, as the phone
-first announces an app that has the log (`device/server.ts allowCallLog`), so a
-change or a block of the owner's stays. The log holds what was said. PCP asks
-the phone for a page of it and keeps none itself, but for what any long answer
-leaves: a kept result, encrypted, for a day.
+`get_session_log` is the one that starts at allowed, for all tokens: the log is
+the app's own, of the owner's voice session and never of the phone's calls, and
+what an assistant in that session needs to say why it went wrong. The level is
+an ordinary one, written once, as the phone first announces an app that has the
+log (`device/server.ts allowSessionLog`), so a change or a block of the owner's
+stays. The log holds what was said. PCP asks the phone for a page of it and keeps none itself, but for what any long answer
+leaves: a kept result, encrypted, for a day. It was `get_call_log` before:
+`device/names.ts` takes that name for one release, `device/renamed.ts` moves
+what the owner set for it (on the vault's next request, or as the phone
+announces itself), and an app that does not announce `session_log` is still
+sent the old name.
 
 A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
 by vault and token) and waits at most thirty seconds for the phone's answer,

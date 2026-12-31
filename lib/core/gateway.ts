@@ -450,6 +450,11 @@ import {
 import { searchSimilarities } from "./embeddings/index"
 import { PCP_VERSION } from "./version"
 import { noteToolCall } from "./voice/channel"
+import {
+  currentToolName,
+  formerToolName,
+  renamedToolNote,
+} from "./voice/device/names"
 import { decideFetch, runFetch } from "./web-fetch"
 import {
   OWN_SERVER_ID,
@@ -1706,7 +1711,7 @@ export function buildGatewayServer(
     name: string,
     args: Record<string, unknown>,
   ): Promise<
-    | { server: GatewayServer; tool: GatewayTool }
+    | { server: GatewayServer; tool: GatewayTool; renamed?: string }
     | { refused: string; notOffered?: Feature }
   > {
     const found = await lookup(slug, name, { includeBlocked: true })
@@ -3104,11 +3109,13 @@ export function buildGatewayServer(
       )
     }
 
-    return text(
+    const answer = text(
       migration
         ? `${migration}\n\n${described(found, row)}`
         : described(found, row),
     )
+
+    return found.renamed ? withLead(found.renamed, answer) : answer
   }
 
   /**
@@ -3494,13 +3501,18 @@ export function buildGatewayServer(
       return { answer: failure(HANDLE_GONE, "not_found") }
     }
 
-    const state = checkCallHandle(scope.ctx.dek, parsed, {
-      tokenId: scope.tokenId,
-      serverId: entry.id,
-      toolId: row.id,
-      tool: row.name,
-      inputSchema: row.inputSchema,
-    })
+    const stateAs = (tool: string) =>
+      checkCallHandle(scope.ctx.dek, parsed, {
+        tokenId: scope.tokenId,
+        serverId: entry.id,
+        toolId: row.id,
+        tool,
+        inputSchema: row.inputSchema,
+      })
+    // One made under the name the tool had until this release is genuine.
+    const former = formerToolName(entry.kind, row.name)
+    const asNow = stateAs(row.name)
+    const state = asNow === "invalid" && former ? stateAs(former) : asNow
 
     if (state === "invalid") {
       return { answer: failure(HANDLE_INVALID, "invalid_arguments") }
@@ -4267,9 +4279,10 @@ export function buildGatewayServer(
       noteRerun()
     }
 
-    // An old argument name, renamed, or another call of the tool a moment
-    // ago: the caller is told.
+    // An old name, the tool's or an argument's, or another call of the tool
+    // a moment ago: the caller is told.
     const notes = [
+      ...(found.renamed ? [found.renamed] : []),
       ...unfit.notes,
       ...(guarded.warning ? [guarded.warning] : []),
     ]
@@ -12375,7 +12388,9 @@ function findTool(
   slug: string,
   name: string,
   { includeBlocked = false }: { includeBlocked?: boolean } = {},
-): { server: GatewayServer; tool: GatewayTool } | { error: string } {
+):
+  | { server: GatewayServer; tool: GatewayTool; renamed?: string }
+  | { error: string } {
   const server = bySlug.get(slug)
 
   if (!server) {
@@ -12384,9 +12399,10 @@ function findTool(
     }
   }
 
+  const now = currentToolName(server.kind, name)
   const tool = server.tools.find(
     (entry) =>
-      entry.name === name && (includeBlocked || entry.access !== "blocked"),
+      entry.name === now && (includeBlocked || entry.access !== "blocked"),
   )
 
   if (!tool) {
@@ -12395,7 +12411,9 @@ function findTool(
     }
   }
 
-  return { server, tool }
+  const renamed = renamedToolNote(server.kind, name)
+
+  return { server, tool, ...(renamed ? { renamed } : {}) }
 }
 
 /** check_server's line on a server whose last contact failed, or "". */

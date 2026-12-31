@@ -13,6 +13,7 @@ import { requireContext } from "@/lib/server/session"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
 import { ensureLogServer } from "@/lib/core/log-server/server"
 import { ensureSupportServer } from "@/lib/core/support/server"
+import { ensureSessionLogName } from "@/lib/core/voice/device/server"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 
 export const metadata: Metadata = { title: "Servers" }
@@ -24,6 +25,7 @@ export default async function ServersPage() {
   await ensureVoiceServer(ctx)
   await ensureSupportServer(ctx)
   await ensureLogServer(ctx)
+  await ensureSessionLogName(ctx)
   const [servers, tokens, flows] = await Promise.all([
     listServers(ctx),
     listApiTokens(ctx),

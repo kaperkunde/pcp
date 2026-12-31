@@ -365,7 +365,7 @@ describe("the first message of a session the phone starts", () => {
     },
   )
 
-  it("takes the phone's call log among its tools, and names it to the session", async () => {
+  it("takes the phone's session log among its tools, and names it to the session", async () => {
     const task = await firstMessage({ device_tools: ["time", "logs"] })
 
     expect(task).toContain("Their phone's own tools (time, logs) are in PCP")
