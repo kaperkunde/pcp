@@ -6153,7 +6153,8 @@ under `/api/voice/v1`:
 | `GET /sessions?provider=&limit=`                                       | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
 | `POST /sessions`                                                       | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                                                                      |
 | `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
-| `POST /conversations/<voice_id>/turns`                                 | Optionally `provider`, the service of `session_id`                                                                                                                                                                                                                                                                                                                                                       |
+| `PUT /conversations/<voice_id>/files/<file_id>?name=`                  | Stores a file for the turn that names it next, see below                                                                                                                                                                                                                                                                                                                                                 |
+| `POST /conversations/<voice_id>/turns`                                 | Optionally `provider`, the service of `session_id`, and `files`, what the owner sent along                                                                                                                                                                                                                                                                                                               |
 | `POST /conversations/delete`                                           | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
 
 `?provider=` also goes on `/sessions/setup`, `/sessions/setup/access`,
@@ -6276,12 +6277,35 @@ and the owner is never asked for it in a call. The level is part of what
 A restart forgets which voice id a session was given. Its next turn's message
 says how to answer, with the phone's own id.
 
+**Photos and files.** The owner can send files along with a turn. The app
+first stores each with `PUT /conversations/<voice_id>/files/<file_id>?name=`,
+the body its bytes, and then posts the turn with `files: [{file_id, name}]`, at
+most `MAX_TURN_FILES`. `limits.file_bytes` in `hello` is the largest one: ten
+megabytes, or less where the owner's limit on one file is lower; an app shows
+its button for files by it. `voice/files.ts` keeps one as a kept result, whose id
+is a keyed hash of the conversation's id and the phone's for the file. So the
+same file sent again is the same result, and a turn finds it after a restart,
+when the channel is gone. The turn gives the session the name, type, size and a
+handle, with how to open it, in `listen`'s answer and in a message alike. A turn
+with files and no words wants a reply as any other. A file PCP no longer has is
+named as gone, and the turn still counts.
+
+No session may be on the call yet when a file arrives, so the phone's token
+holds it. The first token that uses the handle gets it
+(`tool-results.ts claimVoiceFiles`), if it is one the conversation's session
+speaks or spoke with; while PCP knows of none, the handle itself is the
+credential, as the voice id is. `tool_result.voice_call`, a keyed hash of the
+conversation's id, says which conversation a file is of, so that it is deleted
+with it, whoever holds it by then. Otherwise it is gone after a day, as any kept
+result.
+
 **Deleting a conversation** (`POST /api/voice/v1/conversations/delete`,
 `voice/delete.ts`) takes one or several (`{conversations: [{voice_id,
 session_id}]}`, the session null where the phone does not know it), from any
 of the owner's phones and never from an assistant: no tool does it. A call
 that is on ends (`bye`, reason `deleted`), the channel goes with all it
-holds, and its id opens nothing again while PCP runs. The phones' own
+holds, the files the owner sent along go too, and its id opens nothing again
+while PCP runs. The phones' own
 requests of that conversation carry the owner's words, so they are withdrawn
 and their rows deleted, answered ones too; the requests its session made and
 the phone was shown are withdrawn, unless another open conversation shows them
@@ -6436,7 +6460,13 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   listed unless `limit` says fewer. `server` keeps to one server's
   tools, `kind` to one kind (`tool`, `pcp`, `skill`, `memory`). With an
   embeddings provider (Search's embeddings, below), each item's nearness to
-  the query is added to its keyword score. When nothing has one of the
+  the query is added to its keyword score. A tool the token itself used on
+  several of the last `TOOL_USE_DAYS` days (`request-log.ts toolUse`, from its
+  own lines of the request log, so nothing more is stored and no other token's
+  calls show) gets up to `USE_WEIGHT` more, by those days and by the share of
+  the query's words it has: use orders what the query finds and lifts it over
+  the cutoff (`SEARCH_CUTOFF`), and never brings in what it does not find, puts
+  a result under the cutoff or passes a name given exactly. When nothing has one of the
   query's words (a product's name; a word that only asks, such as "show",
   aside), a result that has only a common one of the others ("server") is
   left out, unless the provider finds it near, and the answer says which word

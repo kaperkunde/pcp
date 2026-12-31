@@ -6,6 +6,8 @@
  * index in step.
  */
 
+import { LOG_NAME_CHARS } from "./log-limits"
+
 export type ToolCandidate = {
   server: string
   serverName: string
@@ -657,6 +659,14 @@ const KIND_ORDER: Record<SearchKind, number> = {
   memory: 3,
 }
 
+/** A tool's ref as the request log has it: each name cut (LOG_NAME_CHARS). */
+function loggedRef(ref: string): string {
+  return ref
+    .split("/")
+    .map((name) => name.slice(0, LOG_NAME_CHARS))
+    .join("/")
+}
+
 /** How a result is named among search's similarities (embeddings/). */
 export function semanticKey(kind: SearchKind, ref: string): string {
   return `${kind} ${ref}`
@@ -707,6 +717,24 @@ export function semanticBoosts(
   }
 
   return boosts
+}
+
+/** The most a tool's use adds to its score: as much as the nearest meaning. */
+export const USE_WEIGHT = 30
+
+/** Used on this many of the days looked at, a tool counts as used often. */
+const USE_FULL_DAYS = 5
+
+/**
+ * Points for a tool the token uses, by the days it did (request-log.ts
+ * toolUse) and the share of the query's words it has. Squared, so that a
+ * tool used every day does not come up for each query it shares one word
+ * with: a tool the query does not find gets nothing.
+ */
+function pointsForUse(days: number, share: number): number {
+  return (
+    USE_WEIGHT * share * share * Math.sqrt(Math.min(1, days / USE_FULL_DAYS))
+  )
 }
 
 /** One of PCP's own tools, scored as a tool on a server called pcp. */
@@ -833,6 +861,7 @@ export function rankEverything(
     server,
     kind,
     similarities = null,
+    use = null,
   }: {
     /** At most this many; SEARCH_LIMIT with a query, UNRANKED_LIMIT without. */
     limit?: number
@@ -845,6 +874,11 @@ export function rankEverything(
      * alone.
      */
     similarities?: ReadonlyMap<string, number> | null
+    /**
+     * On how many recent days the token used each tool, by its ref
+     * (request-log.ts toolUse, whose names are cut to LOG_NAME_CHARS).
+     */
+    use?: ReadonlyMap<string, number> | null
   } = {},
 ): { results: SearchResult[]; leftOut: LeftOut | null } {
   const read = readQuery(query)
@@ -1001,20 +1035,49 @@ export function rankEverything(
     }
   }
 
+  const hits = [...hitsOf.values()]
+  // What the token uses comes up sooner among what the query finds. A word
+  // nothing has says nothing about how well a tool fits.
+  const findable = words.filter((word) =>
+    hits.some((hit) => hit.words.has(word)),
+  )
+  const lifts = new Map<string, number>()
+
+  for (const { kind, ref } of use ? [...toolResults, ...pcpResults] : []) {
+    const key = semanticKey(kind, ref)
+    const days = use!.get(loggedRef(ref))
+    const had = hitsOf.get(key)?.words
+
+    if (days && had?.size) {
+      lifts.set(
+        key,
+        pointsForUse(
+          days,
+          findable.filter((word) => had.has(word)).length / findable.length,
+        ),
+      )
+    }
+  }
+
+  const liftOf = (result: SearchResult) =>
+    lifts.get(semanticKey(result.kind, result.ref)) ?? 0
   const ranked = blend([
     ...toolResults,
     ...pcpResults,
     ...skillResults,
     ...memoryResults,
   ])
+    .map((result) => ({ ...result, score: result.score + liftOf(result) }))
     .filter((result) => result.score > 0)
     .sort(order)
   const shown = (results: SearchResult[]) => {
+    // The line is drawn without use: a tool used often is lifted over it,
+    // and never pushes another result under it.
     const best = Math.max(
       0,
       ...results
-        .map((result) => result.score)
-        .filter((score) => score < PREFIX),
+        .filter((result) => result.score < PREFIX)
+        .map((result) => result.score - liftOf(result)),
     )
 
     return results
@@ -1025,7 +1088,6 @@ export function rankEverything(
       .slice(0, limit ?? SEARCH_LIMIT)
   }
 
-  const hits = [...hitsOf.values()]
   const missing = words.filter(
     (word) =>
       !ASKING_WORDS.has(stem(word)) && !hits.some((hit) => hit.words.has(word)),

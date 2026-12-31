@@ -170,17 +170,7 @@ async function jsonBody<B>(
   schema: z.ZodType<B>,
   maxBytes: number,
 ): Promise<B> {
-  const declared = Number(request.headers.get("content-length") ?? "0")
-  const tooLarge = () =>
-    new VoiceError("too_large", `The body is over ${maxBytes} bytes.`)
-
-  if (declared > maxBytes) throw tooLarge()
-
-  // The header only refuses early: what arrives is counted.
-  const { bytes, truncated } = await readCapped(request, maxBytes)
-
-  if (truncated) throw tooLarge()
-
+  const bytes = await cappedBody(request, maxBytes)
   let value: unknown
 
   try {
@@ -203,6 +193,25 @@ async function jsonBody<B>(
   }
 
   return parsed.data
+}
+
+/** A request's body, whatever it is, refused once it is over `maxBytes`. */
+export async function cappedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const declared = Number(request.headers.get("content-length") ?? "0")
+  const tooLarge = () =>
+    new VoiceError("too_large", `The body is over ${maxBytes} bytes.`)
+
+  if (declared > maxBytes) throw tooLarge()
+
+  // The header only refuses early: what arrives is counted.
+  const { bytes, truncated } = await readCapped(request, maxBytes)
+
+  if (truncated) throw tooLarge()
+
+  return bytes
 }
 
 function withHeaders(response: Response): Response {

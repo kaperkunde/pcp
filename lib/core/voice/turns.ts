@@ -1,7 +1,12 @@
 import { z } from "zod"
 
-import { PROVIDER_ID, SAY_ID, SESSION_ID, TURN_ID } from "./ids"
-import { MAX_FALLBACK_CHARS, MAX_SAY_CHARS, MAX_TURN_CHARS } from "./limits"
+import { FILE_ID, PROVIDER_ID, SAY_ID, SESSION_ID, TURN_ID } from "./ids"
+import {
+  MAX_FALLBACK_CHARS,
+  MAX_SAY_CHARS,
+  MAX_TURN_CHARS,
+  MAX_TURN_FILES,
+} from "./limits"
 import { cleanSpoken, lastWords } from "./turn-text"
 
 /**
@@ -63,6 +68,16 @@ export const TURN_BODY = z.object({
   session_attached: z.boolean(),
   // Which server runs that session; left out by an app that knows of one.
   provider: PROVIDER_ID.nullish(),
+  // What the owner sent along, each stored before this (files.ts).
+  files: z
+    .array(
+      z.object({
+        file_id: z.string().regex(FILE_ID),
+        name: z.string().max(1_000),
+      }),
+    )
+    .max(MAX_TURN_FILES)
+    .nullish(),
 })
 
 export type TurnBody = z.infer<typeof TURN_BODY>
@@ -80,6 +95,17 @@ export const FALLBACK_BODY = z.object({
 })
 
 export type FallbackBody = z.infer<typeof FALLBACK_BODY>
+
+/** A file the owner sent along, as a handle; none when PCP has it no more. */
+const TURN_FILE = z.object({
+  name: z.string(),
+  type: z.string().optional(),
+  size: z.number().optional(),
+  file: z.object({ $result: z.string() }).optional(),
+  readableUntil: z.string().optional(),
+})
+
+export type TurnFile = z.infer<typeof TURN_FILE>
 
 /**
  * A turn as the session sees it: each delivered once, oldest first. What is
@@ -101,6 +127,12 @@ export const SESSION_TURN = z.object({
     .describe("They cut that line off: the last words of it they heard."),
   answer_to: z.string().optional(),
   option: z.object({ id: z.string(), label: z.string() }).optional(),
+  files: z
+    .array(TURN_FILE)
+    .optional()
+    .describe(
+      "What they sent along: pass file as it is where a tool of PCP's takes a file (view_image shows you a picture). One without file is gone: ask for it again.",
+    ),
   not_said: z
     .array(z.string())
     .optional()
@@ -125,6 +157,7 @@ export type KeptTurn = {
   interrupted: { say_id: string; spoken: string } | null
   answer_to: string | null
   option: { id: string; label: string } | null
+  files?: TurnFile[]
   /** The start of each line taken back, since they spoke before it began. */
   not_said?: string[]
 }
@@ -136,6 +169,7 @@ export type KeptTurn = {
 export function keptTurn(
   body: TurnBody,
   optionLabel: (sayId: string | null, optionId: string) => string | null,
+  files: TurnFile[] = [],
 ): KeptTurn {
   const label =
     body.option_id !== null ? optionLabel(body.answer_to, body.option_id) : null
@@ -161,6 +195,7 @@ export function keptTurn(
         ? { id: body.option_id, label }
         : null,
     go_ahead: body.go_ahead,
+    ...(files.length > 0 ? { files } : {}),
   }
 }
 
@@ -177,6 +212,7 @@ export function sessionTurn(turn: KeptTurn): SessionTurn {
     ...(turn.interrupted ? { interrupted: turn.interrupted } : {}),
     ...(turn.answer_to ? { answer_to: turn.answer_to } : {}),
     ...(turn.option ? { option: turn.option } : {}),
+    ...(turn.files ? { files: turn.files } : {}),
     ...(turn.not_said ? { not_said: turn.not_said } : {}),
   }
 }

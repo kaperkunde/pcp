@@ -6,6 +6,7 @@ import { readArgsOf, withdrawPermission } from "../permissions"
 import { deleteChannel, type SessionRef, shownElsewhere } from "./channel"
 import type { VoiceScope } from "./device-token"
 import { VoiceError } from "./errors"
+import { deleteVoiceFiles } from "./files"
 import { wasJoined } from "./joined"
 import { sayFarewells } from "./session-join"
 import {
@@ -20,8 +21,9 @@ import {
 /**
  * Deleting voice conversations for good, for the owner's phone alone
  * (POST /conversations/delete; no tool does it). First what PCP keeps: the
- * channel with its turns, lines, status and waiting words (channel.ts), and
- * the phone's requests that carry them. Then the sessions it started, which
+ * channel with its turns, lines, status and waiting words (channel.ts), the
+ * files the owner sent along (files.ts), and the phone's requests that carry
+ * them. Then the sessions it started, which
  * their service deletes or, where it cannot, archives; what does not go is
  * named in `left` and never keeps the rest from going. A session that was
  * there before the call and was only joined stays as it is (`kept`). Any
@@ -93,6 +95,7 @@ async function finish(
   open: ReturnType<typeof deleteChannel>,
 ): Promise<Deleted> {
   const { voice_id: voiceId } = input
+  await deleteVoiceFiles(scope.ctx, voiceId)
   const started = open ? await startedSessions(scope, open.channel) : []
   const sessions = new Map<string, SessionRef & { keep: boolean }>()
   const add = (sessionId: string, provider: string | null, keep: boolean) => {
