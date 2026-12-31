@@ -100,6 +100,7 @@ import { scriptRunner } from "../tool-groups/run"
 import { groupingFor } from "../tool-groups/token"
 import { featureOn } from "../edition"
 import { familyNotInEdition } from "../tools/family"
+import { currentToolName } from "../voice/device/names"
 
 /**
  * A call to a wrapper's tool: its program, run as run_code's are (one
@@ -513,7 +514,7 @@ async function innerCall(
   tool: WrapperTool,
   {
     server: slug,
-    tool: name,
+    tool: called,
     args,
     run,
     lookedUp,
@@ -530,18 +531,18 @@ async function innerCall(
   if (
     slug === OWN_SERVER_SLUG &&
     tool.calls.some(
-      (call) => call.serverId === OWN_SERVER_ID && call.tool === name,
+      (call) => call.serverId === OWN_SERVER_ID && call.tool === called,
     )
   ) {
     if (!env.ownCall) {
       return {
         ok: false,
         refused: true,
-        error: `${tool.name} calls pcp/${name}, which runs only in a call the assistant makes: this one was allowed on PCP's page, so call the wrapper's tool again from the assistant.`,
+        error: `${tool.name} calls pcp/${called}, which runs only in a call the assistant makes: this one was allowed on PCP's page, so call the wrapper's tool again from the assistant.`,
       }
     }
 
-    return env.ownCall(name, args, {
+    return env.ownCall(called, args, {
       rerun: rerun === true,
       ...(run ? { run } : {}),
       ...(lookedUp ? { lookedUp } : {}),
@@ -555,9 +556,16 @@ async function innerCall(
   const target: OpenServer | undefined = onApproval
     ? ((await findServerBySlug(env.ctx, slug)) ?? undefined)
     : servers.find((entry) => entry.slug === slug)
+  // Both sides may have a renamed tool's old name, for one release.
+  const kind = target?.kind ?? ""
+  const name = currentToolName(kind, called)
   const declared =
     target &&
-    tool.calls.some((call) => call.serverId === target.id && call.tool === name)
+    tool.calls.some(
+      (call) =>
+        call.serverId === target.id &&
+        currentToolName(kind, call.tool) === name,
+    )
 
   if (!target || !declared || target.kind === "wrapper") {
     return {
@@ -688,6 +696,12 @@ async function innerCall(
 
   if ("refused" in paced) {
     return { ok: false, refused: true, error: paced.refused }
+  }
+
+  if (name !== called) {
+    notes.push(
+      `The wrapper ${wrapper}'s tool ${tool.name} calls ${slug}/${called}, which was renamed to ${slug}/${name}: change the name in its program and its calls with update_wrapper.`,
+    )
   }
 
   notes.push(...fixes)

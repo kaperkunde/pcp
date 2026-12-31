@@ -33,6 +33,7 @@ import { loadResourceLimits } from "@/lib/core/resources/state"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
 import { ensureLogServer } from "@/lib/core/log-server/server"
 import { ensureSupportServer } from "@/lib/core/support/server"
+import { ensureSessionLogName } from "@/lib/core/voice/device/server"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { requestUpkeep } from "@/lib/server/upkeep"
 
@@ -70,6 +71,8 @@ const mcpHandler = createMcpHandler(
     await ensureSupportServer(scope.ctx)
     // And PCP Log's always, its own log allowed to every token at first.
     await ensureLogServer(scope.ctx)
+    // A phone's session log under its new name, with the owner's levels.
+    await ensureSessionLogName(scope.ctx)
 
     const servers = await ensureCatalogue(
       scope,

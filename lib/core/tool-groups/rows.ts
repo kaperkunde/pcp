@@ -1171,3 +1171,38 @@ export async function copyGroupings(
     }
   })
 }
+
+/** A tool's grouping under the tool's new name; one there already stays. */
+export async function renameGrouping(
+  ctx: VaultContext,
+  serverId: string,
+  from: string,
+  to: string,
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  const under = (tool: string) => ({
+    serverId_toolName: { serverId, toolName: toolKey(ctx, serverId, tool) },
+  })
+  const row = await tx.toolGrouping.findUnique({ where: under(from) })
+
+  if (!row) {
+    return
+  }
+
+  if (await tx.toolGrouping.findUnique({ where: under(to) })) {
+    await tx.toolGrouping.delete({ where: { id: row.id } })
+    return
+  }
+
+  const head = openJson<Sealed>(ctx.dek, groupingAad(row.id), row.sealed)!
+  await tx.toolGrouping.update({
+    where: { id: row.id },
+    data: {
+      toolName: toolKey(ctx, serverId, to),
+      sealed: sealJson(ctx.dek, groupingAad(row.id), {
+        ...head,
+        tool: to,
+      } satisfies Sealed),
+    },
+  })
+}

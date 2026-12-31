@@ -6,6 +6,24 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## `get_call_log` is `get_session_log`
+
+The tool of the owner's phone that reads the log of a voice call is called
+`get_session_log`. It is what it was, with the same arguments and answer: the
+PCP app's own log of its voice sessions with an assistant, never the phone's
+call history. The owner's levels for it stay.
+
+The old name still works for this release: `search` with its ref, a program's
+`pcp.call` and a wrapper's calls reach the tool, with a note that names the new
+one. A call_handle from before is answered with the tool as it is now and a new
+handle, as after any change to a tool. The old name goes in the next release. A program or wrapper that calls `<phone>/get_call_log` changes
+the name.
+
+On the voice API (`/api/voice/v1/`) an app says that it knows the new name with
+`"session_log": true` as it announces the phone (`PUT /device`). PCP names the
+tool `get_session_log` to that app, in the answer and in a call, and
+`get_call_log` to one that does not say so.
+
 ## ChatGPT and Codex get every JSON answer as `structuredContent` too
 
 For a token used from ChatGPT or Codex (its App setting under Advanced), an
