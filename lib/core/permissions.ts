@@ -471,8 +471,8 @@ import {
  *
  * The assistant ends its reply with the link and calls check_permission
  * on the owner's next message, whatever it says (their words rarely say
- * whether they answered), or keeps it waiting in the background where its
- * app can; it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
+ * whether they answered), or keeps it waiting where the owner sees the
+ * link meanwhile (backgroundCheck); it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
  * apps fold the text written before a tool call into the tool's row and
  * show a summary of their own, so a link followed by check_permission in
  * the same reply was often never seen. Prompts in the client (elicitation)
@@ -6854,7 +6854,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless this check runs in the background. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless you are keeping this check waiting. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 

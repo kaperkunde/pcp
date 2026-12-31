@@ -170,10 +170,10 @@ so in the summary; the bump itself waits for the request.
   descriptions use), and a check to call on the owner's next message,
   whatever it says, before the link is sent again (`nextMessageCheck`;
   `check_permission`, `check_server`, `check_upload`, `waitForOwner` from
-  `@kaperkunde/mcp/owner`). An assistant whose app lets it work on once the
-  link is delivered keeps `check_permission` waiting in the background
-  instead (`backgroundCheck`, always beside `nextMessageCheck`, which stays
-  the fallback): the assistant judges that, never a client profile. In a session, the next answer of any of PCP's
+  `@kaperkunde/mcp/owner`). An assistant whose owner sees the link while it
+  works on (in the background, or in a turn whose progress messages show)
+  keeps `check_permission` waiting instead (`backgroundCheck`, always beside
+  `nextMessageCheck`, which stays the fallback): the assistant judges that, never a client profile. In a session, the next answer of any of PCP's
   own tools names the token's requests answered since, once each, and
   `check_permission` with no id lists the last hour's. The header's bell lists what is waiting. No client prompts (elicitation) and no MCP Apps
   panel: Claude's apps stalled on the one and rebuilt the other stale (see

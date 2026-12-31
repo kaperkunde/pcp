@@ -19,7 +19,7 @@ import {
 
 /** The rule, in the words instructions and tool descriptions use. */
 export const OWNER_LINK_RULE =
-  "You may keep working and gather several links to PCP: end your reply with every one of them, each as a markdown link with a short label naming the action, on a line of its own; never paste the bare address, and call no tool after them in this reply, as some apps hide the text written before a tool call."
+  "You may keep working and gather several links to PCP: end your reply with every one of them, each as a markdown link with a short label naming the action, on a line of its own; never paste the bare address, and call no tool after them in this reply (but for a check you keep waiting where the owner sees the link meanwhile), as some apps hide the text written before a tool call."
 
 /**
  * When to check on what the owner was handed a link for: on their next
@@ -37,16 +37,20 @@ export function nextMessageCheck(
 }
 
 /**
- * The other way to hear of the owner's answer: a check that keeps waiting
- * while the conversation goes on, so nobody has to say "done". Only where
- * the link was delivered apart from it, since a tool call after a link can
- * hide the link (OWNER_LINK_RULE). Whether an app can do that differs per
- * surface of one app (its chat, its voice) and nothing it sends says so, so
- * this is the assistant's to judge, never a client profile's; in doubt it is
- * nextMessageCheck. It always stands beside that one.
+ * The other way to hear of the owner's answer: a check that keeps waiting,
+ * so nobody has to say "done". Only where the owner sees the link meanwhile,
+ * since a tool call after a link can hide the link (OWNER_LINK_RULE): in the
+ * background, or within the turn in an app that shows progress messages as
+ * they are written. Codex folds those away only once the turn ends, and
+ * nothing can wake it after that, so it waits before it ends the turn, for a
+ * while, and then ends with the link so that it is never lost. Whether an
+ * app can do that differs per surface of one app (its chat, its voice) and
+ * nothing it sends says so, so this is the assistant's to judge, never a
+ * client profile's; in doubt it is nextMessageCheck. It always stands beside
+ * that one.
  */
 export function backgroundCheck(call: string): string {
-  return `Do not wait for that message where your app lets you work on after the owner has the link (a background task, or a voice call with the link already sent to the chat as its own message): keep ${call} running there, called again each time it gives up, without sending the link again, until the request is answered or ends, then go on with the task. If you are not sure the link stays visible, wait for their message. Never say it is still waiting without a check made just then.`
+  return `Do not wait for that message where the owner sees the link while you work on: in a background task, in a voice call with the link already sent to the chat as its own message, or in this same turn where your app shows your progress messages as you write them (Codex does; Claude's chat apps fold them away). Send the link there first, then keep ${call} running, called again each time it gives up, without sending the link again, until the request is answered or ends, then go on with the task. Within a turn, stop after about ten minutes without an answer and end your reply with the link, as progress messages may be folded away once the turn ends. If you are not sure the owner sees the link while you work, end your reply with it and wait for their message. Never say it is still waiting without a check made just then.`
 }
 
 /** nextMessageCheck for a permission request, in tool descriptions. */
