@@ -256,7 +256,8 @@ export default defineConfig(
       {
         // Two assistants in one group: it starts with the first one's
         // permissions, a change to it reaches both, one keeps a level and an
-        // option of its own, and deleting it changes nothing for them.
+        // option of its own, it keeps memories and a skill both write, and
+        // deleting it changes nothing for them.
         name: "token-groups",
         testMatch: /token-groups\.spec\.ts/,
         dependencies: ["setup"],

@@ -23,6 +23,7 @@ import {
   getSkill,
   listSkills,
   saveSkillByOwner,
+  setSkillAccess,
   setTokenSkills,
   updateSkill,
 } from "../skills"
@@ -379,6 +380,35 @@ describe("an assistant proposing a push", () => {
       }),
     ).rejects.toThrow(/not the item this request is about/)
     expect(fake.log("ada", "shared")).toHaveLength(1)
+  })
+})
+
+describe("a skill a repository holds", () => {
+  it("is not taken from everyone while it is linked", async () => {
+    const repoId = await writeRepo("shared")
+    await notes()
+    const [skill] = await listSkills(ctx)
+    const token = await createApiToken(ctx, {
+      name: "Keeper",
+      allowAllServers: true,
+    })
+    const item = await db().repoItem.create({
+      data: {
+        id: "linked",
+        repoId,
+        itemKind: "skill",
+        skillId: skill!.id,
+        ciphertext: Buffer.from("sealed"),
+      },
+    })
+    const give = () =>
+      setSkillAccess(ctx, skill!.id, { to: "token", tokenId: token.id })
+
+    await expect(give()).rejects.toThrow(/Unlink it there first/)
+    expect((await getSkill(ctx, skill!.id)).visibility).toBe("shared")
+    await db().repoItem.delete({ where: { id: item.id } })
+    await give()
+    expect(await localItems(ctx)).toEqual([])
   })
 })
 

@@ -177,7 +177,7 @@ function NewGroupForm({ tokens }: { tokens: Named[] }) {
 
 function confirmJoin(token: string, group: string): boolean {
   return window.confirm(
-    `Put "${token}" in "${group}"? The group's permissions replace its own: its servers, skills, options and every level, blocked ones too. What should differ you set on its page afterwards.`,
+    `Put "${token}" in "${group}"? The group's permissions replace its own: its servers, skills, options and every level, blocked ones too. It also reads and changes the memories and skills the group keeps. What should differ you set on its page afterwards.`,
   )
 }
 
@@ -290,7 +290,9 @@ export function GroupEnd({ group }: { group: TokenGroup }) {
         Delete group
       </Button>
       <p className="text-xs text-muted-foreground">
-        Its assistants keep working, each with the permissions it has now.
+        Its assistants keep working, each with the permissions it has now. The
+        memories and skills it keeps stay with you, seen by no assistant until
+        you give them to one.
       </p>
       <FormError error={error} />
     </div>

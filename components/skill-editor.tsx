@@ -8,14 +8,14 @@ import { SkillFields } from "@/components/skill-fields"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { Button } from "@kaperkunde/ui/button"
 import { Card } from "@kaperkunde/ui/card"
-import { Input, Textarea } from "@kaperkunde/ui/input"
-import { Field } from "@kaperkunde/ui/label"
+import { Input, Select, Textarea } from "@kaperkunde/ui/input"
+import { Field, Label } from "@kaperkunde/ui/label"
 import { ListSection } from "@kaperkunde/ui/list"
 import {
   deleteSkillAction,
   deleteSkillFileAction,
   saveSkillFileAction,
-  shareSkillAction,
+  setSkillAccessAction,
   updateSkillAction,
   type SkillActionResult,
 } from "@/lib/actions/skills"
@@ -25,6 +25,7 @@ import {
   MAX_SKILL_FILE_PATH,
   MAX_SKILL_FILES,
 } from "@/lib/core/constants"
+import type { SkillVisibility } from "@/lib/core/skills"
 
 const IDLE: SkillActionResult = { status: "idle" }
 
@@ -222,57 +223,97 @@ export function SkillDelete({
   )
 }
 
+type Keeper = { id: string; name: string }
+
 /**
- * An assistant's own skill made shared, by the owner: it becomes theirs,
- * seen by every assistant that sees all skills, and still by the one that
- * kept it.
+ * Who a skill is for: every assistant that sees all skills, a group whose
+ * assistants see and change it, or one assistant alone.
  */
-export function SkillShare({
-  skillId,
-  name,
-  tokenName,
+export function SkillAccessForm({
+  skill,
+  groups,
+  tokens,
 }: {
-  skillId: string
-  name: string
-  tokenName: string | null
+  skill: {
+    id: string
+    name: string
+    visibility: SkillVisibility
+    tokenId: string | null
+    groupId: string | null
+  }
+  groups: Keeper[]
+  tokens: Keeper[]
 }) {
+  const now =
+    skill.visibility === "shared"
+      ? "all"
+      : skill.visibility === "group"
+        ? skill.groupId && `group:${skill.groupId}`
+        : skill.tokenId
+  const [access, setAccess] = useState(now ?? "")
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState<string | null>(null)
+  const group = groups.find((item) => `group:${item.id}` === access)
+  const token = tokens.find((item) => item.id === access)
 
-  function share() {
-    if (
-      !window.confirm(
-        `Share the skill ${name}? Every assistant that sees all skills will follow it as your procedure.`,
-      )
-    ) {
+  function save() {
+    const what = group
+      ? `Give the skill ${skill.name} to the group ${group.name}? Every assistant in it sees it and may change or delete it without asking you; no other assistant sees it.`
+      : token
+        ? `Give the skill ${skill.name} to ${token.name} alone? It may change or delete it without asking you; no other assistant sees it.`
+        : `Share the skill ${skill.name}? Every assistant that sees all skills will follow it as your procedure.`
+
+    if (!window.confirm(what)) {
       return
     }
 
     startTransition(async () => {
-      const result = await shareSkillAction(skillId)
+      const result = await setSkillAccessAction(skill.id, access)
 
-      if (result.status === "error") {
-        setError(result.error)
-      }
+      setError(result.status === "error" ? result.error : null)
     })
   }
 
   return (
-    <div className="flex flex-col items-center gap-1 pt-2 text-center">
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={pending}
-        onClick={share}
-      >
-        Make shared
-      </Button>
-      <p className="text-[13px] text-muted-foreground">
-        {tokenName
-          ? `Only ${tokenName} sees it now. Shared, it is yours, and every assistant that sees all skills follows it.`
-          : "No assistant sees it now. Shared, it is yours, and every assistant that sees all skills follows it."}
-      </p>
-      <FormError error={error} />
-    </div>
+    <ListSection
+      title="Who it is for"
+      description="A group or an assistant that keeps a skill changes it without asking you. A shared one changes only after you agree."
+    >
+      <Card className="gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Label className="sr-only" htmlFor="skill-access">
+            Who the skill is for
+          </Label>
+          <Select
+            id="skill-access"
+            className="h-9 w-auto max-w-full"
+            value={access}
+            onChange={(event) => setAccess(event.target.value)}
+          >
+            {now ? null : <option value="">No assistant</option>}
+            <option value="all">All assistants (shared)</option>
+            {groups.map((item) => (
+              <option key={item.id} value={`group:${item.id}`}>
+                The group {item.name}
+              </option>
+            ))}
+            {tokens.map((item) => (
+              <option key={item.id} value={item.id}>
+                Only {item.name}
+              </option>
+            ))}
+          </Select>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={pending || access === (now ?? "")}
+            onClick={save}
+          >
+            Give access
+          </Button>
+        </div>
+        <FormError error={error} />
+      </Card>
+    </ListSection>
   )
 }
