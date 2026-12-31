@@ -177,10 +177,12 @@ describe("the owner's note in search's answers", () => {
     })
     expect(elsewhere).toContain("Owner's note on coolify")
 
-    // A tool's ref always carries it: it is what an assistant reads before a call.
-    const ref = JSON.parse(
-      await say("search", { ref: "coolify/restartApplication" }),
-    )
+    // A tool's ref always carries it: it is what an assistant reads before a
+    // call. The JSON is a text of its own, before the session handle's.
+    const [answer] = (
+      await say("search", { ref: "coolify/restartApplication" })
+    ).split("\n---\n")
+    const ref = JSON.parse(answer!)
     expect(ref.ownerNote).toBe(NOTE)
 
     await setPersonalNote(ctx, "server", ids.Coolify!, "moved to the new host")

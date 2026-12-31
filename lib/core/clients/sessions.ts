@@ -13,9 +13,11 @@
  * conversations of such an app on one token at once share a session, which
  * is accepted. Either is forgotten after SESSION_IDLE_MS without a request,
  * so one picked up after a long pause gets the reminder again. The id is the
- * client's own word and no credential: it decides only what is said once,
- * never what a token may do or read. In memory only, bounded, and
- * nothing of a request's content: three flags, a time, and the ids of the
+ * client's own word and no credential: here it decides only what is said
+ * once, never what a token may do or read. A session handle
+ * (session-handle.ts) changes none of these keys but that of the answers
+ * told (answersKey): they go to the session that asked. In memory only,
+ * bounded, and nothing of a request's content: three flags, two times, and the ids of the
  * owner's answers told lately with when they were given.
  */
 
@@ -36,6 +38,7 @@ export const ANSWERED_SLACK_MS = 60_000
 export const MAX_ANSWERED_TOLD = 500
 
 type SessionState = {
+  startedAt: number
   lastAt: number
   /** read_memory (or memory) every ran in it. */
   memoryRead: boolean
@@ -89,6 +92,20 @@ export function connectionKey(tokenId: string, connection: string): string {
   return `${tokenId}\nconnection\n${connection}`
 }
 
+/**
+ * Where the owner's answers told to a session are kept: under its handle's
+ * hash when it passed one, so sessions that share a connection each hear of
+ * their own, else under its key.
+ */
+export function answersKey(
+  tokenId: string,
+  client: { sessionKey: string; session?: { hash: string } },
+): string {
+  return client.session
+    ? `${tokenId}\nsession\n${client.session.hash}`
+    : client.sessionKey
+}
+
 /** The conversation or connection a key names; null for a client's alone. */
 export function conversationId(
   key: string,
@@ -105,6 +122,7 @@ export function conversationId(
 
 function fresh(now: number): SessionState {
   return {
+    startedAt: now,
     lastAt: now,
     memoryRead: false,
     reminded: false,
@@ -135,6 +153,35 @@ function current(key: string, now: number): SessionState {
   state.lastAt = now
   keep(key, state)
   return state
+}
+
+/** When the session under a key was first seen, as far as it is remembered. */
+export function sessionStartedAt(key: string, now = Date.now()): number {
+  return current(key, now).startedAt
+}
+
+/**
+ * A session passes its handle for the first time: what it was told under
+ * `from` counts as told under `to`, where its calls look from now on.
+ */
+export function continueSession(
+  from: string,
+  to: string,
+  now = Date.now(),
+): void {
+  const state = sessions.get(from)
+
+  if (!state || sessions.has(to)) {
+    return
+  }
+
+  keep(to, {
+    ...state,
+    lastAt: now,
+    notesTold: new Map(state.notesTold),
+    answeredTold: new Map(state.answeredTold),
+    answeredRunning: new Map(state.answeredRunning),
+  })
 }
 
 /** An initialize: the client starts over, and so does its session. */

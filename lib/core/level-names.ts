@@ -20,6 +20,7 @@ import { openText, sealText, type Sealed } from "./sealed"
 export type LevelTable =
   | "api_token_tool_access"
   | "api_token_tool_allowance"
+  | "api_token_session_allowance"
   | "vault_tool_access"
   | "tool_tier"
   | "permission_request"

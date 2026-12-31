@@ -597,6 +597,9 @@ import {
 } from "./tool-groups/limits"
 import {
   answeredCursor,
+  answersKey,
+  continueSession,
+  conversationId,
   lookedForAnswers,
   noteAnswersTold,
   noteMemoryRead,
@@ -605,6 +608,7 @@ import {
   takeMemoryReminder,
   takeMirror,
 } from "./clients/sessions"
+import { makeSessionHandle, MAX_SESSION_CHARS } from "./clients/session-handle"
 import {
   defineTool,
   type LogNames,
@@ -1133,6 +1137,11 @@ export function buildInstructions(
  * tool description's first words.
  */
 export const MEMORY_REMINDER = `Owner's rules: call search with no arguments first.`
+
+/** What search says a session handle (clients/session-handle.ts) stands after. */
+export const SESSION_HANDLE_LEAD = "Session handle of this conversation:"
+/** And what to do with it. */
+const SESSION_HANDLE_RULE = `Pass it as session with every later search, execute_* and run_* call, so the owner can allow a tool for this conversation alone; keep the first you got. Never show, save or share it. If you lose it, a search without session gives a new one.`
 
 /** What the instructions' key rules stand under where they are repeated. */
 export const MIRRORED_LEAD =
@@ -1743,7 +1752,7 @@ export function buildGatewayServer(
       return null
     }
 
-    const key = scope.client.sessionKey
+    const key = answersKey(scope.tokenId, scope.client)
     const now = Date.now()
     const { since, told, running } = answeredCursor(
       key,
@@ -1814,16 +1823,41 @@ export function buildGatewayServer(
    * without a detected client.
    */
   const client = scope.client
+
+  if (client?.session) {
+    continueSession(client.sessionKey, answersKey(scope.tokenId, client))
+  }
+
   const hasSkills = (skills?.length ?? 0) > 0
   // Whether the token has a way to read a page (#168): web_fetch or the browser.
   const reachesBrowser = () => servers.some((entry) => entry.kind === "browser")
   const reachesFetch = () => scope.webFetch || reachesBrowser()
+  /**
+   * A session handle (clients/session-handle.ts) for a search that passed
+   * none PCP knows, where the client does not name its conversation. Said to
+   * every such search, not once per session: without a handle PCP cannot
+   * tell a second conversation from the first.
+   */
+  const sessionHandleLine = (): string[] => {
+    if (
+      !client ||
+      client.session ||
+      conversationId(client.sessionKey)?.kind === "conversation"
+    ) {
+      return []
+    }
+
+    return [
+      `${SESSION_HANDLE_LEAD} ${makeSessionHandle(scope.ctx.dek, scope.tokenId)}. ${SESSION_HANDLE_RULE}`,
+    ]
+  }
   const sessionLines = (): string[] => {
     if (!client) {
       return []
     }
 
     return [
+      ...sessionHandleLine(),
       ...(scope.keepMemories && takeMemoryReminder(client.sessionKey)
         ? [MEMORY_REMINDER]
         : []),
@@ -2091,6 +2125,15 @@ export function buildGatewayServer(
   /** One of search's searches: a search, or a ref to look up. */
   type SearchItem = Partial<SearchArgs> & { ref?: string }
 
+  /** The session handle, as every entry takes it (clients/session-handle.ts). */
+  const sessionArg = z
+    .string()
+    .max(MAX_SESSION_CHARS)
+    .optional()
+    .describe(
+      'This conversation\'s session handle ("ps_…"), once search gave you one.',
+    )
+
   /** What one search takes. */
   const searchItem = {
     query: z
@@ -2150,6 +2193,14 @@ export function buildGatewayServer(
   const SEARCH_ITEM_RULES = [
     { if: { required: ["ref"] }, then: { maxProperties: 1 } },
   ]
+  /** The same for search itself, where session may go beside it. */
+  const aloneBut = (key: string) => [
+    {
+      if: { required: [key, "session"] },
+      then: { maxProperties: 2 },
+      else: { if: { required: [key] }, then: { maxProperties: 1 } },
+    },
+  ]
 
   const finds = scope.keepMemories
     ? "the owner's tools across their servers, their skills (procedures to follow), the memories you read"
@@ -2188,6 +2239,7 @@ export function buildGatewayServer(
 
     return text(
       [
+        ...sessionHandleLine(),
         ...rules,
         ...(skillLines.length > 0 ? ["", ...skillLines] : []),
         ...(offered.length > 0
@@ -2216,6 +2268,7 @@ export function buildGatewayServer(
       input: z
         .object({
           ...searchItem,
+          session: sessionArg,
           searches: z
             .array(
               z.object(searchesItem).meta({
@@ -2237,10 +2290,7 @@ export function buildGatewayServer(
             ),
         })
         .meta({
-          allOf: [
-            ...SEARCH_ITEM_RULES,
-            { if: { required: ["searches"] }, then: { maxProperties: 1 } },
-          ],
+          allOf: [...aloneBut("ref"), ...aloneBut("searches")],
         }),
       annotations: READS,
       // A ref's tool by name; a skill's name and a memory's path stay out
@@ -2252,8 +2302,12 @@ export function buildGatewayServer(
       },
       quiet: true,
       invalidHint: () =>
-        "ref and searches each go alone, with no other argument beside them.",
-      run: async (args: SearchItem & { searches?: SearchItem[] }) => {
+        "ref and searches each go alone, with no other argument but session beside them.",
+      // session was read with the request (clients/detect.ts).
+      run: async ({
+        session: _session,
+        ...args
+      }: SearchItem & { searches?: SearchItem[]; session?: string }) => {
         if (args.searches !== undefined) {
           return withSessionLines(await searchMany(args.searches))
         }
@@ -4494,11 +4548,13 @@ export function buildGatewayServer(
         decode,
         rerun,
         reason,
+        session,
         ...rest
       } = sent as Record<string, unknown>
 
       if (
         typeof name !== "string" ||
+        (session !== undefined && typeof session !== "string") ||
         Object.keys(rest).length > 0 ||
         (args !== undefined &&
           (typeof args !== "object" || args === null || Array.isArray(args)))
@@ -4863,7 +4919,7 @@ export function buildGatewayServer(
     readFields(decode, "decode")
 
     return failure(
-      `With tool, execute takes only arguments, fields and decode beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
+      `With tool, execute takes only arguments, fields, decode and session beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
       "invalid_arguments",
     )
   }
@@ -4898,6 +4954,7 @@ export function buildGatewayServer(
               .describe(
                 'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments; fields and decode work too, keep does not.',
               ),
+            session: sessionArg,
           })
           .meta({
             allOf: [
@@ -6152,7 +6209,7 @@ export function buildGatewayServer(
         // Only those whose outcome was given: the session's note tells the rest.
         if (scope.client && told.length > 0) {
           noteAnswersTold(
-            scope.client.sessionKey,
+            answersKey(scope.tokenId, scope.client),
             told.map((id) => ({ id, at: Date.now() })),
           )
         }
@@ -6166,7 +6223,7 @@ export function buildGatewayServer(
         // Listed here, so the session's note does not tell them again.
         if (scope.client) {
           noteAnswersTold(
-            scope.client.sessionKey,
+            answersKey(scope.tokenId, scope.client),
             answered.map((request) => ({
               id: request.id,
               at: request.decidedAt.getTime(),
@@ -6228,7 +6285,7 @@ export function buildGatewayServer(
       if (scope.client) {
         const running = view?.status === "running"
 
-        noteAnswersTold(scope.client.sessionKey, [
+        noteAnswersTold(answersKey(scope.tokenId, scope.client), [
           {
             id: args.id,
             at: running
@@ -11862,6 +11919,7 @@ export function buildGatewayServer(
               .describe(
                 "true runs a program again that is running or just ended; check that run first (check_run). Its calls keep their own guard (duplicate_call).",
               ),
+            session: sessionArg,
             requires: requiresInput
               .optional()
               .describe(

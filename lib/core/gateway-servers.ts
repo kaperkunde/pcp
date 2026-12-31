@@ -6,6 +6,7 @@ import {
 } from "./program-tools"
 import { allowanceHolds, loadToolAllowances } from "./allowances"
 import type { ResolvedToken } from "./api-tokens"
+import { askerOfClient, type Asker } from "./clients/askers"
 import type { DetectedClient } from "./clients/detect"
 import type { ToolAccess, ToolTier } from "./constants"
 import type { VaultContext } from "./context"
@@ -115,7 +116,8 @@ const STRICTNESS: Record<ToolAccess, number> = {
 /**
  * The servers a token reaches, each tool with the level its calls get: its
  * levels, with "ask" lifted to "allowed" where the owner allowed the tool
- * for a while (lib/core/allowances.ts) and that time has not run out, or
+ * for a while (lib/core/allowances.ts), for every session or for the one
+ * asking (`asker`, else the client's), and that time has not run out, or
  * where the tool only proposes (proposal-tools.ts): its own request is the ask.
  *
  * A wrapper's tool by default never reaches further than the token does: its
@@ -131,9 +133,10 @@ const STRICTNESS: Record<ToolAccess, number> = {
  */
 export async function loadGatewayServers(
   scope: Pick<GatewayScope, "ctx" | "tokenId" | "serverIds"> &
-    Partial<GatewayScope>,
+    Partial<GatewayScope> & { asker?: Asker },
   now = new Date(),
 ): Promise<GatewayServer[]> {
+  const asker = scope.asker ?? askerOfClient(scope.client)
   const [servers, stored, allowances] = await Promise.all([
     db().mcpServer.findMany({
       where: {
@@ -148,7 +151,7 @@ export async function loadGatewayServers(
       },
     }),
     loadToolAccess(scope.ctx, scope.tokenId),
-    loadToolAllowances(scope.ctx, scope.tokenId, now),
+    loadToolAllowances(scope.ctx, scope.tokenId, now, asker),
   ])
 
   const off = await offServers(scope.ctx, servers)

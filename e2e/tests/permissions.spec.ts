@@ -645,6 +645,58 @@ test("Allow for lets a tool run without asking until the time is up or you end i
   ).toContain("Not done yet")
 })
 
+test("Allow for this session covers the session that asked, and no other on the token", async ({
+  page,
+  baseURL,
+}) => {
+  const name = `Two sessions ${RUN}`
+  const assistant = await createToken(page, name)
+  const handle = async () => {
+    const found = /\bps_[a-z2-7]+/.exec(
+      JSON.stringify(
+        (await callTool(baseURL!, assistant, "search", { query: "add" })).body,
+      ),
+    )
+    expect(found).not.toBeNull()
+    return found![0]
+  }
+  const add = async (session: string | undefined, a: number, b: number) =>
+    toolText(
+      await callTool(baseURL!, assistant, "execute_destructive", {
+        server: SLUG,
+        tool: "add_numbers",
+        arguments: { a, b },
+        ...(session ? { session } : {}),
+      }),
+    )
+  const [one, two] = [await handle(), await handle()]
+
+  // Without its handle PCP cannot tell the session: only the times are there.
+  await page.goto(permissionFrom(await add(undefined, 1, 1)).path)
+  await expect(page.getByText("every session using this access")).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Allow for this session" }),
+  ).toHaveCount(0)
+
+  await page.goto(permissionFrom(await add(one, 4, 5)).path)
+  await expect(page.getByText(/Session [0-9A-F]{4}.*first seen/)).toBeVisible()
+  await page.getByRole("button", { name: "Allow for this session" }).click()
+  await expect(page.getByTestId("permission-outcome").first()).toContainText(
+    "9",
+  )
+
+  expect(await add(one, 1, 2)).toBe("3")
+  expect(await add(two, 1, 3)).toContain("Not done yet")
+
+  await openToken(page, name)
+  await expect(
+    page.getByText(/Tool, in session [0-9A-F]{4} only/),
+  ).toBeVisible()
+  await page.getByRole("button", { name: "End now" }).click()
+  await expect(page.getByText("Allowed for now")).toHaveCount(0)
+  expect(await add(one, 6, 7)).toContain("Not done yet")
+})
+
 test("an assistant can propose a server with a stored secret; it is added once you agree", async ({
   page,
   baseURL,

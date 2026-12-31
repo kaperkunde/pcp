@@ -34,6 +34,7 @@ import {
   MAX_GENERATE_EXCLUDE,
   MAX_GENERATED_LENGTH,
   MIN_GENERATED_LENGTH,
+  SESSION_ALLOW_MINUTES,
   allowForLabel,
   type PasswordRecipe,
   type SecretFormat,
@@ -63,7 +64,13 @@ import type { PcpAccessOffer } from "@/lib/core/services/pcp-access"
 import { SecretValueInput } from "@/components/secret-input"
 
 /** The answers that carry out the request, rather than turn it down. */
-const AGREES: Decision[] = ["allow_once", "allow_for", "always", "always_value"]
+const AGREES: Decision[] = [
+  "allow_once",
+  "allow_for",
+  "allow_session",
+  "always",
+  "always_value",
+]
 
 /**
  * A per-value grouping's answers for the value alone (#232): a row of their
@@ -99,6 +106,10 @@ const QUIET: Decision[] = ["block", "discard"]
  * "Allow for" comes with how long, chosen beside its button, unless the
  * kind has one length only (`allowForFixed`: a secret the browser types,
  * an hour), which its label says.
+ *
+ * "Allow for this session" stands beside it where the request offers it: PCP
+ * then knows which session asks (`session`, its short code). The line under
+ * them says whom each covers.
  *
  * A secret for the browser to type (request_secret) has `kind` and
  * `origins`: a TOTP seed is asked for as such, and the sites it is typed at
@@ -150,6 +161,7 @@ export function PermissionDecision({
   privateAddresses = false,
   advance = true,
   allowForFixed = false,
+  session = null,
   revision,
   access = null,
   limits = null,
@@ -166,6 +178,7 @@ export function PermissionDecision({
   revision?: string
   decisions: Array<{ value: Decision; label: string }>
   allowForFixed?: boolean
+  session?: string | null
   secret?: {
     name: string
     exists: boolean
@@ -414,6 +427,9 @@ export function PermissionDecision({
   const allowFor = allowForFixed
     ? undefined
     : decisions.find((decision) => decision.value === "allow_for")
+  const forSession = decisions.find(
+    (decision) => decision.value === "allow_session",
+  )
   // The grey buttons, refusal first: Not now, Allow for (when it has one
   // length), Always allow.
   const order: Decision[] = ["decline", "allow_for", "always"]
@@ -425,6 +441,7 @@ export function PermissionDecision({
       (decision) =>
         decision !== primary &&
         decision !== allowFor &&
+        decision !== forSession &&
         !QUIET.includes(decision.value) &&
         !FOR_VALUE.includes(decision.value),
     )
@@ -922,29 +939,48 @@ export function PermissionDecision({
         ))}
         beside={
           allowFor ? (
-            <div className="flex gap-2 sm:items-center">
-              <Button
-                type="button"
-                variant="secondary"
-                className="flex-1 sm:flex-none"
-                disabled={pending}
-                onClick={() => decide(allowFor.value)}
-              >
-                {labelOf(allowFor)}
-              </Button>
-              <Select
-                aria-label="How long"
-                value={String(minutes)}
-                onChange={(event) => setMinutes(Number(event.target.value))}
-                disabled={pending}
-                className="h-9 w-auto"
-              >
-                {ALLOW_FOR_MINUTES.map((option) => (
-                  <option key={option} value={option}>
-                    {allowForLabel(option)}
-                  </option>
-                ))}
-              </Select>
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                {forSession ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={pending}
+                    onClick={() => decide(forSession.value)}
+                  >
+                    {labelOf(forSession)}
+                  </Button>
+                ) : null}
+                <div className="flex gap-2 sm:items-center">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="flex-1 sm:flex-none"
+                    disabled={pending}
+                    onClick={() => decide(allowFor.value)}
+                  >
+                    {labelOf(allowFor)}
+                  </Button>
+                  <Select
+                    aria-label="How long"
+                    value={String(minutes)}
+                    onChange={(event) => setMinutes(Number(event.target.value))}
+                    disabled={pending}
+                    className="h-9 w-auto"
+                  >
+                    {ALLOW_FOR_MINUTES.map((option) => (
+                      <option key={option} value={option}>
+                        {allowForLabel(option)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+                {forSession
+                  ? `This session is ${session} alone, for ${allowForLabel(SESSION_ALLOW_MINUTES)} at most. A time covers every session using this access.`
+                  : "A time covers every session using this access."}
+              </p>
             </div>
           ) : undefined
         }
