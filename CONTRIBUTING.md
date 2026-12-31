@@ -373,6 +373,7 @@ helper, and change it there.
 | `lib/core/request-log.ts`            | The request log: writing, reading a page, pruning old days             |
 | `lib/core/activity.ts`               | The Log page's lines: token names, how a request was answered          |
 | `lib/core/cleanup/`                  | The scheduled cleanup (node-cron): schedule, parts, status             |
+| `proxy.ts`                           | Tells a page its address, for going back to it after signing in        |
 | `lib/server/install-kind.ts`         | App, container or checkout: how Settings says to update                |
 | `lib/server/`                        | Next-specific glue: session cookie, public URL, action state           |
 | `lib/actions/`                       | Server Actions the forms call                                          |

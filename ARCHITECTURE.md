@@ -20,6 +20,7 @@ app/                 Routes and pages (Next.js App Router)
   api/health/…       The health check; in the desktop app, the version and an install request
   api/browser/…      A browser tab's live view: its pictures out, the owner's input in
   api/storage/…      A store's file for the Files pages: downloaded, or previewed in a range
+proxy.ts             Tells a dashboard page its address, so signing in goes back to it
 components/          React components; forms call Server Actions
 lib/actions/         Server Actions: read the session, call lib/core, return a state
 lib/server/          Next-specific glue: cookies, request headers, public URL
@@ -257,7 +258,11 @@ function and the setup page are the only places that assume there is one.
 A request resolves its vault in exactly one of two ways:
 
 - **Browser:** the session cookie → `resolveSession()` → `VaultContext`
-  (`lib/server/session.ts`).
+  (`lib/server/session.ts`). Without one, a page of the dashboard sends the
+  owner to `/login?next=<the page>` and signing in goes on there. A layout
+  cannot see its address in Next.js, so `proxy.ts` names it in a request
+  header, for page loads only: Next.js cuts the body of a post a proxy ran
+  for at 10 MB.
 - **MCP client:** the bearer token → `resolveApiToken()` (an API token) or
   `resolveAccessToken()` (an app that signed in, `lib/core/oauth-server/`)
   → `VaultContext` plus the servers the token may reach (`app/mcp/route.ts`).
@@ -5688,8 +5693,9 @@ with the app's name and host and a plain "Return to …" link to the URI with
 the error, which the owner follows or not.
 
 **The owner's page** (`/oauth/authorize`) needs the owner signed in: a
-locked PCP sends them to `/login`, which goes on to the sign-in page and
-nowhere else (`lib/server/return-path.ts`). It shows the name the app gives
+locked PCP sends them to `/login`, which goes on to the sign-in page, as it
+does to a dashboard page that was asked for, and nowhere else
+(`lib/server/return-path.ts`). It shows the name the app gives
 and where it really comes from (its document's host, or "registered
 itself"), where PCP sends them back to, and the choices a new API token has:
 its name, its servers, and the options that add tools. Allowing it is
