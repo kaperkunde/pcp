@@ -61,6 +61,7 @@ import {
   answerValue,
   MAX_FIELDS,
   readFields,
+  shapeAnswer,
   type AnswerShape,
 } from "./answers"
 import { resultKeepers } from "./tool-results"
@@ -4378,8 +4379,9 @@ export function buildGatewayServer(
     tierFromAnnotations(tool.annotations)
 
   /**
-   * execute_<tier> naming one of PCP's own tools, with only its arguments
-   * beside it and within the entry's tier: that tool's own call, served as
+   * execute_<tier> naming one of PCP's own tools, with its arguments, and
+   * fields and decode for its answer (shapedOwnTool), beside it and within
+   * the entry's tier: that tool's own call, served as
    * a call of it by name is (its validator, its line in the request log, the
    * lead). Anything else is execute's own to answer, refusals included.
    */
@@ -4393,6 +4395,8 @@ export function buildGatewayServer(
       const {
         tool: name,
         arguments: args,
+        fields,
+        decode,
         rerun,
         reason,
         ...rest
@@ -4426,15 +4430,82 @@ export function buildGatewayServer(
         return null
       }
 
+      let shape: OwnShape
+
+      try {
+        shape = {
+          fields: readFields(fields),
+          decode: readFields(decode, "decode"),
+        }
+      } catch {
+        // Not a list of paths: execute's own to refuse, saying why.
+        return null
+      }
+
       if (!VOICE_TOOLS.has(found.tool.name)) callStarts(null, found.tool.name)
 
       return {
-        tool: guardedOwnTool(found.tool, rerun === true),
+        tool: shapedOwnTool(guardedOwnTool(found.tool, rerun === true), shape),
         args: args ?? {},
         note: found.note,
         plain: true,
       }
     }
+
+  /** How execute_<tier> may shape the answer of one of PCP's own tools. */
+  type OwnShape = Omit<AnswerShape, "keep">
+
+  /**
+   * One of PCP's own tools with its answer cut to `fields` and decoded at
+   * `decode`, as a server's tool's is (answers.ts). Outside the duplicate
+   * guard, which reads the answer as the tool gave it. A structured answer
+   * is shaped from its value and the words beside it are left out: they say
+   * the whole of it again. It no longer has the tool's output shape, so none
+   * is declared. An error and an answer that asks the owner stay as they
+   * are, and nothing is cut to a preview that would come whole unshaped.
+   */
+  const shapedOwnTool = (tool: Tool, shape: OwnShape): Tool =>
+    shape.fields === undefined && shape.decode === undefined
+      ? tool
+      : {
+          ...tool,
+          output: undefined,
+          async run(args, ctx) {
+            const outcome = await tool.run(args, ctx)
+
+            if (outcome.type === "error" || outcome.type === "needs_owner") {
+              return outcome
+            }
+
+            const whole = toCallToolResult(outcome, {
+              structured: tool.output !== undefined,
+            })
+            const { structuredContent: value, content } = whole
+
+            if (
+              whole.isError ||
+              (value as { kind?: unknown } | undefined)?.kind ===
+                "needs_owner" ||
+              permissionLinkIn(whole, scope.publicUrl) !== null
+            ) {
+              return passOn(whole)
+            }
+
+            return passOn(
+              shapeAnswer(
+                value === undefined
+                  ? whole
+                  : {
+                      content: [
+                        { type: "text", text: JSON.stringify(value) },
+                        ...content.filter((part) => part.type !== "text"),
+                      ],
+                    },
+                { ...shape, max: Infinity },
+              ),
+            )
+          },
+        }
 
   /** Where the duplicate guard files PCP's own tools: a server of their own. */
   const OWN_TARGET = { id: "pcp", slug: "pcp", kind: "pcp" }
@@ -4656,7 +4727,11 @@ export function buildGatewayServer(
    * execute_<tier>'s answer when its tool was not run by name: why, and
    * what to call instead. Nothing was run or asked.
    */
-  const executeRefusal = (given: string, tier: ToolTier): Outcome => {
+  const executeRefusal = (
+    given: string,
+    tier: ToolTier,
+    { fields, decode }: OwnShape,
+  ): Outcome => {
     const bare = given.trim().replace(/^pcp\//, "")
 
     if (ENTRY_NAMES.has(bare)) {
@@ -4684,8 +4759,12 @@ export function buildGatewayServer(
       )
     }
 
+    // A path that is none (an empty key) says so itself.
+    readFields(fields)
+    readFields(decode, "decode")
+
     return failure(
-      `With tool, execute takes only arguments beside it, and on execute_write or execute_destructive rerun with a reason: fields, decode and keep are for the owner's tools, by call_handle. Nothing was run or asked.`,
+      `With tool, execute takes only arguments, fields and decode beside it, and on execute_write or execute_destructive rerun with a reason: keep is for the owner's tools, by call_handle. Nothing was run or asked.`,
       "invalid_arguments",
     )
   }
@@ -4718,7 +4797,7 @@ export function buildGatewayServer(
               .max(200)
               .optional()
               .describe(
-                'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments and nothing else.',
+                'In place of call_handle: one of PCP\'s own tools by its name, as search with kind pcp gives it ("check_permission", "memory", "web_fetch"), with its own arguments; fields and decode work too, keep does not.',
               ),
           })
           .meta({
@@ -4743,7 +4822,7 @@ export function buildGatewayServer(
         annotations: ENTRY_HINTS[tier],
         run: async (args: ExecuteArgs, ctx) =>
           args.tool !== undefined
-            ? executeRefusal(args.tool, tier)
+            ? executeRefusal(args.tool, tier, args)
             : callUpstream(
                 { ...args, call_handle: args.call_handle ?? "" },
                 { tier, signal: ctx.signal, logAs: ctx.logAs },
