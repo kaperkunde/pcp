@@ -27,7 +27,9 @@ Related rules:
   `token_group_change` request that always asks, shows the owner what each
   token gains and loses (`ownerOnly`, kept from the assistant) and makes only
   that, while it is still so. A site a token only met (`access` null) never
-  goes into a group, where it would hide a block for all tokens. The owner's
+  goes into a group, where it would hide a block for all tokens. A group also
+  keeps memories and skills (`docs/rules/memories-and-skills.md`), which
+  joining gives and leaving takes: every proposal says so. The owner's
   phone is in none. Add a test for each new level or
   switch (`token-groups.test.ts`), and show it in the proposal's
   `difference` (`token-group-changes.test.ts`).

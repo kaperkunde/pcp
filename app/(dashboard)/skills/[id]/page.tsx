@@ -6,15 +6,17 @@ import { RelativeDate } from "@/components/local-date"
 import { PageColumn } from "@kaperkunde/ui/page"
 import { PageHeader } from "@kaperkunde/ui/page"
 import {
+  SkillAccessForm,
   SkillDelete,
   SkillEditForm,
   SkillFiles,
-  SkillShare,
 } from "@/components/skill-editor"
 import { List, ListSection } from "@kaperkunde/ui/list"
+import { listApiTokens } from "@/lib/core/api-tokens"
 import { isPcpError } from "@/lib/core/errors"
 import { itemAbout } from "@/lib/core/item-about"
 import { getSkill, type SkillSummary } from "@/lib/core/skills"
+import { listTokenGroups } from "@/lib/core/token-groups"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Skill" }
@@ -22,8 +24,7 @@ export const metadata: Metadata = { title: "Skill" }
 /**
  * One skill: About (what it is, where it came from, how it syncs, your
  * note), its fields to edit, the reference files it carries, its whole
- * SKILL.md as assistants read it, sharing it when it is an assistant's own,
- * and deleting it, last.
+ * SKILL.md as assistants read it, who keeps it, and deleting it, last.
  */
 export default async function SkillPage({
   params,
@@ -44,7 +45,11 @@ export default async function SkillPage({
     throw error
   }
 
-  const about = await itemAbout(ctx, "skill", skill.id)
+  const [about, groups, tokens] = await Promise.all([
+    itemAbout(ctx, "skill", skill.id),
+    listTokenGroups(ctx),
+    listApiTokens(ctx),
+  ])
 
   return (
     <PageColumn width="narrow">
@@ -56,8 +61,15 @@ export default async function SkillPage({
             Version {skill.version} ·{" "}
             {skill.author === "owner"
               ? "written by you"
-              : "written by an assistant, and you agreed"}{" "}
+              : skill.visibility === "shared"
+                ? "written by an assistant, and you agreed"
+                : "written by an assistant"}{" "}
             · updated <RelativeDate value={skill.updatedAt} />
+            {skill.visibility === "group"
+              ? skill.groupName
+                ? ` · kept by the group ${skill.groupName}: its assistants see and change it`
+                : " · kept by a group that was deleted: no assistant sees it"
+              : null}
             {skill.visibility === "private"
               ? skill.tokenName
                 ? ` · ${skill.tokenName}'s own: only that assistant sees it`
@@ -97,13 +109,20 @@ export default async function SkillPage({
           {skill.text}
         </pre>
       </details>
-      {skill.visibility === "private" ? (
-        <SkillShare
-          skillId={skill.id}
-          name={skill.name}
-          tokenName={skill.tokenName}
-        />
-      ) : null}
+      <SkillAccessForm
+        key={`access-${skill.visibility}-${skill.groupId ?? skill.tokenId}`}
+        skill={{
+          id: skill.id,
+          name: skill.name,
+          visibility: skill.visibility,
+          tokenId: skill.tokenId,
+          groupId: skill.groupId,
+        }}
+        groups={groups.map(({ id, name }) => ({ id, name }))}
+        tokens={tokens
+          .filter((token) => token.revokedAt === null && !token.voiceDevice)
+          .map(({ id, name }) => ({ id, name }))}
+      />
       <SkillDelete skillId={skill.id} name={skill.name} />
     </PageColumn>
   )

@@ -82,7 +82,7 @@ export default async function TokenGroupPage({
           back={{ href: "/tokens", label: "Assistants" }}
           icon={<IconTile icon={UsersRound} size="lg" />}
           title={token.name}
-          description="A group: its assistants share the permissions on this page. A change here reaches each of them, except where one has its own. What you answer when one asks is that one's own."
+          description="A group: its assistants share the permissions on this page, and the memories and skills the group keeps. A change here reaches each of them, except where one has its own. What you answer when one asks is that one's own."
         />
 
         <GroupMembers

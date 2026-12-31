@@ -216,6 +216,14 @@ async function permissionsOf(
   }
 }
 
+/**
+ * What being in a group brings beside its permissions: the memories and
+ * skills it keeps (memories.ts, skills.ts), those written later too, so
+ * said of every group, also one that keeps none yet.
+ */
+const KEPT = (group: string) =>
+  `The memories and skills the group ${group} keeps, to read, change and delete without asking`
+
 /** The level a folder comes out at: the nearest one's, or no limit. */
 function folderLevel(
   levels: ReadonlyMap<string, ToolLevel>,
@@ -488,15 +496,20 @@ async function effectsOf(
         throw new PcpError("state", `${token.name} is in the group already.`)
       }
 
+      const left = from(token)
+      const moved = difference(
+        await permissionsOf(ctx, token.id, {}, client),
+        after,
+        names,
+      )
+
       effects.push({
         name: token.name,
         change: "joins",
-        from: from(token),
-        ...difference(
-          await permissionsOf(ctx, token.id, {}, client),
-          after,
-          names,
-        ),
+        from: left,
+        gains: [...moved.gains, KEPT(ask.group.name)],
+        loses: [...moved.loses, ...(left ? [KEPT(left)] : [])],
+        changes: moved.changes,
       })
     }
   }
@@ -513,6 +526,7 @@ async function effectsOf(
       change: "leaves",
       from: null,
       ...nothing,
+      loses: [KEPT(ask.group.name)],
     })
   }
 

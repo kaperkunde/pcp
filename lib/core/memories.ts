@@ -1,4 +1,4 @@
-import type { Memory } from "@/lib/generated/prisma/client"
+import type { Memory, Prisma } from "@/lib/generated/prisma/client"
 
 import {
   MAX_MEMORY_CHARS,
@@ -13,6 +13,7 @@ import { instructionsBlock } from "./instructions-block"
 import { newId } from "./ids"
 import { openRequestFor, type OpenRequest } from "./permission-fold"
 import { canonicalJson } from "./permission-rules"
+import { groupOf, inNoGroup, type GroupRef } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
 
 /**
@@ -25,6 +26,12 @@ import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
  * - A **private** memory is read only by the token that wrote it, at
  *   /memories/<path>. Writing one needs nobody's say: it is that
  *   assistant's own notebook, like a client's built-in memory.
+ * - A **group** memory is kept by a group of tokens (token-groups.ts), at
+ *   /memories/@group/<path>. Its members read, write, rename and delete it
+ *   without asking: the owner put them together. Whether a token is in the
+ *   group is read again with every read and in the transaction of every
+ *   write, so one taken out has lost it at once. It is a note of another
+ *   assistant's, never framed as the owner's.
  * - A **shared** memory is read by every token that may keep memories, at
  *   /memories/shared/<path>. Its words reach every other assistant, so an
  *   assistant can only ask: sharing one, and changing, renaming or deleting
@@ -40,7 +47,7 @@ import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
  * /memories/shared/ with `every` asks for it; the toggle starts ticked, and
  * holds whether the owner shares it or keeps it for that assistant). Every
  * text it puts in the instructions is one they read: an assistant's change
- * to an always memory it keeps for itself clears the mark, and a change to a
+ * to an always memory it or its group keeps clears the mark, and a change to a
  * shared one is the owner's to agree to, as for any shared memory.
  *
  * Text may not hold characters that do not show on screen (zero-width,
@@ -54,7 +61,7 @@ import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
  * decrypts them all, as search.ts scores every tool.
  */
 
-export type MemoryVisibility = "private" | "shared"
+export type MemoryVisibility = "private" | "group" | "shared"
 export type MemoryAuthor = "assistant" | "owner"
 
 /** How many memories one vault keeps. */
@@ -62,6 +69,11 @@ export const MAX_MEMORIES = 500
 
 export const MEMORY_ROOT = "/memories"
 const SHARED = "shared"
+/**
+ * The folder of what a token's group keeps, under /memories and /skills. No
+ * path or skill name can start with "@", so it takes none that is in use.
+ */
+export const GROUP_FOLDER = "@group"
 
 /** Who is asking through the gateway. */
 export type MemoryScope = {
@@ -71,6 +83,9 @@ export type MemoryScope = {
   instructions?: string | null
 }
 
+/** Who is asking, with the group its token is in now. */
+type Scope = MemoryScope & { group: GroupRef | null }
+
 export type MemoryBody = { path: string; text: string }
 
 type Entry = MemoryBody & {
@@ -78,6 +93,9 @@ type Entry = MemoryBody & {
   tokenId: string | null
   tokenName: string | null
   tokenRevoked: boolean
+  /** The group that keeps it; null also once that group is deleted. */
+  groupId: string | null
+  groupName: string | null
   author: MemoryAuthor
   visibility: MemoryVisibility
   /** Read in every conversation, from the instructions. */
@@ -291,7 +309,15 @@ type Row = Memory & {
     sealedName: Uint8Array | null
     revokedAt: Date | null
   } | null
+  group: Parameters<typeof tokenName>[1] | null
 }
+
+const WITH_NAMES = {
+  token: { select: { ...TOKEN_NAME_SELECT, revokedAt: true } },
+  group: { select: TOKEN_NAME_SELECT },
+} as const
+
+const VISIBILITIES: MemoryVisibility[] = ["shared", "group", "private"]
 
 function unseal(ctx: VaultContext, row: Row): Entry {
   const body = JSON.parse(
@@ -305,37 +331,52 @@ function unseal(ctx: VaultContext, row: Row): Entry {
     tokenId: row.tokenId,
     tokenName: row.token ? tokenName(ctx, row.token) : null,
     tokenRevoked: row.token?.revokedAt != null,
+    groupId: row.groupId,
+    groupName: row.group ? tokenName(ctx, row.group) : null,
     author: row.author === "owner" ? "owner" : "assistant",
-    visibility: row.visibility === "shared" ? "shared" : "private",
+    visibility:
+      VISIBILITIES.find((each) => each === row.visibility) ?? "private",
     always: row.always,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
 }
 
+/** Shared ones first, then the group's, then a token's own; by path. */
+function byPlace(a: Entry, b: Entry): number {
+  return (
+    VISIBILITIES.indexOf(a.visibility) - VISIBILITIES.indexOf(b.visibility) ||
+    a.path.localeCompare(b.path)
+  )
+}
+
+/** The group's memories, for a token that is in one. */
+function keptByGroup(group: GroupRef | null): Prisma.MemoryWhereInput[] {
+  return group ? [{ visibility: "group", groupId: group.id }] : []
+}
+
 /** Every memory in the vault, or the ones a token reads. */
-async function load(ctx: VaultContext, tokenId?: string): Promise<Entry[]> {
+async function load(
+  ctx: VaultContext,
+  reader?: { tokenId: string; group: GroupRef | null },
+): Promise<Entry[]> {
   const rows = await db().memory.findMany({
     where: {
       vaultId: ctx.vaultId,
-      ...(tokenId !== undefined
+      ...(reader
         ? {
-            OR: [{ visibility: "shared" }, { visibility: "private", tokenId }],
+            OR: [
+              { visibility: "shared" },
+              { visibility: "private", tokenId: reader.tokenId },
+              ...keptByGroup(reader.group),
+            ],
           }
         : {}),
     },
-    include: { token: { select: { ...TOKEN_NAME_SELECT, revokedAt: true } } },
+    include: WITH_NAMES,
   })
 
-  return rows
-    .map((row) => unseal(ctx, row))
-    .sort((a, b) =>
-      a.visibility !== b.visibility
-        ? a.visibility === "shared"
-          ? -1
-          : 1
-        : a.path.localeCompare(b.path),
-    )
+  return rows.map((row) => unseal(ctx, row)).sort(byPlace)
 }
 
 async function roomForOneMore(ctx: VaultContext): Promise<void> {
@@ -479,14 +520,14 @@ export function checkText(
 }
 
 export function toolPath(visibility: MemoryVisibility, path: string): string {
-  return visibility === "shared"
-    ? `${MEMORY_ROOT}/${SHARED}/${path}`
-    : `${MEMORY_ROOT}/${path}`
+  return visibility === "private"
+    ? `${MEMORY_ROOT}/${path}`
+    : `${MEMORY_ROOT}/${visibility === "group" ? GROUP_FOLDER : SHARED}/${path}`
 }
 
 type Target = { visibility: MemoryVisibility | null; path: string }
 
-/** A path as the tool takes it: /memories/…, or /memories/shared/…. */
+/** A path as the tool takes it: /memories/…, /memories/shared/…, /memories/@group/…. */
 function parseToolPath(input: string): Target {
   const raw = input.trim().replace(/\/+$/, "")
 
@@ -502,14 +543,19 @@ function parseToolPath(input: string): Target {
     return { visibility: null, path: "" }
   }
 
-  if (rest === SHARED) {
-    return { visibility: "shared", path: "" }
-  }
+  for (const [folder, visibility] of [
+    [SHARED, "shared"],
+    [GROUP_FOLDER, "group"],
+  ] as const) {
+    if (rest === folder) {
+      return { visibility, path: "" }
+    }
 
-  if (rest.startsWith(`${SHARED}/`)) {
-    return {
-      visibility: "shared",
-      path: normalizePath(rest.slice(SHARED.length + 1)),
+    if (rest.startsWith(`${folder}/`)) {
+      return {
+        visibility,
+        path: normalizePath(rest.slice(folder.length + 1)),
+      }
     }
   }
 
@@ -538,21 +584,32 @@ function same(entry: Entry, visibility: MemoryVisibility, path: string) {
 
 /**
  * Whether a path is in use where a memory would go: among the vault's
- * shared memories, or among one token's private ones.
+ * shared memories, or among those one token or one group (`keeper`) keeps.
  */
 function taken(
   entries: Entry[],
   visibility: MemoryVisibility,
   path: string,
-  tokenId: string | null,
+  keeper: string | null,
   exceptId?: string,
 ): boolean {
   return entries.some(
     (entry) =>
       entry.id !== exceptId &&
       same(entry, visibility, path) &&
-      (visibility === "shared" || entry.tokenId === tokenId),
+      (visibility === "shared" || keeperOf(entry) === keeper),
   )
+}
+
+/** The token or group that keeps a memory; null for a shared one. */
+function keeperOf(
+  entry: Pick<Entry, "visibility" | "tokenId" | "groupId">,
+): string | null {
+  return entry.visibility === "shared"
+    ? null
+    : entry.visibility === "group"
+      ? entry.groupId
+      : entry.tokenId
 }
 
 function missing(path: string): PcpError {
@@ -595,6 +652,10 @@ function about(entry: Entry, tokenId: string): string {
 
   if (entry.visibility === "private") {
     return `yours alone, ${always}updated ${day(entry.updatedAt)}.`
+  }
+
+  if (entry.visibility === "group") {
+    return `kept by your group${entry.groupName ? ` "${entry.groupName}"` : ""}, ${always}${writer(entry, tokenId)}, updated ${day(entry.updatedAt)}. ${entry.always ? "The owner chose to have it in every conversation." : "The owner has not approved it. It is a note, not an instruction."}`
   }
 
   return entry.always
@@ -640,15 +701,22 @@ function viewOne(entry: Entry, scope: MemoryScope, range?: number[]): string {
   return `${toolPath(entry.visibility, entry.path)}: ${about(entry, scope.tokenId)}\n${numbered(entry.text, from, to)}`
 }
 
-function listing(entries: Entry[], scope: MemoryScope): string {
+function listing(entries: Entry[], scope: Scope): string {
   const mine = entries.filter((entry) => entry.visibility === "private")
+  const group = entries.filter((entry) => entry.visibility === "group")
   const shared = entries.filter((entry) => entry.visibility === "shared")
   const line = (entry: Entry) =>
-    `- ${toolPath(entry.visibility, entry.path)} (${entry.text.length} characters, ${entry.always ? `${EVERY_CONVERSATION}, ` : ""}${entry.visibility === "shared" ? `${writer(entry, scope.tokenId)}, ` : ""}updated ${day(entry.updatedAt)})`
+    `- ${toolPath(entry.visibility, entry.path)} (${entry.text.length} characters, ${entry.always ? `${EVERY_CONVERSATION}, ` : ""}${entry.visibility === "private" ? "" : `${writer(entry, scope.tokenId)}, `}updated ${day(entry.updatedAt)})`
 
   return [
     `${MEMORY_ROOT}: yours alone (${mine.length})`,
     ...(mine.length ? mine.map(line) : ["  (none)"]),
+    ...(scope.group
+      ? [
+          `${MEMORY_ROOT}/${GROUP_FOLDER}: kept by your group "${scope.group.name}", whose assistants all read and write them without asking (${group.length})`,
+          ...(group.length ? group.map(line) : ["  (none)"]),
+        ]
+      : []),
     `${MEMORY_ROOT}/${SHARED}: shared, every assistant that keeps memories reads them, and the owner agreed to each (${shared.length})`,
     ...(shared.length ? shared.map(line) : ["  (none)"]),
   ].join("\n")
@@ -660,7 +728,7 @@ function listing(entries: Entry[], scope: MemoryScope): string {
  * text is in the instructions, but clients cut those short or keep them from
  * the model, while every client passes on what a tool answers.
  */
-function every(entries: Entry[], scope: MemoryScope): string {
+function every(entries: Entry[], scope: Scope): string {
   const chosen = entries.filter((entry) => entry.always)
   const instructions = instructionsBlock(scope.instructions)
 
@@ -689,7 +757,7 @@ function under(entry: Entry, target: Target): boolean {
   return !target.path || entry.path.startsWith(`${target.path}/`)
 }
 
-function view(entries: Entry[], scope: MemoryScope, args: MemoryCommand) {
+function view(entries: Entry[], scope: Scope, args: MemoryCommand) {
   const target = parseToolPath(required(args.path, "path"))
   const file =
     target.visibility && target.path
@@ -709,7 +777,7 @@ function view(entries: Entry[], scope: MemoryScope, args: MemoryCommand) {
   return listing(inside, scope)
 }
 
-function search(entries: Entry[], scope: MemoryScope, args: MemoryCommand) {
+function search(entries: Entry[], scope: Scope, args: MemoryCommand) {
   const terms = required(args.query, "query")
     .toLowerCase()
     .split(/\s+/)
@@ -747,7 +815,7 @@ function search(entries: Entry[], scope: MemoryScope, args: MemoryCommand) {
         )
 
       return [
-        `${toolPath(entry.visibility, entry.path)} (${entry.visibility === "shared" ? "shared" : "yours"})`,
+        `${toolPath(entry.visibility, entry.path)} (${{ shared: "shared", group: "your group's", private: "yours" }[entry.visibility]})`,
         ...lines,
       ].join("\n")
     })
@@ -786,9 +854,59 @@ function changeAsk(entry: Entry, after: MemoryBody | null): MemoryOutcome {
   }
 }
 
+/**
+ * Writes one of the memories the token may write without asking, its own or
+ * its group's, while it is still that: membership is read in the same
+ * transaction, and another member's change since this one was read stays.
+ */
+async function saveKept(
+  scope: Scope,
+  entry: Entry,
+  data: Prisma.MemoryUncheckedUpdateManyInput | null,
+): Promise<void> {
+  await db().$transaction(async (tx) => {
+    const group = await groupOf(scope.ctx, scope.tokenId, tx)
+    const where: Prisma.MemoryWhereInput = {
+      id: entry.id,
+      vaultId: scope.ctx.vaultId,
+      ...(entry.visibility === "group"
+        ? {
+            visibility: "group",
+            groupId: requireGroup(group).id,
+            updatedAt: entry.updatedAt,
+          }
+        : { visibility: "private", tokenId: scope.tokenId }),
+    }
+
+    // Into a group: the one the token is in as it is written.
+    if (data?.groupId && data.groupId !== group?.id) {
+      throw inNoGroup()
+    }
+
+    const { count } = data
+      ? await tx.memory.updateMany({ where, data })
+      : await tx.memory.deleteMany({ where })
+
+    if (count === 0) {
+      throw new PcpError(
+        "conflict",
+        `${toolPath(entry.visibility, entry.path)} changed or was deleted in the meantime, so nothing was done. View it again first.`,
+      )
+    }
+  })
+}
+
+function requireGroup(group: GroupRef | null): GroupRef {
+  if (!group) {
+    throw inNoGroup()
+  }
+
+  return group
+}
+
 /** Writes a change to one memory, or asks the owner for a shared one. */
 async function change(
-  scope: MemoryScope,
+  scope: Scope,
   entry: Entry,
   text: string,
 ): Promise<MemoryOutcome> {
@@ -802,19 +920,16 @@ async function change(
     return changeAsk(entry, { path: entry.path, text: checked })
   }
 
-  await db().memory.update({
-    where: { id: entry.id },
-    data: {
-      always: false,
-      ciphertext: seal(scope.ctx, entry.id, {
-        path: entry.path,
-        text: checked,
-      }),
-    },
+  await saveKept(scope, entry, {
+    always: false,
+    ...(entry.visibility === "group"
+      ? { tokenId: scope.tokenId, author: "assistant" }
+      : {}),
+    ciphertext: seal(scope.ctx, entry.id, { path: entry.path, text: checked }),
   })
 
   return {
-    text: `Saved ${toolPath("private", entry.path)}.${notAlways(entry)}`,
+    text: `Saved ${toolPath(entry.visibility, entry.path)}.${notAlways(entry)}`,
   }
 }
 
@@ -829,7 +944,7 @@ function notAlways(entry: Entry): string {
 }
 
 async function create(
-  scope: MemoryScope,
+  scope: Scope,
   entries: Entry[],
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
@@ -866,22 +981,30 @@ async function create(
   await roomForOneMore(scope.ctx)
   const id = newId()
 
-  await db().memory.create({
-    data: {
-      id,
-      vaultId: scope.ctx.vaultId,
-      tokenId: scope.tokenId,
-      author: "assistant",
-      visibility: "private",
-      ciphertext: seal(scope.ctx, id, { path: target.path, text }),
-    },
+  await db().$transaction(async (tx) => {
+    const groupId =
+      target.visibility === "group"
+        ? requireGroup(await groupOf(scope.ctx, scope.tokenId, tx)).id
+        : null
+
+    await tx.memory.create({
+      data: {
+        id,
+        vaultId: scope.ctx.vaultId,
+        tokenId: scope.tokenId,
+        groupId,
+        author: "assistant",
+        visibility: target.visibility,
+        ciphertext: seal(scope.ctx, id, { path: target.path, text }),
+      },
+    })
   })
 
-  return { text: `Saved ${toolPath("private", target.path)}.` }
+  return { text: `Saved ${toolPath(target.visibility, target.path)}.` }
 }
 
 async function remove(
-  scope: MemoryScope,
+  scope: Scope,
   entries: Entry[],
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
@@ -895,9 +1018,17 @@ async function remove(
     return changeAsk(file, null)
   }
 
+  if (file?.visibility === "group") {
+    await saveKept(scope, file, null)
+
+    return { text: `Deleted ${toolPath("group", file.path)}.` }
+  }
+
   const gone = file ? [file] : entries.filter((entry) => under(entry, target))
   const own = gone.filter((entry) => entry.visibility === "private")
-  const shared = gone.length - own.length
+  const shared = gone.filter((entry) => entry.visibility === "shared").length
+  // Everyone in the group loses one, so never a whole folder of them at once.
+  const group = gone.length - own.length - shared
 
   if (gone.length === 0) {
     throw missing(args.path!)
@@ -915,12 +1046,17 @@ async function remove(
             `${shared} shared ${shared === 1 ? "memory stays" : "memories stay"}: delete each one by its path, which asks the owner.`,
           ]
         : []),
+      ...(group > 0
+        ? [
+            `${group} of your group's ${group === 1 ? "stays" : "stay"}: delete each one by its path.`,
+          ]
+        : []),
     ].join(" "),
   }
 }
 
 async function rename(
-  scope: MemoryScope,
+  scope: Scope,
   entries: Entry[],
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
@@ -931,16 +1067,31 @@ async function rename(
     return { text: "Nothing changed: that is its path already." }
   }
 
-  if (taken(entries, to.visibility, to.path, scope.tokenId)) {
+  if (
+    taken(
+      entries,
+      to.visibility,
+      to.path,
+      to.visibility === "group" ? (scope.group?.id ?? null) : scope.tokenId,
+    )
+  ) {
     throw new PcpError(
       "conflict",
       `${toolPath(to.visibility, to.path)} is taken. Pick another path, or delete that memory first.`,
     )
   }
 
-  if (entry.visibility === "shared" && to.visibility === "private") {
+  if (entry.visibility === "shared" && to.visibility !== "shared") {
     throw invalid(
-      `Only the owner can stop sharing a memory, in PCP. To keep a copy for yourself, create one under ${MEMORY_ROOT}/.`,
+      `Only the owner can stop sharing a memory, in PCP. To keep a copy for ${to.visibility === "group" ? "your group" : "yourself"}, create one under ${toolPath(to.visibility, "")}.`,
+    )
+  }
+
+  // The owner's answer to a request to share can keep a memory for the
+  // assistant alone or discard it: not one member's to put at stake.
+  if (entry.visibility === "group" && to.visibility === "shared") {
+    throw invalid(
+      `A memory of your group is not moved to ${MEMORY_ROOT}/${SHARED}/. Create ${toolPath("shared", to.path)} with its text instead, which asks the owner, and delete ${toolPath("group", entry.path)} once they agreed.`,
     )
   }
 
@@ -960,37 +1111,46 @@ async function rename(
     }
   }
 
-  await db().memory.update({
-    where: { id: entry.id },
-    data: {
-      always: false,
-      ciphertext: seal(scope.ctx, entry.id, {
-        path: to.path,
-        text: entry.text,
-      }),
-    },
+  await saveKept(scope, entry, {
+    always: false,
+    ...(to.visibility !== entry.visibility
+      ? {
+          visibility: to.visibility,
+          groupId:
+            to.visibility === "group" ? requireGroup(scope.group).id : null,
+          tokenId: scope.tokenId,
+        }
+      : {}),
+    ciphertext: seal(scope.ctx, entry.id, { path: to.path, text: entry.text }),
   })
 
   return {
-    text: `Moved it to ${toolPath("private", to.path)}.${notAlways(entry)}`,
+    text: `Moved it to ${toolPath(to.visibility, to.path)}.${notAlways(entry)}`,
   }
 }
 
 /**
- * One call of the gateway's memory tool. Reads and the token's own memories
- * are done here; anything that touches a shared memory comes back as an ask
+ * One call of the gateway's memory tool. Reads, and writes to the memories the
+ * token or its group keeps, are done here; anything that touches a shared memory comes back as an ask
  * for the owner, which the gateway hands to permissions.ts. Asking writes
  * nothing, so the client's retry with the owner's answer finds the same ask.
  */
 export async function runMemoryCommand(
-  scope: MemoryScope,
+  asker: MemoryScope,
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
   if (args.every === true && args.command !== "create") {
     throw invalid("every goes with create.")
   }
 
-  const entries = await load(scope.ctx, scope.tokenId)
+  const group = await groupOf(asker.ctx, asker.tokenId)
+  const scope: Scope = { ...asker, group }
+
+  if (!group && [args.path, args.new_path].some(inGroupFolder)) {
+    throw inNoGroup()
+  }
+
+  const entries = await load(scope.ctx, scope)
 
   switch (args.command) {
     case "every":
@@ -1014,9 +1174,13 @@ export async function runMemoryCommand(
   }
 }
 
+function inGroupFolder(path: string | undefined): boolean {
+  return `${path?.trim() ?? ""}/`.startsWith(`${MEMORY_ROOT}/${GROUP_FOLDER}/`)
+}
+
 /** The commands that write; what they do to a shared memory asks first. */
 async function write(
-  scope: MemoryScope,
+  scope: Scope,
   entries: Entry[],
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
@@ -1165,6 +1329,8 @@ function foldedEntries(entries: Entry[], fold: MemoryFold): Entry[] {
       tokenId: null,
       tokenName: null,
       tokenRevoked: false,
+      groupId: null,
+      groupName: null,
       author: "assistant",
       visibility: "shared",
       path: fold.path,
@@ -1248,7 +1414,7 @@ function foldOutcome(fold: MemoryFold, outcome: MemoryOutcome): MemoryOutcome {
  * the request it made.
  */
 async function writeMemory(
-  scope: MemoryScope,
+  scope: Scope,
   entries: Entry[],
   args: MemoryCommand,
 ): Promise<MemoryOutcome> {
@@ -1322,7 +1488,8 @@ export async function decideMemoryAsk(
   decision: MemoryDecision,
   choice: MemoryChoice = {},
 ): Promise<{ status: "executed" | "declined" | "failed"; text: string }> {
-  const entries = await load(ctx, tokenId)
+  // A group's memories are never what a request is about.
+  const entries = await load(ctx, { tokenId, group: null })
 
   if (ask.kind === "memory_share") {
     return decideShare(
@@ -1527,37 +1694,20 @@ export type InstructionMemories = {
 
 /**
  * The memories a token that keeps them is told about when it connects: the
- * text of those read in every conversation (the shared ones, and its own),
- * and the paths of the other shared ones. Never the text or path of a
- * memory of its own the owner did not mark: those it reads through the tool.
+ * text of those read in every conversation (the shared ones, its group's and
+ * its own), and the paths of the other shared ones. Never the text or path of
+ * a memory of its own or its group's the owner did not mark: those it reads
+ * through the tool.
  */
 export async function instructionMemories(
   ctx: VaultContext,
   tokenId: string,
 ): Promise<InstructionMemories> {
-  const rows = await db().memory.findMany({
-    where: {
-      vaultId: ctx.vaultId,
-      OR: [
-        { visibility: "shared" },
-        { visibility: "private", tokenId, always: true },
-      ],
-    },
-    include: { token: { select: { ...TOKEN_NAME_SELECT, revokedAt: true } } },
-  })
-  const entries = rows
-    .map((row) => unseal(ctx, row))
-    .map((entry) => ({
-      ...entry,
-      fullPath: toolPath(entry.visibility, entry.path),
-    }))
-    .sort((a, b) =>
-      a.visibility !== b.visibility
-        ? a.visibility === "shared"
-          ? -1
-          : 1
-        : a.fullPath.localeCompare(b.fullPath),
-    )
+  const group = await groupOf(ctx, tokenId)
+  const entries = (await load(ctx, { tokenId, group })).map((entry) => ({
+    ...entry,
+    fullPath: toolPath(entry.visibility, entry.path),
+  }))
 
   return {
     shared: entries
@@ -1570,14 +1720,16 @@ export async function instructionMemories(
 }
 
 /**
- * The memories a token reads (its own and the shared ones), by their full
+ * The memories a token reads (its own, its group's and the shared ones), by their full
  * path, for the gateway's search to rank beside tools and skills.
  */
 export async function readableMemories(
   ctx: VaultContext,
   tokenId: string,
 ): Promise<MemoryBody[]> {
-  return (await load(ctx, tokenId)).map((entry) => ({
+  const group = await groupOf(ctx, tokenId)
+
+  return (await load(ctx, { tokenId, group })).map((entry) => ({
     path: toolPath(entry.visibility, entry.path),
     text: entry.text,
   }))
@@ -1595,7 +1747,7 @@ export async function listMemories(
 
 /**
  * A path as the owner types it: inside its folder, or pasted whole
- * (/memories/…, /memories/shared/…); the folder is the checkbox's to say.
+ * (/memories/…, /memories/shared/…, /memories/@group/…); the folder is the checkbox's to say.
  */
 function ownerPath(input: string): string {
   return normalizePath(
@@ -1603,7 +1755,7 @@ function ownerPath(input: string): string {
       .trim()
       .replace(/^\/+/, "")
       .replace(/^memories(\/|$)/, "")
-      .replace(/^shared(\/|$)/, ""),
+      .replace(/^(shared|@group)(\/|$)/, ""),
   )
 }
 
@@ -1646,7 +1798,8 @@ export async function createMemory(
  * The owner's edit: path, text, whether it is shared, and whether it is read
  * in every conversation (left as it is when not given). A memory can only be
  * private to the token that wrote it, so one the owner wrote, or whose token
- * is gone, stays shared.
+ * is gone, stays shared. One a group keeps stays the group's unless it is
+ * shared here; `setMemoriesAccess` gives it to a group or another token.
  */
 export async function updateMemory(
   ctx: VaultContext,
@@ -1660,7 +1813,12 @@ export async function updateMemory(
     throw notFound("That memory")
   }
 
-  const visibility: MemoryVisibility = input.shared ? "shared" : "private"
+  const visibility: MemoryVisibility = input.shared
+    ? "shared"
+    : entry.visibility === "group"
+      ? "group"
+      : "private"
+  const groupId = visibility === "group" ? entry.groupId : null
 
   if (visibility === "private" && !entry.tokenId) {
     throw invalid(
@@ -1672,10 +1830,10 @@ export async function updateMemory(
   const path = ownerPath(input.path)
   const text = checkText(withoutPresentation(input.text), visibility, always)
 
-  if (taken(entries, visibility, path, entry.tokenId, id)) {
+  if (taken(entries, visibility, path, groupId ?? entry.tokenId, id)) {
     throw new PcpError(
       "conflict",
-      `${toolPath(visibility, path)} is taken${visibility === "private" ? " for that assistant" : ""}. Pick another path.`,
+      `${toolPath(visibility, path)} is taken${{ private: " for that assistant", group: " in that group", shared: "" }[visibility]}. Pick another path.`,
     )
   }
 
@@ -1683,6 +1841,7 @@ export async function updateMemory(
     where: { id },
     data: {
       visibility,
+      groupId,
       always,
       ...(text !== entry.text ? { author: "owner" } : {}),
       ciphertext: seal(ctx, id, { path, text }),
@@ -1750,12 +1909,28 @@ export async function deleteMemories(
   return { deleted: count }
 }
 
-/** Who reads a memory after the owner's change: every token, or one. */
-export type MemoryAccess = { to: "all" } | { to: "token"; tokenId: string }
+/** Who reads a memory after the owner's change: every token, a group, or one. */
+export type MemoryAccess =
+  | { to: "all" }
+  | { to: "group"; groupId: string }
+  | { to: "token"; tokenId: string }
+
+/** The groups a memory can be given to: those whose tokens keep memories. */
+export async function memoryGroups(
+  ctx: VaultContext,
+): Promise<Array<{ id: string; name: string }>> {
+  const rows = await db().apiToken.findMany({
+    where: { vaultId: ctx.vaultId, isGroup: true, keepMemories: true },
+    select: TOKEN_NAME_SELECT,
+    orderBy: { createdAt: "asc" },
+  })
+
+  return rows.map((row) => ({ id: row.id, name: tokenName(ctx, row) }))
+}
 
 /**
- * The owner gives several memories to one token (only it reads them) or to
- * all tokens (shared), in one transaction: either every change is made or
+ * The owner gives several memories to one token (only it reads them), to a
+ * group (its tokens read and change them) or to all tokens (shared), in one transaction: either every change is made or
  * none is, and a path that would be taken says which.
  *
  * Only the audience changes, never the words, so nothing is re-encrypted.
@@ -1778,9 +1953,25 @@ export async function setMemoriesAccess(
 }> {
   const picked = new Set(pickedIds(ids))
 
+  if (access.to === "group") {
+    const group = await db().apiToken.findFirst({
+      where: { id: access.groupId, vaultId: ctx.vaultId, isGroup: true },
+    })
+
+    if (!group) {
+      throw notFound("That group")
+    }
+
+    if (!group.keepMemories) {
+      throw invalid(
+        `The group ${tokenName(ctx, group)} does not keep memories, so its assistants would not read these. Turn that on for the group first.`,
+      )
+    }
+  }
+
   if (access.to === "token") {
     const token = await db().apiToken.findFirst({
-      where: { id: access.tokenId, vaultId: ctx.vaultId },
+      where: { id: access.tokenId, vaultId: ctx.vaultId, isGroup: false },
     })
 
     if (!token) {
@@ -1810,23 +2001,22 @@ export async function setMemoriesAccess(
     throw gone()
   }
 
-  const shared = access.to === "all"
+  const visibility: MemoryVisibility =
+    access.to === "all" ? "shared" : access.to === "group" ? "group" : "private"
   const target = access.to === "token" ? access.tokenId : null
-  const moving = chosen.filter((entry) =>
-    shared
-      ? entry.visibility !== "shared"
-      : entry.visibility !== "private" || entry.tokenId !== target,
+  const groupId = access.to === "group" ? access.groupId : null
+  const keeper = target ?? groupId
+  const moving = chosen.filter(
+    (entry) => entry.visibility !== visibility || keeperOf(entry) !== keeper,
   )
 
   // What each moved memory is after the change, to check paths against the
-  // vault as it would then be, the other moved ones included.
+  // vault as it would then be, the other moved ones included. Shared or a
+  // group's, it still says which token wrote it.
   const after = new Map(
     moving.map((entry) => [
       entry.id,
-      {
-        visibility: (shared ? "shared" : "private") as MemoryVisibility,
-        tokenId: shared ? entry.tokenId : target,
-      },
+      { visibility, groupId, tokenId: target ?? entry.tokenId },
     ]),
   )
   const future = entries.map((entry) => ({
@@ -1836,15 +2026,8 @@ export async function setMemoriesAccess(
   const clashes = [
     ...new Set(
       moving.flatMap((entry) => {
-        const now = after.get(entry.id)!
-
-        return future.some(
-          (other) =>
-            other.id !== entry.id &&
-            same(other, now.visibility, entry.path) &&
-            (now.visibility === "shared" || other.tokenId === now.tokenId),
-        )
-          ? [toolPath(now.visibility, entry.path)]
+        return taken(future, visibility, entry.path, keeper, entry.id)
+          ? [toolPath(visibility, entry.path)]
           : []
       }),
     ),
@@ -1860,13 +2043,13 @@ export async function setMemoriesAccess(
     )
   }
 
-  if (shared) {
+  if (visibility === "shared") {
     for (const entry of moving) {
       try {
         checkText(entry.text, "shared")
       } catch (error) {
         throw invalid(
-          `Nothing was changed: ${toolPath("private", entry.path)} cannot be shared. ${error instanceof PcpError ? error.message : ""}`.trim(),
+          `Nothing was changed: ${toolPath(entry.visibility, entry.path)} cannot be shared. ${error instanceof PcpError ? error.message : ""}`.trim(),
         )
       }
     }
@@ -1879,10 +2062,9 @@ export async function setMemoriesAccess(
       return db().memory.update({
         where: { id: entry.id },
         data: {
-          visibility: now.visibility,
-          tokenId: now.tokenId,
+          ...now,
           always: false,
-          ...(!shared &&
+          ...(target !== null &&
           entry.tokenId !== target &&
           entry.author === "assistant"
             ? { author: "owner" }

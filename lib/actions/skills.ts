@@ -8,10 +8,11 @@ import {
   deleteSkillFile,
   importSkill,
   saveSkillFile,
+  setSkillAccess,
   setTokenSkills,
-  shareSkill,
   updateSkill,
 } from "@/lib/core/skills"
+import { accessOf } from "@/lib/server/access-choice"
 import {
   type ActionState,
   field,
@@ -138,12 +139,18 @@ export async function deleteSkillAction(
   return result
 }
 
-/** An assistant's own skill, made shared by the owner. */
-export async function shareSkillAction(id: string): Promise<SkillActionResult> {
+/**
+ * A skill given to every assistant (`"all"`), to a group (`"group:<id>"`)
+ * or to one token (its id), by the owner.
+ */
+export async function setSkillAccessAction(
+  id: string,
+  access: string,
+): Promise<SkillActionResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
-    const { name } = await shareSkill(ctx, id)
-    return { message: `${name} is shared.` }
+    await setSkillAccess(ctx, id, accessOf(access))
+    return { message: "Saved." }
   })
 
   revalidatePath("/skills")
