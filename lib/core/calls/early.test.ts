@@ -215,7 +215,7 @@ describe("a call the session of a voice call has open", () => {
     expect(textOf(await onPurpose)).toContain("Built again.")
   })
 
-  it("is the same call with and without the session handle", async () => {
+  it("is the same call with and without the session handle, and whatever it says it is for", async () => {
     const mine = await session("one")
     const building = mine.build()
     await started()
@@ -227,6 +227,8 @@ describe("a call the session of a voice call has open", () => {
     })
     expect(again.isError).toBe(true)
     expect(textOf(again)).toContain(`is still running as ${id}`)
+    const reworded = await mine.build({ why: "To try the new version." })
+    expect(textOf(reworded)).toContain(`is still running as ${id}`)
     upstream[0]!.end("Built.")
     await mine.check(id)
     expect(upstream).toHaveLength(1)

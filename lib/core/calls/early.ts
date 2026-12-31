@@ -123,13 +123,18 @@ const collect = (id: string) =>
   `call check_call with id "${id}" (through execute_read)`
 
 /**
- * What a call does, without who makes it: with its session handle
- * (clients/session-handle.ts) or without, it is the same call.
+ * What a call does, without who makes it and what they say it is for: with
+ * its session handle (clients/session-handle.ts) or without, and whatever its
+ * `why` (ask-why.ts), it is the same call.
  */
-function withoutSession(args: unknown): unknown {
+function whatItDoes(args: unknown): unknown {
   if (typeof args !== "object" || args === null) return args
 
-  const { session: _session, ...rest } = args as Record<string, unknown>
+  const {
+    session: _session,
+    why: _why,
+    ...rest
+  } = args as Record<string, unknown>
   return rest
 }
 
@@ -165,7 +170,7 @@ export async function serveReleasable(
   const { vaultId } = scope.ctx
   const key = changes
     ? createHash("sha256")
-        .update(`${entry}\n${canonicalJson(withoutSession(args))}`)
+        .update(`${entry}\n${canonicalJson(whatItDoes(args))}`)
         .digest("hex")
     : null
   const same = key && uncollected(scope, key)
