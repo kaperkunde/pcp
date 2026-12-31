@@ -515,6 +515,7 @@ assistant simply calls again with it (or describes the tool again).
 - Errors PCP answers before the MCP server does (no token, too many
   requests, a batch) use JSON-RPC's Invalid Request, `-32600`, instead of
   `-32000`, which MCP leaves to older servers.
-- CORS no longer allows `Mcp-Session-Id` and `Last-Event-ID` or exposes
-  `Mcp-Session-Id`: `/mcp` is stateless in both protocol versions, with no
-  session and no stream to resume.
+- CORS no longer allows `Last-Event-ID`: `/mcp` is stateless in both protocol
+  versions, with no stream to resume. An `initialize` is answered with an
+  `Mcp-Session-Id`, only to tell sessions that share a token apart; a request
+  without it, or with an unknown one, works the same.

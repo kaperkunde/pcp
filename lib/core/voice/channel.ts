@@ -1,3 +1,5 @@
+import { type Asker, askerOf, whose } from "../clients/askers"
+import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
@@ -112,7 +114,14 @@ export type Approval = {
   details?: ApprovalDetails
   url: string
   at: string
+  asker: ApprovalAsker
 }
+
+/**
+ * Who asked: the session on the call, another one, or one PCP cannot tell
+ * from it. The label says the last two, and only "session" is the call's own.
+ */
+export type ApprovalAsker = "session" | "another" | "unknown"
 
 type ApprovalEntry = {
   approval: Approval
@@ -301,7 +310,13 @@ export type Channel = {
   joined: boolean
   next: Leg | null
   /** What the call moved away from: voice ids, sessions, their tokens. */
-  left: { ids: Set<string>; sessions: Set<string>; tokens: Set<string> }
+  left: {
+    ids: Set<string>
+    sessions: Set<string>
+    tokens: Set<string>
+    /** Those of them PCP can tell apart by what their client sent. */
+    askers: Set<string>
+  }
   /** Every session of the call that was there before it. */
   guests: Set<string>
   /** Guests the call left that did not hear of it (session-join.ts). */
@@ -449,7 +464,12 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     guest: false,
     joined: false,
     next: null,
-    left: { ids: new Set(), sessions: new Set(), tokens: new Set() },
+    left: {
+      ids: new Set(),
+      sessions: new Set(),
+      tokens: new Set(),
+      askers: new Set(),
+    },
     guests: new Set(),
     farewells: [],
     said: [],
@@ -604,6 +624,8 @@ export function moveCall(channel: Channel, leg: Leg): void {
     left.ids.delete(leg.speakerId)
     if (channel.sessionId) left.sessions.add(channel.sessionId)
     if (channel.speakerTokenId) left.tokens.add(channel.speakerTokenId)
+    const asker = askerOf(channel.speakerSession)
+    if (asker) left.askers.add(asker)
 
     channel.speakerId = leg.speakerId
     channel.speakerTokenId = null
@@ -1999,19 +2021,22 @@ export function noteConfigChanged(vaultId: string, what: "voice"): void {
 /**
  * A request waits for the owner: shown on the phone when it is the pinned
  * session's, or one's the call left, which works on; the phone's own is only
- * remembered, to say when it ends.
+ * remembered, to say when it ends. One another conversation on the same token
+ * asked is not this call's, and one that may be another session's says so.
  */
 export function noteApproval(
   vaultId: string,
   tokenId: string,
-  approval: Approval,
+  asked: Omit<Approval, "asker">,
   expiresAt: number,
+  askedBy: Asker = null,
 ): void {
   for (const channel of channelsOf(vaultId)) {
-    const speaker =
-      channel.speakerTokenId === tokenId || channel.left.tokens.has(tokenId)
+    const asker = approvalAsker(channel, tokenId, askedBy)
+    const speaker = asker !== null
 
     if (!speaker && channel.deviceTokenId !== tokenId) continue
+    const approval = shownApproval(asked, asker ?? "session")
     const known = channel.approvals.get(approval.request_id)
 
     if (known) {
@@ -2038,8 +2063,60 @@ export function noteApproval(
   }
 }
 
+/** Who asked, as this call sees it; null when it is none of its sessions. */
+function approvalAsker(
+  channel: Channel,
+  tokenId: string,
+  askedBy: Asker,
+): ApprovalAsker | null {
+  const { speakerTokenId, speakerSession, left } = channel
+
+  const wasLeft = askedBy !== null && left.askers.has(askedBy)
+
+  if (speakerTokenId !== tokenId) {
+    if (!left.tokens.has(tokenId)) return null
+    // The session the call went to may share the token, and not speak yet.
+    return speakerTokenId || wasLeft ? "another" : "unknown"
+  }
+
+  switch (whose(askerOf(speakerSession), askedBy)) {
+    case "own":
+      return "session"
+    case "apart":
+      return "another"
+    case "unknown":
+      return "unknown"
+    case "other":
+      return wasLeft ? "another" : null
+  }
+}
+
+/**
+ * Another session's goes without details: the phone would word those as the
+ * call's own, and without them it says the label.
+ */
+function shownApproval(
+  { details, ...asked }: Omit<Approval, "asker">,
+  asker: ApprovalAsker,
+): Approval {
+  const lead = {
+    session: "",
+    another: "Another session: ",
+    unknown: "Maybe another session: ",
+  }[asker]
+
+  return {
+    ...asked,
+    label: linkLabel(`${lead}${asked.label}`),
+    ...(details && asker !== "another" ? { details } : {}),
+    asker,
+  }
+}
+
 const sameAsked = (a: Approval, b: Approval): boolean =>
-  a.label === b.label && JSON.stringify(a.details) === JSON.stringify(b.details)
+  a.asker === b.asker &&
+  a.label === b.label &&
+  JSON.stringify(a.details) === JSON.stringify(b.details)
 
 export function noteApprovalEnded(
   vaultId: string,
@@ -2047,17 +2124,29 @@ export function noteApprovalEnded(
   outcome: RequestOutcome,
 ): void {
   for (const channel of channelsOf(vaultId)) {
-    if (channel.approvals.delete(requestId)) {
-      emit(channel, "approval_done", { request_id: requestId, outcome })
+    const entry = channel.approvals.get(requestId)
+
+    if (entry) {
+      channel.approvals.delete(requestId)
+      emit(channel, "approval_done", approvalDone(entry, outcome))
     }
   }
 }
+
+const approvalDone = (
+  { approval, own }: ApprovalEntry,
+  outcome: RequestOutcome,
+) => ({
+  request_id: approval.request_id,
+  outcome,
+  ...(own ? {} : { asker: approval.asker }),
+})
 
 function expireApprovals(channel: Channel, now: number): void {
   for (const [id, entry] of channel.approvals) {
     if (entry.expiresAt <= now) {
       channel.approvals.delete(id)
-      emit(channel, "approval_done", { request_id: id, outcome: "expired" })
+      emit(channel, "approval_done", approvalDone(entry, "expired"))
     }
   }
 }

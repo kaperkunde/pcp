@@ -1,3 +1,4 @@
+import type { Asker } from "../clients/askers"
 import type { ApprovalDetails } from "./approval-details"
 import { newCallId } from "./ids"
 import {
@@ -61,6 +62,8 @@ export type OwnerAsked = {
   url: string
   /** Until when it waits. */
   expiresAt: number
+  /** Which session of the token asked, where known (clients/askers.ts). */
+  asker?: Asker
 }
 
 export type RequestOutcome = "allowed" | "declined" | "withdrawn" | "expired"

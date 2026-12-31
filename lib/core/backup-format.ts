@@ -369,6 +369,9 @@ const PermissionRequestRow = z.strictObject({
   // Added with folder levels (#238): absent from older files, whose calls
   // asked because of no folder.
   folderCiphertext: bytesOrNull.default(null),
+  // Added with telling a token's sessions apart: absent from older files,
+  // whose requests are of no known session.
+  askedBy: str.nullable().default(null),
   createdAt: date,
   expiresAt: date,
   decidedAt: dateOrNull,

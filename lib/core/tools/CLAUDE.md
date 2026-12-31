@@ -43,6 +43,11 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   session, whether a JSON answer always has structuredContent
   (`withStructuredJson`), and link style. The client last seen is `api_token.client_seen`
   (its own name, version, profile, time), never the request log.
+- Sessions that share a token are told apart where their client gives
+  anything to tell by (`lib/core/clients/askers.ts`): a request keeps who
+  asked, and whatever tells an assistant of a request (a note, a list, the
+  phone) goes by `whose`: another conversation's is left out, and one that may
+  be another session's is said to be, never "yours".
 - A client lists PCP's entries only (#113, `tools/serve.ts listOnly`):
   `search` (a query; a `ref`, which is what `describe` was; neither, the
   owner's standing rules), `execute_read`, `execute_write`,

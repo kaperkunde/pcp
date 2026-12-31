@@ -1788,7 +1788,7 @@ describe("once a session, for the app on the other end (#53)", () => {
     await other.close()
   })
 
-  it("tells each ChatGPT conversation of a token its own rules and answers", async () => {
+  it("tells each ChatGPT conversation of a token its own rules, and only its own answers", async () => {
     const one = await connectAs("chatgpt", { conversation: "one" })
     const two = await connectAs("chatgpt", { reuse: made, conversation: "two" })
 
@@ -1812,14 +1812,24 @@ describe("once a session, for the app on the other end (#53)", () => {
     // Another conversation connecting starts neither of them over.
     const third = await connectAs("chatgpt", { reuse: made })
 
-    for (const conversation of [two, one]) {
-      const next = await texts(conversation, "search", { query: "memory" })
-      expect(next).toHaveLength(2)
-      expect(next[0]).toContain(row.id)
-      expect(
-        await texts(conversation, "search", { query: "memory" }),
-      ).toHaveLength(1)
-    }
+    // The other one did not ask: it hears of nothing.
+    expect(await texts(two, "search", { query: "memory" })).toHaveLength(1)
+    const listed = (await texts(two, "execute_read", {
+      tool: "check_permission",
+      arguments: {},
+    })) as string[]
+    expect(listed.join("\n")).not.toContain(row.id)
+    const byId = await texts(two, "execute_read", {
+      tool: "check_permission",
+      arguments: { id: row.id },
+    })
+    expect(byId.join("\n")).toContain("Another conversation using this access")
+
+    const next = await texts(one, "search", { query: "memory" })
+    expect(next).toHaveLength(2)
+    expect(next[0]).toContain(row.id)
+    expect(next[0]).not.toContain("may have asked")
+    expect(await texts(one, "search", { query: "memory" })).toHaveLength(1)
 
     await Promise.all([one.close(), two.close(), third.close()])
   })

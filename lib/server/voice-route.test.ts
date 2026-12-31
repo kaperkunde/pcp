@@ -79,6 +79,49 @@ async function refusal(response: Response) {
   return { status: response.status, ...(await response.json()).error }
 }
 
+describe("an assistant's connection to /mcp", () => {
+  it("gets an id at initialize, and needs none after", async () => {
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+    })
+    const post = (method: string, params: object, headers = {}) =>
+      mcp.POST(
+        new Request("https://alice.pcp.gg/mcp", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            ...headers,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        }),
+      )
+    const initialize = () =>
+      post("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      })
+    const id = (await initialize()).headers.get("mcp-session-id")
+
+    expect(id).toBeTruthy()
+    expect((await initialize()).headers.get("mcp-session-id")).not.toBe(id)
+
+    // With it, with one PCP never gave (it restarted), and without.
+    for (const sent of [id!, "unknown", null]) {
+      const listed = await post(
+        "tools/list",
+        {},
+        sent ? { "mcp-session-id": sent } : {},
+      )
+      expect(listed.status).toBe(200)
+      expect(listed.headers.get("mcp-session-id")).toBeNull()
+    }
+  })
+})
+
 describe("who gets in", () => {
   it("tells a phone what it is to PCP", async () => {
     const response = await hello.GET(request("GET", "/hello"), none)

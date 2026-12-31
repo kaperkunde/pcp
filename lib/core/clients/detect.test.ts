@@ -1,3 +1,4 @@
+import { askerOf } from "./askers"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import {
@@ -84,6 +85,30 @@ describe("detectClient", () => {
     )
     expect(later.profile.id).toBe("claude-ai")
     expect(later.sessionKey).toBe(hello.sessionKey)
+  })
+
+  it("tells the connections of a token apart by the id PCP gave each", async () => {
+    const { resolved } = await token()
+    const over = (id: string) =>
+      detectClient(
+        resolved,
+        requestClient(LATER_CALL, new Headers({ "Mcp-Session-Id": id })),
+      ).sessionKey
+    const hello = detectClient(
+      resolved,
+      requestClient(initialize("claude-code"), new Headers(), "first"),
+    )
+
+    expect(over("first")).toBe(hello.sessionKey)
+    expect(over("second")).not.toBe(hello.sessionKey)
+    expect(askerOf(over("first"))).toMatch(/^connection:[0-9a-f]{32}$/)
+    // A client that sends none, or no usable one, is not told apart.
+    const plain = detectClient(
+      resolved,
+      requestClient(LATER_CALL, new Headers()),
+    )
+    expect(askerOf(plain.sessionKey)).toBeNull()
+    expect(over("not an id")).toBe(plain.sessionKey)
   })
 
   it("knows the app from a 2026-07-28 request's _meta", async () => {
