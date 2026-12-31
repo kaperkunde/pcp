@@ -11,7 +11,8 @@ import { onOwnerAsked, onRequestEnded } from "./link"
  * the owner alone reads (a group's or folder's name) is ever in either. What
  * the request does goes beside them as `facts` (approval-facts.ts), and after
  * it what the assistant said it is for as `why`, its own words. A
- * spoken yes answers nothing: the owner presses the button on PCP's page.
+ * spoken word answers nothing: the owner presses the button on PCP's page, or
+ * declines with a tap on the phone (decline.ts).
  *
  * Every stream, turn and voice tool calls watchApprovals; subscribing again
  * changes nothing.

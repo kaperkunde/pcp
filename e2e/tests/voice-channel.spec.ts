@@ -400,6 +400,31 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
   expect(text(checked)).toContain("2026-12-27T12:00:00")
 })
 
+test("the phone declines a request itself, and the session hears of it", async ({
+  baseURL,
+}) => {
+  await session(baseURL!, "execute_read", {
+    server: SERVER,
+    tool: "get_time",
+    arguments: {},
+    // Other parts of the answer: another request than the one allowed above.
+    fields: ["now"],
+  })
+  const { request_id: id } = await stream.next("approval")
+  const declined = await voice(baseURL!, `/permissions/${id}/decline`, "POST")
+  expect(declined.status).toBe(204)
+  expect(await stream.next("approval_done")).toMatchObject({
+    request_id: id,
+    outcome: "declined",
+  })
+
+  const checked = await session(baseURL!, "execute_read", {
+    tool: "check_permission",
+    arguments: { id },
+  })
+  expect(text(checked)).toContain("The owner said no")
+})
+
 test("ending the call releases a held listen", async ({ baseURL }) => {
   const listening = session(baseURL!, "execute_read", {
     tool: "listen",
