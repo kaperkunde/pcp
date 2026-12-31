@@ -81,14 +81,13 @@ export async function listVoices(
     }
   }
 
-  const kept =
-    provider.voices ?? voicesFor(target.listsAs, target.defaultModel).voices
-  const usual = target.defaultVoice
+  const kept = provider.voices ?? voicesFor(target.listsAs, target.defaultModel)
+  const set = target.defaultVoice
 
   return {
     voices: [
-      ...(usual && !kept.some((voice) => voice.id === usual)
-        ? [{ id: usual, name: usual }]
+      ...(set && !kept.some((voice) => voice.id === set)
+        ? [{ id: set, name: set }]
         : []),
       ...kept,
     ].map(({ id, name }) => ({

@@ -713,6 +713,7 @@ voices to choose from, the other sets the model or the voice of one. Both ask
 you first until you give them another level, as any tool does. If you
 are in a call, you hear a change from the next thing said; you need not hang
 up. What you chose in the app itself wins over it.
+A voice is optional in PCP: with none set, the app chooses one.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those

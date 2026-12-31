@@ -261,7 +261,7 @@ export function OrqVoiceFields({
   const family = voiceFamily(model) || chosen.of
   const voice = chosen.of === family ? chosen.voice : ""
   const setVoice = (next: string) => setChosen({ voice: next, of: family })
-  const { voices, usual } = voicesFor("orq", `${family}/`)
+  const voices = voicesFor("orq", `${family}/`)
   const id = `${prefix}-voice`
   const dropped =
     chosen.voice && !voice
@@ -292,9 +292,7 @@ export function OrqVoiceFields({
           onValueChange={setVoice}
           hint={`${dropped}You can also choose it in the app.`}
         >
-          <option value="">
-            {`PCP's choice (${voices.find((one) => one.id === usual)?.name ?? usual})`}
-          </option>
+          <option value="">The app&apos;s choice</option>
           {saved.voice &&
           voiceFamily(saved.model) === family &&
           !options.some((one) => one.id === saved.voice) ? (

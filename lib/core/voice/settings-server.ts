@@ -169,7 +169,7 @@ const chosen = (provider: VoiceProvider) => ({
   voice: provider.defaultVoice ?? null,
 })
 const said = ({ model, voice }: ReturnType<typeof inUse>) =>
-  `model ${model ?? "none"}, voice ${voice ?? "none"}`
+  `model ${model ?? "none"}, voice ${voice ?? "the app's choice"}`
 
 // ---- Reading ------------------------------------------------------------------
 
@@ -363,7 +363,9 @@ async function change(
         : []),
       ...(value.in_use.voice
         ? []
-        : ["No voice is set for this provider: name one the model has."]),
+        : [
+            "No voice is set for this provider, so the app chooses one. It can only do that from voices it knows: if list_voices with this provider has none, name one the model has.",
+          ]),
       ...(target.problem ? [`It cannot speak yet: ${target.problem}`] : []),
       "A phone in a call uses it from the next thing said, with no need to hang up; otherwise it counts from the next call. A provider, model or voice the owner chose in the app itself wins over this, and PCP does not see that choice: do not say that they hear the change until they do.",
     ].join("\n"),
@@ -371,4 +373,4 @@ async function change(
 }
 
 const settingShown = ({ model, voice }: ReturnType<typeof chosen>) =>
-  `model ${model ?? "PCP's own choice"}, voice ${voice ?? "PCP's own choice"}`
+  `model ${model ?? "PCP's own choice"}, voice ${voice ?? "the app's choice"}`

@@ -13,9 +13,9 @@ import { checkVoiceUrl, type VoiceProvider } from "./config"
 import {
   isKeyedKind,
   KOKORO_IMAGE,
-  KOKORO_VOICE,
   listsAsOf,
   modelsOf,
+  OLD_APP_VOICES,
   SPEECH_PATH,
   VOICE_KIND_INFO,
   voicesFor,
@@ -43,7 +43,10 @@ export type VoiceTarget = {
   version: string | null
   models: VoiceModel[]
   defaultModel: string | null
+  /** The owner's; null when they set none, and the app chooses. */
   defaultVoice: string | null
+  /** The voice then, for an app that cannot choose one (setup.ts). */
+  oldAppVoice: string | null
   /** Why it cannot speak, in the owner's words; null when it can. */
   problem: string | null
 }
@@ -98,8 +101,11 @@ export async function voiceTarget(
       problem: null,
       models,
       defaultModel,
-      defaultVoice:
-        provider.defaultVoice ?? voicesFor(listsAs, defaultModel).usual,
+      defaultVoice: provider.defaultVoice ?? null,
+      oldAppVoice:
+        listsAs === "orq" && voicesFor(listsAs, defaultModel).length > 0
+          ? OLD_APP_VOICES.orq
+          : null,
       ...over,
     }
   }
@@ -113,8 +119,7 @@ export async function voiceTarget(
     })
     return at({
       models,
-      defaultVoice:
-        provider.defaultVoice ?? (service?.kokoro ? KOKORO_VOICE : null),
+      oldAppVoice: service?.kokoro ? OLD_APP_VOICES.kokoro : null,
       problem: !service
         ? "Its service is gone."
         : !service.enabled

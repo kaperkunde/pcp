@@ -111,7 +111,7 @@ describe("change_voice", () => {
       defaultVoice: "v2",
     })
 
-    // What was there before takes it back, PCP's own choice included.
+    // What was there before takes it back, nothing set included.
     await run("change_voice", {
       provider: id,
       model: "eleven_flash_v2",
@@ -203,7 +203,7 @@ describe("list_voices", () => {
         },
         expect.objectContaining({
           id: orq.id,
-          in_use: { model: "elevenlabs/eleven_flash_v2_5", voice: "sarah" },
+          in_use: { model: "elevenlabs/eleven_flash_v2_5", voice: null },
           kept_voices: [{ id: "mine", name: "Mine" }],
         }),
       ],
