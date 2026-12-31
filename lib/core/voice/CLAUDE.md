@@ -62,6 +62,12 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   kind goes there, with a test. The assistant's own sentence goes beside it as
   `why` (`lib/core/ask-why.ts`), never in the label or `details`, for the app to
   give as the assistant's words.
+  A photo or file the owner sends along (`voice/files.ts`,
+  `PUT /conversations/<voice_id>/files/<file_id>`) is a kept result with the
+  conversation's keyed hash (`voice_call`): the phone's token holds it until the
+  first token of that conversation uses its handle (`voice/file-marks.ts
+mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
+  never trusted.
   What a session shows (`speak`'s `show`, and a markdown link in a spoken
   line, of which only the label is said) goes through `voice/show.ts`: https
   only, each link apart with the site it opens, no link left in the text, a

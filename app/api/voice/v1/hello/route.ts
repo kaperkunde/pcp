@@ -1,4 +1,5 @@
 import { deviceSummary } from "@/lib/core/voice/device/server"
+import { voiceFileBytes } from "@/lib/core/voice/files"
 import {
   FALLBACK_AFTER_MS,
   MAX_HOLD_SECONDS,
@@ -18,10 +19,11 @@ export const dynamic = "force-dynamic"
 
 /** What the app asks first: who it is to PCP, and what is set up. */
 export const GET = voiceRoute({}, async (scope) => {
-  const [server, sessions, voice] = await Promise.all([
+  const [server, sessions, voice, fileBytes] = await Promise.all([
     deviceSummary(scope),
     sessionsSetup(scope),
     voiceSummary(scope),
+    voiceFileBytes(),
   ])
 
   return {
@@ -42,6 +44,7 @@ export const GET = voiceRoute({}, async (scope) => {
       hold_s: MAX_HOLD_SECONDS,
       fallback_s: FALLBACK_AFTER_MS / 1_000,
       heartbeat_s: STREAM_HEARTBEAT_MS / 1_000,
+      file_bytes: fileBytes,
     },
   }
 })

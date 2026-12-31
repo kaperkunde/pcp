@@ -1772,11 +1772,17 @@ model ToolResult {
   /// as associated data. Using it in another call meets those folders'
   /// levels. Null when it came from no store.
   origin     Bytes?
+  /// A file the owner sent along in a voice conversation
+  /// (lib/core/voice/files.ts): a keyed hash of that conversation's id. The
+  /// phone's token holds it until the session of the call uses it, and it is
+  /// deleted with the conversation. Null for every other result.
+  voiceCall  String?    @map("voice_call")
   createdAt  DateTime   @default(now()) @map("created_at")
   expiresAt  DateTime   @map("expires_at")
 
   @@index([tokenId, createdAt])
   @@index([expiresAt])
+  @@index([voiceCall])
   /// The live pass-only results a token's answers are masked with (#158).
   @@index([tokenId, passOnly, expiresAt])
   @@map("tool_result")

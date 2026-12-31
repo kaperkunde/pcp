@@ -1,7 +1,7 @@
 import type { ZodType } from "zod"
 
 import { VoiceError } from "./errors"
-import { PROVIDER_ID, SAY_ID, SESSION_ID, VOICE_ID } from "./ids"
+import { FILE_ID, PROVIDER_ID, SAY_ID, SESSION_ID, VOICE_ID } from "./ids"
 
 /** The ids in a voice route's address, checked before anything else. */
 
@@ -26,6 +26,9 @@ export const voiceIdOf = (value: string | undefined) =>
 
 export const sayIdOf = (value: string | undefined) =>
   check(value, SAY_ID, "say_id")
+
+export const fileIdOf = (value: string | undefined) =>
+  check(value, FILE_ID, "file_id")
 
 export const sessionIdOf = (value: string | undefined) =>
   parsed(value, SESSION_ID, "session_id")

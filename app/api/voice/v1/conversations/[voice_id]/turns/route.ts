@@ -8,6 +8,7 @@ import {
   turnNotSent,
   turnSent,
 } from "@/lib/core/voice/channel"
+import { turnFiles } from "@/lib/core/voice/files"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { checkCompaction, sendTurn } from "@/lib/core/voice/sessions"
 import { TURN_BODY } from "@/lib/core/voice/turns"
@@ -28,7 +29,8 @@ export const POST = voiceRoute(
 
     try {
       await checkCompaction(scope, channel, body)
-      posted = postTurn(channel, body)
+      const files = await turnFiles(scope.ctx, voiceId, body.files ?? [])
+      posted = postTurn(channel, body, files)
     } finally {
       arrived()
     }

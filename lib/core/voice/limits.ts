@@ -98,6 +98,13 @@ export const EARLY_ANSWER_AFTER_MS = 0.5 * SECOND
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
+/**
+ * The largest file the owner sends along (less where the owner's limit on one
+ * file is lower), how many go with a turn, and how much of a name is kept.
+ */
+export const MAX_VOICE_FILE_BYTES = 10 * 1024 * 1024
+export const MAX_TURN_FILES = 8
+export const MAX_FILE_NAME_CHARS = 200
 /** What a session shows on the phone at once, and how much a snapshot has. */
 export const MAX_SHOW_CHARS = 4_000
 export const MAX_SHOW_LINKS = 8
@@ -188,6 +195,8 @@ export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /permissions/{request_id}/decline. */
 export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** PUT /conversations/{voice_id}/files/{file_id}. */
+export const FILE_RATE: RateLimit = { max: 60, windowMs: MINUTE }
 /** PUT /device. */
 export const ANNOUNCE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 export const KEY_HANDOFF_RATE: RateLimit = {
