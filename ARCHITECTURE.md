@@ -120,6 +120,7 @@ associated data (a ciphertext cannot be moved to another row):
   that came between is read again, never lost. Kinds, flags and the status
   word stay plain. A tool's name on the owner's levels, allowances and
   tiers (`api_token_tool_access`, `api_token_tool_allowance`,
+  `api_token_session_allowance`,
   `vault_tool_access`, `tool_tier`) and in a waiting call's permission
   request (`permission_request.tool_name`) is a keyed hash in its old
   column, bound to its server (to its definition for a tier), with the name
@@ -7221,10 +7222,13 @@ Sessions are kept in memory too (`clients/sessions.ts`), as /mcp is
 stateless: no request needs anything kept from the one before. A client may name the
 conversation itself: OpenAI documents `_meta["openai/session"]`, an
 anonymized conversation id, on ChatGPT's tool calls (and on nothing else, so
-not on `initialize`). With one, a session is a token and that conversation,
+not on `initialize`), and Codex sends `_meta.sessionId` beside its
+`x-codex-turn-metadata` (read only beside it, as the name is a common one;
+known from reports about Codex, not seen by PCP yet). With one, a session is a token and that conversation,
 whatever other conversations or an `initialize` without an id do; only the
-id's hash is kept, in memory and on the requests it makes of the owner, and
-it decides only what is said to whom, never what a token may do or read.
+id's hash is kept, in memory and on the requests it makes of the owner. It
+decides what is said to whom, and which session an "Allow for this session"
+is for (below), never more than the token may be allowed.
 Without a usable one (visible ASCII, at most 200 characters), a session is a
 token and its connection: PCP's answer to an `initialize` carries a random
 `Mcp-Session-Id`, which MCP has a client send back on every later request.
@@ -7258,17 +7262,35 @@ owner answered still hears of it, and each later one starts
 `ANSWERED_SLACK_MS` before the last, skipping what it told by id. A request
 `check_permission` read or listed counts as told.
 
+**Session handles** (`clients/session-handle.ts`). Claude's apps name no
+conversation, and an `Mcp-Session-Id` is a connection's: chats may share one,
+a reconnect renews it, and protocol revision 2026-07-28 has none. So a
+`search` that passes no handle PCP knows, from a client that names no
+conversation, is given one (`ps_…`, in a text of its own or as the standing
+rules' first line), and the assistant passes it as `session` with its later
+`search`, `execute_*` and `run_*` calls. Every such search is given one, not
+one per session: without it PCP cannot tell a second conversation from the
+first. It holds the time it was made, a random number and an HMAC under the
+vault key over both and the token's id, so PCP keeps no list and a restart
+changes nothing. `detect.ts` checks it with the request; one that does not
+fit counts as none. It goes to no tool, log or page, and only its hash is
+stored. The things said once keep to the connection, but the answers told
+(`answersKey`) go by the handle; the owner's phone knows sessions by
+conversation or connection only.
+
 **Whose request it is** (`clients/askers.ts`). A request keeps which session
 asked it (`permission_request.asked_by`: the kind of id and a hash of it), or
 null where nothing told. Another conversation's (both named by their client)
 is left out of the note and of `check_permission`'s list. Another
-connection's may be this session's own from before it connected again, and one
+connection's, or another handle's, may be this session's own from before it
+connected again or lost its handle, and one
 of an unknown session may be anyone's: neither is hidden, both are listed
 apart under a line saying that another session may have asked (`own: false`),
 to act on only with an id the session was given. The same request asked by a
 second session is nobody's alone, so it becomes unknown. A subagent that uses
 its parent's connection is its parent. The request's page shows the owner a
-short code of the session, the same for all it asks; nothing where unknown.
+short code of the session, the same for all it asks, with its app's own name
+and when it was first seen (`asker_ciphertext`); nothing where unknown.
 
 The note takes one query per answer, on
 the token's rows by `decidedAt` (an index of its own); the rows it names
@@ -7384,7 +7406,8 @@ It may also propose a token's name and its end (`rename_token`, `revoke_token`,
 nothing if the token was renamed, revoked or expired since. A token may be the
 one that asks, which the page says. The owner's phone is not among them.
 
-An answer that leaves a standing rule ("Always allow", "Allow for", or the
+An answer that leaves a standing rule ("Always allow", "Allow for", "Allow for
+this session" (for that session's requests), or the
 same for a site, an exit, scripts at a site or a secret at a site) also
 settles the asking token's other waiting requests that rule now covers
 (#211): `settleCovered` in `permissions.ts` reads each against the levels as
@@ -7474,8 +7497,18 @@ both go through; `resolveFetchAccess` for sites, which web fetch and the
 browser's page gate both go through) and lifts that to "allowed" until it
 ends. It never lifts a block, and when it ends the levels decide as they
 were, so a token's own "ask" over an "allowed" for all tokens asks again.
-The gateway has no sessions, and the conversation id some clients send is
-their own word and no authorization, so a time is what "for now" can mean. The token's page lists
+It covers every session of the token, which the page says.
+
+"Allow for this session" is offered beside it on a tool's call where PCP
+knows the one session that asked (`isOneSession`): a conversation its client
+names, or a session handle; never a connection, nor a request two sessions
+asked. It leaves a row in `api_token_session_allowance` (the token, the
+session's hash, the server and tool), read as the other is and only for that
+session's requests, and ends after `SESSION_ALLOW_MINUTES` (eight hours), as
+nothing says a session is over. The conversation id is its client's own word,
+so another client that holds the token could name it too: like every
+allowance it divides what the token may do, and gives the token nothing its
+owner did not allow it. The token's page lists
 them, and the owner can end one early; copying access removes the target's,
 cleanup removes the ended ones, and an export carries none (like kept
 results, they belong to the tokens a restore replaces).

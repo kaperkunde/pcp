@@ -473,7 +473,14 @@ waiting, with what came of your answer above it, until nothing is left.
 **Allow once** runs that one call, **Always allow** and
 **Block** also decide the calls after it, **Allow for** (15 minutes, an hour or
 eight hours) lets the calls after it run without asking until that time is up,
-and **Not now** runs nothing. What you allowed for a while is listed on the
+and **Not now** runs nothing. Those times cover every session of an assistant
+that uses the same access, also when several run at once. Where PCP knows which
+session asks, a tool's request says so (its app, a short code and when PCP first
+saw it) and also offers **Allow for this session**: that tool then runs without
+asking in that session alone, for eight hours at most. PCP knows it where the
+app names its conversation (ChatGPT, Codex) or the assistant passes back the
+session handle PCP gave it; a session that lost its handle is asked about again.
+What you allowed for a while is listed on the
 token's page under **Allowed for now**, where **End now** takes it back; it
 changes none of the token's settings and never lifts a block. A
 server, API, mail or calendar account an assistant proposes is only added once you

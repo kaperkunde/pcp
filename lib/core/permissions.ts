@@ -49,7 +49,12 @@ import {
   writeSavedAccess,
   type AccessAsk,
 } from "./access-requests"
-import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
+import {
+  allowSiteFor,
+  allowToolFor,
+  allowToolForSession,
+  parseAllowForMinutes,
+} from "./allowances"
 import { openRequestTool, sealedLevelName } from "./level-names"
 import { canRereadTools, type SyncResult } from "./catalogue"
 import {
@@ -256,11 +261,16 @@ import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
 import {
   type Asker,
+  askerCode,
   askerOf,
+  askerOfClient,
+  type AskingClient,
+  isOneSession,
   maybeAskedBy,
-  whose,
   type Whose,
+  whoseOfClient,
 } from "./clients/askers"
+import { conversationId, sessionStartedAt } from "./clients/sessions"
 import { placeholdersIn } from "./masked-placeholders"
 import { collectHandleIds, restoreKeptPlaceholders } from "./result-handles"
 import {
@@ -557,11 +567,12 @@ export type PermissionScope = {
   client?: SessionClient
 }
 
-type SessionClient = { sessionKey: string }
+/** The session, and its app's own name where it gave one. */
+type SessionClient = AskingClient & { name?: string }
 
 /** How a request stands to the session it is told to (clients/askers.ts). */
 const whoseRequest = (scope: PermissionScope, askedBy: Asker): Whose =>
-  scope.client ? whose(askerOf(scope.client.sessionKey), askedBy) : "own"
+  scope.client ? whoseOfClient(scope.client, askedBy) : "own"
 
 /**
  * A new server as an assistant asked for it; never a secret's value. With
@@ -850,6 +861,16 @@ export const defaultExecutor: PermissionExecutor = {
   syncTools: syncServerTools,
 }
 
+/** The session that asked, for the owner to know it by. */
+export type AskerShown = {
+  /** Short, the same for all it asks. */
+  code: string
+  /** Its app, in the app's own words. */
+  app: string | null
+  /** When PCP first saw it, as far as it knows. */
+  since: Date | null
+}
+
 export type PermissionView = {
   id: string
   kind: PermissionKind
@@ -858,6 +879,8 @@ export type PermissionView = {
   tokenName: string
   /** Which session of the token asked, where known (clients/askers.ts). */
   askedBy: Asker
+  /** That session as the owner's page shows it; null where not known. */
+  asker: AskerShown | null
   serverId: string | null
   serverName: string | null
   /** The server's kind, for the page's note on what allowing does. */
@@ -1789,6 +1812,97 @@ function sealGroupAsk(
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(group), `${aad(id)}:group`),
   )
+}
+
+/** What a request keeps of the session that asked it, beside its asker. */
+type AskerDetails = { app?: string; since?: string }
+
+/**
+ * The app and the first sight of the session asking: a handle says when it
+ * was made, a conversation is as old as its earliest request or as PCP
+ * remembers it.
+ */
+async function askerDetails(
+  scope: PermissionScope,
+  askedBy: Asker,
+): Promise<AskerDetails | null> {
+  const { client } = scope
+
+  if (!client || !askedBy) {
+    return null
+  }
+
+  let since = client.session?.since
+
+  if (!since && conversationId(client.sessionKey)) {
+    const earliest = await db().permissionRequest.findFirst({
+      where: { tokenId: scope.tokenId, askedBy },
+      orderBy: { createdAt: "asc" },
+    })
+    const kept = earliest && readAsker(scope.ctx, earliest)?.since
+
+    since = new Date(
+      Math.min(
+        sessionStartedAt(client.sessionKey),
+        kept?.getTime() ?? earliest?.createdAt.getTime() ?? Infinity,
+      ),
+    )
+  }
+
+  return {
+    ...(client.name ? { app: client.name } : {}),
+    ...(since ? { since: since.toISOString() } : {}),
+  }
+}
+
+function readAsker(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "askedBy" | "askerCiphertext">,
+): AskerShown | null {
+  const code = askerCode(row.askedBy)
+
+  if (!code) {
+    return null
+  }
+
+  const details = row.askerCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.askerCiphertext),
+          `${aad(row.id)}:asker`,
+        ),
+      ) as AskerDetails)
+    : {}
+
+  return {
+    code,
+    app: details.app ? visible(details.app, { oneLine: true }) : null,
+    since: details.since ? new Date(details.since) : null,
+  }
+}
+
+/**
+ * A call's answers with "Allow for this session" after "Allow for", where
+ * that is offered and PCP knows the one session that asked.
+ */
+function withSessionAnswer(
+  row: Pick<PermissionRequest, "askedBy">,
+  decisions: Array<{ value: PermissionDecision; label: string }>,
+): Array<{ value: PermissionDecision; label: string }> {
+  return isOneSession(row.askedBy)
+    ? decisions.flatMap((decision) =>
+        decision.value === "allow_for"
+          ? [
+              decision,
+              {
+                value: "allow_session" as const,
+                label: "Allow for this session",
+              },
+            ]
+          : [decision],
+      )
+    : decisions
 }
 
 function sealFolderAsk(
@@ -3010,6 +3124,7 @@ async function toView(
     tokenId: row.tokenId,
     tokenName: row.token.name,
     askedBy: row.askedBy,
+    asker: readAsker(ctx, row),
     serverId: row.serverId,
     serverName: row.server?.name ?? null,
     serverKind: row.server?.kind ?? null,
@@ -3056,9 +3171,12 @@ async function toView(
       : kind === "call" && readFolderAsk(ctx, row)
         ? folderDecisions(readFolderAsk(ctx, row)!)
         : kind === "call" && readGroupAsk(ctx, row)
-          ? groupDecisions(
-              readGroupAsk(ctx, row)!,
-              await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
+          ? withSessionAnswer(
+              row,
+              groupDecisions(
+                readGroupAsk(ctx, row)!,
+                await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
+              ),
             )
           : proposalYes(kind, readArgs(ctx, row))
             ? decisionsFor(kind).map((decision) =>
@@ -3122,7 +3240,9 @@ async function toView(
                               ? { ...decision, label: "Save it" }
                               : decision,
                           )
-                      : decisionsFor(kind),
+                      : kind === "call"
+                        ? withSessionAnswer(row, decisionsFor(kind))
+                        : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -3623,7 +3743,7 @@ export async function withPermission(
   const { target, args } = describeAsk(ask)
   const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
   const now = new Date()
-  const askedBy = askerOf(scope.client?.sessionKey)
+  const askedBy = askerOfClient(scope.client)
 
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
@@ -3699,10 +3819,11 @@ export async function withPermission(
     // alone, so neither is told that it is.
     await db().permissionRequest.updateMany({
       where: { id, vaultId: scope.ctx.vaultId, askedBy: { not: askedBy } },
-      data: { askedBy: null },
+      data: { askedBy: null, askerCiphertext: null },
     })
   } else {
     id = newId()
+    const details = await askerDetails(scope, askedBy)
     const requestServerId =
       ask.kind === "call"
         ? ask.server.id
@@ -3762,6 +3883,17 @@ export async function withPermission(
         argsHash,
         targetKey: key,
         askedBy,
+        ...(details
+          ? {
+              askerCiphertext: asBytes(
+                encryptString(
+                  scope.ctx.dek,
+                  JSON.stringify(details),
+                  `${aad(id)}:asker`,
+                ),
+              ),
+            }
+          : {}),
         expiresAt: new Date(now.getTime() + PERMISSION_TTL_MS),
       },
     })
@@ -3828,7 +3960,12 @@ export async function withPermission(
       details: await approvalDetails(scope.ctx, ask, view),
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
-      asker: view.askedBy,
+      // The phone knows its sessions by connection or conversation, never by
+      // a handle (voice/channel.ts), so this session's own is told as that.
+      asker:
+        view.askedBy === askedBy
+          ? askerOf(scope.client?.sessionKey)
+          : view.askedBy,
     })
   }
 
@@ -4387,8 +4524,8 @@ export async function decidePermission(
 
   const kind = row.kind as PermissionKind
   // Only a tool call (for the tool) and a web request (for the site) have
-  // "always", "allow_for" and "block": any other answer is about this one
-  // request.
+  // "always", "allow_for" and "block" (and "allow_session", offered with
+  // "allow_for" on a call): any other answer is about this one request.
   const settles =
     kind === "call" ||
     kind === "fetch" ||
@@ -4418,10 +4555,19 @@ export async function decidePermission(
   const groupAnswers = groupAsk !== null && !groupAsk.perValue
   const forValue = choice === "always_value" || choice === "block_value"
 
+  // One session's: a call's, where PCP still knows it as the only one that
+  // asked. Else offered as "Allow for" is.
+  const session =
+    choice === "allow_session" && kind === "call" && isOneSession(row.askedBy)
+      ? row.askedBy
+      : null
+
   if (
     !(forValue
       ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
-      : decisionsFor(kind).some((offered) => offered.value === choice)) ||
+      : session !== null ||
+        decisionsFor(kind).some((offered) => offered.value === choice)) ||
+    (session !== null && (groupAnswers || folderAsk !== null)) ||
     (groupAnswers && choice === "allow_for") ||
     (folderAsk !== null && choice === "allow_for") ||
     ((groupAsk?.unreadable === true || groupAsk?.mixed === true) &&
@@ -4854,6 +5000,14 @@ export async function decidePermission(
     await allowSiteFor(ctx, row.tokenId, host, allowFor)
   } else if (allowFor && row.serverId) {
     await allowToolFor(ctx, row.tokenId, row.serverId, row.toolName, allowFor)
+  } else if (session && row.serverId) {
+    await allowToolForSession(
+      ctx,
+      row.tokenId,
+      session,
+      row.serverId,
+      row.toolName,
+    )
   }
 
   // One winner, however many answers race for it.
@@ -5266,7 +5420,10 @@ export async function decidePermission(
   // requests it covers, as if each had been allowed once (#211).
   if (
     settles &&
-    (choice === "always" || choice === "allow_for" || choice === "always_value")
+    (choice === "always" ||
+      choice === "allow_for" ||
+      choice === "allow_session" ||
+      choice === "always_value")
   ) {
     const also = await settleCovered(ctx, row, publicUrl, executor)
 
@@ -6884,7 +7041,7 @@ export function anotherSessionNote(
     case "other":
       return "Another conversation using this access asked this, not yours: leave it to that one."
     case "apart":
-      return "This was asked over another connection with this access: another session's, unless you asked it yourself before reconnecting. If you did not, leave it to that one."
+      return "This was asked over another connection with this access: another session's, unless you asked it yourself before reconnecting or losing your session handle. If you did not, leave it to that one."
     default:
       return null
   }

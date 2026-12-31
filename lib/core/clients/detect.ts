@@ -8,6 +8,7 @@ import {
   type ClientProfile,
   type ClientProfileId,
 } from "./profiles"
+import { readSessionHandle, type KnownSession } from "./session-handle"
 import {
   connectionKey,
   conversationKey,
@@ -51,10 +52,17 @@ export type DetectedClient = {
   version?: string
   /** The session the request belongs to (sessions.ts). */
   sessionKey: string
+  /**
+   * The session handle the request passed, checked (session-handle.ts); none
+   * where the client names its conversation itself.
+   */
+  session?: KnownSession
 }
 
 /** The token's side of detection, as ResolvedToken carries it. */
 export type TokenClient = {
+  /** The vault, whose key a session handle is checked with. */
+  ctx?: VaultContext
   tokenId: string
   /** The owner's choice; null detects. */
   clientProfile: ClientProfileId | null
@@ -158,6 +166,11 @@ export function detectClient(
       ? connectionKey(token.tokenId, request.connection)
       : sessionKey(token.tokenId, client?.name ?? detected.id)
 
+  const session =
+    token.ctx && !request.conversation
+      ? readSessionHandle(token.ctx.dek, token.tokenId, request.session)
+      : null
+
   if (request.initialize) {
     startSession(key)
   }
@@ -169,6 +182,7 @@ export function detectClient(
     ...(client?.name ? { name: client.name } : {}),
     ...(client?.version ? { version: client.version } : {}),
     sessionKey: key,
+    ...(session ? { session } : {}),
   }
 }
 
