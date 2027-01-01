@@ -59,6 +59,18 @@ export const HEALTH_WAIT_MS = 90_000
 export const HEALTH_INTERVAL_MS = 1_500
 /** One health check. */
 export const HEALTH_REQUEST_TIMEOUT_MS = 5_000
+/**
+ * An update that starts the new container beside the old one (beside.ts):
+ * how long one with no health check and nothing to read must stay up to
+ * count as working.
+ */
+export const BESIDE_STEADY_MS = 5_000
+/** How long what is under way on the old container may take to finish. */
+export const BESIDE_DRAIN_MS = 60_000
+/** With nothing open to it for this long, nothing is under way. */
+export const BESIDE_QUIET_MS = 1_000
+/** How long the old one, with nothing under way, gets to stop by itself. */
+export const BESIDE_STOP_GRACE_SECONDS = 10
 /** What PCP reads of a health check's answer before it lets go of it. */
 export const HEALTH_BODY_BYTES = 64 * 1024
 /**

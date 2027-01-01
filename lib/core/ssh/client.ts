@@ -421,6 +421,8 @@ type Pooled = {
   /** The address the socket connected to: the exit's own, from its side too. */
   remoteAddress: string | null
   channels: number
+  /** What openChannel opened of them, by where it goes ("address:port"). */
+  goingTo: Map<string, number>
   idleTimer: NodeJS.Timeout | null
   closed: boolean
 }
@@ -503,6 +505,7 @@ async function connectPooled(
     client,
     remoteAddress: socket?.remoteAddress ?? null,
     channels: 0,
+    goingTo: new Map(),
     idleTimer: null,
     closed: false,
   }
@@ -585,6 +588,20 @@ export function sshConnectionAddress(
   return entry && !entry.closed ? entry.remoteAddress : null
 }
 
+/** How many channels are open through `name` to an address and port now. */
+export function openChannelsTo(
+  name: string,
+  host: string,
+  port: number,
+): number {
+  return [...pool().open.values()]
+    .filter((entry) => !entry.closed && entry.key.startsWith(`${name}\n`))
+    .reduce(
+      (sum, entry) => sum + (entry.goingTo.get(`${host}:${port}`) ?? 0),
+      0,
+    )
+}
+
 /** Closes every exit connection for `name` (an SSH server changed or went). */
 export function closeSshConnections(name: string): void {
   for (const entry of [...pool().open.values()]) {
@@ -621,7 +638,9 @@ export async function openChannel(
     )
   }
 
+  const where = `${host}:${port}`
   entry.channels++
+  entry.goingTo.set(where, (entry.goingTo.get(where) ?? 0) + 1)
   if (entry.idleTimer) clearTimeout(entry.idleTimer)
   entry.idleTimer = null
   let counted = true
@@ -629,6 +648,9 @@ export async function openChannel(
     if (!counted) return
     counted = false
     entry.channels = Math.max(0, entry.channels - 1)
+    const left = (entry.goingTo.get(where) ?? 1) - 1
+    if (left > 0) entry.goingTo.set(where, left)
+    else entry.goingTo.delete(where)
     idleLater(entry)
   }
 

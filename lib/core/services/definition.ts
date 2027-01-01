@@ -1161,7 +1161,28 @@ export function reachUrl(
   return `http://${host.includes(":") ? `[${host}]` : host}:${published.host}`
 }
 
-/** The volume's name on the host. */
+/**
+ * What the second of a service's two containers is called while an update
+ * runs the new one beside the old (beside.ts). No container PCP names
+ * otherwise has two hyphens in a row (slugify).
+ */
+const BESIDE = "--next"
+
+/** The name of the service's other container: beside the one named. */
+export function besideName(containerName: string): string {
+  return containerName.endsWith(BESIDE)
+    ? mainName(containerName)
+    : `${containerName}${BESIDE}`
+}
+
+/** The name the service's container has when no update is under way. */
+export function mainName(containerName: string): string {
+  return containerName.endsWith(BESIDE)
+    ? containerName.slice(0, -BESIDE.length)
+    : containerName
+}
+
+/** The volume's name on the host, whichever name its container has now. */
 export function volumeOnHost(containerName: string, volume: string): string {
-  return `${containerName}-${volume}`
+  return `${mainName(containerName)}-${volume}`
 }

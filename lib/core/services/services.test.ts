@@ -5372,7 +5372,7 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
 
       const answer = await update()
       expect(answer.isError).toBe(true)
-      expect(answer.text).toMatch(/put the image from before back/)
+      expect(answer.text).toMatch(/runs the image from before/)
       expect(container()).toMatchObject({ image: OLD, state: "running" })
       expect(await db().permissionRequest.count()).toBe(0)
 

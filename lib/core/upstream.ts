@@ -32,7 +32,12 @@ import { admitSecretUse } from "./browser-secrets"
 import { callBrowserTool } from "./browser/call"
 import { syncBrowserTools } from "./browser/server"
 import { isOwnerNeeded, type SecretTyper } from "./browser/types"
-import { callEndpointTool, syncEndpointTools } from "./endpoints"
+import {
+  callEndpointTool,
+  downloadSpec,
+  generateEndpointTools,
+  syncEndpointTools,
+} from "./endpoints"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
 import { callCalendarTool, syncCalendarTools } from "./caldav/accounts"
 import { callMailTool, syncMailTools } from "./mail/accounts"
@@ -50,6 +55,7 @@ import { GITHUB_SIGNIN_SECRET } from "./repos/limits"
 import {
   ensureSshConnection,
   openChannel,
+  openChannelsTo,
   openSftp,
   sshConnectionAddress,
   sshExec,
@@ -131,6 +137,7 @@ import {
   statusWords,
   stoppedServiceMessage,
   syncServiceTools,
+  runsBeside,
   updatedDefinition,
   writeServiceDefinition,
   type LaunchResult,
@@ -159,6 +166,7 @@ import {
   type UpdateLook,
   type UpdateRecord,
 } from "./services/auto-updates"
+import { BesideFailed, settleBeside, updateBeside } from "./services/beside"
 import {
   requireBasis,
   requireChangeable,
@@ -3061,7 +3069,16 @@ function transportSignIn(
 export async function openUpstream(
   ctx: VaultContext,
   server: OpenServer,
-  { publicUrl, renew = false }: { publicUrl: string; renew?: boolean },
+  {
+    publicUrl,
+    renew = false,
+    reach: given,
+  }: {
+    publicUrl: string
+    renew?: boolean
+    /** The way in, where the service's rows do not say it yet (readTrial). */
+    reach?: Pick<SendOptions, "dial">
+  },
 ): Promise<UpstreamConnection> {
   const provider =
     server.authType === "oauth"
@@ -3082,7 +3099,7 @@ export async function openUpstream(
   // A service's MCP server is reached through its SSH server; a public-only
   // server's requests, and its OAuth requests (the SDK makes those through
   // this too), reach public addresses only.
-  const tunnel = await serviceTunnel(ctx, server, publicUrl)
+  const tunnel = given ?? (await serviceTunnel(ctx, server, publicUrl))
   const reach = tunnel
     ? checkedFetch(tunnel, { followRedirects: true })
     : (serverFetch(server) ?? fetch)
@@ -5116,6 +5133,7 @@ async function serviceConnection(
   host: ServiceHost
   loopback: NonNullable<ServiceAccess["loopback"]>
   forward: NonNullable<ServiceAccess["forward"]>
+  channelsTo: NonNullable<ServiceAccess["channelsTo"]>
 }> {
   requireFeature("services")
 
@@ -5154,6 +5172,7 @@ async function serviceConnection(
       }),
     forward: (address, port, signal) =>
       openChannel(host.id, target, identity, address, port, { signal }),
+    channelsTo: (address, port) => openChannelsTo(host.id, address, port),
   }
 }
 
@@ -5258,6 +5277,10 @@ async function serviceAccess(
             rereadRegisteredTools(ctx, remade, { publicUrl, byOwner }),
         }
       : {}),
+    readTrial: (trial, registered) =>
+      readTrial(ctx, trial, registered, publicUrl),
+    channelsTo: connection.channelsTo,
+    identityOf: publicationIdentity(ctx),
   }
 }
 
@@ -5293,6 +5316,51 @@ async function rereadRegisteredTools(
       : `${loaded.server.name} was made again, but PCP could not read its tools yet: ${sync.message}`
   } catch (error) {
     return `${loaded.server.name} was made again, but PCP could not read its tools yet: ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
+/**
+ * Reads what a service registered from a container that is not the
+ * service's yet (services/beside.ts), as its tools are read, and stores
+ * nothing. Throws when that does not work.
+ */
+async function readTrial(
+  ctx: VaultContext,
+  trial: LoadedService,
+  registered: OpenServer,
+  publicUrl: string,
+): Promise<void> {
+  const { dial } = await tunnelToService(ctx, trial, registered.name, publicUrl)
+
+  if (registered.kind === "openapi") {
+    if (registered.specSource === "url" && registered.specUrl) {
+      const { text } = await downloadSpec(registered, { dial })
+      generateEndpointTools(text, {
+        readOnly: registered.readOnly,
+        authHeaderNames: [],
+        patches: [],
+      })
+    }
+    return
+  }
+
+  const connection = await openUpstream(ctx, registered, {
+    publicUrl,
+    reach: { dial },
+  })
+
+  try {
+    await connection.client.listTools(undefined, {
+      timeout: CONNECT_TIMEOUT_MS,
+    })
+  } catch (error) {
+    throw new Error(
+      makeRedactor(await connection.secrets()).text(
+        error instanceof Error ? error.message : String(error),
+      ),
+    )
+  } finally {
+    await connection.close()
   }
 }
 
@@ -5361,6 +5429,7 @@ async function tunnelToService(
       loaded.publish,
       connection.host.address,
       connection.forward,
+      loaded.server.id,
     ),
     sshHost: connection.host.address,
   }
@@ -5779,6 +5848,7 @@ export async function runServiceAction(
   options: ServiceOptions,
 ): Promise<ServiceStatus> {
   return serviceTurn(id, async () => {
+    await tidyBeside(ctx, id, options).catch(() => {})
     const loaded = await loadService(ctx, id)
     return serviceActionOn(
       loaded,
@@ -5819,11 +5889,11 @@ async function remakeService(
 }
 
 /**
- * A new image pinned and the container made again (services.ts
+ * A new image pinned and a container made from it (services.ts
  * updatedDefinition): the newest of the definition's source, the image an
  * approved proposal names, or for one built from a repository, a commit.
  * One that does not come up healthy is taken back: the image that ran runs
- * again and the definition is as it was, as with an automatic update.
+ * and the definition is as it was, as with an automatic update.
  */
 export async function updateService(
   ctx: VaultContext,
@@ -5864,36 +5934,18 @@ export async function updateService(
             console.error("[services] could not note an update", error),
           )
 
-    // The same image again: there is no other to go back to.
-    if (!changed && from === pinned) {
-      const status = await recreateServiceOn(before, access)
-      // One built there and gone since was built again, and pinned.
-      const image = before.definition.image ?? ""
-      await record(image, "updated")
-      return { status, image, changed: image !== pinned }
-    }
-
-    if (!changed) {
-      // Pinned by another service's update: had before anything is touched.
-      await haveImage(before, access)
-      await lookAtFolders(before, access)
-    }
-
     try {
-      const { status, image } = await remakeOrUndo(
+      const { status, image } = await updateTo(
         ctx,
         before,
-        async () => {
-          if (changed) {
-            await writeServiceDefinition(ctx, id, definition)
-          }
-        },
-        options,
-        from,
+        definition,
+        { ...options, byOwner: true },
+        ran ?? undefined,
       )
       await record(image, "updated")
       return { status, image, changed: changed || image !== pinned }
     } catch (error) {
+      // Only one that got as far as a container.
       if (error instanceof ChangeUndone) {
         await record(
           definition.image ?? "",
@@ -5904,6 +5956,90 @@ export async function updateService(
       throw error
     }
   })
+}
+
+/**
+ * Moves a service to a definition whose image, had on its SSH server, may
+ * be another: beside the container that runs where it can be
+ * (services/beside.ts), else in its place. A failure after the service's
+ * containers were touched is a ChangeUndone. In the service's turn only.
+ */
+async function updateTo(
+  ctx: VaultContext,
+  before: LoadedService,
+  /** `before.definition` itself when it stays. */
+  definition: ServiceDefinition,
+  options: ServiceOptions,
+  /** The image it ran, where that is not the one its definition pins. */
+  ran = before.definition.image,
+): Promise<{ status: ServiceStatus; image: string }> {
+  const access = await requireAccess(ctx, before, {
+    ...options,
+    byOwner: options.byOwner ?? true,
+    bindGenerated: true,
+  })
+  const made = await updateBeside(before, definition, access).catch((error) => {
+    throw error instanceof BesideFailed
+      ? new ChangeUndone(error.code, error.message, true)
+      : error
+  })
+
+  if (made.status) {
+    return made
+  }
+
+  const noted = (status: ServiceStatus): ServiceStatus =>
+    made.note
+      ? { ...status, note: [made.note, status.note].filter(Boolean).join(" ") }
+      : status
+  const changed = definition !== before.definition
+
+  // The same image again: there is no other to go back to.
+  if (!changed && ran === definition.image) {
+    const status = await recreateServiceOn(before, access)
+    // One built there and gone since was built again, and pinned.
+    return { status: noted(status), image: before.definition.image ?? "" }
+  }
+
+  // What can fail before the running container is touched does so here.
+  if (!changed) {
+    // Pinned by another service's update, so perhaps not had here yet.
+    await haveImage(before, access)
+  }
+  await lookAtFolders(before, access, definition.image)
+
+  const { status, image } = await remakeOrUndo(
+    ctx,
+    before,
+    async () => {
+      if (changed) {
+        await writeServiceDefinition(ctx, before.server.id, definition)
+      }
+    },
+    options,
+    ran,
+  )
+  return { status: noted(status), image }
+}
+
+/**
+ * Takes away what an update that PCP did not finish left on the SSH server
+ * (services/beside.ts settleBeside). In the service's turn only.
+ */
+async function tidyBeside(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+): Promise<void> {
+  const loaded = await loadService(ctx, id)
+
+  if (runsBeside({ ...loaded, intent: "running" })) {
+    const access = await serviceAccess(ctx, loaded, options)
+
+    if (access) {
+      await settleBeside(loaded, access)
+    }
+  }
 }
 
 // ---- Updates PCP makes by itself (services/auto-updates.ts) -------------------
@@ -6131,13 +6267,7 @@ async function lookAndUpdate(
     await changeLog(ctx, id, () => ({ pending: { from, to } }))
 
     try {
-      await changeAndRemake(
-        ctx,
-        was,
-        () =>
-          writeServiceDefinition(ctx, id, { ...before.definition, image: to }),
-        options,
-      )
+      await updateTo(ctx, was, { ...before.definition, image: to }, options)
     } catch (error) {
       if (!(error instanceof ChangeUndone)) {
         // Nothing was touched yet.
@@ -6683,6 +6813,7 @@ export async function removeService(
   options: ServiceOptions,
 ): Promise<string> {
   return serviceTurn(id, async () => {
+    await tidyBeside(ctx, id, options).catch(() => {})
     const loaded = await loadService(ctx, id)
     const made = await generatedSecretsOf(ctx, loaded.env)
     const said = await removeServiceOn(
@@ -6813,7 +6944,20 @@ export async function reconcileServices(
 
   return reconcileServicesWith(
     ctx,
-    (loaded) => serviceAccess(ctx, loaded, { publicUrl, bindGenerated: true }),
+    async (loaded) => {
+      const { id } = loaded.server
+
+      // What an update left when PCP stopped in the middle of it; not while
+      // one is under way, whose containers are its own.
+      if (runsBeside(loaded) && !serviceTurns().turns.has(id)) {
+        await serviceTurn(id, () => tidyBeside(ctx, id, { publicUrl })).catch(
+          (error) =>
+            console.error("[services] could not tidy up an update", error),
+        )
+      }
+
+      return serviceAccess(ctx, loaded, { publicUrl, bindGenerated: true })
+    },
     options,
   ).catch(() => ({ started: [] }))
 }

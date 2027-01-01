@@ -2,6 +2,8 @@ import { hkdfSync } from "node:crypto"
 import { Readable } from "node:stream"
 import type { ReadableStream as NodeWebStream } from "node:stream/web"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import type { VaultContext } from "../context"
 import {
   asBytes,
@@ -255,27 +257,76 @@ async function sealTarget(
       return false
     }
 
-    const secret = decryptString(
-      ctx.dek,
-      Buffer.from(row.secret),
-      secretAad(row.id),
-    )
-
-    await tx.servicePublication.update({
-      where: { id: row.id },
-      data: {
-        basis,
-        target: asBytes(
-          encryptString(
-            publicationKey(secret, row.id),
-            JSON.stringify(target),
-            targetAad(row.id),
-          ),
-        ),
-      },
-    })
+    await writeTarget(ctx, tx, row, basis, target)
     return true
   })
+}
+
+async function writeTarget(
+  ctx: VaultContext,
+  tx: Prisma.TransactionClient,
+  row: { id: string; secret: Uint8Array },
+  basis: string,
+  target: PublicationTarget,
+): Promise<void> {
+  const secret = decryptString(
+    ctx.dek,
+    Buffer.from(row.secret),
+    secretAad(row.id),
+  )
+
+  await tx.servicePublication.update({
+    where: { id: row.id },
+    data: {
+      basis,
+      target: asBytes(
+        encryptString(
+          publicationKey(secret, row.id),
+          JSON.stringify(target),
+          targetAad(row.id),
+        ),
+      ),
+    },
+  })
+}
+
+/** What a service's rows say it is, to see whether they changed since. */
+export async function serviceBasis(
+  serverId: string,
+  client: Prisma.TransactionClient = db(),
+): Promise<string | null> {
+  const row = await client.serviceSpec.findUnique({
+    where: { serverId },
+    select: BASIS_SELECT,
+  })
+
+  return row && publicationBasis(row)
+}
+
+/**
+ * For a write of a service's rows that leaves its public address answering:
+ * reads where the service is to be (`loaded`) before the transaction; what
+ * comes back seals that, called in the transaction after the rows' write.
+ */
+export async function publicationFollower(
+  loaded: LoadedService,
+  identityOf: IdentityOf,
+): Promise<(tx: Prisma.TransactionClient) => Promise<void>> {
+  const serverId = loaded.server.id
+  const target = (await isPublished(serverId))
+    ? await targetOf(loaded, identityOf)
+    : null
+
+  return async (tx) => {
+    const row = target
+      ? await tx.servicePublication.findUnique({ where: { serverId } })
+      : null
+    const basis = row ? await serviceBasis(serverId, tx) : null
+
+    if (target && row && basis) {
+      await writeTarget(loaded.ctx, tx, row, basis, target)
+    }
+  }
 }
 
 /**

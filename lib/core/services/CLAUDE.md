@@ -74,8 +74,8 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
   (`basis`); never for a built one. An update that does not come up healthy,
-  the owner's own too, puts the image that ran and the definition back
-  (`upstream.ts remakeOrUndo`). Only where the owner allows the token
+  the owner's own too, leaves the image that ran running and the definition as
+  it was (`upstream.ts updateTo`). Only where the owner allows the token
   that tool (its own level read in `upstream.ts`, never the gateway's lifted
   one) and turned automatic updates on does the call first look at once
   (`updateServiceNow`, once a minute a service) and deploy what their choice
@@ -97,7 +97,16 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   owner's "Look now" or an allowed `update`, only a digest whose signed provenance cosign verified against that choice
   (`provenance.ts`; never a tag, a label or what the image says), newer
   than what runs, asking for nothing more (`addedNeeds`), through
-  `changeAndRemake`, which puts the old image back. Anything else is held
+  `updateTo`, as the owner's own update, which leaves or puts the old image
+  back when the new one does not come up. An update runs the new container
+  beside the old one (`services/beside.ts`) only where `runsBeside` says two
+  at once are safe: no volume, no folder it writes, no host port the owner
+  named, nothing without a port, never an exit. Nothing of the service's rows
+  changes before the new one is proven (healthy, and what it registered
+  read from it), then all of it in one transaction, its public address
+  included, so PCP may stop at any point; what is left is found by name and
+  label (`settleBeside`), in the service's turn only. Any other service is
+  stopped first: two containers never write one volume. Anything else is held
   for the owner: page and bell, never deployed. The choice is the owner's
   column and the log PCP's, never written together. Whatever makes a
   container again runs in `upstream.ts serviceTurn`, never one in another. Status is read only inside a request (page, `check_server`, a failing call), never

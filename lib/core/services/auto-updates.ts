@@ -54,7 +54,7 @@ import { loadService, type LoadedService } from "./services"
  * Else the service runs on as it is and the image is held: shown on the
  * service's page and in the bell, where the owner runs it or does not. Only
  * the pinned digest changes. One that does not come up healthy is taken
- * back (upstream.ts changeAndRemake) and not tried again by itself.
+ * back (upstream.ts updateTo) and not tried again by itself.
  *
  * The choice and the log are columns with one writer each, sealed: a pause
  * during an update is never undone by what the update writes.
@@ -243,7 +243,7 @@ export async function recordOwnUpdate(
 /** Why an image that was tried is held. */
 export function failedReason(restored: boolean): string {
   return restored
-    ? "It did not come up healthy, so PCP put the image from before back. PCP does not try it again by itself."
+    ? "It did not come up healthy, so the service runs the image from before. PCP does not try it again by itself."
     : "It did not come up healthy, and the image from before did not either: look at the service."
 }
 
