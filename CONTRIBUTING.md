@@ -113,8 +113,9 @@ the failed job attaches the app. A Mac of the organization's own can stand in
 for GitHub's macOS runners when they are short
 ([desktop/README.md](desktop/README.md#a-mac-of-our-own-as-backup)).
 
-The same run builds the container image from the tag, for amd64 and arm64,
-and pushes it to `ghcr.io/kaperkunde/pcp` as `<version>` and `latest`, which
+The same run builds the container image from the tag, for amd64 and arm64
+(each on a runner of its own kind, then joined in one manifest list, which
+gets the tags), and pushes it to `ghcr.io/kaperkunde/pcp` as `<version>` and `latest`, which
 `install.sh` and `docker-compose.yaml` pull, and run_code's sandbox
 (`sandbox/`) to `ghcr.io/kaperkunde/pcp-sandbox` the same way, which
 `docker-compose.sandbox.yaml` pulls. It is held to the same rule: a
@@ -128,7 +129,8 @@ The same build also pushes the hosted image pcp.gg runs (the Dockerfile's
 `latest-hosted` and, from develop, `develop-hosted`, signed and attested like
 the others; the release run tells pcp.gg its digest.
 
-The images are signed by the job that pushed them (`build-images.yml`):
+The images are signed by the job that joined and tagged them
+(`build-images.yml`):
 cosign, keyless, with the run's GitHub OIDC token, over each image's digest
 and each platform's (`--recursive`), and GitHub's build provenance is
 attested and pushed beside them (`id-token: write` and `attestations: write`,
