@@ -54,9 +54,16 @@ const chosen = z.strictObject({
   connectors: z.literal(false).optional(),
 })
 
+/** The same where a session can start without a repository. */
+const chosenFreely = chosen.extend({
+  repo: z.string().optional(),
+  branch: z.string().optional(),
+})
+
 export async function startFakeSessions({
   choices = false,
-}: { choices?: boolean } = {}): Promise<FakeSessions> {
+  repoOptional = false,
+}: { choices?: boolean; repoOptional?: boolean } = {}): Promise<FakeSessions> {
   const fake: FakeSessions = {
     url: "",
     calls: [],
@@ -98,7 +105,9 @@ export async function startFakeSessions({
         {
           description: `${name} of the fake sessions service.`,
           inputSchema: (choices && name === "start_session"
-            ? chosen
+            ? repoOptional
+              ? chosenFreely
+              : chosen
             : choices && name === "list_environments"
               ? z.strictObject({
                   limit: z.number().int().min(1).max(100).default(50),

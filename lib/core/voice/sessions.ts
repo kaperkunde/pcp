@@ -536,7 +536,8 @@ export async function recentRepos(
 }
 
 export type StartInput = SessionTaskInput & {
-  repo: string
+  /** Null: a session without one, where the service can start that. */
+  repo: string | null
   branch: string | null
   title: string | null
   /** Null and left out: the default one, as every app before could. */
@@ -567,6 +568,7 @@ type InputSchema = {
     string,
     { const?: unknown; enum?: unknown[]; default?: unknown }
   >
+  required?: unknown
   additionalProperties?: unknown
 }
 
@@ -582,7 +584,7 @@ async function inputSchemaOf(
   ) as InputSchema
 }
 
-/** The arguments beyond the core that a service's start_session takes. */
+/** What a service's start_session takes beyond the core, and must have. */
 export async function startTakes(
   scope: VoiceScope,
   server: GatewayServer,
@@ -590,6 +592,8 @@ export async function startTakes(
   connectors: boolean
   model: boolean
   environment: boolean
+  /** It starts no session without a repository. */
+  needsRepo: boolean
   /** The branch a start without one is on, where the service says. */
   defaultBranch: string | null
 }> {
@@ -603,7 +607,36 @@ export async function startTakes(
       : schema.additionalProperties !== false,
     model: model !== undefined,
     environment: environment_id !== undefined,
+    needsRepo:
+      Array.isArray(schema.required) && schema.required.includes("repo"),
     defaultBranch: typeof branch?.default === "string" ? branch.default : null,
+  }
+}
+
+/** Why this service starts no session without a repository, or null. */
+export const repoRefusal = (
+  server: GatewayServer,
+  repo: string | null,
+  { needsRepo }: { needsRepo: boolean },
+): string | null =>
+  repo === null && needsRepo
+    ? `${server.name} starts a session only on a repository: choose one.`
+    : null
+
+/** A branch is one of a repository: without that, PCP refuses it. */
+export function requireRepoOfBranch({
+  repo,
+  branch,
+}: {
+  repo: string | null
+  branch: string | null
+}): void {
+  if (repo === null && branch) {
+    throw new VoiceError(
+      "validation",
+      "A branch needs its repository: choose one, or leave the branch out.",
+      { field: "branch" },
+    )
   }
 }
 
@@ -657,7 +690,11 @@ export async function environmentAt(
   ask: EnvironmentAsk,
   waitMs: number,
 ): Promise<{ fit: EnvironmentFit; left: Left | null }> {
-  if (!(await startTakes(scope, server)).environment) {
+  // Without a repository there is none to fit: the service has its own.
+  if (
+    (ask.repo === null && ask.environmentId === null) ||
+    !(await startTakes(scope, server)).environment
+  ) {
     return { fit: { state: "ready", environment: null }, left: null }
   }
 
@@ -693,7 +730,12 @@ export async function environmentBlocker(
   { repo, branch }: EnvironmentAsk,
   { code, environments }: Extract<EnvironmentFit, { state: "blocked" }>,
 ) {
-  const where = branch ? `${repo} on ${branch}` : repo
+  const where =
+    repo === null
+      ? "a session without a repository"
+      : branch
+        ? `${repo} on ${branch}`
+        : repo
   const service = await serviceBehind(scope.ctx, server.id)
 
   return {
@@ -728,7 +770,7 @@ async function requireEnvironment(
 
   const ask = {
     repo: input.repo,
-    branch: input.branch ?? defaultBranch,
+    branch: input.branch ?? (input.repo === null ? null : defaultBranch),
     environmentId: input.environmentId ?? null,
   }
   const { fit } = await environmentAt(scope, server, ask, START_LOOK_TIMEOUT_MS)
@@ -767,6 +809,10 @@ async function doStart(
 
   if (!started) {
     const takes = await startTakes(scope, server)
+    const noRepo = repoRefusal(server, input.repo, takes)
+
+    if (noRepo) throw new VoiceError("validation", noRepo, { field: "repo" })
+    requireRepoOfBranch(input)
 
     if (
       (input.model && !takes.model) ||
@@ -783,7 +829,8 @@ async function doStart(
       server.id,
       "start_session",
       {
-        repo: input.repo,
+        // Left out, never null: that is how a service takes a start without.
+        ...(input.repo === null ? {} : { repo: input.repo }),
         task: sessionTask(input),
         ...(input.branch ? { branch: input.branch } : {}),
         ...(input.title ? { title: input.title } : {}),
@@ -1069,6 +1116,10 @@ function afterFailure(
   // of their answer first.
   if (asked && provider) return { asked, provider }
   if (code === "needs_owner") return undefined
+  // PCP refused a field itself and sent nothing: what was before still holds.
+  if (error instanceof VoiceError && code === "validation") {
+    if ("field" in error.extra) return before
+  }
   // What they allowed still runs, or it started before: never another one.
   if (code === "timeout" && before && "asked" in before) return before
   if (code === "conflict") return before

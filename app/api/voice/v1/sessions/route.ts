@@ -26,7 +26,8 @@ export const dynamic = "force-dynamic"
 
 const START = z.object({
   voice_id: z.string().regex(VOICE_ID),
-  repo: REPO,
+  // Null: a session without a repository.
+  repo: REPO.nullable(),
   branch: line(200).nullable(),
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),
