@@ -26,7 +26,7 @@ import {
  * channel with its turns, lines, status and waiting words (channel.ts), the
  * plain chats (chat-store.ts), the files the owner sent along (files.ts), and the phone's requests that carry
  * them. Then the sessions it started, which
- * their service deletes or, where it cannot, archives; what does not go is
+ * their service deletes or, where it or the host cannot, archives; what does not go is
  * named in `left` and never keeps the rest from going. A session that was
  * there before the call and was only joined stays as it is (`kept`). Any
  * phone of the owner's may delete a conversation of another one. All of it

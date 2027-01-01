@@ -81,7 +81,15 @@ const level = (tool: string, access: "allowed" | "ask" | "blocked") =>
   setToolAccess(ctx, phone.tokenId, serverId, tool, access)
 
 const post = async (
-  conversations: Array<{ voice_id: string; session_id: string | null }>,
+  conversations: Array<{
+    voice_id: string
+    session_id: string | null
+    sessions?: Array<{
+      session_id: string
+      provider: string | null
+      joined: boolean
+    }>
+  }>,
   headers = phone.headers,
 ) => {
   const response = await route.POST(
@@ -219,6 +227,122 @@ it("deletes the session where the service can", async () => {
   // Not where the owner blocked that.
   await level("delete_session", "blocked")
   expect((await remove("session_9")).session.result).toBe("archived")
+})
+
+it("counts a session that was already gone as deleted", async () => {
+  fake.canDelete = true
+  fake.deletion = { deleted: true, already: true }
+  await addService("delete_session", "archive_session")
+
+  expect(await remove("session_9")).toMatchObject({
+    session: { session_id: "session_9", result: "deleted" },
+    left: [],
+  })
+  expect(made("archive_session")).toHaveLength(0)
+})
+
+it("archives a session that its host will not delete", async () => {
+  fake.canDelete = true
+  fake.deletion = { deleted: false, reason: "not_supported" }
+  await addService("delete_session", "archive_session")
+
+  expect(await remove("session_9")).toMatchObject({
+    session: { session_id: "session_9", result: "archived" },
+    left: [],
+  })
+  expect(made("archive_session").map((call) => call.args)).toEqual([
+    { session_id: "session_9" },
+  ])
+
+  // Archiving has its own level.
+  await level("archive_session", "blocked")
+  expect(await remove("session_9")).toMatchObject({
+    session: { result: "left" },
+    left: [{ what: "session", code: "blocked" }],
+  })
+  expect(made("archive_session")).toHaveLength(1)
+})
+
+it("says so when the host will not delete a session and none can be archived", async () => {
+  fake.canDelete = true
+  fake.canArchive = false
+  fake.deletion = { deleted: false, reason: "not_supported" }
+  await addService("delete_session")
+
+  expect(await remove("session_9")).toMatchObject({
+    session: { session_id: "session_9", result: "left" },
+    left: [
+      {
+        what: "session",
+        code: "forbidden",
+        message: expect.stringContaining("cannot delete it"),
+      },
+    ],
+  })
+})
+
+it("asks once about deleting and once about archiving a session its host keeps", async () => {
+  fake.canDelete = true
+  fake.deletion = { deleted: false, reason: "not_supported" }
+  await addService()
+  const allow = (id: string) =>
+    decidePermission(ctx, id, "allow_once", { publicUrl: FAKE_PUBLIC_URL })
+
+  const first = (await remove("session_9")).left[0]
+  expect(first.code).toBe("needs_owner")
+  await allow(first.request_id)
+
+  const second = (await remove("session_9")).left[0]
+  expect(second.code).toBe("needs_owner")
+  expect(second.request_id).not.toBe(first.request_id)
+  await allow(second.request_id)
+
+  expect(await remove("session_9")).toMatchObject({
+    session: { result: "archived" },
+    left: [],
+  })
+  expect(made("delete_session")).toHaveLength(1)
+  expect(made("archive_session")).toHaveLength(1)
+})
+
+it("leaves a running session alone until it is done", async () => {
+  fake.canDelete = true
+  fake.deletion = { deleted: false, reason: "running" }
+  await addService("delete_session", "archive_session")
+
+  expect(await remove("session_9")).toMatchObject({
+    session: { session_id: "session_9", result: "left" },
+    left: [
+      {
+        what: "session",
+        // The app tries again by itself on this one.
+        code: "conflict",
+        message: expect.stringContaining("still running"),
+      },
+    ],
+  })
+  expect(fake.calls.map((call) => call.tool)).toEqual(["delete_session"])
+
+  fake.deletion = { deleted: true, already: false }
+  expect((await remove("session_9")).session.result).toBe("deleted")
+})
+
+it("neither deletes nor archives a session the call only joined", async () => {
+  fake.canDelete = true
+  await addService("delete_session", "archive_session")
+  const { body } = await post([
+    {
+      voice_id: VOICE,
+      session_id: null,
+      sessions: [{ session_id: "session_9", provider: null, joined: true }],
+    },
+  ])
+
+  expect(body.conversations[0]).toMatchObject({
+    session: { session_id: "session_9", result: "kept" },
+    left: [],
+  })
+  expect(fake.calls).toEqual([])
 })
 
 it("deletes several at once, also those PCP no longer holds", async () => {

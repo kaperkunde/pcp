@@ -6531,7 +6531,12 @@ too: the owner's chats share one token, so PCP cannot tell whose they are. For
 the same reason one that another chat made while the call was on is taken back
 as well. Then the sessions it started: `delete_session` where the sessions service
 has it, else `archive_session` (all that the common one offers), as the
-phone's token at its own levels. Each answer says which it was
+phone's token at its own levels. What `delete_session` answers is the Agent
+Sessions protocol's: one that was already gone is `deleted`; one its host will
+not delete (`not_supported`) is archived instead, and where the service has no
+`archive_session` it is `left` with `forbidden`, which the app does not try
+again; one still at work (`running`) is `left` with `conflict`, which it does,
+and PCP neither interrupts nor archives it. Each answer says which it was
 (`session.result`: `deleted`, `archived`, `kept`, `none`, `left`) and names what did
 not go in `left` with why, a link to the owner's yes included; that never
 keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
