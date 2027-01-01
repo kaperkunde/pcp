@@ -343,6 +343,7 @@ helper, and change it there.
 | `lib/core/servers.ts`                | The MCP server registry and its auth configuration                     |
 | `lib/core/upstream.ts`               | Connecting to upstreams; the OAuth client provider                     |
 | `lib/core/oauth.ts`                  | The authorization flow (start, callback, disconnect)                   |
+| `lib/core/sign-in-failure.ts`        | Why an OAuth sign-in failed; the plain http rule                       |
 | `lib/core/oauth-client.ts`           | How PCP gets a client ID; redirect URI; sign-in parameters             |
 | `lib/core/oauth-server/`             | PCP's own OAuth server, for apps that sign in to `/mcp`                |
 | `lib/core/endpoints.ts`              | API endpoints: reading a schema, creating them, calling them           |

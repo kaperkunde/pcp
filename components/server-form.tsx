@@ -25,6 +25,7 @@ import type { AuthType } from "@/lib/core/servers"
 import {
   DEFAULT_HEADER_NAME,
   DEFAULT_VALUE_TEMPLATE,
+  isPlainHttpAddress,
   PRIVATE_ADDRESSES_NOT_IN_EDITION,
 } from "@/lib/core/constants"
 
@@ -89,6 +90,7 @@ export function ServerForm({
     { status: "idle" },
   )
   const [authType, setAuthType] = useState<AuthType>(initial.authType)
+  const [url, setUrl] = useState(initial.url)
   const prefix = editing ? `server-${initial.id}` : "server-new"
   // Its description is shared with the other servers of its definition.
   const guard = useSharedChangeGuard(editing)
@@ -167,6 +169,7 @@ export function ServerForm({
           name="url"
           type="url"
           defaultValue={initial.url}
+          onChange={(event) => setUrl(event.target.value)}
           required
           placeholder="https://"
         />
@@ -227,6 +230,14 @@ export function ServerForm({
 
       {authType === "header" ? (
         <HeaderAuthFields prefix={prefix} secrets={secrets} initial={initial} />
+      ) : null}
+
+      {authType === "oauth" && isPlainHttpAddress(url) ? (
+        <p role="status" className="-mt-2 text-xs leading-relaxed text-warning">
+          This address is plain http, and PCP signs in with OAuth only over
+          https. Unless the server&apos;s sign-in is at an https address, use
+          its https address, or choose Secret in a header with an access token.
+        </p>
       ) : null}
 
       {authType === "oauth" && !editing ? (

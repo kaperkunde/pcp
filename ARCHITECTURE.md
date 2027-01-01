@@ -5631,6 +5631,25 @@ A server that answers a signed-in request with 401 or 403 gets the status
 `WWW-Authenticate` challenge or error object, never its body: Google sends
 the whole answer with its refusals.
 
+A sign-in whose token address is plain http is refused before the owner is
+sent to sign in and before a client is registered (`requireSecureSignIn` in
+`sign-in-failure.ts`; this machine is let off). The MCP spec requires https
+there and the SDK holds to it, but only when it exchanges the code. There is
+no switch for it: unlike one secret in a header, a sign-in would put the
+code, the client's secret and a renewable token on the network in the clear,
+and a server at home that needs it takes an access token in a header. Adding
+such a server says so from its address alone, in the form and on the
+request of an assistant that proposes one (`plainHttpSignInWarning`), since
+nothing there is asked before the owner agrees.
+
+Why a sign-in failed, at its start or at the callback, is kept as the status
+line of a server that is not connected (`keepFailure` in `oauth.ts`, status
+`auth_required`): its page shows it, `check_server` and every other connect
+answer give it (`connect.lastFailure`), and reading its tools leaves it
+there until a sign-in works or the server's address changes. What PCP sent
+is redacted from it. A server that is connected keeps its status, and only
+the owner's browser is told.
+
 An API endpoint takes the same steps with its sign-in fixed to the addresses
 the owner approved: the authorization server's metadata is read for what the
 schema cannot say, and used only when it names those addresses (see Signing

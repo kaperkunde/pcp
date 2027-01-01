@@ -38,6 +38,25 @@ export const SPEC_FILE_ACCEPT =
   ".json,.yaml,.yml,application/json,application/yaml,text/yaml"
 
 /**
+ * Whether an address is plain http to another machine. PCP signs in with
+ * OAuth over https only; this machine is let off, by the same names the MCP
+ * SDK lets off when it exchanges the code.
+ */
+export function isPlainHttpAddress(address: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(address.trim())
+
+    return (
+      protocol === "http:" &&
+      !["localhost", "127.0.0.1", "[::1]"].includes(hostname) &&
+      !hostname.endsWith(".localhost")
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
  * An export of everything PCP holds (lib/core/backup.ts): the file's
  * extension, and the most PCP reads of one. The file is a JSON envelope
  * around compressed, encrypted rows; the second limit is what those rows

@@ -303,6 +303,7 @@ import { SECRET_META_SELECT, secretName } from "./secret-meta"
 import { resolveSecretRef } from "./secret-refs"
 import { SETTING_USES } from "./secret-uses"
 import { findServer, type OpenServer, writeServer } from "./server-meta"
+import { needsSignInMessage, requireSecureSignIn } from "./sign-in-failure"
 import { checkJwtValues, type JwtValues } from "./signing/config"
 import { storedJwtValues, storedSigning } from "./signing/rows"
 import { makeSigner, type RequestSigner } from "./signing/signer"
@@ -738,6 +739,11 @@ export class PcpOAuthProvider implements OAuthClientProvider {
    * code came from the server the redirect went to (SEP-2352).
    */
   async saveDiscoveryState(state: OAuthDiscoveryState): Promise<void> {
+    // Before the owner is sent to sign in, and before a client is registered.
+    if (this.interactive) {
+      requireSecureSignIn(this.server, state)
+    }
+
     this.pendingDiscovery = state
 
     if (this.interactive) {
@@ -3932,7 +3938,7 @@ async function callEndpoint(
     })
   } catch (error) {
     if (error instanceof UnauthorizedError) {
-      const message = `${server.name} needs to be connected: open it in PCP and choose Connect.`
+      const message = needsSignInMessage(server)
       await setServerStatus(ctx, server.id, "auth_required", message)
       throw new PcpError("unauthorized", message)
     }
@@ -4877,7 +4883,7 @@ function describeFailure(
         server.authType === "google"
           ? RECONNECT_MESSAGE
           : server.authType === "oauth"
-            ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
+            ? needsSignInMessage(server)
             : `${server.name} rejected the credentials PCP sent.`,
     }
   }
