@@ -22,6 +22,13 @@ export type FakeSessions = {
   failStart: boolean
   /** Whether it can delete a session, and whether archiving one fails. */
   canDelete: boolean
+  /** What delete_session answers, as the Agent Sessions protocol has it. */
+  deletion: {
+    deleted: boolean
+    already?: boolean
+    reason?: "running" | "not_supported"
+  }
+  canArchive: boolean
   failArchive: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
@@ -75,6 +82,8 @@ export async function startFakeSessions({
     seesId: true,
     failStart: false,
     canDelete: false,
+    deletion: { deleted: true, already: false },
+    canArchive: true,
     failArchive: false,
     onStart: null,
     listDelayMs: 0,
@@ -203,10 +212,12 @@ export async function startFakeSessions({
     }
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))
-    tool("archive_session", false, () => {
-      if (fake.failArchive) throw new Error("Claude did not answer.")
-      return { archived: true, already: false }
-    })
+    if (fake.canArchive) {
+      tool("archive_session", false, () => {
+        if (fake.failArchive) throw new Error("Claude did not answer.")
+        return { archived: true, already: false }
+      })
+    }
     if (fake.canBackground) {
       tool("background_work", false, () => {
         if (fake.failBackground) throw new Error("Claude did not answer.")
@@ -214,7 +225,7 @@ export async function startFakeSessions({
       })
     }
     if (fake.canDelete) {
-      tool("delete_session", false, () => ({ deleted: true }))
+      tool("delete_session", false, () => fake.deletion)
     }
 
     return server

@@ -1168,9 +1168,20 @@ export const asLeft = (error: unknown, session_id: string | null): Removal => {
 }
 
 /**
+ * Sessions whose host refused to delete them, until they are archived: a
+ * repeat goes on with archiving, where the owner may have been asked about
+ * both and would else be asked about deleting again. Bounded, in memory.
+ */
+const UNDELETABLE = new Set<string>()
+const MAX_UNDELETABLE = 50
+
+/**
  * Deletes a session where its service can, else archives it, at the phone's
  * own levels; never a throw. Doing it twice changes nothing, so a repeat is
- * always meant, and one the owner just allowed answers with that run.
+ * always meant, and one the owner just allowed answers with that run. One
+ * that its host will not delete is archived instead; one that is still at
+ * work is left as it is, never interrupted or archived, with a code that the
+ * app tries again on.
  */
 export async function removeSession(
   scope: VoiceScope,
@@ -1178,37 +1189,70 @@ export async function removeSession(
 ): Promise<Removal> {
   const run = async (): Promise<Removal> => {
     const { server } = await requireProvider(scope, provider)
-    const has = REMOVAL_TOOLS.flatMap((name) =>
-      server.tools.filter((tool) => tool.name === name),
-    )
-    const tool = has.find((each) => each.access !== "blocked") ?? has[0]
+    const named = (name: string) =>
+      server.tools.find((tool) => tool.name === name)
+    const put = async (tool: string) =>
+      fromOutcome(
+        await call(
+          scope,
+          server.id,
+          tool,
+          { session_id: sessionId },
+          { rerun: true },
+        ),
+      ) as { archived?: unknown; deleted?: unknown; reason?: unknown }
+    const kept = () =>
+      new VoiceError("upstream", "The sessions service kept the session.")
 
-    if (!tool) {
+    const deletes = named("delete_session")
+    const archives = named("archive_session")
+    const key = `${scope.vaultId}\n${server.id}\n${sessionId}`
+
+    if (!deletes && !archives) {
       throw new VoiceError(
         "upstream",
         "The sessions service can neither delete nor archive a session.",
       )
     }
 
-    const said = fromOutcome(
-      await call(
-        scope,
-        server.id,
-        tool.name,
-        { session_id: sessionId },
-        { rerun: true },
-      ),
-    ) as { archived?: unknown; deleted?: unknown }
-    const deletes = tool.name === "delete_session"
+    if (
+      deletes &&
+      !(archives && UNDELETABLE.has(key)) &&
+      (deletes.access !== "blocked" ||
+        !archives ||
+        archives.access === "blocked")
+    ) {
+      const { deleted, reason } = await put(deletes.name)
 
-    if ((deletes ? said.deleted : said.archived) === false) {
-      throw new VoiceError("upstream", "The sessions service kept the session.")
+      if (deleted !== false) {
+        return { result: "deleted", session_id: sessionId }
+      }
+      if (reason === "running") {
+        throw new VoiceError(
+          "conflict",
+          "The session is still running, so it was not deleted. Delete it again once it is done.",
+        )
+      }
+      if (reason !== "not_supported") throw kept()
+      if (!archives) {
+        // Not a code the app tries again on: the answer stays the same.
+        throw new VoiceError(
+          "forbidden",
+          "The session's host cannot delete it, and the sessions service cannot archive it.",
+        )
+      }
+
+      for (const old of UNDELETABLE) {
+        if (UNDELETABLE.size < MAX_UNDELETABLE) break
+        UNDELETABLE.delete(old)
+      }
+      UNDELETABLE.add(key)
     }
 
-    return {
-      result: deletes ? "deleted" : "archived",
-      session_id: sessionId,
-    }
+    if ((await put(archives!.name)).archived === false) throw kept()
+    UNDELETABLE.delete(key)
+
+    return { result: "archived", session_id: sessionId }
   }
 
   try {
