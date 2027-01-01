@@ -4,8 +4,10 @@ import { resetRateLimits } from "@kaperkunde/security"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken, revokeApiToken } from "../api-tokens"
+import { createBrowserServer } from "../browser/server"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { createEndpoint } from "../endpoints"
 import {
   decidePermission,
   defaultExecutor,
@@ -18,6 +20,7 @@ import { createSecret } from "../secrets"
 import { createServer, getServer, updateServer } from "../servers"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { saveWrapperByOwner } from "../wrappers/admin"
 import { forgetApprovalWatch, watchApprovals } from "./approvals"
 import {
   type Approval,
@@ -371,6 +374,15 @@ describe("a knock", () => {
     expect(defaultExecutor.callTool).toHaveBeenCalledTimes(1)
   })
 
+  it("is told what a wrapper's program may call", async () => {
+    const approval = await asked(await lookup(["send"]))
+
+    expect(approval.facts?.text).toContain(
+      'Its program may call the tool "send" of "Things", which can change things.',
+    )
+    expect(approval.knock).toBe(true)
+  })
+
   it("shares a memory as it was asked", async () => {
     const approval = await asked({
       kind: "memory_share",
@@ -479,6 +491,58 @@ describe("a knock", () => {
   })
 })
 
+/** A wrapper's call, its program free to call these endpoint operations. */
+async function lookup(operations: string[]): Promise<PermissionAsk> {
+  const operation = (name: string, method: string) => ({
+    [`/${name}`]: {
+      [method]: {
+        operationId: name,
+        summary: name,
+        responses: { "200": { description: "ok" } },
+      },
+    },
+  })
+  await createEndpoint(ctx, {
+    name: "Things",
+    specSource: "upload",
+    specText: JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Things", version: "1" },
+      servers: [{ url: "https://things.example" }],
+      paths: {
+        ...operation("send", "post"),
+        ...operation("echo", "get"),
+        ...operation("count", "get"),
+        ...operation("drop", "delete"),
+      },
+    }),
+    readOnly: false,
+    authType: "none",
+  })
+  const { id } = await saveWrapperByOwner(ctx, null, {
+    name: "Lookup",
+    tools: [
+      {
+        name: "greet",
+        description: "Says hello.",
+        inputSchema: {
+          type: "object",
+          properties: { word: { type: "string" } },
+        },
+        program: "return args.word",
+        calls: operations.map((each) => `things/${each}`),
+      },
+    ],
+  })
+
+  return {
+    kind: "call",
+    server: (await getServer(ctx, id))!,
+    tool: { name: "greet" },
+    args: { word: "hi" },
+  }
+}
+
 describe("what a knock does not answer", () => {
   beforeEach(trust)
 
@@ -515,6 +579,39 @@ describe("what a knock does not answer", () => {
     expect(
       (await asked(await postcard({ calendar_id: "ada@example.com" }))).knock,
     ).toBe(true)
+  })
+
+  it("is a wrapper's call whose calls cannot all be said", async () => {
+    const wrapper = await lookup(["send", "echo", "count", "drop"])
+    await needsPage(wrapper)
+  })
+
+  it("is a browser action on an element or a place with no name", async () => {
+    const { id } = await createBrowserServer(ctx)
+    const on = async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<PermissionAsk> => ({
+      kind: "call",
+      server: (await getServer(ctx, id))!,
+      tool: { name },
+      args: { tab: "t1", ...args },
+    })
+    const button = { role: "button", name: "Buy" }
+
+    await needsPage(await on("click", { ref: "e12" }))
+    await needsPage(await on("click", { x: 10, y: 20 }))
+    await needsPage(await on("type", { ref: "e3", text: "hello" }))
+    await needsPage(await on("drag", { target: button, to_ref: "e4" }))
+    await needsPage(await on("press_key", { key: "Enter" }))
+    await needsPage(await on("handle_dialog", { action: "accept" }))
+    // Another server's refs and coordinates say no more.
+    await needsPage(await postcard({ element: "Buy", ref: "e12" }))
+    await needsPage(await postcard({ coordinate: [10, 20] }))
+
+    const named = await asked(await on("click", { target: button }))
+    expect(named.facts?.text).toContain('"Buy"')
+    expect(named.knock).toBe(true)
   })
 
   it("is a secret at a site it was never typed at", async () => {

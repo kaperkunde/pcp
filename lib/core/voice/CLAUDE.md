@@ -63,7 +63,8 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   restore. A knock approves anything, a deletion too, but only what was read
   out in full before it: `voice/knock-rules.ts` refuses a request whose facts
   are cut, left for the page or say a thing only by a code (`plain` in
-  `approval-facts.ts`), and one where the owner types, ticks or chooses
+  `approval-facts.ts`: also a browser action on a ref or a point, and a key or a
+  dialog's answer; a wrapper's facts name what its program may call), and one where the owner types, ticks or chooses
   something on the page (`needsPage`: a new part of the page that does goes
   there, with a test). Its `revision` covers all the phone was told, is worked
   out again at the knock, and one that comes sooner than the facts can be said

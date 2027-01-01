@@ -1,9 +1,11 @@
 import type { ToolTier } from "../constants"
 import type { VaultContext } from "../context"
+import { db } from "../db"
 import { isBoundOrigin } from "../browser-secrets"
 import type { BrowseAsk } from "../browser/types"
 import type { FetchArgs } from "../fetch/request"
 import { visible } from "../permission-rules"
+import { OWN_SERVER_ID, programTool } from "../program-tools"
 import type { PermissionAsk, PermissionView } from "../permissions"
 import { resolveSecretRef } from "../secret-refs"
 import { isServiceUpdate } from "../services/updates"
@@ -12,7 +14,9 @@ import {
   isServicePublic,
   isServiceSettings,
 } from "../services/changes"
-import { toolTier } from "../tool-tiers"
+import { openTool, toolNameWhere } from "../tool-rows"
+import { readOwnToolTiers, toolTier } from "../tool-tiers"
+import { readWrapperOperation } from "../wrappers/definition"
 import { serverNameNow } from "./approval-details"
 import {
   MAX_FACT_ITEMS,
@@ -88,7 +92,25 @@ const words = (name: string): string =>
     .trim()
 
 /** Words of a name whose value stands for a thing without saying which. */
-const ID_WORDS = new Set(["id", "ids", "uid", "uids", "uuid", "guid"])
+const ID_WORDS = new Set([
+  "id",
+  "ids",
+  "uid",
+  "uids",
+  "uuid",
+  "guid",
+  "ref",
+  "refs",
+])
+
+/** Words of a name whose value is a place on a screen, whatever is there. */
+const PLACE_WORDS = new Set(["coordinate", "coordinates"])
+
+/** The browser's arguments that point at an element or a place, unnamed. */
+const UNNAMED_TARGETS = ["ref", "to_ref", "x", "to_x"]
+
+/** The browser's tools that act on whatever has the focus or is open. */
+const UNNAMED_ACTS = new Set(["press_key", "handle_dialog"])
 
 /**
  * Whether a value says nothing to someone who only hears it: an id that is
@@ -228,10 +250,11 @@ class Facts {
 
       if (
         judged &&
-        isCode(
-          each.value,
-          named.some((word) => ID_WORDS.has(word)),
-        )
+        (named.some((word) => PLACE_WORDS.has(word)) ||
+          isCode(
+            each.value,
+            named.some((word) => ID_WORDS.has(word)),
+          ))
       ) {
         this.vague()
       }
@@ -319,6 +342,43 @@ const TIER_WORDS: Record<ToolTier, string> = {
 const toolWords = (say: Facts, tool: string, server: string | null) =>
   `the tool ${say.quote(words(tool))}${server === null ? "" : ` of ${say.quote(server)}`}`
 
+/**
+ * What a wrapper's program may call, as PCP's page names it: a yes lets all
+ * of it run, what would ask included, so a listener hears each of them.
+ */
+async function wrapperFacts(
+  ctx: VaultContext,
+  serverId: string,
+  toolName: string,
+  say: Facts,
+): Promise<void> {
+  const row = await db().mcpTool.findFirst({
+    where: toolNameWhere(ctx, serverId, toolName),
+  })
+  const { calls } = readWrapperOperation(
+    row ? openTool(ctx, row).operation : null,
+  )
+  const named: string[] = []
+
+  // No more are looked up than are said; list() notes the rest.
+  for (const call of calls.slice(0, MAX_FACT_ITEMS)) {
+    const own = call.serverId === OWN_SERVER_ID
+    const server = own ? "PCP" : await serverNameNow(ctx, call.serverId)
+    const tier = own
+      ? ((await readOwnToolTiers(ctx))[call.tool] ??
+        programTool(call.tool)?.tier ??
+        "destructive")
+      : await toolTier(ctx, call.serverId, call.tool)
+
+    if (server === null) say.rest()
+    named.push(`${toolWords(say, call.tool, server)}, ${TIER_WORDS[tier]}`)
+  }
+
+  if (named.length > 0) {
+    say.add(`Its program may call ${say.list(named, calls.length)}.`)
+  }
+}
+
 function fetchFacts(say: Facts, input: FetchArgs): void {
   say
     .add(
@@ -363,6 +423,21 @@ async function factsOf(
       }
       // Base64 of a command's input: the page shows the text it is.
       if (ask.server.kind === "ssh" && ask.args.stdin_base64) say.vague()
+      // A ref or a point says nothing of what is there, "Buy" or "Delete".
+      if (
+        ask.server.kind === "browser" &&
+        (UNNAMED_ACTS.has(view.tool) ||
+          UNNAMED_TARGETS.some((key) => ask.args[key] !== undefined))
+      ) {
+        say.vague()
+      }
+      if (ask.server.kind === "wrapper") {
+        if (view.serverId) {
+          await wrapperFacts(ctx, view.serverId, view.tool, say)
+        } else {
+          say.rest()
+        }
+      }
       say.args(ask.args, tier !== "read")
       return
     }

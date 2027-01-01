@@ -6115,7 +6115,10 @@ included.
   request may be answered so (`voice/knock-rules.ts`), whether or not the phone is
   trusted. It is false where the facts are missing, were cut or leave something to
   the page (`more`); where they name what is changed only by an id or a code,
-  which nobody can judge by ear; for a secret at a site it was never typed at; and
+  which nobody can judge by ear; for a browser action
+  on a ref or a point, a key or a dialog's answer, which say nothing of what is
+  acted on; for a wrapper that may call more than can be named (a wrapper's
+  `facts` name what its program may call); for a secret at a site it was never typed at; and
   where the owner types, ticks or chooses something on the page (a new secret,
   levels, limits or settings to look over). `revision` is a keyed hash over the
   request, its title, `facts`, `why` and `knock`. PCP works it out again at the
