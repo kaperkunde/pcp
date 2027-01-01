@@ -85,6 +85,8 @@ export const SERVICE_RECONCILE_BUDGET_MS = 2 * 60_000
 
 /** A new image is looked for, for automatic updates, at most this often. */
 export const SERVICE_UPDATE_CHECK_INTERVAL_MS = 15 * 60_000
+/** An assistant has one service looked at at once (`update`) this often. */
+export const SERVICE_UPDATE_NOW_INTERVAL_MS = 60_000
 /** And no further service is looked at once this long has gone. */
 export const SERVICE_UPDATE_CHECK_BUDGET_MS = 5 * 60_000
 /** Checking an image's provenance, cosign's own image pulled first. */

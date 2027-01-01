@@ -97,8 +97,10 @@ import { assertExitOn, deleteExit, getExit, type ExitView } from "./exits/exits"
 import type { ProxyAuth } from "./exits/handshake"
 import { browserExits } from "./exits/use"
 import { callSshTool, sshTarget, syncSshTools } from "./ssh/hosts"
+import { effectiveLevel, loadToolAccess } from "./tool-access"
 import {
   EXIT_PUBLISH_ADDRESS,
+  imageRepository,
   pcpEnv,
   serviceOrigin,
   type ServiceDefinition,
@@ -159,6 +161,7 @@ import {
   sameChoice,
   writeChoice,
   type HeldImage,
+  type UpdateLook,
   type UpdateRecord,
 } from "./services/auto-updates"
 import { BesideFailed, settleBeside, updateBeside } from "./services/beside"
@@ -200,6 +203,7 @@ import {
 import {
   SERVICE_UPDATE_CHECK_BUDGET_MS,
   SERVICE_UPDATE_CHECK_INTERVAL_MS,
+  SERVICE_UPDATE_NOW_INTERVAL_MS,
   SIGNIN_CALL_TIMEOUT_MS,
 } from "./services/limits"
 import {
@@ -4616,7 +4620,26 @@ async function dispatchKind(
       },
       // put_file reads its file from the token's kept results itself, as
       // bytes, before anything connects; get_file keeps what it reads.
-      { publicUrl, open, keepBytes },
+      {
+        publicUrl,
+        open,
+        keepBytes,
+        // The token's own level as it is now, whichever way the call came:
+        // at Ask the gateway lets `update` through for the request it makes
+        // (proposal-tools.ts), which must be all it does then.
+        ...(toolName === "update" &&
+        tokenId &&
+        effectiveLevel(
+          await loadToolAccess(ctx, tokenId),
+          server.id,
+          toolName,
+        ) === "allowed"
+          ? {
+              updateNow: (digest?: string) =>
+                updateServiceNow(ctx, server.id, { publicUrl }, digest),
+            }
+          : {}),
+      },
     )
   }
 
@@ -5779,6 +5802,8 @@ type ServiceTurns = {
   looking: Set<string>
   /** When a vault's services were looked at last. */
   looked: Map<string, number>
+  /** When an assistant had a service looked at last (updateServiceNow). */
+  asked: Map<string, number>
 }
 
 /** One per process, on globalThis: the pages and /mcp are bundled apart. */
@@ -5788,6 +5813,7 @@ function serviceTurns(): ServiceTurns {
     turns: new Map(),
     looking: new Set(),
     looked: new Map(),
+    asked: new Map(),
   }
   return holder[SERVICE_TURNS]
 }
@@ -6047,6 +6073,42 @@ export type AutoUpdateOutcome =
   | { did: "failed"; message: string }
 
 /**
+ * The same look for an assistant, at once (the service's `update` tool), at
+ * most once in SERVICE_UPDATE_NOW_INTERVAL_MS a service: only where the
+ * owner's automatic updates are on, and only what they cover is deployed.
+ * With a digest, only while that is the newest of the tag they follow.
+ */
+export async function updateServiceNow(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+  digest?: string,
+): Promise<UpdateLook> {
+  const { choice } = await readUpdates(ctx, id)
+
+  if (!choice || choice.paused) {
+    return { did: "skipped" }
+  }
+
+  const { asked } = serviceTurns()
+  const now = Date.now()
+  const waitMs =
+    (asked.get(id) ?? -Infinity) + SERVICE_UPDATE_NOW_INTERVAL_MS - now
+
+  if (waitMs > 0) {
+    return { did: "too_soon", waitMs }
+  }
+
+  asked.set(id, now)
+  return lookOnce(
+    ctx,
+    id,
+    options,
+    digest && `${imageRepository(choice.image)}@${digest}`,
+  )
+}
+
+/**
  * Looks for a new image of one service and deploys it when the owner's
  * choice covers it. Never throws for what it finds: that is in the
  * service's log, which its page and the bell read.
@@ -6056,10 +6118,31 @@ export async function autoUpdateService(
   id: string,
   options: ServiceOptions,
 ): Promise<AutoUpdateOutcome> {
+  const look = await lookOnce(ctx, id, options)
+
+  switch (look.did) {
+    case "updated":
+      return { did: "updated" }
+    case "failed":
+      return look
+    case "held":
+      return look.now ? { did: "held", held: look.held } : { did: "nothing" }
+    default:
+      return { did: "nothing" }
+  }
+}
+
+/** One look at a service at a time, what it could not finish in the log. */
+async function lookOnce(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+  named?: string,
+): Promise<UpdateLook> {
   const { looking } = serviceTurns()
 
   if (looking.has(id)) {
-    return { did: "nothing" }
+    return { did: "busy" }
   }
 
   looking.add(id)
@@ -6067,7 +6150,7 @@ export async function autoUpdateService(
 
   try {
     await settleStoppedUpdate(ctx, id, asked)
-    return await lookAndUpdate(ctx, id, asked)
+    return await lookAndUpdate(ctx, id, asked, named)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const at = new Date().toISOString()
@@ -6085,7 +6168,8 @@ async function lookAndUpdate(
   ctx: VaultContext,
   id: string,
   options: ServiceOptions,
-): Promise<AutoUpdateOutcome> {
+  named?: string,
+): Promise<UpdateLook> {
   const loaded = await loadService(ctx, id)
   const { choice, log } = await readUpdates(ctx, id)
 
@@ -6095,7 +6179,7 @@ async function lookAndUpdate(
     loaded.failure ||
     loaded.intent !== "running"
   ) {
-    return { did: "nothing" }
+    return { did: "skipped" }
   }
 
   const access = await requireAccess(ctx, loaded, options)
@@ -6104,28 +6188,37 @@ async function lookAndUpdate(
 
   // One that is down is the reconcile pass's, and the owner's.
   if (status.foreign || status.state !== "running" || !from) {
-    return { did: "nothing" }
+    return { did: "skipped" }
   }
 
-  const look = await lookForImage(loaded, access.host, from, choice, log)
+  const tag = choice.image
+  const look = await lookForImage(loaded, access.host, from, choice, log, named)
   const done = { checkedAt: new Date().toISOString(), problem: null }
 
-  if (look.found === "current" || look.found === "held") {
-    await changeLog(ctx, id, () =>
-      look.found === "current" ? { ...done, held: null } : done,
-    )
-    return { did: "nothing" }
+  if (look.found === "other") {
+    await changeLog(ctx, id, () => done)
+    return { did: "skipped" }
+  }
+
+  if (look.found === "current") {
+    await changeLog(ctx, id, () => ({ ...done, held: null }))
+    return { did: "current", running: from, tag }
+  }
+
+  if (look.found === "held") {
+    await changeLog(ctx, id, () => done)
+    return { did: "held", held: log.held!, now: false, tag }
   }
 
   if (look.found === "hold") {
     const held = holdImage(log, look)
     await changeLog(ctx, id, () => ({ ...done, held }))
-    return { did: "held", held }
+    return { did: "held", held, now: true, tag }
   }
 
   const to = look.image
 
-  return serviceTurn(id, async () => {
+  return serviceTurn(id, async (): Promise<UpdateLook> => {
     // As it is now: a pause, a stop or a change meanwhile wins.
     const before = await loadService(ctx, id)
     const now = await readUpdates(ctx, id)
@@ -6136,7 +6229,7 @@ async function lookAndUpdate(
       before.failure ||
       before.intent !== "running"
     ) {
-      return { did: "nothing" }
+      return { did: "skipped" }
     }
 
     // What runs, which another instance's update may have left behind what
@@ -6175,7 +6268,7 @@ async function lookAndUpdate(
           outcome: error.restored ? "restored" : "failed",
         }),
       }))
-      return { did: "held", held }
+      return { did: "held", held, now: true, tag }
     }
 
     await changeLog(ctx, id, (log) => ({
@@ -6190,7 +6283,7 @@ async function lookAndUpdate(
         outcome: "updated",
       }),
     }))
-    return { did: "updated" }
+    return { did: "updated", from, to, tag }
   })
 }
 

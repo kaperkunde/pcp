@@ -14,7 +14,10 @@ import type { LoadedService, ServiceAccess, ServiceStatus } from "./services"
  * assistant proposes through the service's `update` tool, a
  * `service_change` request that shows the image it runs and the one it
  * would run, both by digest, and updates only to that one, only while the
- * service's definition is as it was when they were asked (`basis`).
+ * service's definition is as it was when they were asked (`basis`). Where
+ * the owner allows an assistant that tool and turned automatic updates on,
+ * the same call first has PCP look as it does by itself (auto-updates.ts):
+ * an image their choice covers is deployed, and only another is asked about.
  *
  * The newest digest of the definition's `source` tag is resolved on the
  * service's SSH server (engine.ts resolveDigest: a pull, then the digest
@@ -45,6 +48,8 @@ export type ServiceUpdateAsk = {
   basis: string
   /** The other services of its definition, which see the new image too. */
   instances: string[]
+  /** Why PCP's automatic updates did not deploy it, when they looked. */
+  held?: string
   /** The folders of its SSH server the new image gets; absent for none. */
   folders?: ServiceFolders
 }
@@ -142,12 +147,14 @@ export function checkUpdateImage(
  * The request an assistant's `update` asks, checked as far as it can be
  * before the owner is: the digest it names, or the newest of the source
  * tag, resolved now. `already` when the service runs that image: nothing
- * to ask.
+ * to ask. `held` is what an automatic update looked at just now and did not
+ * deploy: the image (where it found one), its tag and why.
  */
 export async function prepareServiceUpdate(
   loaded: LoadedService,
   access: Pick<ServiceAccess, "host">,
   digest: string | undefined,
+  held?: { found?: { image: string; tag: string }; reason: string },
 ): Promise<ServiceUpdateAsk | { already: string }> {
   const { definition } = loaded
 
@@ -169,6 +176,9 @@ export async function prepareServiceUpdate(
       loaded,
       `${imageRepository(definition.image)}@${digest}`,
     )
+  } else if (held?.found) {
+    to = checkUpdateImage(loaded, held.found.image)
+    source = held.found.tag
   } else {
     if (!definition.source) {
       throw invalid(
@@ -213,6 +223,7 @@ export async function prepareServiceUpdate(
     to,
     source,
     basis: loaded.spec.hash,
+    ...(held ? { held: held.reason } : {}),
     ...(loaded.folders.folders.length > 0 ? { folders: loaded.folders } : {}),
     instances: instances.map((each) => serverName(loaded.ctx, each)),
   }
@@ -234,6 +245,7 @@ export function describeServiceUpdate(ask: ServiceUpdateAsk): {
       ask.source
         ? `The newest ${ask.source}, as ${ask.host.name} resolved it when the assistant asked`
         : "A digest the assistant named, in the same repository",
+      ...(ask.held ? [`PCP did not deploy it by itself: ${ask.held}`] : []),
       "PCP pins it on the service's definition and makes its container again from it; its volumes, variables and secrets stay",
       ...(ask.folders
         ? [

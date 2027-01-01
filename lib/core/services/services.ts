@@ -177,7 +177,7 @@ import {
   type IdentityOf,
   type PublicationView,
 } from "./publication"
-import { updatesView, type UpdatesView } from "./auto-updates"
+import { updatesView, type UpdateLook, type UpdatesView } from "./auto-updates"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
 import {
@@ -2784,6 +2784,119 @@ export async function syncServiceTools(
 }
 
 /**
+ * Has PCP look for a new image at once and deploy what the owner's automatic
+ * updates cover (upstream.ts updateServiceNow): handed in only for a token
+ * the owner allows `update` without asking.
+ */
+export type UpdateNow = (digest: string | undefined) => Promise<UpdateLook>
+
+/**
+ * `update`: what the owner's automatic updates cover is deployed, where the
+ * call may do that (`updateNow`); anything else is a request for the owner.
+ */
+async function serviceUpdateCall(
+  asked: LoadedService,
+  digest: string | undefined,
+  access: ServiceAccess,
+  { publicUrl, updateNow }: { publicUrl: string; updateNow?: UpdateNow },
+): Promise<CallToolResult> {
+  const redact = access.env.redact
+  const { id, name } = asked.server
+  const failed = (message: string) =>
+    errorToolResult(
+      `${message}\nThe service's page: ${markdownLink(`Open ${name}'s page in PCP`, pageOf(id, publicUrl))}`,
+      { redact },
+    )
+  const look: UpdateLook = updateNow
+    ? await updateNow(digest)
+    : { did: "skipped" }
+  let held: Parameters<typeof prepareServiceUpdate>[3]
+  let note: string | undefined
+
+  switch (look.did) {
+    case "updated":
+      return jsonToolResult(
+        {
+          summary: `${name} now runs ${look.to}, the newest ${look.tag}: the owner's automatic updates cover it, so PCP deployed it without asking, and it came up.`,
+          from: look.from,
+          image: look.to,
+        },
+        { redact },
+      )
+    case "current":
+      return jsonToolResult(
+        {
+          summary: `Nothing new: ${name} already runs the newest ${look.tag}.`,
+          image: look.running,
+        },
+        { redact },
+      )
+    case "busy":
+    case "too_soon":
+      return familyError(
+        look.did === "busy"
+          ? `PCP is looking for a new image of ${name} already, so this call did nothing. get_service says what it came to.`
+          : `PCP looked for a new image of ${name} less than a minute ago, so this call looked at nothing. Call again in ${Math.ceil(look.waitMs / 1000)} seconds; get_service says what was deployed or held.`,
+        "state",
+      )
+    case "held":
+      if (look.now && look.held.kind === "failed") {
+        return failed(`${look.held.image} was not kept. ${look.held.reason}`)
+      }
+
+      held = {
+        found: { image: look.held.image, tag: look.tag },
+        reason: look.held.reason,
+      }
+      note = `PCP did not deploy ${look.held.image} by itself: ${
+        look.held.kind === "replaced"
+          ? "the owner updated to another image since."
+          : look.held.reason
+      }`
+      break
+    case "failed":
+      held = {
+        reason:
+          "It could not check the image against what your automatic updates trust.",
+      }
+      note = `PCP could not check for an image the owner's automatic updates cover: ${makeRedactor(redact).text(look.message).slice(0, 500)}`
+      break
+    case "skipped":
+  }
+
+  let proposed: Awaited<ReturnType<typeof prepareServiceUpdate>>
+
+  try {
+    // As it is now: a look takes a while.
+    proposed = await prepareServiceUpdate(
+      updateNow ? await loadService(asked.ctx, id) : asked,
+      access,
+      digest,
+      held,
+    )
+  } catch (error) {
+    if (isPcpError(error) && error.code !== "upstream") {
+      return familyError(error.message, error.code)
+    }
+
+    return failed(error instanceof Error ? error.message : String(error))
+  }
+
+  if ("already" in proposed) {
+    // Its definition pins the image already (another service of it was
+    // updated), but this one does not run it: nothing to ask about.
+    return look.did === "held"
+      ? failed(note!)
+      : jsonToolResult(
+          { summary: proposed.already, image: asked.definition.image },
+          { redact },
+        )
+  }
+
+  throw new OwnerNeeded({ kind: "service_change", input: proposed }, note)
+}
+
+/**
  * One call to a service's tool, its arguments checked before anything
  * connects. put_file reads its file from the token's kept results itself
  * (`open`), before anything connects; get_file keeps what it reads as one
@@ -2798,7 +2911,13 @@ export async function callServiceTool(
     publicUrl,
     open,
     keepBytes,
-  }: { publicUrl: string; open?: ResultOpener; keepBytes?: BytesKeeper },
+    updateNow,
+  }: {
+    publicUrl: string
+    open?: ResultOpener
+    keepBytes?: BytesKeeper
+    updateNow?: UpdateNow
+  },
 ): Promise<CallToolResult> {
   const read = readServiceCall(toolName, args)
 
@@ -2822,31 +2941,11 @@ export async function callServiceTool(
     return failedAnswer(loaded, publicUrl)
   }
 
-  // An image update is the owner's: what it finds is a request for them.
   if (call.tool === "update") {
-    let proposed: Awaited<ReturnType<typeof prepareServiceUpdate>>
-
-    try {
-      proposed = await prepareServiceUpdate(loaded, access, call.digest)
-    } catch (error) {
-      if (isPcpError(error) && error.code !== "upstream") {
-        return familyError(error.message, error.code)
-      }
-
-      return errorToolResult(
-        `${error instanceof Error ? error.message : String(error)}\nThe service's page: ${markdownLink(`Open ${loaded.server.name}'s page in PCP`, pageOf(loaded.server.id, publicUrl))}`,
-        { redact },
-      )
-    }
-
-    if ("already" in proposed) {
-      return jsonToolResult(
-        { summary: proposed.already, image: loaded.definition.image },
-        { redact },
-      )
-    }
-
-    throw new OwnerNeeded({ kind: "service_change", input: proposed })
+    return serviceUpdateCall(loaded, call.digest, access, {
+      publicUrl,
+      updateNow,
+    })
   }
 
   if (call.tool === "put_file" || call.tool === "get_file") {

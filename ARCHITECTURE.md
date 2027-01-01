@@ -1899,7 +1899,17 @@ definition; "Update it" runs `updateService` with that image and the
 definition's hash as it was (`basis`): changed since, nothing is updated.
 That request is the only one: at Ask the call itself is not asked about
 first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only
-proposes; Blocked refuses it.
+proposes then; Blocked refuses it. At Allowed, and only with the service's
+automatic updates on (below), the call has PCP look at once
+(`upstream.ts updateServiceNow`, at most once a minute a service): an image
+the owner's choice covers is deployed as PCP does by itself, and the answer
+says so, that there is nothing new, or that it did not come up and the image
+from before is back. An image that was held, a digest that is not the newest
+of the tag followed, or a look that could not be finished is that same
+request, which says why PCP did not deploy it (`held`). `dispatchKind` reads
+the token's own level for this, since the gateway shows the tool as allowed
+at Ask too; a wrapper the owner approved does not lift it. As it can make the
+container again, the tool is Destructive, like `restart`.
 It is the service's own tool rather than `register_server` because the
 digest is resolved on the service's SSH server, which the call to the
 service already reaches, and `register_server` is for something new.
@@ -1912,7 +1922,8 @@ runs), a public GitHub repository, the workflow that must have signed the
 image (a path in it, or another repository's reusable one at a ref) and the
 branch or tags it ran for. `upstream.ts autoUpdateServices` looks after a
 request that brought the vault's key (`/mcp`, the voice app, the owner's
-pages), at most every 15 minutes: PCP holds no key in between, so a PCP
+pages), at most every 15 minutes, beside the owner's "Look now" and an
+allowed `update` (above): PCP holds no key in between, so a PCP
 nobody uses deploys nothing until it is used. For each service it:
 
 1. resolves the tag on the SSH server (every digest the engine names the
