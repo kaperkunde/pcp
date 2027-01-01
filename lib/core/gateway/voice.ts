@@ -147,7 +147,7 @@ const shared = {
     .string()
     .optional()
     .describe(
-      "Only when your line was not said, since they had said more than you had read: answer both in one line, now.",
+      "Only when your line was not said, since they had said more than you had read: answer both in one line, now. Their words are in turns, or where this says.",
     ),
   rules: z
     .string()
@@ -193,7 +193,8 @@ export function registerVoiceTools(
 
   /**
    * Whether the owner said more than the session had read as it wrote this
-   * line: it is then not said, and the answer has those words.
+   * line: it is then not said, and the answer has those words, or says which
+   * message or other answer does.
    */
   const heldBack = async (
     channel: Channel,
@@ -217,7 +218,8 @@ export function registerVoiceTools(
         turns: held.turns,
         note: heldBackNote({
           through: held.through,
-          asMessage: held.asMessage,
+          messages: held.messages,
+          answered: held.answered,
           keptMs: line.input.working ? null : KEPT_LINE_AFTER_MS,
         }),
       }
