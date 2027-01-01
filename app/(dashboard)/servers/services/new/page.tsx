@@ -17,6 +17,7 @@ import {
   exitServiceDefinitions,
   serviceOfDefinition,
 } from "@/lib/core/services/services"
+import { plainStorageFolders } from "@/lib/core/storage/roots"
 import { sshServerView } from "@/lib/core/ssh/hosts"
 import { requireContext } from "@/lib/server/session"
 import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
@@ -48,15 +49,18 @@ export default async function NewServicePage({
   const another = definitionId
     ? await serviceOfDefinition(ctx, definitionId).catch(() => null)
     : null
-  const hosts = (await findServers(ctx, { vaultId: ctx.vaultId, kind: "ssh" }))
+  const pinned = (await findServers(ctx, { vaultId: ctx.vaultId, kind: "ssh" }))
     .sort(byServerName)
     // A service's commands go only to a server whose host key is pinned.
     .filter((server) => server.sshHostKey)
-    .map((server) => ({
+  const hosts = await Promise.all(
+    pinned.map(async (server) => ({
       id: server.id,
       name: server.name,
       address: sshServerView(server).host,
-    }))
+      folders: await plainStorageFolders(ctx, server.id),
+    })),
+  )
   const secrets = (await listSecrets(ctx))
     .filter((secret) => secret.kind === "text")
     .map(({ id, name }) => ({ id, name }))

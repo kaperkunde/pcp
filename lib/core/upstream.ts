@@ -112,6 +112,7 @@ import {
   reconcileServicesWith,
   failedWords,
   haveImage,
+  lookAtFolders,
   publishedWords,
   KeptFailedLaunch,
   recreateServiceOn,
@@ -138,6 +139,7 @@ import {
   type ServiceUpdateChoice,
 } from "./services/services"
 import { settleLaunch } from "./services/proposals"
+import { checkServiceFolders, type ServiceFolders } from "./services/folders"
 import { newerImageOn, type NewerImage } from "./services/updates"
 import {
   changeLog,
@@ -157,6 +159,7 @@ import {
   restoreService,
   writePcpAccess,
   writeServiceChange,
+  writeServiceFolders,
   type ServiceChange,
 } from "./services/changes"
 import {
@@ -6200,7 +6203,46 @@ export async function changeService(
       before,
       () => writeServiceChange(before, change),
       options,
+      change.folders,
     )
+  })
+}
+
+/**
+ * The owner's own choice of the folders a service is given
+ * (services/folders.ts), as they typed it on its page: looked at on the SSH
+ * server, written, and the container made again with them. A service whose
+ * launch failed only keeps them for its next launch.
+ */
+export async function setServiceFolders(
+  ctx: VaultContext,
+  id: string,
+  given: unknown,
+  options: ServiceOptions,
+): Promise<string> {
+  return serviceTurn(id, async () => {
+    const before = await loadService(ctx, id)
+    const folders = checkServiceFolders(given, before.definition)
+
+    if (JSON.stringify(folders) === JSON.stringify(before.folders)) {
+      return "Nothing changed."
+    }
+
+    if (before.failure) {
+      await writeServiceFolders(before, folders)
+      return "Saved: Launch again uses them."
+    }
+
+    requireChangeable(before)
+    const { status } = await changeAndRemake(
+      ctx,
+      before,
+      () => writeServiceFolders(before, folders),
+      options,
+      folders,
+    )
+
+    return `Saved, and the service was made again with them. ${status.note ?? ""}`.trim()
   })
 }
 
@@ -6394,11 +6436,15 @@ async function changeAndRemake(
   before: LoadedService,
   write: () => Promise<void>,
   options: ServiceOptions,
+  /** The folders it is to have; left out when they stay. */
+  folders: ServiceFolders = before.folders,
 ): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
   const { id } = before.server
 
   // What can fail before the running container is touched does so here.
-  await haveImage(before, await requireAccess(ctx, before, options))
+  const access = await requireAccess(ctx, before, options)
+  await haveImage(before, access)
+  await lookAtFolders({ ...before, folders }, access)
 
   const remake = async (loaded: LoadedService, published = loaded.publish) =>
     recreateServiceOn(

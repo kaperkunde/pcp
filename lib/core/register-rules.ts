@@ -59,6 +59,8 @@ export type RegisterShape = {
   publish_address?: string
   publish_ports?: unknown[]
   env_secrets?: unknown[]
+  folders?: unknown[]
+  run_as_login?: boolean
   /** A recipe for the value PCP is to make for the new secret in secret. */
   generate?: unknown
   /** auth_type signed: the scheme or recipe and what it takes. */
@@ -83,6 +85,8 @@ const SERVICE_ARGS = [
   "publish_address",
   "publish_ports",
   "env_secrets",
+  "folders",
+  "run_as_login",
 ] as const
 
 export function isMailRegistrationKind(
@@ -390,7 +394,7 @@ function checkDefinitionShape(
 ): string | null {
   if (kind === "service") {
     if (args.service !== undefined) {
-      return "With definition, what the service runs is the definition's: leave service out, and pass only this one's name, ssh_server, publish_address, publish_ports, env_secrets and note."
+      return "With definition, what the service runs is the definition's: leave service out, and pass only this one's name, ssh_server, publish_address, publish_ports, env_secrets, folders, run_as_login and note."
     }
 
     if (args.description !== undefined) {

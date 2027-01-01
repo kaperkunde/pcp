@@ -37,7 +37,8 @@ import {
  *   pulled.
  * - Volumes are named volumes only, named after the container
  *   (`pcp-<name>-<volume>`): never a path on the host, so a definition can
- *   neither read nor write the host's files.
+ *   neither read nor write the host's files. Folders of the host are an
+ *   instance's own, given by the owner (folders.ts).
  * - `files` names a folder in one of those volumes that PCP copies a kept
  *   file into, and back out of, with the engine's own `cp` (a tar stream
  *   over standard input or output, engine.ts): for a service whose tools

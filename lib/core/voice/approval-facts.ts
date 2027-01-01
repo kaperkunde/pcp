@@ -14,6 +14,7 @@ import {
   isServicePublic,
   isServiceSettings,
 } from "../services/changes"
+import type { ServiceFolders } from "../services/folders"
 import { isServiceAuto } from "../services/auto-updates"
 import { openTool, toolNameWhere } from "../tool-rows"
 import { readOwnToolTiers, toolTier } from "../tool-tiers"
@@ -380,6 +381,25 @@ async function wrapperFacts(
   }
 }
 
+/** The folders of its SSH server a service is given; none said when none change. */
+function folderFacts(say: Facts, given: ServiceFolders | undefined): void {
+  if (!given) return
+
+  if (given.folders.length === 0) {
+    say.add("It gets no folder of its SSH server any more.")
+    return
+  }
+
+  say.add(
+    `It gets these folders of its SSH server: ${say.list(
+      given.folders.map(
+        ({ folder, access }) =>
+          `${say.quote(folder, MAX_KEY_FACT_VALUE_CHARS)}, ${access === "write" ? "to read and change" : "to read"}`,
+      ),
+    )}.`,
+  )
+}
+
 function fetchFacts(say: Facts, input: FetchArgs): void {
   say
     .add(
@@ -744,6 +764,7 @@ async function factsOf(
           )
       } else if (isServiceSettings(input)) {
         say.rest().add(`Change the service ${name}.`)
+        folderFacts(say, input.change.folders)
       } else {
         say
           .rest()
@@ -754,6 +775,7 @@ async function factsOf(
         if (image) {
           say.add(`Its image: ${say.quote(image, MAX_KEY_FACT_VALUE_CHARS)}.`)
         }
+        folderFacts(say, input.folders)
       }
       return
     }

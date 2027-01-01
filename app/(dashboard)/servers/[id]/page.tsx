@@ -16,6 +16,7 @@ import { ServerForm } from "@/components/server-form"
 import { ServerLimits } from "@/components/server-limits"
 import { ServerPacingForm } from "@/components/server-pacing-form"
 import { ExitsCard } from "@/components/exits-card"
+import { ServiceFoldersCard } from "@/components/service-folders"
 import { ServiceCard } from "@/components/service-card"
 import { ListSection } from "@kaperkunde/ui/list"
 import {
@@ -52,6 +53,7 @@ import { sshServerView } from "@/lib/core/ssh/hosts"
 import {
   listStorageRoots,
   loadStorageRoot,
+  plainStorageFolders,
   storageRootView,
 } from "@/lib/core/storage/roots"
 import { describeOAuthConnection } from "@/lib/core/upstream"
@@ -604,6 +606,7 @@ export default async function ServerPage({
             serviceId={server.id}
             name={server.name}
             updates={service.updates}
+            hasFolders={service.folders.folders.length > 0}
           />
         ) : null}
         {service &&
@@ -630,6 +633,17 @@ export default async function ServerPage({
             answers={service.publication?.answers ?? false}
             port={servicePort ?? 0}
             auth={publicAuthWords(service.definition)}
+          />
+        ) : null}
+        {service?.host && service.definition.registers.kind !== "exit" ? (
+          <ServiceFoldersCard
+            serviceId={server.id}
+            name={server.name}
+            host={service.host.name}
+            folders={service.folders}
+            suggestions={await plainStorageFolders(ctx, service.host.id)}
+            stopped={service.intent === "stopped"}
+            failed={service.failure !== null}
           />
         ) : null}
         {service?.failure ? (

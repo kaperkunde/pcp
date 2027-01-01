@@ -36,6 +36,11 @@ export type ServiceOwn = {
    * of its own (services/pcp-access.ts); "" otherwise. Sealed only.
    */
   access?: string
+  /**
+   * JSON, as ServiceFolders (services/folders.ts): the folders of its SSH
+   * server the owner gave it; "" for none. Sealed only.
+   */
+  folders?: string
 }
 
 export const SERVICE_OWN: SealedGroup<ServiceOwn, "sealedOwn", "serverId"> = {
@@ -48,8 +53,9 @@ export const SERVICE_OWN: SealedGroup<ServiceOwn, "sealedOwn", "serverId"> = {
     values: "{}",
     failure: "",
     access: "",
+    folders: "",
   },
-  sealedOnly: ["failure", "access"],
+  sealedOnly: ["failure", "access", "folders"],
 }
 
 /** The columns a reader selects to read a service's own values. */

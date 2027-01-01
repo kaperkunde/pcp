@@ -55,10 +55,13 @@ export function ServiceUpdates({
   serviceId,
   name,
   updates,
+  hasFolders,
 }: {
   serviceId: string
   name: string
   updates: UpdatesView
+  /** It is given folders of its SSH server, which each new image gets too. */
+  hasFolders: boolean
 }) {
   const { choice, held, problem, history } = updates
   const [pending, startTransition] = useTransition()
@@ -243,7 +246,12 @@ export function ServiceUpdates({
           title={choice ? "Change what is trusted" : "Turn on"}
           description="The image's tag, and the repository, workflow and branch that build it"
         >
-          <ChoiceForm serviceId={serviceId} name={name} updates={updates} />
+          <ChoiceForm
+            serviceId={serviceId}
+            name={name}
+            updates={updates}
+            hasFolders={hasFolders}
+          />
         </Disclosure>
       ) : null}
     </ListSection>
@@ -254,10 +262,13 @@ function ChoiceForm({
   serviceId,
   name,
   updates,
+  hasFolders,
 }: {
   serviceId: string
   name: string
   updates: UpdatesView
+  /** It is given folders of its SSH server, which each new image gets too. */
+  hasFolders: boolean
 }) {
   const [result, action] = useActionState<ServerActionResult, FormData>(
     setAutoUpdatesAction,
@@ -338,7 +349,8 @@ function ChoiceForm({
         <Checkbox name="understood" value="on" required />
         <span>
           Whoever can push to that branch or those tags decides what runs in{" "}
-          {name}, without PCP asking you.
+          {name}, without PCP asking you
+          {hasFolders ? ", and works on the folders you gave it" : ""}.
         </span>
       </label>
       <FormError error={result.status === "error" ? result.error : null} />

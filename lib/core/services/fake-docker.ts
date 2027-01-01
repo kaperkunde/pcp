@@ -39,6 +39,9 @@ export type FakeContainer = {
   volumes: string[]
   capAdd: string[]
   devices: string[]
+  /** Each --mount, and every other option that says how it is confined. */
+  mounts: string[]
+  confined: string[]
   /** The env file's text as the engine read it. */
   env: string
 }
@@ -95,6 +98,8 @@ export type FakeDockerState = {
   imageSize: number
   /** A build fails with this error. */
   failBuild: string | null
+  /** The volumes every image keeps for itself. */
+  imageVolumes: Record<string, object> | null
   /** Images on the host by id (sha256:…), made by `build`. */
   images: string[]
   imagesRemoved: string[]
@@ -221,6 +226,9 @@ function engineCall(
     case "version":
       return `${state.version}\n`
 
+    case "info":
+      return '["name=seccomp,profile=builtin"]\n'
+
     case "pull":
       if (state.failPull.includes(last)) {
         fail(`Error: pull access denied for ${last}\n`)
@@ -263,6 +271,9 @@ function engineCall(
     case "image": {
       if (second !== "inspect") {
         break
+      }
+      if (args.includes("{{json .Config.Volumes}}")) {
+        return `${JSON.stringify(state.imageVolumes)}\n`
       }
       const size = args.includes("{{.Size}}")
       if (size || args.includes("{{.Id}}")) {
@@ -458,6 +469,9 @@ function runContainer(
     "--volume": [],
     "--cap-add": [],
     "--device": [],
+    "--mount": [],
+    "--user": [],
+    "--userns": [],
   }
   let at = 1
   while (at < args.length && args[at]!.startsWith("--")) {
@@ -475,6 +489,16 @@ function runContainer(
     mkdirSync(path.join(dir, "volumes", volume), { recursive: true })
   }
 
+  for (const mount of given["--mount"]!) {
+    const source = /(?:^|,)source=([^,]+)/.exec(mount)?.[1] ?? ""
+    if (!existsSync(source)) {
+      fail(
+        `Error: invalid mount config: bind source path does not exist: ${source}\n`,
+        125,
+      )
+    }
+  }
+
   const made: FakeContainer = {
     name,
     image: args[at]!,
@@ -487,6 +511,10 @@ function runContainer(
     volumes,
     capAdd: given["--cap-add"]!,
     devices: given["--device"]!,
+    mounts: given["--mount"]!,
+    confined: ["--user", "--userns"].flatMap((name) =>
+      given[name]!.map((value) => `${name} ${value}`),
+    ),
     env,
   }
   state.containers[name] = made
@@ -764,6 +792,7 @@ export function startFakeDocker({
     "tail",
     "tar",
     "gzip",
+    "id",
   ]) {
     const found = ["/bin", "/usr/bin"]
       .map((where) => path.join(where, tool))
@@ -800,6 +829,7 @@ export function startFakeDocker({
     buildId: "d".repeat(64),
     imageSize: 50 * 1024 * 1024,
     failBuild: null,
+    imageVolumes: null,
     images: [],
     imagesRemoved: [],
     copiedIn: [],

@@ -20,6 +20,7 @@ export function serviceInputFrom(formData: FormData) {
     publish: publishFrom(formData),
     env: envFrom(formData),
     values: valuesFrom(formData),
+    folders: foldersFrom(formData),
     // An exit's service: the exit PCP adds for it.
     ...(exitName
       ? { exit: { name: exitName, label: field(formData, "exit.label") } }
@@ -56,6 +57,29 @@ export function pcpAccessFrom(
     manageEndpoints: on("manageEndpoints"),
     manageWrappers: on("manageWrappers"),
     builtinTools: fields(formData, "builtinTools"),
+  }
+}
+
+/**
+ * The folders of the SSH server given on a form
+ * (components/service-folders.tsx), a row left empty skipped. Checked in
+ * core (checkServiceFolders).
+ */
+export function foldersFrom(formData: FormData) {
+  const paths = fields(formData, "folder.path")
+  const access = fields(formData, "folder.access")
+  const folders = fields(formData, "folder.folder")
+    .map((folder, at) => ({
+      folder,
+      path: paths[at] ?? "",
+      access: access[at] ?? "",
+    }))
+    .filter((entry) => entry.folder.trim() || entry.path.trim())
+
+  return {
+    folders,
+    runAsLogin:
+      folders.length > 0 && field(formData, "folder.runAsLogin") === "on",
   }
 }
 

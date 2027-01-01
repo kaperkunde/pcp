@@ -9,8 +9,19 @@ import {
 } from "node:http"
 import { openServiceSpec } from "../spec-rows"
 import { writeServer } from "../server-meta"
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import type { AddressInfo } from "node:net"
+import path from "node:path"
 
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -51,6 +62,7 @@ import {
   removeService,
   restartServicesUsingSecret,
   runServiceAction,
+  setServiceFolders,
   serviceStateLine,
   syncServerTools,
   updateService,
@@ -61,7 +73,12 @@ import {
   runHeldImage,
   setAutoUpdates,
 } from "../upstream"
-import { changeLog, updateNotices } from "./auto-updates"
+import {
+  applyServiceAuto,
+  changeLog,
+  prepareServiceAuto,
+  updateNotices,
+} from "./auto-updates"
 import { setupVault } from "../vault"
 import { checkWebSearchConfig } from "../websearch/config"
 import { requestSearch } from "../websearch/request"
@@ -3714,6 +3731,170 @@ describe("a change an assistant proposes", { timeout: 60_000 }, () => {
     expect(await db().secret.count({ where: { kind: "generated" } })).toBe(0)
   })
 
+  describe("a folder of its SSH server", () => {
+    // Not in the system's temporary folder, which no service is given.
+    let root: string
+    let media: string
+
+    beforeEach(() => {
+      root = realpathSync(
+        mkdtempSync(path.join(process.cwd(), "node_modules", "pcp-folders-")),
+      )
+      media = path.join(root, "My media")
+      mkdirSync(path.join(media, "films"), { recursive: true })
+      writeFileSync(path.join(media, "films", "one.mkv"), "the film")
+    })
+
+    afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+    /** One folder at /media, beside the volume at /data. */
+    const given = (access: "read" | "write" = "write") => ({
+      folders: [{ folder: media, path: "/media", access }],
+      runAsLogin: false,
+    })
+    const mounted = () => `type=bind,source=${media},target=/media`
+    const untouched = () =>
+      expect(readFileSync(path.join(media, "films", "one.mkv"), "utf8")).toBe(
+        "the film",
+      )
+
+    it("is mounted beside its volume, kept by an update, and left alone when the service goes", async () => {
+      const { id } = await launched({ folders: given() })
+      expect(container()!.mounts).toEqual([mounted()])
+      expect(container()!.volumes).toEqual(["pcp-docs-data:/data"])
+
+      await updateService(ctx, id, FAST)
+      expect(container()!.image).toMatch(/@sha256:b+$/)
+      expect(container()!.mounts).toEqual([mounted()])
+      expect(container()!.volumes).toEqual(["pcp-docs-data:/data"])
+
+      await removeService(ctx, id, { volumes: true, registered: true }, PUBLIC)
+      expect(docker.state().volumesRemoved).toEqual(["pcp-docs-data"])
+      untouched()
+    })
+
+    it("is given on an assistant's proposal only once the owner agrees to exactly that", async () => {
+      const { call, id } = await launched()
+
+      await call("change_service", { folders: given("read").folders })
+      const request = await waiting()
+      const view = (await getPermissionView(ctx, request, PUBLIC))!
+      expect(view.lines).toEqual(
+        expect.arrayContaining([
+          "Folders of Build box now: none",
+          `Folders of Build box after: ${media} at /media, read only`,
+        ]),
+      )
+      expect(container()!.mounts).toEqual([])
+
+      const done = await decidePermission(ctx, request, "allow_once", PUBLIC)
+      expect(done.isError).not.toBe(true)
+      expect(container()!.mounts).toEqual([`${mounted()},readonly`])
+      expect(JSON.parse((await call("get_service")).text)).toMatchObject({
+        folders: given("read").folders,
+        run_as_login: false,
+      })
+
+      // To change files there is asked again, also for the same folder, and
+      // not made once the owner changed the folders since.
+      await call("change_service", { folders: given().folders })
+      expect(container()!.mounts).toEqual([`${mounted()},readonly`])
+      await setServiceFolders(ctx, id, { folders: [], runAsLogin: false }, FAST)
+      const late = await decidePermission(
+        ctx,
+        await waiting(),
+        "allow_once",
+        PUBLIC,
+      )
+      expect(late.isError).toBe(true)
+      expect(container()!.mounts).toEqual([])
+    })
+
+    it("is refused before the container that runs is touched: missing, behind a link, or with a volume of the image's in it", async () => {
+      const { id } = await launched()
+      const link = path.join(root, "link")
+      symlinkSync(media, link)
+      const calls = docker.state().calls.length
+      const give = (folder: string) =>
+        setServiceFolders(
+          ctx,
+          id,
+          {
+            folders: [{ folder, path: "/media", access: "write" }],
+            runAsLogin: false,
+          },
+          FAST,
+        )
+
+      await expect(give(path.join(root, "gone"))).rejects.toThrow(
+        /no folder .*gone .*PCP makes none/,
+      )
+      await expect(give(link)).rejects.toThrow(
+        new RegExp(`is a link, or behind one.*${media}`),
+      )
+      await expect(give(path.join(link, "films"))).rejects.toThrow(/link/)
+      await expect(give("/etc/ssh")).rejects.toThrow(/machine's own system/)
+      docker.update((state) => {
+        state.imageVolumes = { "/media/config": {} }
+      })
+      await expect(give(media)).rejects.toThrow(/volume of its own/)
+
+      expect(
+        docker
+          .state()
+          .calls.slice(calls)
+          .filter((call) => ["rm", "run", "stop"].includes(call[0]!)),
+      ).toEqual([])
+      expect((await loadService(ctx, id)).folders.folders).toEqual([])
+      untouched()
+    })
+
+    it("is looked at again before a start, when it may lead elsewhere since", async () => {
+      const { id } = await launched({ folders: given() })
+      await runServiceAction(ctx, id, "stop", FAST)
+      rmSync(media, { recursive: true })
+      symlinkSync("/etc", media)
+
+      await expect(runServiceAction(ctx, id, "start", FAST)).rejects.toThrow(
+        /is a link/,
+      )
+      expect(container()!.state).toBe("exited")
+    })
+
+    it("runs as the login's user when the owner says so, with Docker and with Podman", async () => {
+      const asLogin = { ...given(), runAsLogin: true }
+      const root = process.getuid!() === 0
+      await launched({ folders: asLogin })
+      expect(container()!.confined).toEqual([
+        `--user ${process.getuid!()}:${process.getgid!()}`,
+      ])
+
+      await teardown()
+      await setup("podman")
+      anyPort = true
+      await launched({ folders: asLogin })
+      expect(container()!.confined).toEqual([
+        root ? "--user 0:0" : "--userns keep-id",
+      ])
+      expect(container()!.mounts).toEqual([mounted()])
+    })
+
+    it("travels in an export with the service", async () => {
+      const { id } = await launched({ folders: given() })
+      const { payload } = await readExport(
+        await exportVault(ctx, "export password 123"),
+        "export password 123",
+      )
+      expect(JSON.stringify(payload)).not.toContain(media)
+      await restoreExport(
+        payload,
+        { into: "vault", ctx },
+        { restoreHostSettings: false },
+      )
+      expect((await loadService(ctx, id)).folders).toEqual(given())
+    })
+  })
+
   it("asks to also allow a secret outside its scope, for the server it registered too", async () => {
     const { call, id, registeredId } = await launched({
       definition: definition({ registers: MCP_WITH_AUTH }),
@@ -4868,6 +5049,82 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
     expect(container()).toMatchObject({ image: OLD, state: "running" })
     expect(await pinned()).toBe(OLD)
     expect((await view()).history).toMatchObject([{ outcome: "restored" }])
+  })
+
+  it("gives each new image the folders the owner gave the service, as they are, and changes none", async () => {
+    const root = realpathSync(
+      mkdtempSync(path.join(process.cwd(), "node_modules", "pcp-folders-")),
+    )
+    const folder = path.join(root, "media")
+    const mounts = [`type=bind,source=${folder},target=/media,readonly`]
+    const given = {
+      folders: [{ folder, path: "/media", access: "read" }],
+      runAsLogin: false,
+    }
+
+    try {
+      mkdirSync(folder)
+      await setServiceFolders(ctx, id, given, FAST)
+      await setAutoUpdates(ctx, id, TRUST)
+
+      // One that is gone stops the update before the container is touched.
+      rmSync(folder, { recursive: true })
+      expect(await look()).toMatchObject({
+        did: "failed",
+        message: expect.stringMatching(/PCP makes none/),
+      })
+      expect(container()).toMatchObject({
+        image: OLD,
+        state: "running",
+        mounts,
+      })
+      expect(readdirSync(root)).toEqual([])
+
+      // One that does not come up gives the image from before its folders back.
+      mkdirSync(folder)
+      docker.update((state) => {
+        state.brokenImages = [NEWER]
+      })
+      expect(await look()).toMatchObject({ did: "held" })
+      expect(container()).toMatchObject({
+        image: OLD,
+        state: "running",
+        mounts,
+      })
+
+      docker.update((state) => {
+        state.brokenImages = []
+      })
+      await setAutoUpdates(ctx, id, null)
+      await setAutoUpdates(ctx, id, TRUST)
+      expect(await look()).toEqual({ did: "updated" })
+      expect(container()).toMatchObject({ image: NEWER, mounts })
+      expect((await loadService(ctx, id)).folders).toEqual(given)
+
+      // Asking for them names the folders, and holds only for those shown.
+      const asked = (await prepareServiceAuto(ctx, id, {
+        server: "docs",
+        automatic_updates: { state: "on", ref: "refs/heads/next" },
+        reason: "Another branch.",
+      }))!
+      expect(asked.shown.lines.join("\n")).toContain(
+        `${folder} at /media, read only`,
+      )
+      await setServiceFolders(
+        ctx,
+        id,
+        {
+          ...given,
+          folders: [{ folder, path: "/media", access: "write" }],
+        },
+        FAST,
+      )
+      await expect(applyServiceAuto(ctx, asked)).rejects.toThrow(
+        /changed since/,
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it("follows a tag of the image it runs only, and travels in no export", async () => {

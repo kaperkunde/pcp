@@ -23,6 +23,7 @@ import {
   removeService,
   runHeldImage,
   runServiceAction,
+  setServiceFolders,
   setAutoUpdates,
   takeServiceAccess,
   unpublishService,
@@ -40,6 +41,7 @@ import {
   envFrom,
   pcpAccessFrom,
   publishFrom,
+  foldersFrom,
   serviceInputFrom,
   valuesFrom,
   withNewSecrets,
@@ -238,6 +240,25 @@ export async function setServicePublicAction(
     await publishService(ctx, id, { publicUrl })
     return { message: "It is public now, at the address above." }
   })
+
+  revalidate(id)
+  return result
+}
+
+/** The folders of its SSH server a service is given (services/folders.ts). */
+export async function setServiceFoldersAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const id = field(formData, "id")
+  const publicUrl = await publicUrlFor(ctx)
+
+  const result = await guarded(async () => ({
+    message: await setServiceFolders(ctx, id, foldersFrom(formData), {
+      publicUrl,
+    }),
+  }))
 
   revalidate(id)
   return result

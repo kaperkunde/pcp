@@ -16,7 +16,17 @@ ARCHITECTURE.md, [Services](../../../ARCHITECTURE.md#services). Related rules:
   input as an env file the same command deletes, never on a command line;
   they are scrubbed from logs and errors, and `inspect` reads only state,
   image (and its id) and labels. Images are pinned by digest; volumes are named volumes,
-  never a host path. The owner (never an assistant, a `register_server`
+  never a host path. Folders of the SSH server (`services/folders.ts`) are
+  the instance's own (`sealed_own`), never in a definition, an update or a
+  repository's document: only what the owner typed, or a request showing
+  each folder, its path in the container and its access, gives one, a
+  changed path or access included. Each is refused by its words (the
+  system's, a hidden one, a whole home) and looked at on the host, links
+  refused, before a running container is touched and again right before the
+  engine mounts it, for a proposal only after the yes; always `--mount
+type=bind` (never `--volume`, which makes a missing one), and PCP never
+  makes, moves, removes, chowns or relabels one (no `:z`). Never for an
+  exit's service. The owner (never an assistant, a `register_server`
   proposal or a linked repository's document) can have one built instead
   (`build`: a public GitHub repository, a 40-hex commit, a Containerfile
   path and context matched by patterns, build arguments as checked fields):
@@ -25,7 +35,8 @@ ARCHITECTURE.md, [Services](../../../ARCHITECTURE.md#services). Related rules:
   the Containerfile and context inside the repository, builds with the
   engine and pins the image id (`localhost/pcp-<repo>@sha256:…`), which is
   never pulled; time and sizes in `services/limits.ts`. A container gets nothing beyond the engine's default
-  but an exit's, which may get NET_ADMIN and /dev/net/tun only (`cap_add`
+  but one with folders (`label=disable` where there is SELinux, the login's
+  user when the owner chose it) and an exit's, which may get NET_ADMIN and /dev/net/tun only (`cap_add`
   and `devices`, allow-lists in `definition.ts`, checked again in
   `engine.ts`); a variable marked `plain` takes a value the owner types per
   instance (`service_spec.plain_values`, no secret). A service is published
@@ -55,7 +66,7 @@ ARCHITECTURE.md, [Services](../../../ARCHITECTURE.md#services). Related rules:
   value PCP handed the service never kept, and proposes one only through `register_server` (kind
   `service`, `services/proposals.ts`): a `service_change` request that shows
   everything it runs in full (image, ports and address, variables and their
-  secrets by name, volumes, health, what it registers, the SSH server) and
+  secrets by name, volumes, folders, health, what it registers, the SSH server) and
   launches only that once the owner agrees; a new secret is typed in on
   PCP's page; never one that adds an exit or builds. It proposes an image
   update through the service's `update` tool (`services/updates.ts`): a
@@ -63,7 +74,7 @@ ARCHITECTURE.md, [Services](../../../ARCHITECTURE.md#services). Related rules:
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
   (`basis`); never for a built one. It proposes other ports, variables,
-  secrets (stored ones, by name) and volumes for a service that runs through
+  secrets (stored ones, by name), volumes and folders for a service that runs through
   `change_service` (`services/changes.ts`): a `service_change` request that
   shows each now and after and is made by `upstream.ts changeService` alone,
   while its `basis` holds, which puts back what the service had when the

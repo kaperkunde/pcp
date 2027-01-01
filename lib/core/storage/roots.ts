@@ -358,6 +358,19 @@ export async function listStorageRoots(
 }
 
 /**
+ * The storage folders on one SSH server whose files are as they are, by
+ * path: what a service there may be given too (services/folders.ts).
+ */
+export async function plainStorageFolders(
+  ctx: VaultContext,
+  hostId: string,
+): Promise<string[]> {
+  return (await listStorageRoots(ctx, hostId))
+    .filter((root) => root.mode === "plain" && root.converting === null)
+    .map((root) => root.path)
+}
+
+/**
  * A folder's path and the login its files are written as, sealed (#96) as
  * one JSON under the vault's key as "storage_root:<server id>:about". A
  * row from before holds them in plain columns, until it is converted.

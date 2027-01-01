@@ -22,6 +22,7 @@ import {
   type ImageConfig,
   type ServiceHost,
 } from "./engine"
+import { foldersWords } from "./folders"
 import { MAX_UPDATE_HISTORY, MAX_UPDATE_REASON_CHARS } from "./limits"
 import {
   ImageTrustSchema,
@@ -43,6 +44,10 @@ import { loadService, type LoadedService } from "./services"
  * - it is no older build than the one that runs (a tag can be moved back);
  * - it asks for no port, volume or root user the running one did not;
  * - the service, its definition and the owner's choice are as they were.
+ *
+ * It changes the image alone: the folders of its SSH server a service was
+ * given (folders.ts) stay exactly those, looked at again before the
+ * container is touched.
  *
  * Else the service runs on as it is and the image is held: shown on the
  * service's page and in the bell, where the owner runs it or does not. Only
@@ -555,6 +560,8 @@ function autoBasis(
     canonicalJson({
       choice,
       image: imageRepository(loaded.definition.image ?? ""),
+      // What each new image gets, which the request shows.
+      ...(loaded.folders.folders.length > 0 ? { folders: loaded.folders } : {}),
     }),
   )
 }
@@ -635,6 +642,11 @@ export async function prepareServiceAuto(
           `Each new image of it that this workflow signed is then deployed without asking you. PCP looks when it is used, at most every 15 minutes, and checks the signature with cosign's own image on ${loaded.host!.name}`,
           "One that is not signed so, is older, or asks for another port, volume or root is not deployed: PCP tells you in the bell",
           "One that does not come up healthy is taken back to the image from before; its volumes stay as the new one left them",
+          ...(loaded.folders.folders.length > 0
+            ? [
+                `Each new image gets the folders of ${loaded.host!.name} you gave the service, and no other: ${foldersWords(loaded.folders)}`,
+              ]
+            : []),
           "You can pause or end this on the service's page",
           ...own,
         ]

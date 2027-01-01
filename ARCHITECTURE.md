@@ -1577,7 +1577,8 @@ proposes one, or an image update, as a permission request (below).
   value per instance (`plain`: a provider, a country; no secret), and
   optionally a fixed value that is no secret); its `volumes`, named volumes only, made on the host as
   `<container>-<name>` and mounted at an absolute path (never a path on the
-  host, so a definition reads and writes none of the host's files); `args`
+  host, so a definition reads and writes none of the host's files: folders
+  of the host are the instance's own, below); `args`
   after the image; for an exit's container only, `cap_add` (NET_ADMIN, and
   nothing else) and `devices` (/dev/net/tun, and nothing else); a `health`
   check (`{kind: "http", port, path}` or
@@ -1594,9 +1595,10 @@ specPath, basePath, auth?}` (an API endpoint from the schema it serves,
   instance, as `writeWrapper` does a program.
 - The instance's own part: `host_id` (the SSH server; null once that is
   deleted, and the container stays there), `engine` and `engine_version`
-  (found at launch), `sealed_own` (the three values below that the owner
-  typed, one sealed JSON: `container_name`, `publish` and `plain_values`;
-  their plain columns are empty once sealed), `container_name` (`pcp-<name>`, unique among the
+  (found at launch), `sealed_own` (what the owner typed, one sealed JSON:
+  `container_name`, `publish` and `plain_values` below, whose plain columns
+  are empty once sealed, and `folders`, the folders of the SSH server it is
+  given, which has no column of its own), `container_name` (`pcp-<name>`, unique among the
   vault's services on that host), `publish` (`{address, ports: [{container,
 host}]}`, the host's IP address the ports are bound to), `env` (`{NAME:
 secret id}`, never a value), `plain_values` (`{NAME: value}`, what the
@@ -1933,6 +1935,46 @@ definition, ports, variables and SSH server), it writes the change and makes
 the container again; what it registered follows the port. If that fails or
 is unhealthy, what the service had is written back and its container made
 again from that, stopped if it was stopped, and the answer says so.
+
+**Folders of the SSH server** (`services/folders.ts`). Beside its named
+volumes a service may be given folders that are there already, such as a
+media library: each with its path on the SSH server, its path in the
+container, and access `read` or `write`; and `runAsLogin` for all of them.
+They are the instance's own and never the definition's, so nothing an
+image, an update, a linked repository or another instance brings can name
+one. The owner types them on the launch form or the service's page (Folders;
+`upstream.ts setServiceFolders`), or agrees to a request that shows each
+folder, where it is mounted and what may be done there (`register_server`
+and `change_service`: `folders`, the whole list, and `run_as_login`). They
+are part of a change's `basis`, and an image update's request names the
+folders the new image gets, as does the one for automatic updates, which
+keep them as they are and change the image alone.
+
+- _By its words_ (`checkServiceFolders`): a full, plain path; never the
+  machine's own folders, a hidden one, or a home whole; at most
+  `MAX_SERVICE_FOLDERS`; no mount in another mount or volume; none for an
+  exit's service.
+- _On the SSH server_ (`folderCheck`): it is there, the login may read it
+  (and on Podman write in it, when it is to), the path is its real one (a
+  link on the way is refused, naming where it leads), it does not hold the
+  login's home, and a read-only one has no other disk mounted in it, which
+  the engine would leave writable. Run before a container that runs is
+  touched (`checkFolders`, which also refuses an image that keeps a volume
+  of its own inside the mount), before a start or restart, and again in the
+  script that runs the container, right before the engine. An assistant's
+  proposal is looked at there only once the owner agreed, so that a refusal
+  never tells it what is on the machine. The engine's own restart (the
+  machine started again) mounts the path without PCP looking.
+- _The mount_ is `--mount type=bind`, which fails on a folder that is
+  missing where `--volume` would make it. PCP never makes, moves, copies,
+  empties or changes the owner of one, and removing the service leaves them.
+  With SELinux on the machine the container runs with `label=disable`, since
+  the alternative (`:z`) labels every file in the folder anew.
+- _Whose files they are_: the image's user, as the engine maps it. A
+  rootless Podman maps a program that is not root to a user that is not the
+  login, so `runAsLogin` adds `--userns keep-id` there, and the login's
+  `--user` on Docker. What its volumes held before may then be another
+  user's, so it is the owner's choice.
 
 **Another of a definition.** A service's page offers Launch another: the
 launch page (`?definition=<id>`) shows the shared definition whole, not to
