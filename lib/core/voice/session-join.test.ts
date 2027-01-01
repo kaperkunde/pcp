@@ -704,6 +704,111 @@ describe("switching during a call", () => {
   })
 })
 
+describe("a session that takes no messages", () => {
+  const PAGE = "https://agents.example/thread/1"
+  const post = (body: TurnBody) =>
+    call("turns", "POST", `/conversations/${VOICE}/turns`, body, {
+      voice_id: VOICE,
+    })
+
+  beforeEach(async () => {
+    await level(oneId, "get_session", "allowed")
+    await level(twoId, "get_session", "allowed")
+  })
+
+  it("says why with its page, and gives the turn to its next listen", async () => {
+    await start()
+    speakerChannel(ctx.vaultId, "token-1", VOICE)
+    one.page = PAGE
+    one.refuseSend = "The last turn is not confirmed."
+    one.status = { state: "unknown", pending_note: "Look at the thread." }
+    const words = turn({ session_id: "session_1", session_attached: true })
+
+    for (let tries = 0; tries < 2; tries++) {
+      expect(await post(words)).toMatchObject({
+        status: 409,
+        body: {
+          error: {
+            code: "takes_no_messages",
+            session_id: "session_1",
+            url: PAGE,
+            state: "unknown",
+            note: "Look at the thread.",
+          },
+        },
+      })
+    }
+    expect(sent(one, "get_session")).toHaveLength(1)
+
+    const heard = await hold(channel(), { kind: "listen", ms: 1_000 })
+    expect(heard.turns.map((each) => each.turn.heard)).toEqual([words.heard])
+    expect((await post(words)).body.route).toBe("duplicate")
+    expect(sent(one)).toHaveLength(2)
+  })
+
+  it("goes by the refusal, also where nothing else is known", async () => {
+    await level(oneId, "session_status", "ask")
+    await level(oneId, "get_session", "ask")
+    await start()
+    one.refuseSend = "It is busy."
+    const { body } = await post(
+      turn({ session_id: "session_1", session_attached: true }),
+    )
+
+    expect(body.error).toMatchObject({
+      code: "takes_no_messages",
+      url: null,
+      state: "unknown",
+      note: "It is busy.",
+    })
+    // Explaining it asked the owner nothing.
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("is not what a service that fails is", async () => {
+    await start()
+    one.failSend = true
+    const said = async () =>
+      (await post(turn({ session_id: "session_1", session_attached: true })))
+        .body.error.code
+
+    expect(await said()).toBe("upstream")
+    one.status = { state: "stalled" }
+    expect(await said()).toBe("takes_no_messages")
+  })
+
+  it("is said at a join, and the call stays where it is", async () => {
+    await start()
+    speakerChannel(ctx.vaultId, "token-1", VOICE)
+    two.page = PAGE
+    two.refuseSend = "The last turn is not confirmed."
+    two.status = { state: "unknown", pending_note: "Look at the thread." }
+
+    expect(await join("session_old", twoId)).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          code: "takes_no_messages",
+          session_id: "session_old",
+          url: PAGE,
+          note: "Look at the thread.",
+        },
+      },
+    })
+    expect(speakerChannel(ctx.vaultId, "token-1", VOICE).sessionId).toBe(
+      "session_1",
+    )
+
+    // A state nobody can tell is no reason to refuse one that takes it.
+    two.refuseSend = null
+    expect(await join("session_old", twoId)).toMatchObject({
+      status: 200,
+      body: { state: "unknown", note: "Look at the thread." },
+    })
+    expect(channel().sessionId).toBe("session_old")
+  })
+})
+
 describe("deleting a conversation that joined a session", () => {
   it("puts away what it started and keeps what it joined", async () => {
     await start()

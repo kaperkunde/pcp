@@ -6242,7 +6242,7 @@ under `/api/voice/v1`:
 | `GET /sessions/providers/<id>/readiness?repo=&branch=&environment_id=` | Before a start or a switch to a new session: `{provider, repo, branch, state, environment, blocker, left}`, see below                                                                                                                                                                                                                                                                                    |
 | `GET /sessions?provider=&limit=`                                       | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
 | `POST /sessions`                                                       | As before, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                                                                      |
-| `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
+| `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state, note}`                                                                                                                                                |
 | `PUT /conversations/<voice_id>/files/<file_id>?name=`                  | Stores a file for the turn that names it next, see below                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /conversations/<voice_id>/turns`                                 | Optionally `provider`, the service of `session_id`, and `files`, what the owner sent along                                                                                                                                                                                                                                                                                                               |
 | `POST /conversations/delete`                                           | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
@@ -6295,6 +6295,18 @@ id of the session that was left is refused from then on, and its waiting
 `listen` or `ask` answers that the call went to another session. Where nothing
 of its waits, a joined session is told in a message, as it is when the call
 ends; only where the phone may send one without asking.
+
+_A session that takes no messages_ may still speak and listen. When its service
+refuses the message of a turn or a join (the protocol's codes `refused` and
+`unsupported`), or fails to send it while `session_status` says `unknown`,
+`stalled` or `done`, the phone gets 409 `takes_no_messages` (`sessions.ts
+telling`) in place of `upstream`: `{session_id, url, state, note}`. `url` is the
+session's page or null, `note` the service's `pending_note`, else the words it
+refused with: untrusted text. The state alone refuses nothing, since a service
+that cannot tell it may well take a message. Finding out asks the owner nothing.
+The turn stays in the inbox and goes with the session's next voice answer, or as
+a message once the phone posts it again; a refused join leaves the call where it
+is. A join that went through has the `pending_note` as `note` too.
 
 _Switching_ is a join, or a start with a new `switch_id`, during a call. The same
 one posted again is the same switch, also after the owner's yes to it. The
