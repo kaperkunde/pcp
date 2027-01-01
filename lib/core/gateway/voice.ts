@@ -1,6 +1,7 @@
 import { checkRateLimit } from "@kaperkunde/security"
 import { z } from "zod"
 
+import { handleAsker } from "../clients/askers"
 import { db } from "../db"
 import type { GatewayScope } from "../gateway-servers"
 import { ok, toolError, type Outcome } from "../tools/outcome"
@@ -171,6 +172,7 @@ export function registerVoiceTools(
       scope.tokenId,
       id,
       scope.client?.sessionKey ?? null,
+      handleAsker(scope.client),
     )
   }
 

@@ -42,7 +42,7 @@ export function watchApprovals(): void {
           at: new Date().toISOString(),
         },
         asked.expiresAt,
-        asked.asker ?? null,
+        [asked.asker ?? null, asked.connection ?? null],
       ),
     ),
     onRequestEnded(({ vaultId, requestId, outcome }) =>

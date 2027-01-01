@@ -6140,8 +6140,9 @@ field but `kind` and `action` may be null (PCP does not know, or does not say),
 and a value it does not know is one it falls back to the label for.
 
 `asker`, on `approval` and `approval_done`, says whose the request is:
-`session` (the one on the call), `another` (one the call left, or another
-connection of the same token) or `unknown` (nothing to tell by). Only
+`session` (the one on the call, by its session handle, connection or
+conversation), `another` (one the call left, or another handle's or
+connection's of the same token) or `unknown` (nothing to tell by). Only
 `session` may be told to the session as its own. The label of the other two
 starts with "Another session:" or "Maybe another session:", and `another` has
 no `details`, so that an app that does not know the field says the label. A
@@ -7503,8 +7504,8 @@ vault key over both and the token's id, so PCP keeps no list and a restart
 changes nothing. `detect.ts` checks it with the request; one that does not
 fit counts as none. It goes to no tool, log or page, and only its hash is
 stored. The things said once keep to the connection, but the answers told
-(`answersKey`) go by the handle; the owner's phone knows sessions by
-conversation or connection only.
+(`answersKey`) go by the handle, and a voice call knows its session by the
+handle it last passed as well as by its conversation or connection.
 
 **Whose request it is** (`clients/askers.ts`). A request keeps which session
 asked it (`permission_request.asked_by`: the kind of id and a hash of it), or

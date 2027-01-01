@@ -1,4 +1,4 @@
-import { type Asker, askerOf, whose } from "../clients/askers"
+import { type Asker, askerOf, whoseOfAny } from "../clients/askers"
 import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
 import type { ApprovalFacts } from "./approval-facts"
@@ -286,6 +286,8 @@ export type Channel = {
   speakerTokenId: string | null
   /** The client conversation it last came from, where PCP can tell. */
   speakerSession: string | null
+  /** The session handle it last passed, as an asker: holds over a reconnect. */
+  speakerHandle: Asker
   attached: boolean
   seq: number
   ring: Array<{ seq: number; at: number; event: string; data: unknown }>
@@ -479,6 +481,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     speakerId: voiceId,
     speakerTokenId: null,
     speakerSession: null,
+    speakerHandle: null,
     attached: false,
     seq: 0,
     ring: [],
@@ -589,6 +592,7 @@ export function speakerChannel(
   tokenId: string,
   voiceId: string,
   session: string | null = null,
+  handle: Asker = null,
 ): Channel {
   sweep()
   const all = channelsOf(vaultId)
@@ -614,6 +618,8 @@ export function speakerChannel(
 
   channel.speakerTokenId = tokenId
   channel.speakerSession = session
+  // Left out once, it is still the same session's: the voice id says so.
+  channel.speakerHandle = handle ?? channel.speakerHandle
   channel.attached = true
   channel.settled = false
   channel.lastUsed = Date.now()
@@ -666,12 +672,14 @@ export function moveCall(channel: Channel, leg: Leg): void {
     left.ids.delete(leg.speakerId)
     if (channel.sessionId) left.sessions.add(channel.sessionId)
     if (channel.speakerTokenId) left.tokens.add(channel.speakerTokenId)
-    const asker = askerOf(channel.speakerSession)
-    if (asker) left.askers.add(asker)
+    for (const asker of speakerAskers(channel)) {
+      if (asker) left.askers.add(asker)
+    }
 
     channel.speakerId = leg.speakerId
     channel.speakerTokenId = null
     channel.speakerSession = null
+    channel.speakerHandle = null
     // A session that is there takes messages; a new one says when it is.
     channel.attached = leg.guest
     channel.sessionId = null
@@ -2136,7 +2144,8 @@ export function noteApproval(
   tokenId: string,
   asked: Omit<Approval, "asker">,
   expiresAt: number,
-  askedBy: Asker = null,
+  /** All PCP knows the session that asked by: its handle, its connection. */
+  askedBy: Asker[] = [],
 ): void {
   for (const channel of channelsOf(vaultId)) {
     const asker = approvalAsker(channel, tokenId, askedBy)
@@ -2221,15 +2230,21 @@ export function approvalOnPhone(
   return null
 }
 
+/** What PCP knows the session on the call by. */
+const speakerAskers = ({ speakerHandle, speakerSession }: Channel): Asker[] => [
+  speakerHandle,
+  askerOf(speakerSession),
+]
+
 /** Who asked, as this call sees it; null when it is none of its sessions. */
 function approvalAsker(
   channel: Channel,
   tokenId: string,
-  askedBy: Asker,
+  askedBy: Asker[],
 ): ApprovalAsker | null {
-  const { speakerTokenId, speakerSession, left } = channel
+  const { speakerTokenId, left } = channel
 
-  const wasLeft = askedBy !== null && left.askers.has(askedBy)
+  const wasLeft = askedBy.some((by) => by !== null && left.askers.has(by))
 
   if (speakerTokenId !== tokenId) {
     if (!left.tokens.has(tokenId)) return null
@@ -2237,7 +2252,7 @@ function approvalAsker(
     return speakerTokenId || wasLeft ? "another" : "unknown"
   }
 
-  switch (whose(askerOf(speakerSession), askedBy)) {
+  switch (whoseOfAny(speakerAskers(channel), askedBy)) {
     case "own":
       return "session"
     case "apart":

@@ -4,10 +4,14 @@ import { InMemoryTransport } from "@modelcontextprotocol/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken, resolveApiToken, revokeApiToken } from "../api-tokens"
+import { type DetectedClient, detectClient } from "../clients/detect"
+import { makeSessionHandle } from "../clients/session-handle"
 import type { VaultContext } from "../context"
 import { buildGatewayServer } from "../gateway"
+import { ownRequests, withPermission } from "../permissions"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { forgetApprovalWatch } from "./approvals"
 import {
   deviceChannel,
   forgetChannels,
@@ -105,10 +109,14 @@ afterEach(async () => {
   await cleanup()
 })
 
-async function connect(token: string) {
+async function connect(token: string, by?: DetectedClient) {
   const resolved = (await resolveApiToken(token))!
   const server = buildGatewayServer(
-    { ...resolved, publicUrl: "https://pcp.test" },
+    {
+      ...resolved,
+      publicUrl: "https://pcp.test",
+      ...(by ? { client: by } : {}),
+    },
     [],
   )
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
@@ -1694,4 +1702,59 @@ describe("ask", () => {
     await ask({ timeout_seconds: 1 })
     expect((await ask({ timeout_seconds: 1 })).isError).toBeFalsy()
   })
+})
+
+it("knows a request of the call's own by its session handle, over another connection", async () => {
+  forgetApprovalWatch()
+  const { id, token } = await createApiToken(ctx, {
+    name: "Chats",
+    allowAllServers: true,
+  })
+  const over = (connection: string | null, session: string) =>
+    detectClient(
+      {
+        ctx,
+        tokenId: id,
+        clientProfile: null,
+        oauthClientName: null,
+        clientSeen: null,
+      },
+      {
+        initialize: false,
+        labels: {},
+        session,
+        ...(connection ? { connection: connection.repeat(64) } : {}),
+      },
+    )
+  const mine = makeSessionHandle(ctx.dek, id)
+  const others = makeSessionHandle(ctx.dek, id)
+  await client.close()
+  client = await connect(token, over("a", mine))
+  phoneOn()
+  await run("speak", { voice_id: VOICE, text: "Hello." })
+
+  const scopeOf = async (by: DetectedClient) => ({
+    ...(await resolveApiToken(token))!,
+    publicUrl: "https://pcp.test",
+    client: by,
+  })
+  const asks = async (by: DetectedClient, tool: string) =>
+    withPermission(await scopeOf(by), {
+      kind: "access",
+      input: {
+        levels: [{ serverId: "pcp", tool, access: "allowed" }],
+      },
+    })
+  await asks(over("b", mine), "one")
+  await asks(over(null, mine), "two")
+  await asks(over("b", others), "three")
+
+  expect(
+    events
+      .filter((each) => each.event === "approval")
+      .map((each) => (each.data as unknown as { asker: string }).asker),
+  ).toEqual(["session", "session", "another"])
+  const { open } = await ownRequests(await scopeOf(over("c", mine)))
+  expect(open.map((request) => request.own)).toEqual([true, true, false])
+  forgetApprovalWatch()
 })

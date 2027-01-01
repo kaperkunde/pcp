@@ -58,14 +58,19 @@ export type AskingClient = {
   session?: KnownSession
 }
 
+/** The session a request's handle stands for; null where it passed none. */
+export function handleAsker(client: AskingClient | undefined): Asker {
+  return client?.session
+    ? `${SESSION}${client.session.hash.slice(0, HASH_CHARS)}`
+    : null
+}
+
 /**
  * The asker of a request, by the surest thing it shows: the conversation its
  * client names (detect.ts then reads no handle), its handle, its connection.
  */
 export function askerOfClient(client: AskingClient | undefined): Asker {
-  return client?.session
-    ? `${SESSION}${client.session.hash.slice(0, HASH_CHARS)}`
-    : askerOf(client?.sessionKey)
+  return handleAsker(client) ?? askerOf(client?.sessionKey)
 }
 
 /** Whether an asker is one session and no other: what a grant may be given to. */
@@ -82,6 +87,20 @@ export function whoseOfClient(client: AskingClient, asker: Asker): Whose {
   return whose(askerOf(client.sessionKey), asker) === "own"
     ? "own"
     : whose(askerOfClient(client), asker)
+}
+
+/**
+ * The same where each side may be known by more than one thing (its handle
+ * and its connection): one that fits makes it its own, then what tells them
+ * apart counts, the surest first.
+ */
+export function whoseOfAny(session: Asker[], askers: Asker[]): Whose {
+  const found = session.flatMap((one) => askers.map((by) => whose(one, by)))
+
+  return (
+    (["own", "other", "apart"] as const).find((each) => found.includes(each)) ??
+    "unknown"
+  )
 }
 
 export function whose(session: Asker, asker: Asker): Whose {
