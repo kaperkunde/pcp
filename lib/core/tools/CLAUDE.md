@@ -51,6 +51,9 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   (`clients/session-handle.ts`: an HMAC under the vault key, bound to the
   token). A handle is read with the request (`clients/detect.ts`), goes to no
   tool, log, page or stored row (a hash of it does), and is never required. A
+  helper's handle (`make_helper_handle`) names the session it was made from
+  under the MAC, so its requests and "Allow for this session" are that
+  session's; only that session, or a helper of it, gets one made. A
   request keeps who asked, and whatever tells an assistant of a request (a note, a list, the
   phone) goes by `whose`: another conversation's is left out, and one that may
   be another session's is said to be, never "yours".

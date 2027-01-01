@@ -978,7 +978,7 @@ export function PermissionDecision({
               </div>
               <p className="m-0 text-xs leading-relaxed text-muted-foreground">
                 {forSession
-                  ? `This session is ${session} alone, for ${allowForLabel(SESSION_ALLOW_MINUTES)} at most. A time covers every session using this access.`
+                  ? `This session is ${session} and the helpers it hands work to, for ${allowForLabel(SESSION_ALLOW_MINUTES)} at most. A time covers every session using this access.`
                   : "A time covers every session using this access."}
               </p>
             </div>

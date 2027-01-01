@@ -684,6 +684,22 @@ test("Allow for this session covers the session that asked, and no other on the 
     page.getByRole("button", { name: "Allow for this session" }),
   ).toHaveCount(0)
 
+  // A helper of the first session asks: the page names it, and says that the
+  // session's answer covers it too.
+  const made = toolText(
+    await callTool(baseURL!, assistant, "execute_read", {
+      tool: "make_helper_handle",
+      arguments: { name: "light switches" },
+      session: one,
+    }),
+  )
+  const helper = /\bpsh_[a-z2-7]+_light-switches\b/.exec(made)![0]
+  await page.goto(permissionFrom(await add(helper, 2, 2)).path)
+  await expect(
+    page.getByText(/Helper “light switches” of session [0-9A-F]{4}/),
+  ).toBeVisible()
+  await expect(page.getByText("the helpers it hands work to")).toBeVisible()
+
   await page.goto(permissionFrom(await add(one, 4, 5)).path)
   await expect(page.getByText(/Session [0-9A-F]{4}.*first seen/)).toBeVisible()
   await page.getByRole("button", { name: "Allow for this session" }).click()
@@ -692,11 +708,12 @@ test("Allow for this session covers the session that asked, and no other on the 
   )
 
   expect(await add(one, 1, 2)).toBe("3")
+  expect(await add(helper, 1, 4)).toBe("5")
   expect(await add(two, 1, 3)).toContain("Not done yet")
 
   await openToken(page, name)
   await expect(
-    page.getByText(/Tool, in session [0-9A-F]{4} only/),
+    page.getByText(/Tool, only in session [0-9A-F]{4} and its helpers/),
   ).toBeVisible()
   await page.getByRole("button", { name: "End now" }).click()
   await expect(page.getByText("Allowed for now")).toHaveCount(0)

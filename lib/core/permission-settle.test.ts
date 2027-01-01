@@ -14,7 +14,8 @@ import { createBrowserServer } from "./browser/server"
 import { OwnerNeeded } from "./browser/types"
 import { requestClient } from "./client-hello"
 import { detectClient } from "./clients/detect"
-import { makeSessionHandle } from "./clients/session-handle"
+import { makeHelperHandle, makeSessionHandle } from "./clients/session-handle"
+import { askerOfClient } from "./clients/askers"
 import { SESSION_ALLOW_MINUTES } from "./constants"
 import type { VaultContext } from "./context"
 import { db } from "./db"
@@ -33,6 +34,7 @@ import {
   withPermission,
   type PermissionExecutor,
   type SettledWith,
+  ownRequests,
 } from "./permissions"
 import { createSecret } from "./secrets"
 import { createServer } from "./servers"
@@ -695,6 +697,101 @@ describe("Allow for this session", () => {
       allowance as Extract<TokenAllowance, { kind: "tool" }>,
     )
     expect(await levelFor(one, "create_ref")).toBe("ask")
+  })
+
+  it("covers the session and its helpers, whichever of them asked", async () => {
+    const token_ = await token("Claude")
+    const one = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const two = as(token_, makeSessionHandle(ctx.dek, token_.tokenId))
+    const helps = (scope: GatewayScope, name: string) =>
+      as(
+        token_,
+        makeHelperHandle(ctx.dek, token_.tokenId, {
+          of: askerOfClient(scope.client)!,
+          name,
+          since: new Date(),
+        }),
+      )
+    const lights = helps(one, "light switches")
+    const mail = helps(one, "mail")
+    const { calls, executor } = stub()
+
+    const asked = await ask(lights, "create_ref", { ref: "a" })
+    await ask(mail, "create_ref", { ref: "b" })
+    await ask(one, "create_ref", { ref: "c" })
+    const theirs = await ask(helps(two, "mail"), "create_ref", { ref: "d" })
+
+    const view = (await getPermissionView(ctx, asked, {
+      publicUrl: PUBLIC_URL,
+    }))!
+    expect(view.asker?.helper?.name).toBe("light switches")
+
+    // Told to the session as its own, by name; to a helper only what it asked.
+    const own = async (scope: GatewayScope) =>
+      (await ownRequests(scope)).open.map((each) => [each.own, each.helper])
+    expect(await own(one)).toEqual([
+      [true, "light switches"],
+      [true, "mail"],
+      [true, undefined],
+      [false, undefined],
+    ])
+    expect((await ownRequests(one)).text).toContain(
+      'asked by your helper "light switches"',
+    )
+    expect(await own(lights)).toEqual([
+      [true, undefined],
+      [false, undefined],
+      [false, undefined],
+      [false, undefined],
+    ])
+
+    await answer(asked, "allow_session", executor)
+    expect(calls.map((call) => call.args.ref)).toEqual(["a", "b", "c"])
+    expect(await statusOf(theirs)).toBe("pending")
+    for (const scope of [one, lights, mail]) {
+      expect(await levelFor(scope, "create_ref")).toBe("allowed")
+    }
+    expect(await levelFor(two, "create_ref")).toBe("ask")
+  })
+
+  it("counts a helper whose app names a conversation of its own as its session's", async () => {
+    const token_ = await token("Claude")
+    const inConversation = (id: string, session?: string): GatewayScope => ({
+      ...token_,
+      client: detectClient(
+        { ...token_, clientProfile: null },
+        {
+          initialize: false,
+          labels: {},
+          conversation: id.repeat(64),
+          ...(session ? { session } : {}),
+        },
+      ),
+    })
+    const parent = inConversation("a")
+    const handle = makeHelperHandle(ctx.dek, token_.tokenId, {
+      of: askerOfClient(parent.client)!,
+      name: "mail",
+      since: new Date(),
+    })
+    const helper = inConversation("b", handle)
+    const id = await ask(helper, "create_ref", { ref: "a" })
+
+    expect((await ownRequests(parent)).open).toMatchObject([
+      { id, own: true, helper: "mail" },
+    ])
+    expect((await ownRequests(helper)).open).toMatchObject([{ id, own: true }])
+    expect((await ownRequests(inConversation("b"))).open).toEqual([])
+
+    // A session's own handle is still not read beside a conversation.
+    const own = makeSessionHandle(ctx.dek, token_.tokenId)
+    expect(inConversation("b", own).client!.session).toBeUndefined()
+
+    // What the owner answered reaches the helper too.
+    await decidePermission(ctx, id, "decline", { publicUrl: PUBLIC_URL })
+    expect((await ownRequests(helper)).answered).toMatchObject([
+      { id, own: true },
+    ])
   })
 
   it("is not offered or taken where PCP does not know the one session", async () => {

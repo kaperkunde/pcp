@@ -74,6 +74,8 @@ export type OwnerAsked = {
   asker?: Asker
   /** The connection it was asked over, where `asker` is that session's. */
   connection?: Asker
+  /** The helper of that session that asked, by the name it was given. */
+  helper?: string | null
 }
 
 export type RequestOutcome = "allowed" | "declined" | "withdrawn" | "expired"

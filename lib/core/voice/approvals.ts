@@ -39,6 +39,7 @@ export function watchApprovals(): void {
           knock: asked.knock ?? false,
           revision: asked.revision ?? "",
           url: asked.url,
+          ...(asked.helper ? { helper: asked.helper } : {}),
           at: new Date().toISOString(),
         },
         asked.expiresAt,

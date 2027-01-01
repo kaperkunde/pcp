@@ -270,10 +270,12 @@ import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
 import {
   type Asker,
+  type AskingHelper,
   askerCode,
   askerOf,
   askerOfClient,
   type AskingClient,
+  helperOf,
   isOneSession,
   maybeAskedBy,
   type Whose,
@@ -589,8 +591,11 @@ export type PermissionScope = {
 type SessionClient = AskingClient & { name?: string }
 
 /** How a request stands to the session it is told to (clients/askers.ts). */
-const whoseRequest = (scope: PermissionScope, askedBy: Asker): Whose =>
-  scope.client ? whoseOfClient(scope.client, askedBy) : "own"
+const whoseRequest = (
+  scope: PermissionScope,
+  { askedBy, asker }: Pick<PermissionView, "askedBy" | "asker">,
+): Whose =>
+  scope.client ? whoseOfClient(scope.client, askedBy, asker?.helper) : "own"
 
 /**
  * A new server as an assistant asked for it; never a secret's value. With
@@ -891,6 +896,8 @@ export type AskerShown = {
   app: string | null
   /** When PCP first saw it, as far as it knows. */
   since: Date | null
+  /** The helper of that session that asked; null for the session itself. */
+  helper: AskingHelper | null
 }
 
 export type PermissionView = {
@@ -1850,7 +1857,7 @@ function sealGroupAsk(
 }
 
 /** What a request keeps of the session that asked it, beside its asker. */
-type AskerDetails = { app?: string; since?: string }
+type AskerDetails = { app?: string; since?: string; helper?: AskingHelper }
 
 /**
  * The app and the first sight of the session asking: a handle says when it
@@ -1884,8 +1891,11 @@ async function askerDetails(
     )
   }
 
+  const helper = helperOf(client)
+
   return {
     ...(client.name ? { app: client.name } : {}),
+    ...(helper ? { helper } : {}),
     ...(since ? { since: since.toISOString() } : {}),
   }
 }
@@ -1914,6 +1924,7 @@ function readAsker(
     code,
     app: details.app ? visible(details.app, { oneLine: true }) : null,
     since: details.since ? new Date(details.since) : null,
+    helper: details.helper ?? null,
   }
 }
 
@@ -3604,6 +3615,7 @@ export async function tellPhoneOfWaiting(
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
       asker: view.askedBy,
+      helper: view.asker?.helper?.name ?? null,
     })
   }
 }
@@ -4303,6 +4315,7 @@ export async function withPermission(
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
       asker: view.askedBy,
+      helper: view.asker?.helper?.name ?? null,
       // A session on a call may have spoken without its handle: its
       // connection then tells (voice/channel.ts). Nobody's alone has neither.
       connection:
@@ -7471,9 +7484,9 @@ export async function listPendingRequests(
  */
 export function anotherSessionNote(
   scope: PermissionScope,
-  askedBy: Asker,
+  request: Pick<PermissionView, "askedBy" | "asker">,
 ): string | null {
-  switch (whoseRequest(scope, askedBy)) {
+  switch (whoseRequest(scope, request)) {
     case "other":
       return "Another conversation using this access asked this, not yours: leave it to that one."
     case "apart":
@@ -7645,7 +7658,7 @@ export async function checkPermissions(
       continue
     }
 
-    const note = anotherSessionNote(scope, view.askedBy)
+    const note = anotherSessionNote(scope, view)
     if (note) lines.push(`Request ${id}: ${note}`)
 
     if (open(view)) {
@@ -7752,6 +7765,8 @@ export type AnsweredRequest = {
   outcome: string
   /** This session asked it; false when another one may have. */
   own: boolean
+  /** The helper of this session that asked it, by its name. */
+  helper?: string
 }
 
 /** The most characters of an answered request's outcome line. */
@@ -7791,7 +7806,7 @@ export async function listAnsweredRequests(
       status: { in: [...ANSWERED_STATUSES] },
       decidedAt: { gte: since },
       // Another conversation's answers are told to that one.
-      ...maybeAskedBy(askerOf(scope.client?.sessionKey)),
+      ...maybeAskedBy(askerOfClient(scope.client)),
     },
     select: { id: true, decidedAt: true, status: true },
     orderBy: { decidedAt: "desc" },
@@ -7860,12 +7875,29 @@ export async function listAnsweredRequests(
       status: view.status,
       decidedAt,
       outcome: kept ? `${clipped} ${kept}` : clipped,
-      own: whoseRequest(scope, view.askedBy) === "own",
+      own: whoseRequest(scope, view) === "own",
+      ...helperNamed(scope, view),
     })
   }
 
   return { seen, answered, more: fresh.length - picked.length }
 }
+
+/** The helper of this session that asked, for an answer to name it by. */
+function helperNamed(
+  scope: PermissionScope,
+  view: Pick<PermissionView, "askedBy" | "asker">,
+): { helper?: string } {
+  const name = view.asker?.helper?.name
+
+  return name && !helperOf(scope.client) && whoseRequest(scope, view) === "own"
+    ? { helper: name }
+    : {}
+}
+
+/** Said of a request one of the session's helpers asked. */
+const byHelper = (helper: string | undefined) =>
+  helper ? `, asked by your helper "${helper}"` : ""
 
 /** The handles a call made, as a short sentence for its answered line. */
 function keptLine(handles: Array<{ path: string; id: string }>): string {
@@ -7886,7 +7918,7 @@ export function answeredLine(
   request: AnsweredRequest,
   now = new Date(),
 ): string {
-  return `- ${request.id} (${request.kind}, answered ${ageText(now.getTime() - request.decidedAt.getTime())}): ${request.title} ${request.outcome}`
+  return `- ${request.id} (${request.kind}, answered ${ageText(now.getTime() - request.decidedAt.getTime())}${byHelper(request.helper)}): ${request.title} ${request.outcome}`
 }
 
 /**
@@ -7940,7 +7972,7 @@ export async function ownRequests(
   now = new Date(),
 ): Promise<{
   /** `own`: this session asked it; false when another one may have. */
-  open: Array<PermissionView & { own: boolean }>
+  open: Array<PermissionView & { own: boolean; helper?: string }>
   answered: AnsweredRequest[]
   text: string
 }> {
@@ -7952,13 +7984,17 @@ export async function ownRequests(
   ])
 
   const open = all
-    .map((view) => ({ ...view, whose: whoseRequest(scope, view.askedBy) }))
+    .map((view) => ({ ...view, whose: whoseRequest(scope, view) }))
     .filter((view) => view.whose !== "other")
-    .map((view) => ({ ...view, own: view.whose === "own" }))
+    .map((view) => ({
+      ...view,
+      own: view.whose === "own",
+      ...helperNamed(scope, view),
+    }))
   const mine = open.filter((view) => view.own)
   const perhaps = open.filter((view) => !view.own)
-  const openLine = (view: PermissionView) =>
-    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
+  const openLine = (view: PermissionView & { helper?: string }) =>
+    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}${byHelper(view.helper)}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
   const counted =
     mine.length === 0
       ? perhaps.length === 0
