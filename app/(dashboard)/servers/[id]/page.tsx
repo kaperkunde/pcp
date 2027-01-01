@@ -72,6 +72,7 @@ import { requireContext } from "@/lib/server/session"
 import { publicAuthWords, publicPort } from "@/lib/core/services/publication"
 import { ServicePcpAccess } from "@/components/service-pcp-access"
 import { ServicePublicAddress } from "@/components/service-public-address"
+import { ServiceUpdates } from "@/components/service-updates"
 import { DEFAULT_PCP_ENV } from "@/lib/core/services/pcp-access"
 import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 
@@ -600,6 +601,14 @@ export default async function ServerPage({
         ) : null}
         {ssh ? <ExitsCard serverId={server.id} exits={exits} /> : null}
         {service ? <ServiceCard view={service} /> : null}
+        {service && !service.failure ? (
+          <ServiceUpdates
+            serviceId={server.id}
+            name={server.name}
+            updates={service.updates}
+            hasFolders={service.folders.folders.length > 0}
+          />
+        ) : null}
         {service &&
         !service.failure &&
         service.definition.registers.kind !== "exit" ? (

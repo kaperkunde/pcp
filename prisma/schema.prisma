@@ -1211,6 +1211,7 @@ model McpServer {
   wrapperSpec        WrapperSpec?
   serviceSpec        ServiceSpec?               @relation("ServiceOwn")
   servicePublication ServicePublication?
+  serviceUpdates ServiceUpdates?
   servicesHosted     ServiceSpec[]              @relation("ServiceHost")
   registeredBy       ServiceSpec?               @relation("ServiceRegistered")
   storageRoot        StorageRoot?               @relation("StorageOwn")
@@ -1521,6 +1522,26 @@ model ServiceSpec {
 
   @@index([hostId])
   @@map("service_spec")
+}
+
+/// A service's image updates (lib/core/services/auto-updates.ts): what the
+/// owner lets PCP deploy by itself, and what PCP did. Two columns with one
+/// writer each, so a pause is never written over by an update under way.
+/// Never exported: a restored copy must not deploy beside the first one.
+model ServiceUpdates {
+  serverId  String    @id @map("server_id")
+  server    McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// The owner's choice as JSON (the image and tag, the repository, the
+  /// workflow and ref that must have signed it, paused), AES-256-GCM under
+  /// the vault's data key with "service_updates:<server id>:choice". Null:
+  /// every update asks.
+  choice    Bytes?
+  /// The history, what is held for the owner and an update under way, as
+  /// JSON, sealed the same way with "service_updates:<server id>:log".
+  log       Bytes?
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@map("service_updates")
 }
 
 /// A service the owner made reachable from outside, at an address of its own

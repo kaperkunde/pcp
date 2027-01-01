@@ -171,6 +171,7 @@ import {
   type ServiceFolders,
 } from "./folders"
 import { publicationView, type PublicationView } from "./publication"
+import { updatesView, type UpdatesView } from "./auto-updates"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
 import {
@@ -2188,8 +2189,17 @@ export async function ensureImage(
     throw new EngineError("A service's image is pinned by digest.")
   }
 
-  await pullImage(host, engine, definition.image)
-  return definition.image
+  const { image } = definition
+
+  // A digest names one image for good, so one the SSH server has is that
+  // one: a registry that is away, or no longer keeps it, stops no remake
+  // (and no return to the image from before).
+  await pullImage(host, engine, image).catch(async (error: unknown) => {
+    if (!(await imagePresent(host, engine, image).catch(() => false))) {
+      throw error
+    }
+  })
+  return image
 }
 
 /** What an update is asked for: by the owner, or as an assistant proposed it. */
@@ -3296,6 +3306,8 @@ export type ServiceView = {
   pcp: PcpAccessState
   /** The folders of its SSH server it is given. */
   folders: ServiceFolders
+  /** Updates PCP makes by itself, and the ones made so far. */
+  updates: UpdatesView
   /** Its public address, for anyone who has it; null: it has none. */
   publication: PublicationView | null
   /** The exit it added, for an exit's service. */
@@ -3338,6 +3350,7 @@ export async function serviceView(
     exit,
     pcp: await pcpAccessState(loaded),
     folders: loaded.folders,
+    updates: await updatesView(loaded),
     publication: await publicationView(loaded),
     definitionId: loaded.server.definitionId,
     name: loaded.server.name,

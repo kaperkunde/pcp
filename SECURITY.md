@@ -534,6 +534,12 @@ Not defended against:
   daily update (`PCP_AUTO_UPDATE=1`, by its own timer) starts PCP again from
   the image published as `ghcr.io/kaperkunde/pcp:latest`, with no step for
   you to look first, once its signature checks out (below).
+- A service PCP updates by itself (off until you turn it on for that
+  service) runs what the GitHub workflow you named signed for the branch or
+  tags you named: whoever can push there, or change that workflow, decides
+  what runs on your SSH server, within the container the service already
+  has. PCP checks each digest's signed provenance with cosign on that SSH
+  server first; a push to the registry alone deploys nothing.
 - Every image PCP publishes (`pcp` and `pcp-sandbox`, releases and develop's
   builds) is signed with cosign, keyless, by the workflow that built it
   (`build-images.yml`, run from `main` or `develop`, with GitHub Actions'

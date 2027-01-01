@@ -129,6 +129,7 @@ import {
   stoppedServiceMessage,
   syncServiceTools,
   updateServiceOn,
+  writeServiceDefinition,
   type LaunchResult,
   type LoadedService,
   type ReconcileRun,
@@ -140,6 +141,18 @@ import {
 import { settleLaunch } from "./services/proposals"
 import { checkServiceFolders, type ServiceFolders } from "./services/folders"
 import { newerImageOn, type NewerImage } from "./services/updates"
+import {
+  changeLog,
+  checkChoice,
+  holdImage,
+  lookForImage,
+  readUpdates,
+  recorded,
+  recordOwnUpdate,
+  sameChoice,
+  writeChoice,
+  type HeldImage,
+} from "./services/auto-updates"
 import {
   requireBasis,
   requireChangeable,
@@ -175,7 +188,11 @@ import {
   sealPublications,
   type IdentityOf,
 } from "./services/publication"
-import { SIGNIN_CALL_TIMEOUT_MS } from "./services/limits"
+import {
+  SERVICE_UPDATE_CHECK_BUDGET_MS,
+  SERVICE_UPDATE_CHECK_INTERVAL_MS,
+  SIGNIN_CALL_TIMEOUT_MS,
+} from "./services/limits"
 import {
   checkSigninCode,
   finishProblem,
@@ -5682,6 +5699,49 @@ export async function readServiceLogs(
   }
 }
 
+const SERVICE_TURNS = Symbol.for("pcp.service-turns")
+
+type ServiceTurns = {
+  /** What is under way for a service, or waits: the next one's wait. */
+  turns: Map<string, Promise<unknown>>
+  /** Services whose newest image is being looked at. */
+  looking: Set<string>
+  /** When a vault's services were looked at last. */
+  looked: Map<string, number>
+}
+
+/** One per process, on globalThis: the pages and /mcp are bundled apart. */
+function serviceTurns(): ServiceTurns {
+  const holder = globalThis as unknown as { [SERVICE_TURNS]?: ServiceTurns }
+  holder[SERVICE_TURNS] ??= {
+    turns: new Map(),
+    looking: new Set(),
+    looked: new Map(),
+  }
+  return holder[SERVICE_TURNS]
+}
+
+/**
+ * What makes a service's container again, one at a time: an update PCP
+ * makes by itself never crosses what the owner does at that moment. Never
+ * taken inside another turn of the same service, which would wait for
+ * itself: the exported functions take it, and share what is below them.
+ */
+async function serviceTurn<T>(id: string, run: () => Promise<T>): Promise<T> {
+  const { turns } = serviceTurns()
+  const turn = (turns.get(id) ?? Promise.resolve()).then(run)
+  const settled = turn.catch(() => {})
+  turns.set(id, settled)
+
+  try {
+    return await turn
+  } finally {
+    if (turns.get(id) === settled) {
+      turns.delete(id)
+    }
+  }
+}
+
 /** Start, stop or restart, for the owner. */
 export async function runServiceAction(
   ctx: VaultContext,
@@ -5689,20 +5749,31 @@ export async function runServiceAction(
   action: ContainerAction,
   options: ServiceOptions,
 ): Promise<ServiceStatus> {
-  const loaded = await loadService(ctx, id)
-  return serviceActionOn(
-    loaded,
-    action,
-    await requireAccess(ctx, loaded, {
-      ...options,
-      byOwner: true,
-      bindGenerated: action !== "stop",
-    }),
-  )
+  return serviceTurn(id, async () => {
+    const loaded = await loadService(ctx, id)
+    return serviceActionOn(
+      loaded,
+      action,
+      await requireAccess(ctx, loaded, {
+        ...options,
+        byOwner: true,
+        bindGenerated: action !== "stop",
+      }),
+    )
+  })
 }
 
 /** Makes the container again with the variables as they are now. */
 export async function recreateService(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+): Promise<ServiceStatus> {
+  return serviceTurn(id, () => remakeService(ctx, id, options))
+}
+
+/** The same inside a turn there is. */
+async function remakeService(
   ctx: VaultContext,
   id: string,
   options: ServiceOptions,
@@ -5729,16 +5800,388 @@ export async function updateService(
   options: ServiceOptions,
   choice: ServiceUpdateChoice = {},
 ): Promise<{ status: ServiceStatus; image: string; changed: boolean }> {
+  return serviceTurn(id, async () => {
+    const loaded = await loadService(ctx, id)
+    const from = loaded.definition.image ?? ""
+    const record = (to: string, outcome: "updated" | "failed") =>
+      to === from
+        ? undefined
+        : recordOwnUpdate(ctx, id, {
+            from,
+            to,
+            by: choice.basis === undefined ? "owner" : "request",
+            outcome,
+          }).catch((error) =>
+            console.error("[services] could not note an update", error),
+          )
+
+    try {
+      const made = await updateServiceOn(
+        loaded,
+        await requireAccess(ctx, loaded, {
+          ...options,
+          byOwner: true,
+          bindGenerated: true,
+        }),
+        choice,
+      )
+      await record(made.image, "updated")
+      return made
+    } catch (error) {
+      // Only one that got as far as the container: the image is pinned.
+      const now = await loadService(ctx, id).catch(() => null)
+      await record(now?.definition.image ?? from, "failed")
+      throw error
+    }
+  })
+}
+
+// ---- Updates PCP makes by itself (services/auto-updates.ts) -------------------
+
+/**
+ * The owner's choice of which new images a service is updated to without
+ * asking; null: every update asks. Only for the owner's own action or
+ * their yes to a request that showed it.
+ */
+export async function setAutoUpdates(
+  ctx: VaultContext,
+  id: string,
+  given: unknown,
+): Promise<void> {
   const loaded = await loadService(ctx, id)
-  return updateServiceOn(
-    loaded,
-    await requireAccess(ctx, loaded, {
-      ...options,
-      byOwner: true,
-      bindGenerated: true,
-    }),
-    choice,
-  )
+  await writeChoice(ctx, id, given === null ? null : checkChoice(loaded, given))
+}
+
+/** Pauses a service's automatic updates, or goes on with them. */
+export async function pauseAutoUpdates(
+  ctx: VaultContext,
+  id: string,
+  paused: boolean,
+): Promise<void> {
+  await loadService(ctx, id)
+  const { choice } = await readUpdates(ctx, id)
+
+  if (!choice) {
+    throw new PcpError("state", "It does not update by itself.")
+  }
+
+  await writeChoice(ctx, id, { ...choice, paused })
+}
+
+/** The owner runs the image PCP held, as they were shown it. */
+export async function runHeldImage(
+  ctx: VaultContext,
+  id: string,
+  image: string,
+  options: ServiceOptions,
+): Promise<{ status: ServiceStatus; image: string }> {
+  const { held } = (await readUpdates(ctx, id)).log
+
+  if (held?.image !== image) {
+    throw new PcpError(
+      "state",
+      "PCP holds another image now, or none. Look at the page again.",
+    )
+  }
+
+  return updateService(ctx, id, options, { image })
+}
+
+export type AutoUpdateOutcome =
+  | { did: "nothing" | "updated" }
+  | { did: "held"; held: HeldImage }
+  | { did: "failed"; message: string }
+
+/**
+ * Looks for a new image of one service and deploys it when the owner's
+ * choice covers it. Never throws for what it finds: that is in the
+ * service's log, which its page and the bell read.
+ */
+export async function autoUpdateService(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+): Promise<AutoUpdateOutcome> {
+  const { looking } = serviceTurns()
+
+  if (looking.has(id)) {
+    return { did: "nothing" }
+  }
+
+  looking.add(id)
+  const asked = { ...options, byOwner: false }
+
+  try {
+    await settleStoppedUpdate(ctx, id, asked)
+    return await lookAndUpdate(ctx, id, asked)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const at = new Date().toISOString()
+    await changeLog(ctx, id, () => ({
+      checkedAt: at,
+      problem: { at, message: message.slice(0, 2000) },
+    })).catch(() => {})
+    return { did: "failed", message }
+  } finally {
+    looking.delete(id)
+  }
+}
+
+async function lookAndUpdate(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+): Promise<AutoUpdateOutcome> {
+  const loaded = await loadService(ctx, id)
+  const { choice, log } = await readUpdates(ctx, id)
+
+  if (
+    !choice ||
+    choice.paused ||
+    loaded.failure ||
+    loaded.intent !== "running"
+  ) {
+    return { did: "nothing" }
+  }
+
+  const access = await requireAccess(ctx, loaded, options)
+  const status = await serviceStatusOn(loaded, access)
+  const from = status.image
+
+  // One that is down is the reconcile pass's, and the owner's.
+  if (status.foreign || status.state !== "running" || !from) {
+    return { did: "nothing" }
+  }
+
+  const look = await lookForImage(loaded, access.host, from, choice, log)
+  const done = { checkedAt: new Date().toISOString(), problem: null }
+
+  if (look.found === "current" || look.found === "held") {
+    await changeLog(ctx, id, () =>
+      look.found === "current" ? { ...done, held: null } : done,
+    )
+    return { did: "nothing" }
+  }
+
+  if (look.found === "hold") {
+    const held = holdImage(log, look)
+    await changeLog(ctx, id, () => ({ ...done, held }))
+    return { did: "held", held }
+  }
+
+  const to = look.image
+
+  return serviceTurn(id, async () => {
+    // As it is now: a pause, a stop or a change meanwhile wins.
+    const before = await loadService(ctx, id)
+    const now = await readUpdates(ctx, id)
+
+    if (
+      !sameChoice(now.choice, choice) ||
+      before.spec.hash !== loaded.spec.hash ||
+      before.failure ||
+      before.intent !== "running"
+    ) {
+      return { did: "nothing" }
+    }
+
+    // What runs, which another instance's update may have left behind what
+    // the definition pins: that is what a failure goes back to.
+    const was: LoadedService = {
+      ...before,
+      definition: { ...before.definition, image: from },
+    }
+    await changeLog(ctx, id, () => ({ pending: { from, to } }))
+
+    try {
+      await changeAndRemake(
+        ctx,
+        was,
+        () =>
+          writeServiceDefinition(ctx, id, { ...before.definition, image: to }),
+        options,
+      )
+    } catch (error) {
+      if (!(error instanceof ChangeUndone)) {
+        // Nothing was touched yet.
+        await changeLog(ctx, id, () => ({ pending: null }))
+        throw error
+      }
+
+      const held = holdImage(now.log, {
+        image: to,
+        kind: "failed",
+        reason: error.restored
+          ? "It did not come up healthy, so PCP put the image from before back. PCP does not try it again by itself."
+          : "It did not come up healthy, and the image from before did not either: look at the service.",
+        detail: error.message,
+      })
+      await changeLog(ctx, id, (log) => ({
+        ...done,
+        held,
+        pending: null,
+        history: recorded(log, {
+          from,
+          to,
+          by: "automatic",
+          outcome: error.restored ? "restored" : "failed",
+        }),
+      }))
+      return { did: "held", held }
+    }
+
+    await changeLog(ctx, id, (log) => ({
+      ...done,
+      held: null,
+      pending: null,
+      built: { image: to, run: look.run },
+      history: recorded(log, {
+        from,
+        to,
+        by: "automatic",
+        outcome: "updated",
+      }),
+    }))
+    return { did: "updated" }
+  })
+}
+
+/**
+ * An update PCP was making by itself when it stopped (a restart, a crash):
+ * the log still says so, and nothing in this process makes it. The new
+ * image stays when it runs and is healthy; else the one from before is
+ * made again, unless the owner changed or stopped the service since.
+ */
+async function settleStoppedUpdate(
+  ctx: VaultContext,
+  id: string,
+  options: ServiceOptions,
+): Promise<void> {
+  if (!(await readUpdates(ctx, id)).log.pending) {
+    return
+  }
+
+  await serviceTurn(id, async () => {
+    const { pending } = (await readUpdates(ctx, id)).log
+    const loaded = await loadService(ctx, id)
+
+    if (!pending) {
+      return
+    }
+
+    const { from, to } = pending
+    const end = (outcome: "updated" | "restored" | "failed", reason = "") =>
+      changeLog(ctx, id, (log) => ({
+        pending: null,
+        history: recorded(log, { from, to, by: "automatic", outcome }),
+        ...(reason
+          ? { held: holdImage(log, { image: to, kind: "failed", reason }) }
+          : {}),
+      }))
+
+    if (loaded.intent !== "running" || loaded.failure) {
+      await changeLog(ctx, id, () => ({ pending: null }))
+      return
+    }
+
+    const status = await serviceStatusOn(
+      loaded,
+      await requireAccess(ctx, loaded, options),
+    )
+    const fine = status.state === "running" && status.health !== "unhealthy"
+
+    // Still on its way up: the next look says.
+    if (!status.foreign && fine && status.health === "starting") {
+      return
+    }
+
+    // It had not begun, was done, or the owner moved on since.
+    if (
+      status.foreign ||
+      (fine && status.image !== to) ||
+      ![from, to].includes(loaded.definition.image ?? "")
+    ) {
+      await changeLog(ctx, id, () => ({ pending: null }))
+      return
+    }
+
+    if (fine) {
+      await end("updated")
+      return
+    }
+
+    await writeServiceDefinition(ctx, id, { ...loaded.definition, image: from })
+
+    try {
+      await remakeService(ctx, id, options)
+    } catch {
+      await end(
+        "failed",
+        "PCP stopped while it updated, and the image from before did not come up healthy: look at the service.",
+      )
+      return
+    }
+
+    await end(
+      "restored",
+      "PCP stopped while it updated, so it put the image from before back.",
+    )
+  })
+}
+
+/**
+ * The vault's services that update by themselves, looked at after a
+ * request that brought the vault's key (as reconcileServices), at most
+ * once in SERVICE_UPDATE_CHECK_INTERVAL_MS, the one looked at longest ago
+ * first. Never on a timer, never throws.
+ */
+export async function autoUpdateServices(
+  ctx: VaultContext,
+  options: ServiceOptions,
+  {
+    now = Date.now(),
+    budgetMs = SERVICE_UPDATE_CHECK_BUDGET_MS,
+  }: { now?: number; budgetMs?: number } = {},
+): Promise<void> {
+  const { looked } = serviceTurns()
+
+  if (
+    !featureOn("services") ||
+    !featureOn("ssh") ||
+    now - (looked.get(ctx.vaultId) ?? -Infinity) <
+      SERVICE_UPDATE_CHECK_INTERVAL_MS
+  ) {
+    return
+  }
+
+  looked.set(ctx.vaultId, now)
+  const began = Date.now()
+
+  try {
+    const rows = await db().serviceUpdates.findMany({
+      where: {
+        choice: { not: null },
+        server: { vaultId: ctx.vaultId, enabled: true },
+      },
+      select: { serverId: true },
+    })
+    const due = await Promise.all(
+      rows.map(async ({ serverId }) => ({
+        serverId,
+        at: (await readUpdates(ctx, serverId)).log.checkedAt ?? "",
+      })),
+    )
+
+    for (const { serverId } of due.sort((a, b) => (a.at < b.at ? -1 : 1))) {
+      if (Date.now() - began > budgetMs) {
+        break
+      }
+
+      await autoUpdateService(ctx, serverId, options)
+    }
+  } catch (error) {
+    console.error("[services] could not look for new images", error)
+  }
 }
 
 /**
@@ -5751,16 +6194,18 @@ export async function changeService(
   { basis, ...change }: ServiceChange,
   options: ServiceOptions,
 ): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
-  const before = await loadService(ctx, id)
-  requireBasis(before, basis)
+  return serviceTurn(id, async () => {
+    const before = await loadService(ctx, id)
+    requireBasis(before, basis)
 
-  return changeAndRemake(
-    ctx,
-    before,
-    () => writeServiceChange(before, change),
-    options,
-    change.folders,
-  )
+    return changeAndRemake(
+      ctx,
+      before,
+      () => writeServiceChange(before, change),
+      options,
+      change.folders,
+    )
+  })
 }
 
 /**
@@ -5775,28 +6220,30 @@ export async function setServiceFolders(
   given: unknown,
   options: ServiceOptions,
 ): Promise<string> {
-  const before = await loadService(ctx, id)
-  const folders = checkServiceFolders(given, before.definition)
+  return serviceTurn(id, async () => {
+    const before = await loadService(ctx, id)
+    const folders = checkServiceFolders(given, before.definition)
 
-  if (JSON.stringify(folders) === JSON.stringify(before.folders)) {
-    return "Nothing changed."
-  }
+    if (JSON.stringify(folders) === JSON.stringify(before.folders)) {
+      return "Nothing changed."
+    }
 
-  if (before.failure) {
-    await writeServiceFolders(before, folders)
-    return "Saved: Launch again uses them."
-  }
+    if (before.failure) {
+      await writeServiceFolders(before, folders)
+      return "Saved: Launch again uses them."
+    }
 
-  requireChangeable(before)
-  const { status } = await changeAndRemake(
-    ctx,
-    before,
-    () => writeServiceFolders(before, folders),
-    options,
-    folders,
-  )
+    requireChangeable(before)
+    const { status } = await changeAndRemake(
+      ctx,
+      before,
+      () => writeServiceFolders(before, folders),
+      options,
+      folders,
+    )
 
-  return `Saved, and the service was made again with them. ${status.note ?? ""}`.trim()
+    return `Saved, and the service was made again with them. ${status.note ?? ""}`.trim()
+  })
 }
 
 /** Said once a service has a token of its own. */
@@ -5827,47 +6274,49 @@ export async function giveServiceAccess(
   },
   options: ServiceOptions,
 ): Promise<{ status: ServiceStatus; message: string }> {
-  const choice = checkPcpAccess(given)
-  const before = await loadService(ctx, id)
-  requireChangeable(before)
+  return serviceTurn(id, async () => {
+    const choice = checkPcpAccess(given)
+    const before = await loadService(ctx, id)
+    requireChangeable(before)
 
-  if (basis !== undefined) {
-    requireBasis(before, basis)
-  }
-
-  const named = variables ?? pcpEnv(before.definition)
-
-  if (!named) {
-    throw invalid(
-      `${before.server.name} does not say which variables take PCP's address and token: name them.`,
-    )
-  }
-
-  const definition = await definitionWithPcp(before, named)
-  const made = await makePcpAccess(ctx, {
-    service: serviceShortName(before),
-    variable: named.token,
-    choice,
-  })
-
-  try {
-    const { status } = await changeAndRemake(
-      ctx,
-      before,
-      () => writePcpAccess(before, definition, made),
-      options,
-    )
-
-    await revokePcpAccess(ctx, before.access)
-    return {
-      status,
-      message:
-        `${before.server.name} was made again with it. ${PCP_ACCESS_WORDS} ${status.note ?? ""}`.trim(),
+    if (basis !== undefined) {
+      requireBasis(before, basis)
     }
-  } catch (error) {
-    await dropPcpAccess(ctx, made)
-    throw error
-  }
+
+    const named = variables ?? pcpEnv(before.definition)
+
+    if (!named) {
+      throw invalid(
+        `${before.server.name} does not say which variables take PCP's address and token: name them.`,
+      )
+    }
+
+    const definition = await definitionWithPcp(before, named)
+    const made = await makePcpAccess(ctx, {
+      service: serviceShortName(before),
+      variable: named.token,
+      choice,
+    })
+
+    try {
+      const { status } = await changeAndRemake(
+        ctx,
+        before,
+        () => writePcpAccess(before, definition, made),
+        options,
+      )
+
+      await revokePcpAccess(ctx, before.access)
+      return {
+        status,
+        message:
+          `${before.server.name} was made again with it. ${PCP_ACCESS_WORDS} ${status.note ?? ""}`.trim(),
+      }
+    } catch (error) {
+      await dropPcpAccess(ctx, made)
+      throw error
+    }
+  })
 }
 
 /**
@@ -5880,38 +6329,40 @@ export async function takeServiceAccess(
   id: string,
   options: ServiceOptions & { basis?: string },
 ): Promise<string> {
-  const before = await loadService(ctx, id)
+  return serviceTurn(id, async () => {
+    const before = await loadService(ctx, id)
 
-  if (options.basis !== undefined) {
-    requireBasis(before, options.basis)
-  }
+    if (options.basis !== undefined) {
+      requireBasis(before, options.basis)
+    }
 
-  if (!before.access) {
-    throw new PcpError(
-      "state",
-      `${before.server.name} has no access to PCP to take away.`,
-    )
-  }
+    if (!before.access) {
+      throw new PcpError(
+        "state",
+        `${before.server.name} has no access to PCP to take away.`,
+      )
+    }
 
-  const held = await generatedSecretsOf(ctx, before.env)
-  await revokePcpAccess(ctx, before.access)
-  await writePcpAccess(before, before.definition, null)
-  await dropUnusedGeneratedSecrets(ctx, held).catch(() => {})
-  const done = `${before.server.name} no longer has access to PCP: its token is revoked.`
+    const held = await generatedSecretsOf(ctx, before.env)
+    await revokePcpAccess(ctx, before.access)
+    await writePcpAccess(before, before.definition, null)
+    await dropUnusedGeneratedSecrets(ctx, held).catch(() => {})
+    const done = `${before.server.name} no longer has access to PCP: its token is revoked.`
 
-  if (before.failure || before.intent === "stopped" || !before.host) {
-    return done
-  }
+    if (before.failure || before.intent === "stopped" || !before.host) {
+      return done
+    }
 
-  try {
-    const status = await recreateService(ctx, id, options)
-    return `${done} Its container was made again without it. ${status.note ?? ""}`.trim()
-  } catch (error) {
-    throw new PcpError(
-      isPcpError(error) ? error.code : "upstream",
-      `${done} Its container still has the old address and token, which open nothing: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
+    try {
+      const status = await remakeService(ctx, id, options)
+      return `${done} Its container was made again without it. ${status.note ?? ""}`.trim()
+    } catch (error) {
+      throw new PcpError(
+        isPcpError(error) ? error.code : "upstream",
+        `${done} Its container still has the old address and token, which open nothing: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  })
 }
 
 /** PCP's key for a service's SSH server, for its public address to seal. */
@@ -5962,6 +6413,18 @@ export async function unpublishService(
     : `${server.name} has no public address.`
 }
 
+/** A change whose container did not come up, taken back again. */
+class ChangeUndone extends PcpError {
+  constructor(
+    code: PcpError["code"],
+    message: string,
+    /** What the service had runs again. */
+    readonly restored: boolean,
+  ) {
+    super(code, message)
+  }
+}
+
 /**
  * Writes a change of a service and makes its container again with it. When
  * it does not come up, what the service had is written back and its
@@ -5988,7 +6451,7 @@ async function changeAndRemake(
       loaded,
       await requireAccess(ctx, loaded, {
         ...options,
-        byOwner: true,
+        byOwner: options.byOwner ?? true,
         bindGenerated: true,
       }),
       published,
@@ -6008,6 +6471,7 @@ async function changeAndRemake(
   } catch (error) {
     const failed = error instanceof Error ? error.message : String(error)
     let outcome: string
+    let restored = true
 
     try {
       await restoreService(before)
@@ -6024,6 +6488,7 @@ async function changeAndRemake(
 
       outcome = `PCP put back what ${before.server.name} had and made its container again from that: it is ${before.intent === "stopped" ? "stopped" : "running"} as before.`
     } catch (undo) {
+      restored = false
       outcome = `PCP put back what ${before.server.name} had, but could not make its container again from that: ${undo instanceof Error ? undo.message : String(undo)}`
     }
 
@@ -6032,9 +6497,10 @@ async function changeAndRemake(
       await generatedSecretsOf(ctx, made?.env ?? {}),
     ).catch(() => {})
 
-    throw new PcpError(
+    throw new ChangeUndone(
       isPcpError(error) ? error.code : "upstream",
       `The change was not made. ${outcome}\nWhat stopped it: ${failed}`,
+      restored,
     )
   }
 }
@@ -6056,25 +6522,27 @@ export async function removeService(
   choices: { volumes?: boolean; registered?: boolean },
   options: ServiceOptions,
 ): Promise<string> {
-  const loaded = await loadService(ctx, id)
-  const made = await generatedSecretsOf(ctx, loaded.env)
-  const said = await removeServiceOn(
-    ctx,
-    loaded,
-    await serviceAccess(ctx, loaded, options),
-    choices,
-  )
+  return serviceTurn(id, async () => {
+    const loaded = await loadService(ctx, id)
+    const made = await generatedSecretsOf(ctx, loaded.env)
+    const said = await removeServiceOn(
+      ctx,
+      loaded,
+      await serviceAccess(ctx, loaded, options),
+      choices,
+    )
 
-  // The secrets it made for its generated variables, unless the server it
-  // registered (kept) still sends one.
-  await dropUnusedGeneratedSecrets(ctx, made)
+    // The secrets it made for its generated variables, unless the server it
+    // registered (kept) still sends one.
+    await dropUnusedGeneratedSecrets(ctx, made)
 
-  if (loaded.access) {
-    await revokePcpAccess(ctx, loaded.access)
-    return `${said} Revoked the token what ran in it used PCP with.`
-  }
+    if (loaded.access) {
+      await revokePcpAccess(ctx, loaded.access)
+      return `${said} Revoked the token what ran in it used PCP with.`
+    }
 
-  return said
+    return said
+  })
 }
 
 /**
@@ -6091,27 +6559,29 @@ export async function restartServicesUsingSecret(
 
   for (const id of await servicesUsingSecret(ctx, secretId)) {
     try {
-      const loaded = await loadService(ctx, id)
+      const message = await serviceTurn(id, async () => {
+        const loaded = await loadService(ctx, id)
 
-      // A launch that failed has no container: it takes the new value when
-      // the owner launches it again.
-      if (loaded.failure) {
-        continue
-      }
+        // A launch that failed has no container: it takes the new value
+        // when the owner launches it again.
+        if (loaded.failure) {
+          return null
+        }
 
-      const status = await recreateServiceOn(
-        loaded,
-        await requireAccess(ctx, loaded, {
-          ...options,
-          byOwner: true,
-          bindGenerated: true,
-        }),
-      )
-      outcomes.push({
-        id,
-        ok: true,
-        message: statusWords(loaded.server.name, status),
+        const status = await recreateServiceOn(
+          loaded,
+          await requireAccess(ctx, loaded, {
+            ...options,
+            byOwner: true,
+            bindGenerated: true,
+          }),
+        )
+        return statusWords(loaded.server.name, status)
       })
+
+      if (message !== null) {
+        outcomes.push({ id, ok: true, message })
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       await setServerStatus(ctx, id, "error", message).catch(() => {})

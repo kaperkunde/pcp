@@ -15,6 +15,7 @@ import {
   isServiceSettings,
 } from "../services/changes"
 import type { ServiceFolders } from "../services/folders"
+import { isServiceAuto } from "../services/auto-updates"
 import { openTool, toolNameWhere } from "../tool-rows"
 import { readOwnToolTiers, toolTier } from "../tool-tiers"
 import { readWrapperOperation } from "../wrappers/definition"
@@ -751,6 +752,15 @@ async function factsOf(
             input.give
               ? `Give the service ${name} a public address.`
               : `Take the public address away from the service ${name}.`,
+          )
+      } else if (isServiceAuto(input)) {
+        const { set } = input
+        say
+          .rest()
+          .add(
+            set && !set.paused
+              ? `Let PCP update the service ${name} by itself, without asking you, to images of ${say.quote(set.image, MAX_KEY_FACT_VALUE_CHARS)} built by ${say.quote(set.repository)}.`
+              : `${set ? "Pause" : "Turn off"} the automatic updates of the service ${name}.`,
           )
       } else if (isServiceSettings(input)) {
         say.rest().add(`Change the service ${name}.`)

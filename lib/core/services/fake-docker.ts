@@ -105,6 +105,24 @@ export type FakeDockerState = {
   imagesRemoved: string[]
   /** What `cp -` was handed: where to, and how many bytes of tar stream. */
   copiedIn: Array<{ to: string; bytes: number }>
+  /** The signed provenance of each image that has one, by digest. */
+  provenance: Record<string, FakeProvenance>
+  /** cosign cannot do its work, with this error. */
+  failCosign: string | null
+  /** What an image asks for (`.Config`), by digest; nothing by default. */
+  configs: Record<string, Record<string, unknown>>
+  /** Containers of these images exit at once. */
+  brokenImages: string[]
+  /** More digests the engine names a pulled tag by, before `digest`. */
+  otherDigests: string[]
+}
+
+/** Who signed an image's provenance, as its certificate says. */
+export type FakeProvenance = {
+  identity: string
+  repository: string
+  ref: string
+  run: number
 }
 
 export type FakeDocker = {
@@ -264,11 +282,19 @@ function engineCall(
         }
         return `${size ? state.imageSize : last}\n`
       }
+      if (args.includes("{{json .Config}}")) {
+        return `${JSON.stringify(state.configs[last] ?? {})}\n`
+      }
       const repo = last.replace(/:[^:/]+$/, "")
-      return `${JSON.stringify([`${repo}@${state.digest}`])}\n`
+      return `${JSON.stringify(
+        [...state.otherDigests, state.digest].map((each) => `${repo}@${each}`),
+      )}\n`
     }
 
     case "run":
+      if (args.includes("verify-attestation")) {
+        return cosign(state, last, option)
+      }
       return runContainer(state, dir, args, cwd, option)
 
     case "inspect": {
@@ -345,6 +371,79 @@ function filesUnder(dir: string, prefix = ""): string[] {
       ? filesUnder(path.join(dir, entry.name), `${prefix}${entry.name}/`)
       : [prefix + entry.name],
   )
+}
+
+/**
+ * cosign's `verify-attestation`, as far as PCP uses it: the certificate's
+ * identity, repository and ref against the ones asked for, and the signed
+ * envelope on standard output.
+ */
+function cosign(
+  state: FakeDockerState,
+  image: string,
+  option: (name: string) => string | null,
+): string {
+  if (state.failCosign) {
+    fail(`Error: ${state.failCosign}\n`)
+  }
+
+  const signed = state.provenance[image]
+  const exact = option("--certificate-identity")
+  const pattern = option("--certificate-identity-regexp")
+  const ref = option("--certificate-github-workflow-ref")
+
+  if (
+    !signed ||
+    (exact !== null && exact !== signed.identity) ||
+    (pattern !== null && !new RegExp(pattern).test(signed.identity)) ||
+    (exact === null && pattern === null) ||
+    option("--certificate-github-workflow-repository") !== signed.repository ||
+    (ref !== null && ref !== signed.ref)
+  ) {
+    fail(
+      "Error: no matching attestations: \nerror during command execution: no matching attestations: \n",
+    )
+  }
+
+  const payload = fakeStatement(image, signed)
+  return `${JSON.stringify({
+    payloadType: "application/vnd.in-toto+json",
+    payload: Buffer.from(JSON.stringify(payload)).toString("base64"),
+    signatures: [{ sig: "c2ln" }],
+  })}\n`
+}
+
+/** GitHub's provenance statement, as actions/attest-build-provenance signs it. */
+export function fakeStatement(image: string, signed: FakeProvenance) {
+  return {
+    _type: "https://in-toto.io/Statement/v1",
+    subject: [
+      {
+        name: image.split("@")[0],
+        digest: { sha256: image.split("@sha256:")[1] },
+      },
+    ],
+    predicateType: "https://slsa.dev/provenance/v1",
+    predicate: {
+      buildDefinition: {
+        buildType: "https://actions.github.io/buildtypes/workflow/v1",
+        externalParameters: {
+          workflow: {
+            ref: signed.ref,
+            repository: `https://github.com/${signed.repository}`,
+            path: ".github/workflows/release.yml",
+          },
+        },
+        resolvedDependencies: [{ digest: { gitCommit: "c".repeat(40) } }],
+      },
+      runDetails: {
+        builder: { id: signed.identity },
+        metadata: {
+          invocationId: `https://github.com/${signed.repository}/actions/runs/${signed.run}/attempts/1`,
+        },
+      },
+    },
+  }
 }
 
 function runContainer(
@@ -433,8 +532,10 @@ function runContainer(
     fail(`${state.runFailsAfterCreate}\n`, 125)
   }
 
-  made.state = state.runState
-  made.exitCode = state.runState === "exited" ? 1 : 0
+  made.state = state.brokenImages.includes(made.image)
+    ? "exited"
+    : state.runState
+  made.exitCode = made.state === "exited" ? 1 : 0
   made.health = state.runHealth
   return "c0ffee\n"
 }
@@ -732,6 +833,11 @@ export function startFakeDocker({
     images: [],
     imagesRemoved: [],
     copiedIn: [],
+    provenance: {},
+    failCosign: null,
+    configs: {},
+    brokenImages: [],
+    otherDigests: [],
   }
   const commands: string[] = []
   let closed = false

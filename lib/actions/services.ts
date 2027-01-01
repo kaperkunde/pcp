@@ -3,24 +3,28 @@
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 
-import { invalid } from "@/lib/core/errors"
+import { invalid, PcpError } from "@/lib/core/errors"
 import { KeptFailedLaunch } from "@/lib/core/services/services"
 import { renameServerSlug } from "@/lib/core/servers"
 import { saveServiceSettings } from "@/lib/core/services/services"
 import type { ServiceStatus } from "@/lib/core/services/services"
 import type { NewerImage } from "@/lib/core/services/updates"
 import {
+  autoUpdateService,
   checkServiceImage,
   giveServiceAccess,
   launchService,
+  pauseAutoUpdates,
   publishService,
   readServiceLogs,
   relaunchService,
   readServiceStatus,
   recreateService,
   removeService,
+  runHeldImage,
   runServiceAction,
   setServiceFolders,
+  setAutoUpdates,
   takeServiceAccess,
   unpublishService,
   updateService,
@@ -408,6 +412,102 @@ export async function checkServiceImageAction(
       publicUrl: await publicUrlFor(ctx),
     }),
   }))
+}
+
+/**
+ * The owner's choice of which new images PCP deploys to a service by itself
+ * (services/auto-updates.ts), once they ticked who decides them then.
+ */
+export async function setAutoUpdatesAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const id = field(formData, "id")
+
+  const result = await guarded(async () => {
+    if (field(formData, "understood") !== "on") {
+      throw invalid("Tick that you know who decides what runs then.")
+    }
+
+    await setAutoUpdates(ctx, id, {
+      image: field(formData, "image"),
+      repository: field(formData, "repository"),
+      workflow: field(formData, "workflow"),
+      ref: field(formData, "ref"),
+    })
+    return {
+      message:
+        "On. PCP looks for a new image when you or an assistant next use it, at most every 15 minutes.",
+    }
+  })
+
+  revalidate(id)
+  return result
+}
+
+/** Pauses them, goes on with them, or turns them off. */
+export async function changeAutoUpdatesAction(
+  id: string,
+  change: "pause" | "resume" | "off",
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const result = await guarded(async () => {
+    if (change === "off") {
+      await setAutoUpdates(ctx, id, null)
+      return { message: "Turned off: every update asks you again." }
+    }
+
+    await pauseAutoUpdates(ctx, id, change === "pause")
+    return { message: change === "pause" ? "Paused." : "On again." }
+  })
+
+  revalidate(id)
+  return result
+}
+
+/** The owner's look now, which deploys what their choice covers. */
+export async function lookForUpdateAction(
+  id: string,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const result = await guarded(async () => {
+    const found = await autoUpdateService(ctx, id, {
+      publicUrl: await publicUrlFor(ctx),
+    })
+
+    if (found.did === "failed") {
+      throw new PcpError("upstream", found.message)
+    }
+
+    return {
+      message: {
+        nothing: "Nothing new to deploy.",
+        updated: "Updated to the new image.",
+        held: "There is a new image, which PCP did not deploy: its reason is on this page.",
+      }[found.did],
+    }
+  })
+
+  revalidate(id)
+  return result
+}
+
+/** The owner runs the image PCP held for them. */
+export async function runHeldImageAction(
+  id: string,
+  image: string,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const result = await guarded(async () => {
+    const { status } = await runHeldImage(ctx, id, image, {
+      publicUrl: await publicUrlFor(ctx),
+    })
+    return { message: withNote(`Updated to ${image}.`, status) }
+  })
+
+  revalidate(id)
+  return result
 }
 
 export async function removeServiceAction(

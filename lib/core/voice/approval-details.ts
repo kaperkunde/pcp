@@ -10,6 +10,7 @@ import {
   isServicePublic,
   isServiceSettings,
 } from "../services/changes"
+import { isServiceAuto } from "../services/auto-updates"
 import { isServiceUpdate } from "../services/updates"
 import { highestTier, toolTier } from "../tool-tiers"
 import { MAX_APPROVAL_NAME_CHARS } from "./limits"
@@ -157,7 +158,8 @@ async function factsOf(
       return isServiceUpdate(ask.input) ||
         isServiceSettings(ask.input) ||
         isServiceAccess(ask.input) ||
-        isServicePublic(ask.input)
+        isServicePublic(ask.input) ||
+        isServiceAuto(ask.input)
         ? server
         : { action: "create", server_kind: "service" }
     case "register": {

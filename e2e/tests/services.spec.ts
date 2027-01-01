@@ -334,6 +334,55 @@ test("a service launches on an SSH server and registers its API endpoint", async
   await expect(page.getByText("list_things")).toBeVisible()
 })
 
+test("a service updates by itself to what the owner's workflow signed", async ({
+  page,
+}) => {
+  const old = `ghcr.io/example/docs@sha256:${"a".repeat(64)}`
+  const newer = `ghcr.io/example/docs@sha256:${"b".repeat(64)}`
+  const running = () => docker.state().containers[`pcp-docs-${RUN}`]?.image
+
+  await page.goto(docsPage)
+  const section = page.getByTestId("service-updates")
+  await expect(section).toContainText("Every update asks you.")
+  await clickHydrated(section.getByText("Turn on", { exact: true }).first())
+  await expect(section.getByLabel("GitHub repository")).toHaveValue(
+    "example/docs",
+  )
+  await section.getByLabel("Workflow").fill("release.yml")
+  await section.getByRole("checkbox").check()
+  await section.getByRole("button", { name: "Turn on" }).click()
+  await expect(section).toContainText("Name the workflow as")
+  await section.getByLabel("Workflow").fill(".github/workflows/release.yml")
+  await section.getByRole("checkbox").check()
+  await section.getByRole("button", { name: "Turn on" }).click()
+  await expect(section).toContainText("Built by .github/workflows/release.yml")
+
+  // Not signed yet: held, and the service runs on.
+  await section.getByRole("button", { name: "Look now" }).click()
+  await expect(section.getByTestId("held-image")).toContainText(newer)
+  expect(running()).toBe(old)
+
+  docker.update((state) => {
+    state.provenance[newer] = {
+      identity:
+        "https://github.com/example/docs/.github/workflows/release.yml@refs/heads/main",
+      repository: "example/docs",
+      ref: "refs/heads/main",
+      run: 2,
+    }
+  })
+  await section.getByRole("button", { name: "Look now" }).click()
+  await expect(section).toContainText("The last update")
+  await expect(section.getByTestId("held-image")).toHaveCount(0)
+  expect(running()).toBe(newer)
+
+  await section.getByRole("button", { name: "Pause" }).click()
+  await expect(section).toContainText("Paused")
+  acceptNextDialog(page)
+  await section.getByRole("button", { name: "Turn off" }).click()
+  await expect(section).toContainText("Every update asks you.")
+})
+
 test("a service is reached from outside at its public address until it is turned off", async ({
   page,
 }) => {
