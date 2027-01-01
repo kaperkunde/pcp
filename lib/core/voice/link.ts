@@ -72,6 +72,8 @@ export type OwnerAsked = {
   expiresAt: number
   /** Which session of the token asked, where known (clients/askers.ts). */
   asker?: Asker
+  /** The connection it was asked over, where `asker` is that session's. */
+  connection?: Asker
 }
 
 export type RequestOutcome = "allowed" | "declined" | "withdrawn" | "expired"

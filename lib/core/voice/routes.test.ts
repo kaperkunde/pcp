@@ -305,7 +305,8 @@ describe("a line of the session's while a turn comes in", () => {
       }
 
       expect(holdBack(channel, { input: line, content: null })).toMatchObject({
-        turns: [{ n: 2, heard: "And the day after?" }],
+        turns: [],
+        messages: [2],
       })
       expect((await posting).status).toBe(200)
     } finally {

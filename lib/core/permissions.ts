@@ -4084,12 +4084,11 @@ export async function withPermission(
       why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
-      // The phone knows its sessions by connection or conversation, never by
-      // a handle (voice/channel.ts), so this session's own is told as that.
-      asker:
-        view.askedBy === askedBy
-          ? askerOf(scope.client?.sessionKey)
-          : view.askedBy,
+      asker: view.askedBy,
+      // A session on a call may have spoken without its handle: its
+      // connection then tells (voice/channel.ts). Nobody's alone has neither.
+      connection:
+        view.askedBy === askedBy ? askerOf(scope.client?.sessionKey) : null,
     })
   }
 

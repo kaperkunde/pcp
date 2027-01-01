@@ -43,8 +43,10 @@ unchanged, and so are errors, answers in words and other apps' answers.
 ## A voice line written before the owner's newest words is not said
 
 `speak` and `ask` hand a line back when the owner said more than the session had
-read: nothing is said, `say_id` or `ask_id` is null, `turns` has what they said
-and `not_spoken` says what to do, which is to make one answer of both. Pass the
+read: nothing is said, `say_id` or `ask_id` is null and `not_spoken` says what to
+do, which is to make one answer of both. `turns` has what they said, but for
+words that went as a message or that another call's answer has: `not_spoken`
+names those as `[voice N]`, and they are not repeated. Pass the
 new, optional `turn` with them, the number of the newest turn you have read, so
 that PCP can tell this also for words that went as a message. A turn can have
 `not_said`: the start of a line of yours that they spoke before, which was taken
