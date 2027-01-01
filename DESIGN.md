@@ -40,7 +40,8 @@ The sidebar (`components/app-sidebar.tsx`) has two groups:
 At the bottom: the update notice, the owner's name and **Lock**. The bell
 next to the logo lists what is waiting; Home shows the same count. On a
 narrow window (under 768px) the sidebar becomes a bar across the top with
-the items in one scrolling row.
+the items in one scrolling row; the bell and **Lock** stand 24px apart there,
+so a missed tap does not lock, and a long version is cut short first.
 
 A page under another (a server's page under Servers) has a back link above
 its title, not an entry in the sidebar. The browser is the exception once
