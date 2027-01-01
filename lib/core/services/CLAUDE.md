@@ -71,7 +71,18 @@ ARCHITECTURE.md, [Services](../../../ARCHITECTURE.md#services). Related rules:
   the health check, what it registers, an exit's service or a failed
   launch, nor what another service of the definition could not be made
   again with. The owner's "Check for a newer image"
-  resolves the source's digest on their click only, never polled. Status is read only inside a request (page, `check_server`, a failing call), never
+  resolves the source's digest on their click only, never polled. The one
+  update without a request is automatic (`services/auto-updates.ts`), off
+  until the owner chose for that service the tag, GitHub repository,
+  workflow and ref (an assistant proposes it, `change_service`'s
+  `automatic_updates`): only through `after()` like the reconcile pass,
+  only a digest whose signed provenance cosign verified against that choice
+  (`provenance.ts`; never a tag, a label or what the image says), newer
+  than what runs, asking for nothing more (`addedNeeds`), through
+  `changeAndRemake`, which puts the old image back. Anything else is held
+  for the owner: page and bell, never deployed. The choice is the owner's
+  column and the log PCP's, never written together. Whatever makes a
+  container again runs in `upstream.ts serviceTurn`, never one in another. Status is read only inside a request (page, `check_server`, a failing call), never
   polled; a saved secret remakes the services that take it through
   `after()`. A `publish_ports` host (and the launch form's port) may be
   left out: PCP picks a free port at launch (`engine.ts runPublished`:

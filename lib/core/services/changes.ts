@@ -25,6 +25,7 @@ import {
   type ServicePublishAsk,
 } from "./definition"
 import { sealedServiceOwn } from "./own-values"
+import { updatesForAssistant, type AutomaticUpdatesArg } from "./auto-updates"
 import {
   checkPcpBindings,
   DEFAULT_PCP_ENV,
@@ -170,6 +171,7 @@ export type ServiceSettingsArgs = {
   volumes?: ServiceDefinitionInput["volumes"]
   pcp_access?: boolean
   public_address?: boolean
+  automatic_updates?: AutomaticUpdatesArg
   reason: string
 }
 
@@ -1027,6 +1029,8 @@ export async function serviceForAssistant(
     pcp_access: (await pcpAccessState(loaded)).token?.live === true,
     // Whether it has one; the address itself is a way past the levels.
     public_address: await isPublished(id),
+    // What PCP updates by itself, and what it did.
+    ...(await updatesForAssistant(loaded)),
     bound: definition.env.map((entry) => ({
       name: entry.name,
       takes: loaded.env[entry.name]

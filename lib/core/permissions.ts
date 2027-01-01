@@ -435,6 +435,11 @@ import {
   type ServicePublicAsk,
   type ServiceSettingsAsk,
 } from "./services/changes"
+import {
+  applyServiceAuto,
+  isServiceAuto,
+  type ServiceAutoAsk,
+} from "./services/auto-updates"
 import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
 import { signinOffer } from "./services/signin"
 import {
@@ -730,6 +735,7 @@ export type PermissionAsk =
         | ServiceSettingsAsk
         | ServiceAccessAsk
         | ServicePublicAsk
+        | ServiceAutoAsk
     }
   | MemoryAsk
   | SkillAsk
@@ -771,12 +777,17 @@ function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
 function changesService(
   input: unknown,
 ): input is
-  ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk {
+  | ServiceUpdateAsk
+  | ServiceSettingsAsk
+  | ServiceAccessAsk
+  | ServicePublicAsk
+  | ServiceAutoAsk {
   return (
     isServiceUpdate(input) ||
     isServiceSettings(input) ||
     isServiceAccess(input) ||
-    isServicePublic(input)
+    isServicePublic(input) ||
+    isServiceAuto(input)
   )
 }
 
@@ -801,7 +812,13 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
             ? args.give
               ? "Make it public"
               : "Turn it off"
-            : null
+            : isServiceAuto(args)
+              ? args.set && !args.set.paused
+                ? "Let it update"
+                : args.set
+                  ? "Pause them"
+                  : "Turn them off"
+              : null
   }
 
   return null
@@ -811,11 +828,19 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
 async function applyToService(
   ctx: VaultContext,
   ask:
-    ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk,
+    | ServiceUpdateAsk
+    | ServiceSettingsAsk
+    | ServiceAccessAsk
+    | ServicePublicAsk
+    | ServiceAutoAsk,
   executor: PermissionExecutor,
   publicUrl: string,
   pcpAccess: PcpAccessChoice | null,
 ): Promise<string> {
+  if (isServiceAuto(ask)) {
+    return applyServiceAuto(ctx, ask)
+  }
+
   if (isServicePublic(ask)) {
     return ask.give
       ? publishService(ctx, ask.serviceId, { publicUrl, basis: ask.basis })
@@ -1651,7 +1676,9 @@ function describeAsk(ask: PermissionAsk): {
               ? `service_access:${ask.input.serviceId}`
               : isServicePublic(ask.input)
                 ? `service_public:${ask.input.serviceId}`
-                : `service:${ask.input.host.id}\n${ask.input.name}`,
+                : isServiceAuto(ask.input)
+                  ? `service_automatic:${ask.input.serviceId}`
+                  : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -2619,7 +2646,8 @@ async function summarizeRow(
       ? describeServiceUpdate(args)
       : isServiceSettings(args) ||
           isServiceAccess(args) ||
-          isServicePublic(args)
+          isServicePublic(args) ||
+          isServiceAuto(args)
         ? args.shown
         : describeServiceAsk(args as ServiceChangeAsk)
 
@@ -5516,7 +5544,8 @@ export async function decidePermission(
                               | ServiceUpdateAsk
                               | ServiceSettingsAsk
                               | ServiceAccessAsk
-                              | ServicePublicAsk,
+                              | ServicePublicAsk
+                              | ServiceAutoAsk,
                             executor,
                             publicUrl,
                             chosenPcpAccess,

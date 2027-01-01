@@ -1867,7 +1867,52 @@ first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only
 proposes; Blocked refuses it.
 It is the service's own tool rather than `register_server` because the
 digest is resolved on the service's SSH server, which the call to the
-service already reaches, and `register_server` is for something new. **Remove** (the owner's, on the service's page; `deleteServer`
+service already reaches, and `register_server` is for something new.
+
+**Updates PCP makes by itself** (`services/auto-updates.ts`, `provenance.ts`)
+are off until the owner turns them on for one service, on its page or on an
+assistant's `change_service` (`automatic_updates`, `action: "automatic"`).
+The choice is the image and tag to follow (of the repository the service
+runs), a public GitHub repository, the workflow that must have signed the
+image (a path in it, or another repository's reusable one at a ref) and the
+branch or tags it ran for. `upstream.ts autoUpdateServices` looks after a
+request that brought the vault's key (`/mcp`, the voice app, the owner's
+pages), at most every 15 minutes: PCP holds no key in between, so a PCP
+nobody uses deploys nothing until it is used. For each service it:
+
+1. resolves the tag on the SSH server (every digest the engine names the
+   image by: Podman names two) and stops when the container runs it;
+2. runs cosign's own image there, pinned by the digest `install.sh` uses
+   (`COSIGN_IMAGE`), with `verify-attestation` for that digest: a SLSA v1
+   provenance (`actions/attest-build-provenance`, `push-to-registry: true`)
+   whose certificate names exactly that workflow, repository and ref.
+   `readProvenance` reads what cosign verified once more, for the ref of a
+   tag pattern and the number of the run. The container gets no variable,
+   volume or capability;
+3. refuses an older run than the one that built what runs (a tag moved
+   back), then pulls the image by digest and compares its `.Config` with the
+   running one's: a new port the definition does not publish, a volume
+   outside its volumes, or root where it was not is refused (`addedNeeds`);
+4. in the service's turn (`serviceTurn`: one remake at a time, the owner's
+   included) reads the service and the choice again, and only while both are
+   as they were pins the digest and makes the container again
+   (`changeAndRemake`), which puts the image from before back when the new
+   one does not come up healthy. `ensureImage` uses a digest the SSH server
+   has when the registry does not answer, so going back needs none. Data the
+   new image already changed in a volume stays changed.
+
+What it does not deploy is held: on the service's page with the reason and
+"Run it anyway", and in the bell (`updateNotices`; one without provenance
+only the second time, as a workflow signs a moment after it pushes). A held
+image is not tried again by itself, except one without provenance, which is
+checked each time. After the owner's own update the image they left is not
+brought back. An update PCP stopped in the middle of (`pending` in the log)
+is settled by the next look. `service_updates` keeps the choice and the log
+(the last 20 updates, the owner's and the agreed ones too) as two sealed
+columns with one writer each, so a pause is never written over; neither is
+exported, as two PCPs must not both deploy one service.
+
+**Remove** (the owner's, on the service's page; `deleteServer`
 refuses a service) removes the container first, its volumes and the server
 it serves as chosen.
 

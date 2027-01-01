@@ -38,8 +38,17 @@ import {
   MAX_BUILT_IMAGE_BYTES,
   MAX_ENV_SECRET_BYTES,
   MAX_LOG_BYTES,
+  PROVENANCE_TIMEOUT_MS,
   STOP_GRACE_SECONDS,
 } from "./limits"
+import {
+  COSIGN_IMAGE,
+  cosignWords,
+  ProvenanceError,
+  readProvenance,
+  type ImageTrust,
+  type Provenance,
+} from "./provenance"
 import { commandLine, shellQuote, shScript } from "./shell"
 
 /**
@@ -205,6 +214,19 @@ export async function resolveDigest(
   engine: ServiceEngine,
   source: string,
 ): Promise<string> {
+  return (await resolveDigests(host, engine, source))[0]!
+}
+
+/**
+ * The same, every digest the engine knows that image by in `source`'s
+ * repository, at least one: Podman names a multi-platform image by its
+ * index and by its platform's own manifest, and only one of them is signed.
+ */
+export async function resolveDigests(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  source: string,
+): Promise<string[]> {
   if (!IMAGE_BY_TAG.test(source)) {
     throw new EngineError("Name the image as repository:tag.")
   }
@@ -224,11 +246,11 @@ export async function resolveDigest(
     )
   }
 
-  return pickDigest(text(result.stdout), source)
+  return pickDigests(text(result.stdout), source)
 }
 
-/** The digest of `source`'s repository among an image's RepoDigests. */
-export function pickDigest(output: string, source: string): string {
+/** The digests of `source`'s repository among an image's RepoDigests. */
+export function pickDigests(output: string, source: string): string[] {
   let digests: unknown
 
   try {
@@ -239,7 +261,7 @@ export function pickDigest(output: string, source: string): string {
 
   const repository = imageRepository(source)
   const short = repository.replace(/^(docker\.io\/)?(library\/)?/, "")
-  const found = (Array.isArray(digests) ? digests : []).find(
+  const found = (Array.isArray(digests) ? digests : []).filter(
     (entry): entry is string =>
       typeof entry === "string" &&
       IMAGE_BY_DIGEST.test(entry) &&
@@ -251,13 +273,119 @@ export function pickDigest(output: string, source: string): string {
       ].includes(imageRepository(entry)),
   )
 
-  if (!found) {
+  if (found.length === 0) {
     throw new EngineError(
       `The engine named no digest for ${source}; pin the image by digest yourself.`,
     )
   }
 
-  return `${repository}@${found.slice(found.indexOf("@") + 1)}`
+  return [
+    ...new Set(
+      found.map((each) => `${repository}@${each.slice(each.indexOf("@") + 1)}`),
+    ),
+  ]
+}
+
+/** What cosign says when an image has no attestation that passes. */
+const NOT_ATTESTED = /no matching attestations/i
+
+/**
+ * Checks on the SSH server, with cosign's own image, that `image` (by
+ * digest) has a build provenance signed as `trust` says, and answers the
+ * newest build it names. Throws ProvenanceError when it has none that
+ * passes, and EngineError when that could not be found out. The container
+ * that checks is handed nothing and removed after.
+ */
+export async function verifyProvenance(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  image: string,
+  trust: ImageTrust,
+): Promise<Provenance> {
+  if (!IMAGE_BY_DIGEST.test(image) || LOCAL_IMAGE.test(image)) {
+    throw new EngineError("An image's provenance is checked by its digest.")
+  }
+
+  const result = await run(
+    host,
+    commandLine([
+      program(engine),
+      "run",
+      "--rm",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      COSIGN_IMAGE,
+      ...cosignWords(image, trust),
+    ]),
+    { timeoutMs: PROVENANCE_TIMEOUT_MS },
+  )
+
+  if (failed(result)) {
+    // cosign says everything twice.
+    const words = said(result, []).split(/\r?\n/)[0]!
+
+    if (!result.timedOut && NOT_ATTESTED.test(text(result.stderr))) {
+      throw new ProvenanceError(words)
+    }
+
+    throw new EngineError(
+      `${host.name} could not check where ${image} was built: ${result.timedOut ? "it took too long" : words}`,
+    )
+  }
+
+  return readProvenance(text(result.stdout), image, trust)
+}
+
+/** What an image asks for by itself: its ports, volumes and user. */
+export type ImageConfig = { ports: string[]; volumes: string[]; user: string }
+
+/** Reads it from an image the SSH server has. */
+export async function imageConfig(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  image: string,
+): Promise<ImageConfig> {
+  const result = await run(
+    host,
+    commandLine([
+      program(engine),
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config}}",
+      runReference(image),
+    ]),
+  )
+
+  if (failed(result)) {
+    throw new EngineError(
+      `${host.name} could not look at the image ${image}: ${said(result, [])}`,
+    )
+  }
+
+  let config: unknown
+
+  try {
+    config = JSON.parse(text(result.stdout).trim())
+  } catch {
+    config = null
+  }
+
+  if (typeof config !== "object" || config === null) {
+    throw new EngineError(`${host.name}'s engine did not describe ${image}.`)
+  }
+
+  const { ExposedPorts, Volumes, User } = config as Record<string, unknown>
+  const keys = (value: unknown) =>
+    typeof value === "object" && value !== null ? Object.keys(value) : []
+
+  return {
+    ports: keys(ExposedPorts),
+    volumes: keys(Volumes),
+    user: typeof User === "string" ? User : "",
+  }
 }
 
 // ---- Building from a repository ----------------------------------------------

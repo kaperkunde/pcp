@@ -5,6 +5,7 @@ import { networkNotices } from "./network/runtime"
 import { repoNotices } from "./repos/notices"
 import { DISK_STOP_SHARE, DISK_WARN_SHARE, diskUsedShare } from "./storage/disk"
 import { supportNotices } from "./support/reports"
+import { updateNotices } from "./services/auto-updates"
 import { TOOL_TIER_LABELS } from "./constants"
 import { wrapperTiersBelowCalls } from "./tool-tiers"
 
@@ -26,6 +27,8 @@ export type OwnerNoticeKind =
   | "definitions"
   /** A wrapper's tool set to a lower tier than its calls now come to. */
   | "tiers"
+  /** A service's new image PCP did not deploy by itself. */
+  | "services"
   /** Reports about PCP an assistant or the AI agent wrote, to send or not. */
   | "support"
   /** The disk PCP keeps its data on is filling up. */
@@ -130,6 +133,7 @@ const SOURCES: NoticeSource[] = [
   repoNotices,
   definitionNotices,
   tierNotices,
+  updateNotices,
   supportNotices,
 ]
 
