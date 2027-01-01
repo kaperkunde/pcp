@@ -1181,7 +1181,9 @@ const MAX_UNDELETABLE = 50
  * always meant, and one the owner just allowed answers with that run. One
  * that its host will not delete is archived instead; one that is still at
  * work is left as it is, never interrupted or archived, with a code that the
- * app tries again on.
+ * app tries again on. Only the service's own `true` counts as deleted or
+ * archived, and only its own `false` with `not_supported` leads on to
+ * archiving: an answer that says neither leaves the session where it is.
  */
 export async function removeSession(
   scope: VoiceScope,
@@ -1203,6 +1205,11 @@ export async function removeSession(
       ) as { archived?: unknown; deleted?: unknown; reason?: unknown }
     const kept = () =>
       new VoiceError("upstream", "The sessions service kept the session.")
+    const unclear = (done: "deleted" | "archived") =>
+      new VoiceError(
+        "upstream",
+        `The sessions service did not say whether it ${done} the session.`,
+      )
 
     const deletes = named("delete_session")
     const archives = named("archive_session")
@@ -1224,9 +1231,10 @@ export async function removeSession(
     ) {
       const { deleted, reason } = await put(deletes.name)
 
-      if (deleted !== false) {
+      if (deleted === true) {
         return { result: "deleted", session_id: sessionId }
       }
+      if (deleted !== false) throw unclear("deleted")
       if (reason === "running") {
         throw new VoiceError(
           "conflict",
@@ -1249,7 +1257,10 @@ export async function removeSession(
       UNDELETABLE.add(key)
     }
 
-    if ((await put(archives!.name)).archived === false) throw kept()
+    const { archived } = await put(archives!.name)
+
+    if (archived === false) throw kept()
+    if (archived !== true) throw unclear("archived")
     UNDELETABLE.delete(key)
 
     return { result: "archived", session_id: sessionId }

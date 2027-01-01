@@ -22,12 +22,13 @@ export type FakeSessions = {
   failStart: boolean
   /** Whether it can delete a session, and whether archiving one fails. */
   canDelete: boolean
-  /** What delete_session answers, as the Agent Sessions protocol has it. */
-  deletion: {
-    deleted: boolean
-    already?: boolean
-    reason?: "running" | "not_supported"
-  }
+  /**
+   * What delete_session and archive_session answer: an object as the Agent
+   * Sessions protocol has it (or not, for a service that breaks it), a string
+   * as text alone.
+   */
+  deletion: Record<string, unknown> | string
+  archival: Record<string, unknown> | string
   canArchive: boolean
   failArchive: boolean
   /** Runs as start_session answers. */
@@ -83,6 +84,7 @@ export async function startFakeSessions({
     failStart: false,
     canDelete: false,
     deletion: { deleted: true, already: false },
+    archival: { archived: true, already: false },
     canArchive: true,
     failArchive: false,
     onStart: null,
@@ -103,17 +105,20 @@ export async function startFakeSessions({
   }
   let started = 0
 
-  const answer = (value: Record<string, unknown>) => ({
-    content: [{ type: "text" as const, text: JSON.stringify(value) }],
-    structuredContent: value,
-  })
+  const answer = (value: Record<string, unknown> | string) =>
+    typeof value === "string"
+      ? { content: [{ type: "text" as const, text: value }] }
+      : {
+          content: [{ type: "text" as const, text: JSON.stringify(value) }],
+          structuredContent: value,
+        }
 
   const build = () => {
     const server = new McpServer({ name: "fake-sessions", version: "1.0.0" })
     const tool = (
       name: string,
       readOnly: boolean,
-      run: (args: Record<string, unknown>) => Record<string, unknown>,
+      run: (args: Record<string, unknown>) => Record<string, unknown> | string,
     ) =>
       server.registerTool(
         name,
@@ -215,7 +220,7 @@ export async function startFakeSessions({
     if (fake.canArchive) {
       tool("archive_session", false, () => {
         if (fake.failArchive) throw new Error("Claude did not answer.")
-        return { archived: true, already: false }
+        return fake.archival
       })
     }
     if (fake.canBackground) {
