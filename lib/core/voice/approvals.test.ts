@@ -6,6 +6,7 @@ import {
   deviceChannel,
   forgetChannels,
   moveCall,
+  noteApproval,
   openStream,
   speakerChannel,
   sweep,
@@ -147,6 +148,46 @@ describe("requests of sessions that share the call's token", () => {
     events.filter((e) => e.event === "approval").map((e) => e.data)
   const askAs = (id: string, by: string | null) =>
     ask("session", id, "vault", Date.now() + 60_000, by)
+
+  it("knows the call's own by its handle, whatever its connection", () => {
+    const channel = call("connection")
+    const own = asker("session", "h")
+    const speaks = (session: string | null, handle: string | null) =>
+      speakerChannel("vault", "session", VOICE, session, handle)
+    const askOver = (id: string, handle: string, connection: string | null) =>
+      noteApproval(
+        "vault",
+        "session",
+        { request_id: id, label: "Run it", url: "", at: "" } as Parameters<
+          typeof noteApproval
+        >[2],
+        Date.now() + 60_000,
+        [handle, connection],
+      )
+
+    speaks(`session\nconnection\n${hash("a")}`, own)
+    // It connected again since it last spoke.
+    askOver("r1", own, asker("connection", "b"))
+    askOver("r2", asker("session", "i"), asker("connection", "b"))
+    // Its client has no connection id, and it left the handle out once.
+    speaks(null, null)
+    askOver("r3", own, null)
+    askOver("r4", asker("session", "i"), null)
+
+    moveCall(channel, {
+      speakerId: `vc_${"f".repeat(26)}`,
+      guest: false,
+    } as Parameters<typeof moveCall>[1])
+    askOver("r5", own, null)
+
+    expect(cards().map((card) => card.asker)).toEqual([
+      "session",
+      "another",
+      "session",
+      "another",
+      "another",
+    ])
+  })
 
   it("leaves out another conversation's", () => {
     call("conversation")
