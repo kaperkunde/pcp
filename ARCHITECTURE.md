@@ -5846,7 +5846,9 @@ the page, a voice is not kept with another maker's model at Orq's. A change
 reaches a phone in a call as `config_changed`, and the app uses it from the
 next thing said; what was chosen in the app wins over it and is not known to
 PCP, and the answer says so. The duplicate guard leaves these
-tools alone: going back to a voice tried before is no repeat.
+tools alone: going back to a voice tried before is no repeat. `list_chat_models`
+and `change_chat_model` do the same for the model a plain chat starts with
+(`voice/chat-settings.ts`).
 
 **The phone's own tools.** After signing in, the app says what it is and
 which of five groups it may use: time, location, calendars, reminders and logs
@@ -6392,6 +6394,50 @@ and the owner is never asked for it in a call. The level is part of what
 A restart forgets which voice id a session was given. Its next turn's message
 says how to answer, with the phone's own id.
 
+**Plain chats** (`voice/chat.ts`). A call can also be with a model alone. The
+owner sets up chat gateways on Settings → Voice: Orq, Featherless, another
+address that answers OpenAI's `/chat/completions`, or one of their API endpoints
+that has that operation. `voice/chat-config.ts` keeps them in the vault's sealed
+`voiceChats` setting, by the rules of the voice providers, and the phone finds
+them among the sessions services, with `kind: "chat"`, never as the default, and
+with the gateway's models as its options (`voice/chat-models.ts`). With
+`POST /sessions` the phone sends `repo: null` and, if the owner wrote one, a
+`system_prompt`; the answer's `session_id` is a `chat_…`.
+
+PCP is the session then. A channel with a chat has a seat (`channel.ts
+ChatSeat`) where a session would have its token, and a turn goes to
+`chatTurn` instead of an inbox or a message. PCP asks the model with the key
+(`upstream.ts chatGatewayAccess`, `voice/chat-client.ts`): the model, the
+messages and `stream: true`, no tools. The answer comes back in pieces. What a
+model thinks is taken out first, whether the gateway gives it in a field of its
+own or the model writes it between tags; what is left is cut into sentences, said
+without its markdown as each is complete (`voice/chat-text.ts`). Code and links
+are shown, where the app can. `listen_state` tells the phone when PCP is writing
+and when it waits for the owner.
+
+The owner's next words end an answer that is still being written, and the
+request with it. From `interrupted` and the phone's reports on each line PCP
+knows how much was heard, and the model later sees only that. A turn with
+`edits` takes back that earlier turn and all after it. What is sent is the
+newest part that fits two thirds of the model's context, where the gateway says
+how large that is, and a modest guess where it does not
+(`voice/chat-context.ts`); a gateway that finds it too long gets half.
+
+A gateway that is busy or fails is asked again after `CHAT_RETRY_MS`, or as long
+as it says if that is not over `MAX_CHAT_RETRY_AFTER_MS`. The phone hears of each
+wait, and of the end, as a `chat_error` with a code (`rate_limited`, `refused`,
+`upstream`) and never the gateway's words. An answer of which something was said
+already is not begun anew: what was said stays, and the error follows.
+
+Unlike a call with a session, a chat is stored: the service keeps nothing, so
+without that it would be gone when PCP restarts. `voice_chat` has one row a chat,
+named by a keyed hash of its conversation, its words sealed with the vault's key.
+A turn PCP stopped in the middle of is answered as the phone comes back, if that
+is within `CHAT_RESUME_MS`. Each request to a gateway has a line in the request
+log that names the secret, never the words. Going from a chat to a session, back,
+or to another model is a switch like any other, and the last lines go along only
+when the phone asks.
+
 **Photos and files.** The owner can send files along with a turn. The app
 first stores each with `PUT /conversations/<voice_id>/files/<file_id>?name=`,
 the body its bytes, and then posts the turn with `files: [{file_id, name}]`, at
@@ -6433,7 +6479,7 @@ phone's token at its own levels. Each answer says which it was
 not go in `left` with why, a link to the owner's yes included; that never
 keeps PCP's own part from going, and the phone may ask again. PCP keeps no list
 of conversations: the app's is its own, and an archived session is not in the
-service's.
+service's. A plain chat is all PCP's own, so its answer is `deleted`.
 
 A session that was there before the call is never deleted or archived with it
 (`kept`), nor are requests withdrawn that may be its. The app may delete a

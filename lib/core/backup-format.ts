@@ -32,6 +32,7 @@ import type {
   ToolGrouping,
   ToolTier,
   AgentToolRule,
+  VoiceChat,
   Vault,
   VaultToolAccess,
   VaultToolGroupAccess,
@@ -878,6 +879,18 @@ const AgentToolRuleRow = z.strictObject({
   updatedAt: date,
 })
 
+// The owner's plain chats from the voice app (lib/core/voice/chat-store.ts):
+// absent from older files.
+const VoiceChatRow = z.strictObject({
+  id,
+  vaultId: id,
+  voiceKey: str,
+  current: z.boolean(),
+  sealed: bytes,
+  createdAt: date,
+  updatedAt: date,
+})
+
 const SettingRow = z.strictObject({ vaultId: id, key: str, value: str })
 
 // The browser's sign-ins, added in 0.3: absent from older files.
@@ -952,6 +965,7 @@ export const PayloadSchema = z.strictObject({
     repoExclusions: z.array(RepoExclusionRow).default([]),
     toolTiers: z.array(ToolTierRow).default([]),
     agentToolRules: z.array(AgentToolRuleRow).default([]),
+    voiceChats: z.array(VoiceChatRow).default([]),
     toolGroupings: z.array(ToolGroupingRow).default([]),
     toolGroups: z.array(ToolGroupRow).default([]),
     apiTokenToolGroupAccess: z.array(ApiTokenToolGroupAccessRow).default([]),
@@ -1100,6 +1114,7 @@ export function checkReferences(payload: ExportPayload): void {
   idsOf(tables.repoExclusions, "excluded item")
   idsOf(tables.toolTiers, "tool's tier")
   idsOf(tables.agentToolRules, "agent's instructions")
+  idsOf(tables.voiceChats, "chat")
   const groupings = idsOf(tables.toolGroupings, "tool's grouping")
   const groups = idsOf(tables.toolGroups, "tool's group")
 
@@ -1138,6 +1153,7 @@ export function checkReferences(payload: ExportPayload): void {
   ownedBy(tables.repos, "repository")
   ownedBy(tables.toolTiers, "tool's tier")
   ownedBy(tables.agentToolRules, "agent's instructions")
+  ownedBy(tables.voiceChats, "chat")
   ownedBy(tables.toolGroupings, "tool's grouping")
   ownedBy(tables.vaultToolGroupAccess, "group level")
   ownedBy(tables.folderLevels, "folder level")
@@ -1513,6 +1529,7 @@ export const FORMAT_COVERS_SCHEMA: {
   repoExclusion: Covers<RepoExclusion, z.output<typeof RepoExclusionRow>>
   toolTier: Covers<ToolTier, z.output<typeof ToolTierRow>>
   agentToolRule: Covers<AgentToolRule, z.output<typeof AgentToolRuleRow>>
+  voiceChat: Covers<VoiceChat, z.output<typeof VoiceChatRow>>
   toolGrouping: Covers<ToolGrouping, z.output<typeof ToolGroupingRow>>
   toolGroup: Covers<ToolGroup, z.output<typeof ToolGroupRow>>
   apiTokenToolGroupAccess: Covers<
@@ -1558,6 +1575,7 @@ export const FORMAT_COVERS_SCHEMA: {
   repoExclusion: true,
   toolTier: true,
   agentToolRule: true,
+  voiceChat: true,
   toolGrouping: true,
   toolGroup: true,
   apiTokenToolGroupAccess: true,

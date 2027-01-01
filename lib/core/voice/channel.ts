@@ -2,6 +2,7 @@ import { type Asker, askerOf, whoseOfAny } from "../clients/askers"
 import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
 import type { ApprovalFacts } from "./approval-facts"
+import type { ChatRecord } from "./chat-store"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
@@ -279,6 +280,21 @@ type ReleasedBy =
   /** PCP stops, to be started again: what was said waits with the phone. */
   | "restarting"
 
+/**
+ * A plain chat on the call (chat.ts): PCP itself is its session, so it takes
+ * each turn at once and holds no call.
+ */
+export type ChatSeat = {
+  id: string
+  record: ChatRecord
+  /** It waits for the owner's next words, as a held listen would. */
+  listening: boolean
+  /** Ends what the model is at. */
+  run: AbortController | null
+  /** What is still to be written of it, in order. */
+  saved: Promise<unknown>
+}
+
 export type Channel = {
   vaultId: string
   voiceId: string
@@ -373,6 +389,10 @@ export type Channel = {
   statusCheck: Promise<void> | null
   activity: Activity
   held: Held | null
+  /** The chat the call is at, in place of a session. */
+  chat: ChatSeat | null
+  /** Each start of a chat, as `starts` has a session's. */
+  chatStarts: Map<string, Promise<unknown>>
   call: CallState
   stream: StreamSink | null
   /**
@@ -535,6 +555,8 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     statusCheck: null,
     activity: idleActivity(),
     held: null,
+    chat: null,
+    chatStarts: new Map(),
     call: "live",
     stream: null,
     cameBack: false,
@@ -671,6 +693,8 @@ function leaveSession(channel: Channel): void {
  * that no session has yet go to the new one.
  */
 export function moveCall(channel: Channel, leg: Leg): void {
+  if (channel.chat && channel.chat.id !== leg.sessionId) leaveChat(channel)
+
   if (channel.speakerId !== leg.speakerId) {
     const { left } = channel
     leaveSession(channel)
@@ -721,6 +745,44 @@ export function moveCall(channel: Channel, leg: Leg): void {
     channel.left.sessions.delete(leg.sessionId)
     if (leg.guest) channel.guests.add(leg.sessionId)
   }
+}
+
+/** The model stops, and nothing more of its answer is said. */
+export function stopChat(channel: Channel): void {
+  const { chat } = channel
+  chat?.run?.abort()
+  if (chat) chat.run = null
+}
+
+/** Whether a chat waits for the owner, as a held listen says of a session. */
+export function chatListens(
+  channel: Channel,
+  chat: ChatSeat,
+  listening: boolean,
+): void {
+  if (channel.chat !== chat || chat.listening === listening) return
+  chat.listening = listening
+  emit(channel, "listen_state", { held: listening })
+}
+
+/** The call is at a session, or another chat, now: it goes on there. */
+export function leaveChat(channel: Channel): void {
+  const { chat } = channel
+  if (!chat) return
+  stopChat(channel)
+  chatListens(channel, chat, false)
+  channel.chat = null
+}
+
+/** The chat has the turn: the phone need not keep it any longer. */
+export function chatTook(
+  channel: Channel,
+  turnId: string,
+  turn: KeptTurn,
+): void {
+  markDelivered(channel, turnId, turn)
+  channel.fresh.delete(turnId)
+  noteThrough(channel)
 }
 
 /** Where the owner opens a session, once its service said so. */
@@ -822,7 +884,7 @@ export function openStream(
     epoch: channel.epoch,
     replayed: replay !== null,
     attached: channel.attached,
-    listen_held: channel.held !== null,
+    listen_held: channel.held !== null || channel.chat?.listening === true,
     token_expires_at: extra.tokenExpiresAt,
     share_keys: extra.shareKeys,
     activity: channel.activity,
@@ -1179,7 +1241,12 @@ function lineUp(
  * Something to say, or a status: kept for a phone that is away (SAY_TTL_MS). A
  * line with no text only shows, and waits for nothing.
  */
-export function speak(channel: Channel, input: SayInput): Spoken {
+export function speak(
+  channel: Channel,
+  input: SayInput,
+  /** More of the same answer comes: it is at work still (chat.ts). */
+  more = false,
+): Spoken {
   const say: Say = {
     say_id: newSayId(),
     at: new Date().toISOString(),
@@ -1210,7 +1277,8 @@ export function speak(channel: Channel, input: SayInput): Spoken {
   // A line with no more to come is the answer: what follows says otherwise.
   const status = say.status ? { text: say.status, at: say.at } : null
   noteActivity(channel, {
-    working: say.kind === "speak" && (status !== null || say.working === true),
+    working:
+      say.kind === "speak" && (more || status !== null || say.working === true),
     ...(status ? { status } : {}),
   })
   emit(channel, "say", say)
@@ -1609,7 +1677,7 @@ export type PostedTurn =
   | { route: "listen" | "inbox" | "duplicate" }
   | { route: "message"; sessionId: string; message: string }
 
-function optionLabel(
+export function optionLabel(
   channel: Channel,
   sayId: string | null,
   optionId: string,
@@ -2026,6 +2094,8 @@ export function setCallState(channel: Channel, next: CallState): void {
 
   leaveSession(channel)
   forgetLines(channel)
+  stopChat(channel)
+  if (channel.chat) chatListens(channel, channel.chat, true)
   for (const entry of waitingSays(channel)) endSay(entry, "interrupted")
   channel.held?.release("ended")
 
@@ -2075,6 +2145,8 @@ export function endVaultChannels(vaultId: string): void {
 export function endForRestart(): void {
   for (const channel of state().channels.values()) {
     channel.held?.release("restarting")
+    // What it was asked is asked again as the phone comes back.
+    stopChat(channel)
 
     for (const { waiters } of channel.says.values()) {
       for (const wake of [...waiters]) wake()

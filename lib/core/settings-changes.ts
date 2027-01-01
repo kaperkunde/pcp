@@ -718,7 +718,7 @@ export const OWNER_ONLY_SETTINGS: readonly string[] = [
   "the AI agent's provider, address, key, tools, instructions and whether it reviews requests",
   "a provider at an address someone types, a server or a service (search's embeddings, a SearXNG search, a custom image model)",
   "pacing: the owner's pace is the floor an assistant's own pace never goes below",
-  "PCP Voice's providers, their addresses and keys, and which phones get them (the model and voice of one are not proposed here: change_voice, a tool of the server PCP Voice that search finds, sets them)",
+  "PCP Voice's providers and chat gateways, their addresses and keys, and which phones get a voice key (the model and voice of a provider and the model of a gateway are not proposed here: change_voice and change_chat_model, tools of the server PCP Voice that search finds, set them)",
   "where reports about PCP go, and whether they go by themselves",
 ]
 

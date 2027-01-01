@@ -1,8 +1,13 @@
 import { channelsOf } from "./channel"
+import { readChatGateways, requireChatGateway } from "./chat-config"
+import { isChatGateway } from "./chat-kinds"
+import { chatModels } from "./chat-models"
+import { chatTarget } from "./chat-target"
 import type { VoiceScope } from "./device-token"
 import { VoiceError } from "./errors"
 import {
   LIST_SESSIONS_TIMEOUT_MS,
+  MAX_CHAT_MODELS,
   MAX_LISTED_SESSIONS,
   MAX_SESSION_CHOICES,
 } from "./limits"
@@ -34,7 +39,14 @@ import {
  * service's names for things, are untrusted text to show.
  */
 
-export type SessionProvider = Awaited<ReturnType<typeof setupFor>> & {
+export type SessionProvider = Omit<
+  Awaited<ReturnType<typeof setupFor>>,
+  "server"
+> & {
+  /** Null for a chat, which no server of PCP's runs. */
+  server: { id: string; name: string } | null
+  /** Left out for a service; "chat": a model that only talks (chat.ts). */
+  kind?: "chat"
   id: string
   name: string
   /** The one that is meant where the phone names none. */
@@ -55,31 +67,108 @@ export type SessionProvider = Awaited<ReturnType<typeof setupFor>> & {
 export async function sessionProviders(
   scope: VoiceScope,
 ): Promise<{ providers: SessionProvider[] }> {
-  const servers = await reached(scope)
+  const [servers, chats] = await Promise.all([
+    reached(scope),
+    chatProviders(scope),
+  ])
   const usual = defaultProvider(servers)
 
   return {
-    providers: await Promise.all(
-      providersAmong(servers).map(async (server) => {
-        const [setup, takes] = await Promise.all([
-          setupFor(scope, server),
-          startTakes(scope, server),
-        ])
+    providers: [
+      ...(await Promise.all(
+        providersAmong(servers).map(
+          async (server): Promise<SessionProvider> => {
+            const [setup, takes] = await Promise.all([
+              setupFor(scope, server),
+              startTakes(scope, server),
+            ])
 
-        return {
-          id: server.id,
-          name: server.name,
-          default: server.id === usual?.id,
-          ...setup,
-          offers: {
-            models: takes.model && has(server, "list_models"),
-            environments: takes.environment && has(server, "list_environments"),
-            connectors: takes.connectors,
+            return {
+              id: server.id,
+              name: server.name,
+              default: server.id === usual?.id,
+              ...setup,
+              offers: {
+                models: takes.model && has(server, "list_models"),
+                environments:
+                  takes.environment && has(server, "list_environments"),
+                connectors: takes.connectors,
+              },
+              pcp: await pcpReach(scope, server, takes.connectors),
+            }
           },
-          pcp: await pcpReach(scope, server, takes.connectors),
-        }
-      }),
-    ),
+        ),
+      )),
+      ...chats,
+    ],
+  }
+}
+
+/**
+ * The owner's chat gateways (Settings → Voice), beside the services. Never
+ * the default one: a phone that names none means a session.
+ */
+async function chatProviders(scope: VoiceScope): Promise<SessionProvider[]> {
+  const url = `${scope.publicUrl.replace(/\/+$/, "")}/settings/voice`
+
+  return Promise.all(
+    (await readChatGateways(scope.ctx)).map(async (gateway) => {
+      const ready = (await chatTarget(scope.ctx, gateway)).problem === null
+
+      return {
+        id: gateway.id,
+        kind: "chat" as const,
+        name: gateway.name,
+        default: false,
+        server: null,
+        state: ready ? ("ready" as const) : ("no_service" as const),
+        steps: {
+          service: { done: ready, url },
+          sign_in: { done: true, url: null, who: null },
+          access: { done: true, url: null },
+        },
+        offers: { models: true, environments: false, connectors: false },
+        pcp: { state: "ready" as const, url: null },
+      }
+    }),
+  )
+}
+
+/**
+ * A gateway's models, the owner's own choice among them even where the list
+ * lacks it or cannot be had: a chat can start with that all the same.
+ */
+async function chatChoices(scope: VoiceScope, id: string) {
+  const gateway = await requireChatGateway(scope.ctx, id)
+  const { defaultModel } = gateway
+  const named = defaultModel ? [{ id: defaultModel, name: defaultModel }] : []
+  let models: Array<{ id: string; name: string }> = []
+  const left: Array<Left & { what: "models" }> = []
+
+  try {
+    models = await chatModels(scope.ctx, gateway)
+  } catch (error) {
+    const { code, message, extra } =
+      error instanceof VoiceError
+        ? error
+        : new VoiceError("upstream", "The list of models could not be read.")
+    left.push({ ...extra, code, message, what: "models" })
+  }
+
+  return {
+    provider: gateway.id,
+    models: [
+      ...named.filter((one) => !models.some((model) => model.id === one.id)),
+      ...models,
+    ]
+      .slice(0, MAX_CHAT_MODELS)
+      .map(({ id: model, name }) => ({
+        id: model,
+        name,
+        default: model === defaultModel,
+      })),
+    environments: null,
+    left,
   }
 }
 
@@ -170,6 +259,8 @@ export async function openSessions(
 
 /** What a session at this service can be started with; null: no choice. */
 export async function sessionChoices(scope: VoiceScope, provider: string) {
+  if (isChatGateway(provider)) return chatChoices(scope, provider)
+
   const { server } = await requireProvider(scope, provider)
   const takes = await startTakes(scope, server)
   const [models, environments] = await Promise.all([

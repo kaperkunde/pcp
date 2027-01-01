@@ -66,6 +66,7 @@ import {
   validateSecretValue,
 } from "./secrets"
 import { readSupportConfig } from "./support/config"
+import { readChatGateways } from "./voice/chat-config"
 import { readVoiceProviders } from "./voice/config"
 
 /**
@@ -1665,11 +1666,12 @@ export async function deleteServer(ctx: VaultContext, id: string) {
   // It would be made again with the next request, its levels forgotten.
   if (
     isVoiceKind(existing.kind) &&
-    (await readVoiceProviders(ctx)).length > 0
+    ((await readVoiceProviders(ctx)).length > 0 ||
+      (await readChatGateways(ctx)).length > 0)
   ) {
     throw new PcpError(
       "state",
-      "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+      "This stays while PCP Voice has a provider or chat gateway: turn it off or block its tools instead, or remove those on Settings → Voice first.",
     )
   }
 

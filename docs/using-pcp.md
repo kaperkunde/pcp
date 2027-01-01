@@ -723,8 +723,8 @@ address, its key and which phones get it; an assistant cannot even propose it.
 
 An assistant can try out voices for you: say "try Aoede" or "use another speech
 model". Once you have a voice provider, **PCP Voice** is among your
-**Servers**, with two tools: one lists your providers with the models and
-voices to choose from, the other sets the model or the voice of one. Both ask
+**Servers**, with tools for that: one lists your providers with the models and
+voices to choose from, another sets the model or the voice of one. They ask
 you first until you give them another level, as any tool does. If you
 are in a call, you hear a change from the next thing said; you need not hang
 up. What you chose in the app itself wins over it.
@@ -830,10 +830,31 @@ app has no such log.
 What you say in a call is never an answer to a permission request. When
 something needs your permission, the app shows a button that opens PCP's page.
 
-PCP keeps no record of a call. A long part of the log that an assistant read
+PCP keeps no record of a call with a session. A plain chat is kept, encrypted,
+so that you can go on with it later, until you delete the conversation in the
+app; **Delete all chats** in Settings → Voice removes every one, also those of a
+phone you no longer have. A long part of the log that an assistant read
 stays with its other long answers, encrypted, for a day. Beside that, only
 words that go into something PCP has to ask you about, such as a message to a
 session you left at Ask, stay in that request, encrypted, as with any request.
+
+**Plain chats.** You can also talk with a model alone, with no session behind
+it. Add a gateway under **Add a chat gateway** in Settings → Voice: Orq,
+Featherless, or any provider that answers OpenAI's `/chat/completions` at a
+public https address. Pick the secret that holds its key and, if you like, the
+model a chat starts with. If one of your API endpoints answers chats, press
+**Use for chats** on it instead. In the app you then choose the gateway where you
+choose whom to talk to, with a model of its list and, if you want, instructions
+of your own, if your version of the app has plain chats.
+
+PCP asks the model itself, so your phone never gets this key. The model gets
+what you say in that chat and nothing else: no tools, no memories, no servers,
+and it cannot look anything up. You hear the answer as it is written. If you
+talk through it, it stops, and knows how much you heard. In a long chat the
+oldest part is no longer sent once it is more than the model can read. When the
+gateway is busy, PCP tries again a few times; if it still fails, the app says
+so. An assistant can change the model a chat starts with when you ask it to
+(`change_chat_model`, which asks you first), never the gateway or its key.
 
 When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait

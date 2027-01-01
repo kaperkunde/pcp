@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { deviceChannel, setCallState } from "@/lib/core/voice/channel"
+import { endChat } from "@/lib/core/voice/chat"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { tellGuests } from "@/lib/core/voice/session-join"
 import { voiceRoute } from "@/lib/server/voice-route"
@@ -22,6 +23,7 @@ export const POST = voiceRoute(
       scope.tokenId,
       voiceIdOf(params.voice_id),
     )
+    if (body.state === "ended") await endChat(scope.ctx, channel)
     setCallState(channel, body.state)
     await tellGuests(scope, channel)
   },

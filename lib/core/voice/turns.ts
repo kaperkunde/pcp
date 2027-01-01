@@ -68,6 +68,9 @@ export const TURN_BODY = z.object({
   session_attached: z.boolean(),
   // Which server runs that session; left out by an app that knows of one.
   provider: PROVIDER_ID.nullish(),
+  // The `n` of the turn this one takes the place of: only a plain chat takes
+  // that back (chat.ts).
+  edits: z.number().int().min(1).max(1_000_000).nullish(),
   // What the owner sent along, each stored before this (files.ts).
   files: z
     .array(

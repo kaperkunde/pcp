@@ -8,6 +8,7 @@ import {
   sweep,
   type StreamSink,
 } from "@/lib/core/voice/channel"
+import { resumeChat } from "@/lib/core/voice/chat"
 import {
   KNOCK_COLUMNS,
   knockStateOf,
@@ -50,6 +51,7 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
   let knock = (await readKnock(scope.ctx, scope.tokenId))?.state
   let access = await sessionsAccessMark(scope)
   refuseWhileStopping()
+  const resume = await resumeChat(scope, channel)
 
   const write = (chunk: string) => {
     if (!done) controller?.enqueue(encoder.encode(chunk))
@@ -124,6 +126,7 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
         tokenExpiresAt: scope.expiresAt.toISOString(),
         shareKeys: scope.shareKeys,
       })
+      resume()
       timers = [
         setInterval(() => {
           write(": hb\n\n")

@@ -306,6 +306,8 @@ import { findServer, type OpenServer, writeServer } from "./server-meta"
 import { checkJwtValues, type JwtValues } from "./signing/config"
 import { storedJwtValues, storedSigning } from "./signing/rows"
 import { makeSigner, type RequestSigner } from "./signing/signer"
+import type { ChatGateway } from "./voice/chat-config"
+import { chatTarget } from "./voice/chat-target"
 import {
   noteVoiceHandoff,
   requireVoiceProvider,
@@ -2586,7 +2588,7 @@ async function headerValue(ctx: VaultContext, id: string): Promise<string> {
   if (!HEADER_SAFE.test(value)) {
     throw new PcpError(
       "state",
-      "The voice provider's API key is empty or has a character a header cannot carry.",
+      "The API key is empty or has a character a header cannot carry.",
     )
   }
 
@@ -2629,6 +2631,50 @@ export async function voiceProviderHeader(
       [auth.header]: `${auth.prefix}${await voiceKey(ctx, target.secret)}`,
     },
     sendOptions: { publicOnly: !fake },
+  }
+}
+
+/**
+ * Where PCP asks a chat gateway of the owner's, for its models and its
+ * answers (voice/chat-models.ts, chat-client.ts) and nothing else: the
+ * address it has now and its key, in its own header, by the rules above with
+ * the chats setting as what uses it. Never for a phone. The e2e suite's fake
+ * Orq stands in here too.
+ */
+export async function chatGatewayAccess(
+  ctx: VaultContext,
+  gateway: ChatGateway,
+): Promise<{
+  base: string
+  headers: Record<string, string>
+  sendOptions: SendOptions
+  /** The secret's name, for the request log. */
+  secret: string
+}> {
+  const { baseUrl, auth, secret, problem } = await chatTarget(ctx, gateway)
+
+  if (problem || !baseUrl || !auth || !secret) {
+    throw new PcpError("state", problem ?? "This chat gateway has no address.")
+  }
+
+  const found = await resolveSecretRef(ctx, secret.name, {
+    kind: "setting",
+    consumer: SETTING_USES.voiceChats,
+  })
+
+  if (found?.id !== secret.id) {
+    throw new PcpError("forbidden", "That secret is not the gateway's key.")
+  }
+
+  const fake = gateway.kind === "orq" ? fakeOrq() : undefined
+
+  return {
+    base: fake ? `${fake.replace(/\/+$/, "")}/v3/router` : baseUrl,
+    headers: {
+      [auth.header]: `${auth.prefix}${await headerValue(ctx, found.id)}`,
+    },
+    sendOptions: { publicOnly: !fake },
+    secret: secret.name,
   }
 }
 

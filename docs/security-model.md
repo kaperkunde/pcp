@@ -46,12 +46,16 @@ Consequences worth knowing:
   say in a call never answers a permission request. Two knocks on the phone
   do, once per request, if you turned that on for it on PCP's page, and only
   for a request it could read out to you in full. A call's words pass
-  through PCP's memory and are not stored there, except those a tool call has
-  to ask you about: they are kept, encrypted, in that request, as any
+  through PCP's memory and are not stored there, except a plain chat with a
+  model (next line) and those a tool call has to ask you about: they are kept, encrypted, in that request, as any
   call's arguments are. An assistant may read which voice providers you set up
   and, at the level you give it, change the model and voice of one; it cannot
   add or remove one or touch its address, its key or which phones get it, and
   no answer names or holds the key.
+- In a plain chat on your phone PCP sends what was said to the chat gateway
+  you chose, with its key, which no phone or assistant gets. The model has no
+  way into PCP: no tools, memories or secrets. PCP keeps the chat, encrypted,
+  until you delete it.
 - A report about PCP itself (Support) leaves your PCP only on your press
   (or an assistant's call you allow, below),
   after you read all of it: PCP sends it to its public support page, with your

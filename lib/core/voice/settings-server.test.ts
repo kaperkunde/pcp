@@ -13,6 +13,7 @@ import { scratchDatabase } from "../test-db"
 import { describedHandle } from "../test-handles"
 import { setToolAccess } from "../tool-access"
 import { setupVault } from "../vault"
+import { addChatGateway, requireChatGateway } from "./chat-config"
 import {
   addVoiceProvider,
   changeVoiceProvider,
@@ -319,6 +320,34 @@ describe("the server PCP Voice", () => {
     await removeVoiceProvider(ctx, id)
     await deleteServer(ctx, first!)
     expect(await ensureVoiceServer(ctx)).toBeNull()
+  })
+
+  it("is there for a chat gateway alone too, with tools for its model that ask first", async () => {
+    const { id: secretId } = await createSecret(ctx, {
+      name: "Chat key",
+      value: KEY,
+    })
+    const { id } = await addChatGateway(ctx, { kind: "orq", secretId })
+    const serverId = (await ensureVoiceServer(ctx))!
+    await expect(deleteServer(ctx, serverId)).rejects.toThrow(/stays while/)
+
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+    })
+    const call_handle = await describedHandle(
+      await connect(token),
+      "pcp-voice",
+      "change_chat_model",
+    )
+    const asks = await (
+      await connect(token)
+    ).callTool({
+      name: "execute_write",
+      arguments: { call_handle, arguments: { gateway: id, model: "m" } },
+    })
+    expect(asks.structuredContent).toMatchObject({ kind: "needs_owner" })
+    expect((await requireChatGateway(ctx, id)).defaultModel).toBeUndefined()
   })
 
   it("asks the owner first, runs once allowed, again too, and is refused when blocked", async () => {
