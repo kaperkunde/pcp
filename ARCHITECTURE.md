@@ -1877,10 +1877,16 @@ whoever asked for it:
   with less free memory than the old container uses gets the other way, and
   the answer says so. What a service holds only in memory (a session, a
   sign-in) is lost at the switch, as in any remake.
-- **In its place** (`changeAndRemake`): the old container is removed first,
-  and the image from before is put back when the new one does not come up.
+- **In its place** (`remakeOrUndo`): the old container is removed first, and
+  made again from the image that ran when the new one does not come up
+  healthy.
   A host port the owner named can be held by one container only and is never
   moved, so such a service goes this way.
+
+Either way, an image that does not come up healthy is taken back, whoever
+asked for it: the image that ran runs (it may be another than the pinned one,
+after an update of another instance), the definition is as it was, and the
+error and the history say so; automatic updates do not try that image again.
 
 Only an update (and the page's Recreate, which is one to the same image)
 goes beside. A changed secret or setting replaces what the old container

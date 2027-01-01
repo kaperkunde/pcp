@@ -73,7 +73,9 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   `service_change` request showing the image it runs and the one it would
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
-  (`basis`); never for a built one. Only where the owner allows the token
+  (`basis`); never for a built one. An update that does not come up healthy,
+  the owner's own too, leaves the image that ran running and the definition as
+  it was (`upstream.ts updateTo`). Only where the owner allows the token
   that tool (its own level read in `upstream.ts`, never the gateway's lifted
   one) and turned automatic updates on does the call first look at once
   (`updateServiceNow`, once a minute a service) and deploy what their choice

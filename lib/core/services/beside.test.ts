@@ -42,7 +42,12 @@ import {
   notePortsMoved,
 } from "./moved-ports"
 import { forwardToPublished } from "./publication"
-import { loadService, serviceView, type ServiceLaunchInput } from "./services"
+import {
+  loadService,
+  serviceView,
+  writeServiceDefinition,
+  type ServiceLaunchInput,
+} from "./services"
 
 // An update that runs the new container beside the old one. What each image
 // serves is an HTTP server of its own, which the SSH server's loopback leads
@@ -406,6 +411,37 @@ describe(
       expect(most).toBe(2)
       expect(names()).toEqual(["pcp-docs"])
       expect(containers()["pcp-docs"]!.image).toBe(next)
+    })
+
+    it("moves from the image that ran where the definition pinned the new one already", async () => {
+      const { id } = await launch()
+      const { definition } = await loadService(ctx, id)
+      await writeServiceDefinition(ctx, id, { ...definition, image: NEW })
+      docker.update((state) => {
+        state.brokenImages = [NEW]
+      })
+
+      await expect(updateService(ctx, id, FAST)).rejects.toThrow(/exited/)
+      expect(most).toBe(2)
+      expect(names()).toEqual(["pcp-docs"])
+      expect(containers()["pcp-docs"]).toMatchObject({
+        image: OLD,
+        state: "running",
+      })
+      expect(await history(id)).toMatchObject([
+        { from: OLD, to: NEW, outcome: "restored" },
+      ])
+
+      docker.update((state) => {
+        state.brokenImages = []
+      })
+      await updateService(ctx, id, FAST)
+      expect(containers()["pcp-docs"]!.image).toBe(NEW)
+      expect((await history(id))[0]).toMatchObject({
+        from: OLD,
+        to: NEW,
+        outcome: "updated",
+      })
     })
 
     it("reads an MCP server's tools from the new one, which may take a while to listen", async () => {

@@ -199,13 +199,16 @@ export function recorded(
 }
 
 /**
- * After an update the owner made or agreed to: what it did, and the image
- * they moved off is not brought back by itself.
+ * After an update the owner made or agreed to: what it did. The image they
+ * moved off is not brought back by itself, and one that did not come up
+ * (`failure`, as it was said) is held, so that it is not tried again by
+ * itself either.
  */
 export async function recordOwnUpdate(
   ctx: VaultContext,
   id: string,
   entry: Omit<UpdateRecord, "at">,
+  failure?: string,
 ): Promise<void> {
   const now = new Date().toISOString()
 
@@ -223,8 +226,25 @@ export async function recordOwnUpdate(
             at: now,
           },
         }
-      : {}),
+      : // One they moved off stays so: the log holds a single image.
+        log.held?.kind === "replaced" && log.held.image !== entry.to
+        ? {}
+        : {
+            held: holdImage(log, {
+              image: entry.to,
+              kind: "failed",
+              reason: failedReason(entry.outcome === "restored"),
+              detail: failure,
+            }),
+          }),
   }))
+}
+
+/** Why an image that was tried is held. */
+export function failedReason(restored: boolean): string {
+  return restored
+    ? "It did not come up healthy, so the service runs the image from before. PCP does not try it again by itself."
+    : "It did not come up healthy, and the image from before did not either: look at the service."
 }
 
 /** Checks a choice against the service it is for. */
@@ -536,7 +556,7 @@ export async function updateNotices(ctx: VaultContext): Promise<OwnerNotice[]> {
             kind: "services" as const,
             title:
               held.kind === "failed"
-                ? `${serverName(ctx, row.server)} could not be updated by itself`
+                ? `${serverName(ctx, row.server)} could not be updated`
                 : `${serverName(ctx, row.server)} has a new image PCP did not deploy`,
             href: `/servers/${row.serverId}#automatic-updates`,
             detail: "See why, and run it or not",

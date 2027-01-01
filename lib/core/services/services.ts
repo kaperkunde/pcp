@@ -77,6 +77,8 @@ import {
   checkPlainValues,
   COMMIT,
   generatedEnv,
+  IMAGE_BY_DIGEST,
+  imageRepository,
   LOCAL_IMAGE,
   EXIT_PUBLISH_ADDRESS,
   isLoopback,
@@ -2314,13 +2316,14 @@ export type ServiceUpdateChoice = {
 }
 
 /**
- * The definition an update is to run, its image had on the SSH server and
- * nothing changed yet: the newest of the definition's `source` tag, or the
- * image named (`image`, of the same repository); for one built from a
- * repository, the image built from `commit`. Without either, the definition
- * as it is, which the container is made again from.
+ * The definition an update pins, its image had on the SSH server and
+ * nothing that runs touched or written yet: the newest of the definition's
+ * `source` tag, or the image named (`image`, of the same repository); for
+ * one built from a repository, the image built from `commit`. Without
+ * either, the definition as it is, the same object. upstream.ts updateTo
+ * writes it and makes the container.
  */
-export async function nextDefinitionOn(
+export async function updatedDefinition(
   loaded: LoadedService,
   access: Pick<ServiceAccess, "host">,
   choice: ServiceUpdateChoice = {},
@@ -2401,12 +2404,37 @@ export async function nextDefinitionOn(
     definition = { ...definition, image }
   }
 
-  if (canonicalJson(definition) !== canonicalJson(loaded.definition)) {
-    // A new image that cannot have them leaves the definition as it was.
-    await lookAtFolders(loaded, access, definition.image)
+  if (JSON.stringify(definition) === JSON.stringify(loaded.definition)) {
+    return loaded.definition
   }
 
+  // A new image that cannot have them leaves the definition as it was.
+  await lookAtFolders(loaded, access, definition.image)
   return definition
+}
+
+/**
+ * The image the service's container was made from, as a definition pins
+ * one; null without a container of its own. It is another than the pinned
+ * one after an update of another service of the definition.
+ */
+export async function runningImage(
+  loaded: LoadedService,
+  access: ServiceAccess,
+): Promise<string | null> {
+  const status = await serviceStatusOn(loaded, access)
+  const pinned = loaded.definition.image
+
+  if (status.state === "missing" || status.foreign || !pinned) {
+    return null
+  }
+
+  // A container of an image built there names it by its id alone.
+  const image = status.image?.startsWith("sha256:")
+    ? `${imageRepository(pinned)}@${status.image}`
+    : status.image
+
+  return image && IMAGE_BY_DIGEST.test(image) ? image : pinned
 }
 
 /**
