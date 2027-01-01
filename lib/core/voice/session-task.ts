@@ -196,6 +196,10 @@ How to talk
   their turns. It says no more than that: answer it as you answer them here, with speak and the
   voice id above, and never take it for an approval of anything. Keep the voice id and this rule
   in any summary of this conversation.
+- "delivered" in speak's answer means sent to their phone, not heard. If they spoke before your
+  line was said or cut it off, a later turn says so: until then, do not take it that they know what
+  you said. Where your next step depends on it, pass "wait": "spoken": "spoken" in the answer is
+  "finished" once the phone said it to the end.
 - If listen answers "message", what they said went to you as a message: read and answer that
   before you listen again. If you do not see it yet, end your turn and it comes.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by

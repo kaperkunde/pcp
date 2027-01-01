@@ -116,6 +116,10 @@ const shownField = z
     'Whether the links and text to show are on the phone\'s screen: "later" when it is offline (kept 10 minutes), "no" when its app cannot show them or the call has ended. Null when there were none.',
   )
 
+/** A line on its way is no line heard: only waiting for it tells that. */
+const NOT_KNOWN_HEARD =
+  "Sent to the phone; not known to be heard yet. If they spoke before it was said or cut it off, a later turn says so."
+
 /** What the answer says of what was to be shown. */
 const shownNote = (channel: Channel, shown: Shown | null): string[] =>
   shown === null || channel.call === "ended"
@@ -376,9 +380,18 @@ export function registerVoiceTools(
         .string()
         .nullable()
         .describe("Null when nothing was said and no status set."),
-      delivered: z.boolean(),
+      delivered: z
+        .boolean()
+        .describe(
+          'Whether it was sent to a connected phone, never that they heard it: a later turn says when they spoke before a line was said or cut it off. Only spoken "finished" means that it was said to the end.',
+        ),
       queued: z.number().int(),
-      spoken: z.enum(["finished", "interrupted", "pending"]).nullable(),
+      spoken: z
+        .enum(["finished", "interrupted", "pending"])
+        .nullable()
+        .describe(
+          'How the line went, with wait "spoken": "pending" when that was not known in time. Null when you did not wait.',
+        ),
       shown: shownField,
       ...shared,
     }),
@@ -490,7 +503,11 @@ export function registerVoiceTools(
                 ? "The phone is offline: the line is kept 10 minutes for its return."
                 : spoken === "interrupted"
                   ? "They interrupted, or the phone could not say it: not all of it was heard."
-                  : "Sent to the phone."
+                  : spoken === "finished"
+                    ? "The phone said it to the end."
+                    : said.entry
+                      ? NOT_KNOWN_HEARD
+                      : "Sent to the phone."
 
         return answerWith(
           channel,

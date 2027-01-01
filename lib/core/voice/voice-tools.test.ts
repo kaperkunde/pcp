@@ -227,6 +227,9 @@ describe("speak", () => {
       tool: string
       arguments: Record<string, unknown>
     }
+    expect(task).toMatch(
+      /"delivered" in speak's answer means sent[^.]*not heard/,
+    )
     const answer = await run(call.tool, call.arguments)
 
     expect(answer.isError).toBeFalsy()
@@ -455,7 +458,30 @@ describe("speak", () => {
     await eventually(() => says().length === 1)
     reportSay(channel, says()[0]!.data.say_id, "finished")
 
-    expect((await waiting).structuredContent.spoken).toBe("finished")
+    const answer = await waiting
+    expect(answer.structuredContent.spoken).toBe("finished")
+    expect(answer.content[0]!.text).toContain("said it to the end")
+    expect(answer.content[0]!.text).not.toContain("not known to be heard")
+  })
+
+  it("does not pass a line that was only sent off as heard", async () => {
+    phoneOn()
+    const answer = await run("speak", { voice_id: VOICE, text: "Hello." })
+
+    expect(answer.structuredContent).toMatchObject({
+      delivered: true,
+      spoken: null,
+    })
+    expect(answer.content[0]!.text).toContain("not known to be heard yet")
+
+    // A status is only shown: there is nothing to hear.
+    const status = await run("speak", {
+      voice_id: VOICE,
+      text: "",
+      status: "Checking",
+    })
+    expect(status.content[0]!.text).toContain("Sent to the phone.")
+    expect(status.content[0]!.text).not.toContain("heard")
   })
 
   it("refuses arguments before anything happens", async () => {
