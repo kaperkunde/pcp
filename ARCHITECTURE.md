@@ -5992,6 +5992,13 @@ has `reply_due`, which asks for one short line before any other work, also at
 the end of its text. It is a nudge, never a refusal: a session may keep quiet
 when asked to.
 
+`speak` answers as soon as the line is sent, so `delivered` says only that a
+connected phone was sent it, and the answer's text, the field's description and
+the call's rules say that it is not known to be heard yet. A turn tells of a line
+the owner spoke before or cut off (`not_said`, `interrupted`); `wait: "spoken"`
+holds for the phone's playback report, and only its `finished` means that the
+line was said to the end.
+
 The owner may say more while the session writes. A line written before it read
 their newest words is not said (`channel.ts holdBack`, for `speak` and `ask`):
 the answer has `not_spoken`, and the session makes one answer of both. Words that
