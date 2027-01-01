@@ -254,6 +254,47 @@ describe("starting a session", () => {
     })
   })
 
+  it("knows the page of a session that only a later look found", async () => {
+    fake.seesId = false
+    const attempts = START_LOOKUP.attempts
+    START_LOOKUP.attempts = 0
+
+    try {
+      expect((await startSession(phone.scope, start)).session_id).toBeNull()
+      const channel = deviceChannel(ctx.vaultId, phone.tokenId, voiceId)
+      expect(pageOf(channel)).toBeNull()
+
+      await lookupSession(phone.scope, "routine_2")
+      expect(channel.pages.size).toBe(0)
+
+      // Before the owner's first turn names the session, too.
+      await lookupSession(phone.scope, "routine_1")
+      expect(channel.sessionId).toBe("session_1")
+      expect(pageOf(channel)).toBe("https://claude.ai/code/session_1")
+    } finally {
+      START_LOOKUP.attempts = attempts
+    }
+  })
+
+  it("does not take a call back to a session it left, found late", async () => {
+    fake.seesId = false
+    const attempts = START_LOOKUP.attempts
+    START_LOOKUP.attempts = 0
+
+    try {
+      await startSession(phone.scope, start)
+      const channel = deviceChannel(ctx.vaultId, phone.tokenId, voiceId)
+      // At another session by now, which PCP has not seen either.
+      channel.speakerId = `vc_${"c".repeat(26)}`
+
+      await lookupSession(phone.scope, "routine_1")
+      expect(channel.sessionId).toBeNull()
+      expect(channel.pages.has("session_1")).toBe(true)
+    } finally {
+      START_LOOKUP.attempts = attempts
+    }
+  })
+
   it("tells it to leave what its own check blocked to the owner, shown where the app can", async () => {
     const other = `vc_${"b".repeat(26)}`
     await startSession(phone.scope, start)

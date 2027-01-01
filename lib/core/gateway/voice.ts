@@ -310,7 +310,7 @@ export function registerVoiceTools(
           .regex(/\S/)
           .optional()
           .describe(
-            "Only when your own app's safety check (auto mode, say) refused what they asked for, never for a permission request of PCP's: that one action, exact and complete, in their language, to follow \"I allow this one action:\". Their phone then shows a statement they can send in this session themselves, and a link to it. Say in text that it was blocked; leave show out.",
+            "Only when your own app's safety check (auto mode, say) refused what they asked for, never for a permission request of PCP's: that one action, exact and complete, in their language. Their phone then shows it with one statement for the whole call, which they can send in this session themselves, and a link to it. Say in text what was blocked; leave show out.",
           ),
         lang,
         turn: seenTurn,
