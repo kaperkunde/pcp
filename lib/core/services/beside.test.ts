@@ -25,6 +25,7 @@ import {
   setAutoUpdates,
   syncServerTools,
   updateService,
+  updateServiceNow,
 } from "../upstream"
 import { setupVault } from "../vault"
 import { startFakeDocker, type FakeDocker } from "./fake-docker"
@@ -389,6 +390,22 @@ describe(
       })
       expect(containers()).toEqual(before)
       expect(await imageOf(id)).toBe(OLD)
+
+      // One that works, looked for at once for an assistant.
+      const next = `ghcr.io/example/docs@sha256:${"c".repeat(64)}`
+      await serveImage(next)
+      docker.update((state) => {
+        state.digest = next.split("@")[1]!
+        state.provenance[next] = signed(12)
+      })
+      most = 0
+      expect(await updateServiceNow(ctx, id, FAST)).toMatchObject({
+        did: "updated",
+        to: next,
+      })
+      expect(most).toBe(2)
+      expect(names()).toEqual(["pcp-docs"])
+      expect(containers()["pcp-docs"]!.image).toBe(next)
     })
 
     it("reads an MCP server's tools from the new one, which may take a while to listen", async () => {
