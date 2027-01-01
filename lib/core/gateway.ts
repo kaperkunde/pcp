@@ -135,6 +135,7 @@ import {
   MAX_ENV_DESCRIPTION_CHARS,
   MAX_ENV_VALUE_CHARS,
   MAX_SERVICE_ENV,
+  MAX_IMAGE_CHARS,
   MAX_SERVICE_PORTS,
   MAX_SERVICE_VOLUMES,
   SIGNIN_POLL_MS,
@@ -554,6 +555,7 @@ import {
   serviceForAssistant,
   type ServiceSettingsArgs,
 } from "./services/changes"
+import { prepareServiceAuto } from "./services/auto-updates"
 import {
   isSharePath,
   runShareCommand,
@@ -7419,7 +7421,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, whether what runs in it can use PCP, and whether it has a public address. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, whether what runs in it can use PCP, whether it has a public address, and whether PCP updates its image by itself, with the image it held for the owner and the updates made. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()
@@ -7444,7 +7446,7 @@ export function buildGatewayServer(
   register({
     name: "change_service",
     title: "Propose a change to a running service",
-    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, whether what runs in it (an agent's sessions) can use PCP, and whether apps outside reach it at a public address. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, whether what runs in it (an agent's sessions) can use PCP, whether apps outside reach it at a public address, and whether PCP deploys its new images by itself. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7587,6 +7589,44 @@ export function buildGatewayServer(
         .describe(
           "Alone, with nothing but reason: true proposes a public address on PCP for the service, where clients outside reach it directly (an MCP client, a webhook) without PCP's levels or sign-in; the service itself says who may use it. The answer once the owner agreed has the address. false proposes turning it off for everyone.",
         ),
+      automatic_updates: z
+        .object({
+          state: z
+            .enum(["on", "paused", "off"])
+            .describe(
+              "on with nothing else goes on after a pause; off forgets the rest.",
+            ),
+          image: z
+            .string()
+            .max(MAX_IMAGE_CHARS)
+            .optional()
+            .describe(
+              "The image and the tag its releases move, repository:tag, of the image the service runs.",
+            ),
+          repository: z
+            .string()
+            .max(200)
+            .optional()
+            .describe("The GitHub repository that builds it, owner/name."),
+          workflow: z
+            .string()
+            .max(400)
+            .optional()
+            .describe(
+              "The workflow that builds and signs it: .github/workflows/<file>.yml, or a reusable one of another repository as owner/name/.github/workflows/<file>.yml@<its ref>.",
+            ),
+          ref: z
+            .string()
+            .max(250)
+            .optional()
+            .describe(
+              "What its releases run for: refs/heads/main, or tags as refs/tags/v*.",
+            ),
+        })
+        .optional()
+        .describe(
+          "Alone, with nothing but reason: on proposes that PCP deploys each new image of that tag by itself, without asking, once its signed GitHub build provenance (actions/attest-build-provenance, pushed to the registry) is from that repository, workflow and ref. Everything else about the service still asks.",
+        ),
       reason: z
         .string()
         .max(4 * MAX_SIGN_IN_REASON)
@@ -7619,7 +7659,9 @@ export function buildGatewayServer(
           ? prepareServiceAccess
           : args.public_address !== undefined
             ? prepareServicePublic
-            : prepareServiceSettings
+            : args.automatic_updates !== undefined
+              ? prepareServiceAuto
+              : prepareServiceSettings
       )(scope.ctx, server.id, args)
 
       return ask

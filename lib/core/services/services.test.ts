@@ -55,7 +55,13 @@ import {
   syncServerTools,
   updateService,
   webSearchProvider,
+  autoUpdateService,
+  autoUpdateServices,
+  pauseAutoUpdates,
+  runHeldImage,
+  setAutoUpdates,
 } from "../upstream"
+import { changeLog, updateNotices } from "./auto-updates"
 import { setupVault } from "../vault"
 import { checkWebSearchConfig } from "../websearch/config"
 import { requestSearch } from "../websearch/request"
@@ -87,6 +93,7 @@ import {
   fakeRepositoryTarball,
   startFakeDocker,
   type FakeDocker,
+  type FakeProvenance,
 } from "./fake-docker"
 import {
   parseServiceDefinition,
@@ -4595,5 +4602,364 @@ describe("a service's public address", { timeout: 30_000 }, () => {
     ).toMatch(/permissions\//)
     await decidePermission(ctx, await waiting(), "allow_once", PUBLIC)
     expect(await db().servicePublication.count()).toBe(0)
+  })
+})
+
+describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
+  const OLD = `ghcr.io/example/docs@${DIGEST}`
+  const NEWER = `ghcr.io/example/docs@sha256:${"b".repeat(64)}`
+  const TRUST = {
+    image: "ghcr.io/example/docs:latest",
+    repository: "example/docs",
+    workflow: ".github/workflows/release.yml",
+    ref: "refs/heads/main",
+  }
+  const signed = (run: number, change: Partial<FakeProvenance> = {}) => ({
+    identity:
+      "https://github.com/example/docs/.github/workflows/release.yml@refs/heads/main",
+    repository: "example/docs",
+    ref: "refs/heads/main",
+    run,
+    ...change,
+  })
+  let id: string
+
+  beforeEach(async () => {
+    await setup()
+    id = (await launchService(ctx, await launchInput(await pinnedHost()), FAST))
+      .id
+    docker.update((state) => {
+      state.provenance = { [OLD]: signed(10), [NEWER]: signed(11) }
+    })
+  })
+  afterEach(teardown)
+
+  const container = () => docker.state().containers["pcp-docs"]
+  const look = () => autoUpdateService(ctx, id, FAST)
+  const view = async () => (await serviceView(ctx, id)).updates
+  const pinned = async () => (await loadService(ctx, id)).definition.image
+  const bell = async () => (await updateNotices(ctx)).map((each) => each.title)
+
+  it("does nothing until the owner chose it, for that service", async () => {
+    await expect(look()).resolves.toEqual({ did: "nothing" })
+    await autoUpdateServices(ctx, FAST)
+    expect(container()!.image).toBe(OLD)
+  })
+
+  it("deploys a signed image by its digest after a request, once in a while, and keeps the history", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    const now = Date.now()
+    await autoUpdateServices(ctx, FAST, { now })
+
+    expect(container()!.image).toBe(NEWER)
+    expect(await pinned()).toBe(NEWER)
+    expect(await view()).toMatchObject({
+      choice: { ...TRUST, paused: false },
+      held: null,
+      problem: null,
+      history: [{ from: OLD, to: NEWER, by: "automatic", outcome: "updated" }],
+    })
+    expect(await bell()).toEqual([])
+    expect(await db().permissionRequest.count()).toBe(0)
+
+    // Not again before its time, and nothing once it runs the newest.
+    const calls = docker.state().calls.length
+    await autoUpdateServices(ctx, FAST, { now: now + 60_000 })
+    expect(docker.state().calls.length).toBe(calls)
+    await autoUpdateServices(ctx, FAST, { now: now + 15 * 60_000 })
+    expect(docker.state().calls.length).toBeGreaterThan(calls)
+    expect((await view()).history).toHaveLength(1)
+  })
+
+  it.each([
+    ["no provenance", undefined],
+    [
+      "another workflow's",
+      signed(11, {
+        identity:
+          "https://github.com/example/docs/.github/workflows/pr.yml@refs/heads/main",
+      }),
+    ],
+    [
+      "another branch's",
+      signed(11, {
+        identity:
+          "https://github.com/example/docs/.github/workflows/release.yml@refs/heads/dev",
+        ref: "refs/heads/dev",
+      }),
+    ],
+    ["another repository's", signed(11, { repository: "mallory/docs" })],
+  ])("holds an image with %s, and looks again", async (_, provenance) => {
+    await setAutoUpdates(ctx, id, TRUST)
+    docker.update((state) => {
+      delete state.provenance[NEWER]
+      if (provenance) state.provenance[NEWER] = provenance
+    })
+
+    expect(await look()).toMatchObject({ did: "held" })
+    expect(container()!.image).toBe(OLD)
+    expect(await pinned()).toBe(OLD)
+    expect((await view()).held).toMatchObject({
+      image: NEWER,
+      kind: "unverified",
+    })
+    // A workflow signs a moment after it pushed: told the second time.
+    expect(await bell()).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await look()
+    expect(await bell()).toEqual([
+      "Docs service has a new image PCP did not deploy",
+    ])
+
+    docker.update((state) => {
+      state.provenance[NEWER] = signed(11)
+    })
+    expect(await look()).toEqual({ did: "updated" })
+    expect((await view()).held).toBeNull()
+    expect(await bell()).toEqual([])
+  })
+
+  it("finds the digest that is signed where the engine names an image by two", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    docker.update((state) => {
+      state.otherDigests = [`sha256:${"e".repeat(64)}`]
+    })
+
+    expect(await look()).toEqual({ did: "updated" })
+    expect(container()!.image).toBe(NEWER)
+  })
+
+  it("holds an older build the tag was moved back to", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    docker.update((state) => {
+      state.provenance[NEWER] = signed(9)
+    })
+
+    expect(await look()).toMatchObject({ did: "held", held: { kind: "older" } })
+    expect(container()!.image).toBe(OLD)
+  })
+
+  it("holds an image that asks for more, until the owner runs it", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    docker.update((state) => {
+      state.configs = {
+        [OLD]: { User: "node", ExposedPorts: { "5001/tcp": {} } },
+        [NEWER]: {
+          User: "",
+          ExposedPorts: { "5001/tcp": {}, "9000/tcp": {} },
+          Volumes: { "/data/cache": {}, "/state": {} },
+        },
+      }
+    })
+
+    expect(await look()).toMatchObject({
+      did: "held",
+      held: {
+        kind: "needs",
+        reason:
+          "It asks for what the image that runs does not: port 9000/tcp, a volume at /state, to run as root.",
+      },
+    })
+    expect(container()!.image).toBe(OLD)
+    expect(await bell()).toHaveLength(1)
+    await expect(runHeldImage(ctx, id, OLD, FAST)).rejects.toThrow(/another/)
+
+    await runHeldImage(ctx, id, NEWER, FAST)
+    expect(container()!.image).toBe(NEWER)
+    expect(await view()).toMatchObject({
+      held: null,
+      history: [{ by: "owner", outcome: "updated" }],
+    })
+    expect(await bell()).toEqual([])
+  })
+
+  it("puts the image from before back when the new one does not come up, and leaves it there", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    docker.update((state) => {
+      state.brokenImages = [NEWER]
+      // The registry no longer has the old one: the SSH server does.
+      state.failPull = [OLD]
+      state.images = [OLD]
+    })
+
+    expect(await look()).toMatchObject({
+      did: "held",
+      held: { kind: "failed" },
+    })
+    expect(container()).toMatchObject({ image: OLD, state: "running" })
+    expect(await pinned()).toBe(OLD)
+    expect(await view()).toMatchObject({
+      held: { image: NEWER, detail: expect.stringMatching(/exited/) },
+      history: [{ to: NEWER, outcome: "restored" }],
+    })
+    expect(await bell()).toEqual([
+      "Docs service could not be updated by itself",
+    ])
+
+    // Not tried again, until there is another.
+    expect(await look()).toEqual({ did: "nothing" })
+    expect((await view()).history).toHaveLength(1)
+    const next = `ghcr.io/example/docs@sha256:${"d".repeat(64)}`
+    docker.update((state) => {
+      state.digest = `sha256:${"d".repeat(64)}`
+      state.provenance[next] = signed(12)
+    })
+    expect(await look()).toEqual({ did: "updated" })
+    expect(container()!.image).toBe(next)
+  })
+
+  it("stops when paused or turned off, and does not undo the owner's own update", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    await pauseAutoUpdates(ctx, id, true)
+    expect(await look()).toEqual({ did: "nothing" })
+    await pauseAutoUpdates(ctx, id, false)
+    expect(await look()).toEqual({ did: "updated" })
+
+    // The owner goes back to the old one: the new one is not brought back.
+    await updateService(ctx, id, FAST, { image: OLD })
+    expect(await look()).toEqual({ did: "nothing" })
+    expect(container()!.image).toBe(OLD)
+    expect((await view()).held).toBeNull()
+
+    await setAutoUpdates(ctx, id, null)
+    expect((await view()).choice).toBeNull()
+    expect(await look()).toEqual({ did: "nothing" })
+  })
+
+  it("changes nothing when the owner pauses while it looks", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    const under = look()
+    await vi.waitFor(() =>
+      expect(JSON.stringify(docker.state().calls)).toContain(
+        "verify-attestation",
+      ),
+    )
+    await pauseAutoUpdates(ctx, id, true)
+
+    await under
+    expect(container()!.image).toBe(OLD)
+    expect((await view()).choice?.paused).toBe(true)
+  })
+
+  it("leaves a stopped service alone, and says when it could not look", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    await runServiceAction(ctx, id, "stop", FAST)
+    expect(await look()).toEqual({ did: "nothing" })
+    await runServiceAction(ctx, id, "start", FAST)
+
+    docker.update((state) => {
+      state.failCosign = "could not reach the transparency log"
+    })
+    expect(await look()).toMatchObject({ did: "failed" })
+    expect((await view()).problem!.message).toMatch(/transparency log/)
+    expect(container()!.image).toBe(OLD)
+  })
+
+  it("puts back what ran when PCP stopped in the middle of an update", async () => {
+    await setAutoUpdates(ctx, id, TRUST)
+    const { definition: before } = await loadService(ctx, id)
+    await writeServiceDefinition(ctx, id, { ...before, image: NEWER })
+    await changeLog(ctx, id, () => ({ pending: { from: OLD, to: NEWER } }))
+    docker.update((state) => {
+      delete state.containers["pcp-docs"]
+    })
+
+    expect(await look()).toEqual({ did: "nothing" })
+    expect(container()).toMatchObject({ image: OLD, state: "running" })
+    expect(await pinned()).toBe(OLD)
+    expect((await view()).history).toMatchObject([{ outcome: "restored" }])
+  })
+
+  it("follows a tag of the image it runs only, and travels in no export", async () => {
+    await expect(
+      setAutoUpdates(ctx, id, { ...TRUST, image: "ghcr.io/mallory/docs:1" }),
+    ).rejects.toThrow(/follow a tag of that image/)
+
+    await setAutoUpdates(ctx, id, TRUST)
+    const row = await db().serviceUpdates.findFirstOrThrow()
+    expect(Buffer.from(row.choice!).toString("latin1")).not.toContain("example")
+    const file = await exportVault(ctx, "export password 123")
+    expect(
+      JSON.stringify(await readExport(file, "export password 123")),
+    ).not.toContain("release.yml")
+  })
+
+  it("is turned on, paused and off by an assistant's proposal, on the owner's yes alone", async () => {
+    const { token } = await createApiToken(ctx, {
+      name: "Claude",
+      allowAllServers: true,
+      manageEndpoints: true,
+    })
+    const scope: GatewayScope = {
+      ...(await resolveApiToken(token))!,
+      ...PUBLIC,
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+      serverSide,
+    )
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+    const { slug } = await getServer(ctx, id)
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (
+        (await client.callTool(entryCall(name, { server: slug, ...args })))
+          .content as Array<{ text: string }>
+      )[0]!.text
+    const propose = (automatic_updates: unknown, more = {}) =>
+      call("change_service", {
+        reason: "You release it yourself.",
+        automatic_updates,
+        ...more,
+      })
+    const waiting = async () =>
+      (
+        await db().permissionRequest.findFirstOrThrow({
+          where: { kind: "service_change", status: "pending" },
+        })
+      ).id
+    const agree = async () =>
+      decidePermission(ctx, await waiting(), "allow_once", PUBLIC)
+
+    expect(await propose({ state: "off" })).not.toMatch(/permissions\//)
+    expect(await propose({ state: "on" })).toMatch(/Name the image/)
+    expect(
+      await propose({ state: "on", ...TRUST }, { container_ports: [1] }),
+    ).toMatch(/on its own/)
+    expect(await propose({ state: "on", ...TRUST })).toMatch(/permissions\//)
+    expect((await view()).choice).toBeNull()
+
+    const shown = (await getPermissionView(ctx, await waiting(), PUBLIC))!
+    expect(shown.title).toBe("Let PCP update Docs service by itself?")
+    expect(shown.decisions[0]!.label).toBe("Let it update")
+    expect(shown.lines).toEqual(
+      expect.arrayContaining([
+        "Image followed: ghcr.io/example/docs:latest",
+        "Built by: .github/workflows/release.yml of github.com/example/docs",
+        "For: refs/heads/main",
+      ]),
+    )
+    await agree()
+    expect((await view()).choice).toEqual({ ...TRUST, paused: false })
+
+    await propose({ state: "paused" })
+    await agree()
+    expect((await view()).choice?.paused).toBe(true)
+    await propose({ state: "on" })
+    await agree()
+    expect(await look()).toEqual({ did: "updated" })
+    expect(JSON.parse(await call("get_service", {}))).toMatchObject({
+      image: NEWER,
+      automatic_updates: { state: "on", ...TRUST, held: null },
+      update_history: [{ to: NEWER, by: "automatic", outcome: "updated" }],
+    })
+
+    // Asked before the owner changed it themselves: nothing is done.
+    expect(
+      await propose({ state: "off" }, { reason: "No longer released." }),
+    ).toMatch(/permissions\//)
+    await pauseAutoUpdates(ctx, id, true)
+    expect(JSON.stringify(await agree())).toMatch(/changed since/)
+    expect((await view()).choice?.paused).toBe(true)
   })
 })

@@ -69,6 +69,17 @@ export const SERVICE_RECONCILE_INTERVAL_MS = 10 * 60_000
 /** And stops starting more once this long has gone. */
 export const SERVICE_RECONCILE_BUDGET_MS = 2 * 60_000
 
+/** A new image is looked for, for automatic updates, at most this often. */
+export const SERVICE_UPDATE_CHECK_INTERVAL_MS = 15 * 60_000
+/** And no further service is looked at once this long has gone. */
+export const SERVICE_UPDATE_CHECK_BUDGET_MS = 5 * 60_000
+/** Checking an image's provenance, cosign's own image pulled first. */
+export const PROVENANCE_TIMEOUT_MS = 5 * 60_000
+/** Updates of a service PCP remembers, the newest. */
+export const MAX_UPDATE_HISTORY = 20
+/** A reason kept with one. */
+export const MAX_UPDATE_REASON_CHARS = 600
+
 /** A file's name in a service's files folder, and each folder or name in it. */
 export const MAX_FILE_NAME_CHARS = 200
 export const MAX_FILE_NAME_PART_CHARS = 100

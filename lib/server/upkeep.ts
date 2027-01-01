@@ -7,7 +7,11 @@ import { settleIdleBrowser } from "@/lib/core/browser/runtime"
 import type { VaultContext } from "@/lib/core/context"
 import { runDueSyncs } from "@/lib/core/repos/sync"
 import { ensureSealed } from "@/lib/core/sealing/convert"
-import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
+import {
+  autoUpdateServices,
+  deliverUploads,
+  reconcileServices,
+} from "@/lib/core/upstream"
 import { catchUpVault } from "@/lib/core/vault-upkeep"
 
 /**
@@ -35,7 +39,11 @@ export function requestUpkeep(ctx: VaultContext, publicUrl: string): void {
   after(() => settleIdleBrowser(ctx))
   // Services the owner left running whose container stopped are started
   // again the same way, throttled: never on a timer.
-  after(() => reconcileServices(ctx, { publicUrl }))
+  // And those that update by themselves are looked at for a new image.
+  after(async () => {
+    await reconcileServices(ctx, { publicUrl })
+    await autoUpdateServices(ctx, { publicUrl })
+  })
   // Requests the owner's AI agent has not reviewed yet (none could be
   // handed on when they were made) are reviewed the same way (#237).
   after(() => reviewWaiting(ctx, { publicUrl }))

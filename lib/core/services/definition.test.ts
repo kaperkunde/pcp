@@ -15,7 +15,7 @@ import {
 import {
   buildScript,
   envFile,
-  pickDigest,
+  pickDigests,
   runReference,
   runScript,
   runWords,
@@ -433,18 +433,18 @@ describe("engine commands", () => {
 
   it("picks the digest of the image's own repository", () => {
     expect(
-      pickDigest(
+      pickDigests(
         JSON.stringify([`ghcr.io/org/app@sha256:${"c".repeat(64)}`]),
         "ghcr.io/org/app:latest",
       ),
-    ).toBe(`ghcr.io/org/app@sha256:${"c".repeat(64)}`)
+    ).toEqual([`ghcr.io/org/app@sha256:${"c".repeat(64)}`])
     expect(
-      pickDigest(
+      pickDigests(
         JSON.stringify([`nginx@sha256:${"d".repeat(64)}`]),
         "nginx:1.27",
       ),
-    ).toBe(`nginx@sha256:${"d".repeat(64)}`)
-    expect(() => pickDigest("[]", "nginx:1.27")).toThrow(/digest/)
+    ).toEqual([`nginx@sha256:${"d".repeat(64)}`])
+    expect(() => pickDigests("[]", "nginx:1.27")).toThrow(/digest/)
   })
 })
 

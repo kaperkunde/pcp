@@ -13,7 +13,11 @@ import { runDueSyncs } from "@/lib/core/repos/sync"
 import { ensureSealed } from "@/lib/core/sealing/convert"
 import { catchUpVault } from "@/lib/core/vault-upkeep"
 import { settleIdleBrowser } from "@/lib/core/browser/runtime"
-import { deliverUploads, reconcileServices } from "@/lib/core/upstream"
+import {
+  autoUpdateServices,
+  deliverUploads,
+  reconcileServices,
+} from "@/lib/core/upstream"
 import { availableUpdate } from "@/lib/core/updates/state"
 import { featureOn, features } from "@/lib/core/edition"
 import { getVault } from "@/lib/core/vault"
@@ -62,7 +66,11 @@ export default async function DashboardLayout({
   after(() => settleIdleBrowser(ctx))
   // Services you left running whose container stopped (the SSH server
   // restarted) are started again the same way, throttled.
-  after(() => reconcileServices(ctx, { publicUrl }))
+  // Those you let update by themselves are looked at for a new image.
+  after(async () => {
+    await reconcileServices(ctx, { publicUrl })
+    await autoUpdateServices(ctx, { publicUrl })
+  })
   // Files an assistant's upload link took for a store are saved there.
   after(() =>
     deliverUploads(ctx, { publicUrl }).catch((error) =>
