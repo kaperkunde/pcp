@@ -1,6 +1,6 @@
 {
   "name": "pcp",
-  "version": "0.8.1",
+  "version": "1.0.0",
   "private": true,
   "description": "Self-hosted, single-user MCP gateway with an encrypted secret store and a search-based tool endpoint.",
   "license": "MIT",
