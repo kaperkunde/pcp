@@ -6,11 +6,13 @@ import { db } from "../db"
 import { internalFault } from "../internal-fault"
 import { maskKeptText } from "../kept-masks"
 import { openRequestTool } from "../level-names"
+import { describeAccessReview } from "../access-requests"
 import { agentCovers } from "../permission-cover"
 import { ANSWERED_STATUSES, isOpen, tokenIsLive } from "../permission-rules"
 import {
   approveByAgent,
   defaultExecutor,
+  getAccessProposal,
   getPermissionView,
   readArgsOf,
   type PermissionExecutor,
@@ -416,6 +418,21 @@ async function requestText(
 
   for (const shown of view.full ?? []) {
     parts.push(`${shown.label}:\n${shown.text}`)
+  }
+
+  // Its lines only count the tools; the page lists them by name.
+  if (view.kind === "access") {
+    // Lazily: own-tool-tiers builds the gateway.
+    const { listOwnToolTiers } = await import("../own-tool-tiers")
+    const proposal = await getAccessProposal(
+      ctx,
+      view.id,
+      await listOwnToolTiers(ctx),
+    )
+
+    if (proposal) {
+      parts.push(describeAccessReview(proposal))
+    }
   }
 
   if (view.files.length > 0 || view.keptValues.length > 0) {

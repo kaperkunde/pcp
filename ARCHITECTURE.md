@@ -8010,7 +8010,11 @@ either. A run is bounded by its steps, its time and the calls a step may
 make; one that went past a bound is `cut`. It reads at most
 `AGENT_MAX_REQUEST_TEXT_CHARS` of the request; a longer one is cut there and
 its review kept with `requestCut`, which the agent is told and the page says:
-such a review only advises, and the call stays the owner's. The review is a
+such a review only advises, and the call stays the owner's. Of a
+`propose_tool_access` request, whose lines only count the tools, it is given
+what the page lists (`access-requests.ts describeAccessReview`): each tool by
+name with its level and tier now and as proposed, what would become Allowed
+first, and each proposed rule for its own reviews whole. The review is a
 `permission_review` row, sealed under the vault key with the request's id
 as associated data, keyed by the request's `args_hash` (a changed request
 reads as stale and is reviewed again), claimed so two processes never run
