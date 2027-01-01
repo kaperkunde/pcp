@@ -127,6 +127,14 @@ export type Approval = {
    * the phone to give as such. Left out when it said nothing.
    */
   why?: string
+  /**
+   * Whether a knock on a trusted phone may answer it, once the phone read
+   * `facts` out to the end (knock-rules.ts). Says nothing of whether this
+   * phone is trusted: `hello` does.
+   */
+  knock: boolean
+  /** The version of all this; what a knock signs. */
+  revision: string
   url: string
   at: string
   asker: ApprovalAsker
@@ -140,6 +148,8 @@ export type ApprovalAsker = "session" | "another" | "unknown"
 
 type ApprovalEntry = {
   approval: Approval
+  /** When PCP first had this revision for the phone. */
+  revisedAt: number
   expiresAt: number
   /** The phone's own: it is told only that it ended. */
   own: boolean
@@ -2116,6 +2126,9 @@ export function noteApproval(
       // A change folded into it may ask something else (a deletion, say):
       // the phone never goes on saying what was asked before.
       if (!sameAsked(known.approval, approval)) {
+        if (known.approval.revision !== approval.revision) {
+          known.revisedAt = Date.now()
+        }
         known.approval = { ...approval, at: known.approval.at }
         if (!known.own) emit(channel, "approval", known.approval)
       }
@@ -2125,6 +2138,7 @@ export function noteApproval(
 
     channel.approvals.set(approval.request_id, {
       approval,
+      revisedAt: Date.now(),
       expiresAt,
       own: !speaker,
       tokenId,
@@ -2145,6 +2159,31 @@ export const sentToPhone = (
   deviceTokenId: string,
   requestId: string,
 ): boolean => state().sent.has(sentKey(vaultId, deviceTokenId, requestId))
+
+/**
+ * A waiting request as this phone was last sent it, and when; null for one
+ * it was not sent, one of its own, or one that is over (knock.ts).
+ */
+export function approvalOnPhone(
+  vaultId: string,
+  deviceTokenId: string,
+  requestId: string,
+): { approval: Approval; revisedAt: number } | null {
+  for (const channel of channelsOf(vaultId)) {
+    const entry = channel.approvals.get(requestId)
+
+    if (
+      entry &&
+      !entry.own &&
+      channel.deviceTokenId === deviceTokenId &&
+      entry.expiresAt > Date.now()
+    ) {
+      return entry
+    }
+  }
+
+  return null
+}
 
 /** Who asked, as this call sees it; null when it is none of its sessions. */
 function approvalAsker(
@@ -2200,6 +2239,8 @@ const sameAsked = (a: Approval, b: Approval): boolean =>
   a.asker === b.asker &&
   a.label === b.label &&
   a.why === b.why &&
+  a.knock === b.knock &&
+  a.revision === b.revision &&
   JSON.stringify(a.facts) === JSON.stringify(b.facts) &&
   JSON.stringify(a.details) === JSON.stringify(b.details)
 

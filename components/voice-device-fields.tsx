@@ -10,6 +10,7 @@ import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
 import { SubmitButton } from "@kaperkunde/ui/submit-button"
 import { SwitchRow } from "@kaperkunde/ui/switch"
 import {
+  endKnockTrustAction,
   setVoiceKeysAction,
   type UpdateTokenResult,
 } from "@/lib/actions/tokens"
@@ -73,12 +74,15 @@ export function VoiceConsentSection({
 export function VoiceDeviceSection({
   tokenId,
   shareKeys,
+  knocks,
   server,
   locked,
   username,
 }: {
   tokenId: string
   shareKeys: boolean
+  /** Whether you let knocks on it approve requests. */
+  knocks: boolean
   /** The server with this phone's own tools, once it announced itself. */
   server: { id: string; name: string } | null
   locked: boolean
@@ -109,6 +113,11 @@ export function VoiceDeviceSection({
     })
   }
 
+  function endKnocks() {
+    setAsking(false)
+    startStopping(async () => setResult(await endKnockTrustAction(tokenId)))
+  }
+
   return (
     <ListSection
       title="Your phone"
@@ -131,6 +140,27 @@ export function VoiceDeviceSection({
               stop()
             }
           }}
+        />
+        <ListRow
+          title="Approve with a knock"
+          description={
+            knocks
+              ? "Two knocks on this phone approve the request it just read out to you in full, once."
+              : "Off. Turn it on in the app on the phone; PCP then asks you here."
+          }
+          trailing={
+            knocks ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={locked || stopping}
+                onClick={endKnocks}
+              >
+                Turn off
+              </Button>
+            ) : null
+          }
         />
         {server ? (
           <ListRow

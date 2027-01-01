@@ -232,6 +232,7 @@ export default async function TokenPage({
           <VoiceDeviceSection
             tokenId={id}
             shareKeys={token.voiceKeys}
+            knocks={token.knocks}
             server={
               servers.find((server) => server.id === token.deviceServerId) ??
               null

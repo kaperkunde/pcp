@@ -83,6 +83,9 @@ export type RequestLogEntry = {
 /** A voice provider's key handed to the owner's phone, by its secret's name. */
 export const VOICE_KEY_LOG_TOOL = "voice_key"
 
+/** A request the owner approved with a knock, on the phone the line is of. */
+export const KNOCK_LOG_TOOL = "knock"
+
 const FILE = /^mcp-(\d{4}-\d{2}-\d{2})\.jsonl$/
 /** A day's file being written again (sealRequestLogDay), before its rename. */
 const PART = /^mcp-\d{4}-\d{2}-\d{2}\.jsonl\.[0-9a-f]+\.part$/

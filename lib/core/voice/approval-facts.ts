@@ -1,9 +1,11 @@
 import type { ToolTier } from "../constants"
 import type { VaultContext } from "../context"
+import { isBoundOrigin } from "../browser-secrets"
 import type { BrowseAsk } from "../browser/types"
 import type { FetchArgs } from "../fetch/request"
 import { visible } from "../permission-rules"
 import type { PermissionAsk, PermissionView } from "../permissions"
+import { resolveSecretRef } from "../secret-refs"
 import { isServiceUpdate } from "../services/updates"
 import {
   isServiceAccess,
@@ -35,16 +37,26 @@ export type ApprovalFacts = {
   more: boolean
 }
 
+/**
+ * The facts, and whether they say it all in words a listener can judge
+ * (`plain`): nothing cut or left for the page, and nothing that only reads
+ * as a code (an id, an address made to look like another). Only such a
+ * request may be answered by a knock (knock-rules.ts). It is not the
+ * phone's: what it says is the facts.
+ */
+export type SpokenFacts = { facts: ApprovalFacts; plain: boolean }
+
 /** The facts of a request just asked; null when they cannot be made. */
 export async function approvalFacts(
   ctx: VaultContext,
   ask: PermissionAsk,
   view: Pick<PermissionView, "serverId" | "serverName" | "tool">,
-): Promise<ApprovalFacts | null> {
+): Promise<SpokenFacts | null> {
   try {
     const say = new Facts()
     await factsOf(ctx, ask, view, say)
-    return say.done()
+    const facts = say.done()
+    return { facts, plain: !facts.more && !say.unclear }
   } catch (error) {
     console.error("[voice] a request's facts failed", {
       kind: ask.kind,
@@ -75,6 +87,31 @@ const words = (name: string): string =>
     .toLowerCase()
     .trim()
 
+/** Words of a name whose value stands for a thing without saying which. */
+const ID_WORDS = new Set(["id", "ids", "uid", "uids", "uuid", "guid"])
+
+/**
+ * Whether a value says nothing to someone who only hears it: an id that is
+ * a number or a code, or a long run of letters and digits anywhere.
+ */
+function isCode(value: unknown, isId: boolean): boolean {
+  if (Array.isArray(value)) return value.some((each) => isCode(each, isId))
+  if (typeof value === "number") return isId
+  if (typeof value !== "string") return false
+
+  const parts = value.split(/[^A-Za-z0-9]+/)
+  const mixed = (part: string) => /\d/.test(part) && /[A-Za-z]/.test(part)
+
+  return (
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i.test(value) ||
+    parts.some((part) => part.length >= 16 && mixed(part)) ||
+    (isId &&
+      !value.includes("@") &&
+      (/\d/.test(value) ||
+        parts.some((part) => (part.match(/[a-z][A-Z]/g) ?? []).length > 1)))
+  )
+}
+
 type Argument = { path: string[]; value: unknown }
 
 /** Builds the text, and notes when it leaves something out. */
@@ -82,6 +119,14 @@ class Facts {
   private readonly parts: string[] = []
   private length = 0
   private more = false
+  /** Said in full, yet not in words that tell what it is about. */
+  unclear = false
+
+  /** What is said does not tell a listener what it is about. */
+  vague(): this {
+    this.unclear = true
+    return this
+  }
 
   /** Something of the request is on the page only. */
   rest(): this {
@@ -107,13 +152,21 @@ class Facts {
 
     if (cut) this.more = true
 
-    return `"${visible(kept.replace(/\s+/g, " ").trim(), { oneLine: true }).replace(/["\u201C-\u201F\u00AB\u00BB\uFF02]/g, "'")}${cut ? "…" : ""}"`
+    const flat = kept.replace(/\s+/g, " ").trim()
+    const shown = visible(flat, { oneLine: true })
+
+    // Written out as codes: what the page shows, and nobody can follow by ear.
+    if (shown !== flat) this.vague()
+
+    return `"${shown.replace(/["\u201C-\u201F\u00AB\u00BB\uFF02]/g, "'")}${cut ? "…" : ""}"`
   }
 
   /** The host of an address: it is what tells one site from another. */
   site(address: string): string {
     try {
       const { host } = new URL(address)
+      // Letters of another script, which may be drawn as another site's.
+      if (/(^|\.)xn--/.test(host)) this.vague()
       return host && host.length <= MAX_KEY_FACT_VALUE_CHARS
         ? host
         : this.quote(address, MAX_KEY_FACT_VALUE_CHARS)
@@ -162,13 +215,27 @@ class Facts {
       : `your secret ${this.quote(secret)}`
   }
 
-  /** What a call carries, one sentence each, whom and how much first. */
-  args(args: Record<string, unknown>): this {
+  /**
+   * What a call carries, one sentence each, whom and how much first. With
+   * `judged`, for a call that changes something, a value that is only a code
+   * leaves the listener not knowing what is changed.
+   */
+  args(args: Record<string, unknown>, judged = false): this {
     const ranked = leaves(args).map((each) => {
       const key = [...each.path].reverse().find((part) => !/^\d+$/.test(part))
-      const matters = words(key ?? "")
-        .split(" ")
-        .some((word) => KEY_WORDS.has(word))
+      const named = words(key ?? "").split(" ")
+      const matters = named.some((word) => KEY_WORDS.has(word))
+
+      if (
+        judged &&
+        isCode(
+          each.value,
+          named.some((word) => ID_WORDS.has(word)),
+        )
+      ) {
+        this.vague()
+      }
+
       const long =
         typeof each.value === "string" &&
         each.value.length > MAX_FACT_VALUE_CHARS
@@ -259,6 +326,7 @@ function fetchFacts(say: Facts, input: FetchArgs): void {
     )
     .add(`Address: ${say.quote(input.url, MAX_KEY_FACT_VALUE_CHARS)}.`)
 
+  if (input.exit) say.add(`Through the exit ${say.quote(input.exit)}.`)
   if (input.body) say.add(`It sends: ${say.quote(input.body)}.`)
   if (Object.keys(input.headers).length > 0) say.rest()
 }
@@ -267,6 +335,8 @@ function browseFacts(say: Facts, input: BrowseAsk): void {
   say
     .add(`Open ${say.site(input.url)} in PCP's browser.`)
     .add(`Address: ${say.quote(input.url, MAX_KEY_FACT_VALUE_CHARS)}.`)
+
+  if (input.exit) say.add(`Through the exit ${say.quote(input.exit)}.`)
 }
 
 async function factsOf(
@@ -291,7 +361,9 @@ async function factsOf(
       if (ask.restoreKept) {
         say.rest().add("Values kept from the assistant are put back in it.")
       }
-      say.args(ask.args)
+      // Base64 of a command's input: the page shows the text it is.
+      if (ask.server.kind === "ssh" && ask.args.stdin_base64) say.vague()
+      say.args(ask.args, tier !== "read")
       return
     }
     case "run":
@@ -314,8 +386,8 @@ async function factsOf(
     case "exit_use": {
       const { exitLabel, fetch, browse } = ask.input
       say.add(`Go out through your exit ${say.quote(exitLabel)}.`)
-      if (fetch) fetchFacts(say, fetch)
-      if (browse) browseFacts(say, browse)
+      if (fetch) fetchFacts(say, { ...fetch, exit: undefined })
+      if (browse) browseFacts(say, { ...browse, exit: undefined })
       return
     }
     case "browser_handover":
@@ -326,6 +398,14 @@ async function factsOf(
       say.add(
         `Type ${part === "username" ? "the login name of " : ""}your secret ${say.quote(secretName)} into a page at ${say.site(origin)}.`,
       )
+      if (origin.startsWith("http:")) say.add("That page is not encrypted.")
+      // A site it was never typed at may only sound like the right one.
+      const secret = await resolveSecretRef(ctx, secretName, {
+        kind: "browser_type",
+      })
+      if (!secret || !(await isBoundOrigin(ctx, secret.id, origin))) {
+        say.vague()
+      }
       return
     }
     case "secret_request": {
@@ -485,6 +565,11 @@ async function factsOf(
         `Clear the sites without a level that ${ask.input.tokens === "all" ? "all assistants" : "this assistant"} reached for.`,
       )
       return
+    case "knock_trust":
+      say
+        .rest()
+        .add("Let knocks on this phone approve requests, on PCP's page only.")
+      return
     case "pcp_update":
       say
         .rest()
@@ -590,7 +675,7 @@ async function factsOf(
       const { before, after } = ask.input
 
       if (after === null) {
-        say.rest().add(`Delete the shared memory ${say.quote(before.path)}.`)
+        say.add(`Delete the shared memory ${say.quote(before.path)}.`)
         return
       }
 

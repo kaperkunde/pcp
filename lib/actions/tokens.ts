@@ -31,6 +31,7 @@ import {
   setGroupLevelShared,
   writeGroupLevel,
 } from "@/lib/core/tool-groups/rows"
+import { endKnockTrust } from "@/lib/core/voice/knock-trust"
 import {
   type ActionState,
   field,
@@ -185,6 +186,23 @@ export async function setVoiceKeysAction(
         ? "This phone gets your voice keys."
         : "This phone may still hold a copy. To end it for certain, replace the key at the provider.",
     }
+  })
+
+  revalidateTokenPages()
+
+  return result
+}
+
+/** Takes a phone's knocks away again; only the phone can ask for them anew. */
+export async function endKnockTrustAction(
+  id: string,
+): Promise<UpdateTokenResult> {
+  const { ctx } = await requireSession()
+
+  const result = await guarded(async () => {
+    await endKnockTrust(ctx, id)
+
+    return { message: "Knocks on this phone approve nothing any more." }
   })
 
   revalidateTokenPages()
