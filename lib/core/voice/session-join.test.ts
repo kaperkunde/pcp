@@ -585,17 +585,19 @@ describe("a session without a repository", () => {
     expect(sent(three, "list_environments")).toEqual([])
     expect(starts(three)).toHaveLength(1)
     expect(Object.keys(starts(three)[0]!)).toEqual(["task"])
-    expect(starts(three)[0]!.task).toContain("started without a repository")
     // The reminder after a compaction has it too.
-    expect(rulesAgain(channel().task!)).toContain(
-      "started without a repository",
-    )
+    for (const words of [starts(three)[0]!.task, rulesAgain(channel().task!)]) {
+      expect(words).toContain("started without a repository")
+      expect(words).toContain("session_add_repository")
+      expect(words).toContain("Only if you have no such tool")
+    }
   })
 
   it("says nothing of it to a session that has one, or was joined", async () => {
     await start({ provider: threeId })
     expect(starts(three)).toMatchObject([{ repo: "ada/new" }])
     expect(starts(three)[0]!.task).not.toContain("without a repository")
+    expect(starts(three)[0]!.task).not.toContain("session_add_repository")
 
     await join("session_old", threeId)
     expect(sent(three)[0]!.message).not.toContain("without a repository")

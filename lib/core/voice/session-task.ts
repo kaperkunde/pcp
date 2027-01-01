@@ -148,11 +148,15 @@ function callRules({
   this session.`
     : `ask them to open this session
   in its own app and to write there what they allow: their phone cannot show it for them.`
+  // No service says whether its sessions can add one: the session sees its tools.
   const noRepo =
     repo === null
       ? `
-- You were started without a repository. Before any work that needs one, ask them which it is. If you
-  cannot reach it from here, say that it takes a new session started on that repository.`
+- You were started without a repository. As soon as work needs one, and they did not say which, ask
+  them. If you have a tool of your own that adds a repository to this session (session_add_repository,
+  or one like it; look with your tool search if it is not loaded), add it with that and go on here.
+  Only if you have no such tool, and cannot reach the repository from here, say that it takes a new
+  session started on that repository.`
       : ""
   const phone =
     deviceTools.length > 0
