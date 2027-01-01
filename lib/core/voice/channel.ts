@@ -164,6 +164,8 @@ type TurnEntry = {
   arrived: number
   /** The message it was sent as: the same words again when it is retried. */
   message?: { text: string; full: boolean; sessionId: string }
+  /** A line was held back for it, whose answer named the message (holdBack). */
+  named?: true
 }
 
 /** A line of the phone's own, and whether the session heard of it. */
@@ -1234,10 +1236,14 @@ export async function turnsArrived(channel: Channel): Promise<void> {
  * one that only just went, as a message (MESSAGE_READ_AFTER_MS) or in the
  * answer of a call made together with this one (CALLED_TOGETHER_MS).
  */
-function unreadTurns(channel: Channel, seen: number | null): KeptTurn[] {
+function unreadTurns(channel: Channel, seen: number | null): Unread[] {
   const inbox = [...channel.inbox.values()].filter(
-    ({ turn, message }) =>
-      changesAnswer(turn) && !(message && seen !== null && seen >= turn.n),
+    ({ turn, message, sending, named }) =>
+      changesAnswer(turn) &&
+      !named &&
+      // On its way to a session the call has left: none of this one's.
+      !(sending && message?.sessionId !== channel.sessionId) &&
+      !(message && seen !== null && seen >= turn.n),
   )
   const now = Date.now()
   const justSent =
@@ -1251,21 +1257,36 @@ function unreadTurns(channel: Channel, seen: number | null): KeptTurn[] {
         : now - at < CALLED_TOGETHER_MS,
   )
 
-  return [...inbox, ...fresh].map(({ turn }) => turn)
+  return [
+    ...inbox.map(({ turn, sending }) => ({
+      n: turn.n,
+      by: sending ? ("message" as const) : null,
+    })),
+    ...fresh.map(({ turn, asMessage }) => ({
+      n: turn.n,
+      by: asMessage ? ("message" as const) : ("answer" as const),
+    })),
+  ]
 }
 
+/** How an unread turn went to the session; null for one that still waits. */
+type Unread = { n: number; by: "message" | "answer" | null }
+
 export type HeldBack = {
-  /** What the owner said that the session had not read, now handed to it. */
+  /** What the owner said that still waited, now handed to the session. */
   turns: KeptTurn[]
   through: number
-  /** Some of it went, or is going, to the session as a message as well. */
-  asMessage: boolean
+  /** The turns it has, or gets, as a message: their number only. */
+  messages: number[]
+  /** Those the answer of another call handed it: their number only. */
+  answered: number[]
 }
 
 /**
  * Whether a line is not to be said, since the owner said more than the
- * session had read when it wrote it. It then gets those words, and the line
- * is kept for when it says nothing. Null: the line may go, and takes the
+ * session had read when it wrote it. It then gets those words, or hears which
+ * message or other answer has them, so that each turn's words reach it once.
+ * The line is kept for when it says nothing. Null: the line may go, and takes the
  * place of one that was kept. Each turn holds back only what was written
  * before the session got it, so a session is never held up twice by one.
  */
@@ -1302,24 +1323,39 @@ export function holdBack(
     return null
   }
 
-  const asMessage =
-    [...channel.inbox.values()].some((entry) => entry.sending) ||
-    [...channel.fresh.values()].some((each) => each.asMessage)
-  const taken = takeTurns(channel, { sending: true }).map((each) => each.turn)
-  const turns = [
-    ...taken,
-    ...unread.filter((turn) => !taken.includes(turn)),
-  ].sort((a, b) => a.n - b.n)
-  const through = Math.max(kept?.through ?? 0, ...turns.map((turn) => turn.n))
+  const went = (by: Unread["by"]) =>
+    unread
+      .filter((each) => each.by === by)
+      .map(({ n }) => n)
+      .sort((a, b) => a - b)
+  const messages = went("message")
+  const answered = went("answer")
+  const turns = takeTurns(channel).map((each) => each.turn)
+  const through = Math.max(
+    kept?.through ?? 0,
+    ...turns.map(({ n }) => n),
+    ...messages,
+    ...answered,
+  )
+  const sending = [...channel.inbox.values()].filter((each) => each.sending)
 
+  for (const entry of sending) {
+    if (messages.includes(entry.turn.n)) entry.named = true
+  }
   channel.fresh.clear()
-  channel.unreadSince = null
-  channel.unheard = null
+  // A message it has yet to read keeps a listen from holding (takeUnread).
+  if (unread.length > 0 && messages.length === 0) {
+    channel.unreadSince = null
+    channel.unheard = null
+  }
   keep(channel, [line], { through, together })
   // Called together with this one: its answer would keep the session from it.
-  if (channel.held?.kind === "listen") channel.held.release("turn")
+  // While a message is on its way, that it went (or did not) ends the listen.
+  if (channel.held?.kind === "listen" && sending.length === 0) {
+    channel.held.release("turn")
+  }
 
-  return { turns, through, asMessage }
+  return { turns, through, messages, answered }
 }
 
 /** Keeps lines for when the session says nothing (sayKept). */
@@ -1617,15 +1653,12 @@ function markDelivered(
 }
 
 /**
- * The turns that wait, oldest first, now the session's. With `sending` also
- * the ones on their way to it as a message, which it then has twice.
+ * The turns that wait, oldest first, now the session's: never one on its way
+ * to it as a message, which it would then have twice.
  */
-export function takeTurns(
-  channel: Channel,
-  { sending = false }: { sending?: boolean } = {},
-): TurnEntry[] {
+export function takeTurns(channel: Channel): TurnEntry[] {
   const taken = [...channel.inbox.entries()]
-    .filter(([, entry]) => sending || !entry.sending)
+    .filter(([, entry]) => !entry.sending)
     .sort(([, a], [, b]) => a.turn.n - b.turn.n)
 
   for (const [id, entry] of taken) {
@@ -1810,8 +1843,8 @@ export function postTurn(
 
 /**
  * The message with the turn went to the session, which reads it once it is
- * in no call: a listen that opened meanwhile answers now. False when it got
- * the turn already, with a line of its own that was held back.
+ * in no call: a listen that opened meanwhile answers now. False when the turn
+ * is not waiting any more.
  */
 export function turnSent(channel: Channel, turnId: string): boolean {
   const entry = channel.inbox.get(turnId)
@@ -1824,6 +1857,8 @@ export function turnSent(channel: Channel, turnId: string): boolean {
     const here = entry.message?.sessionId === channel.sessionId
     if (here) channel.joined = true
     markDelivered(channel, turnId, entry.turn, true)
+    // It holds no line back: it did already, or went to another session.
+    if (entry.named || !here) channel.fresh.delete(turnId)
     noteThrough(channel)
 
     if (here) {
@@ -1855,6 +1890,7 @@ export function turnNotSent(channel: Channel, turnId: string): void {
 
   if (entry) {
     entry.sending = false
+    delete entry.named
     channel.held?.release("turn")
   }
 }

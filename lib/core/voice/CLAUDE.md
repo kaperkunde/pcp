@@ -93,7 +93,8 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   typed by them, and it answers no request of PCP's.
   A line the session wrote before it read the owner's newest words is not said
   (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
-  per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
+  per turn (words that went as a message, or in another answer, only by their
+  number: a turn's words reach the session once), and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
   nothing takes its place, but for one the phone held and would still say
   (`turn-text.ts stillSays`), which only the session says again; a nod holds
   nothing back (`turn-text.ts changesAnswer`), and a new way to speak goes through it, with a test.

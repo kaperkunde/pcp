@@ -5949,8 +5949,11 @@ when asked to.
 
 The owner may say more while the session writes. A line written before it read
 their newest words is not said (`channel.ts holdBack`, for `speak` and `ask`):
-the answer has those words and `not_spoken`, and the session makes one answer of
-both. PCP can tell in three ways. The words still wait in the inbox or are on
+the answer has `not_spoken`, and the session makes one answer of both. Words that
+still waited are in its `turns`. Ones that went, or are going, as a message, or
+that another call's answer took, are only named there by their number, since each
+turn's words reach the session once and a message cannot be taken back; one that
+then fails to go waits as any other, and the next answer has it. PCP can tell in three ways. The words still wait in the inbox or are on
 their way in or out: a line waits for a turn that is being taken in
 (`noteComing`). They went as a message, and the session says with `turn`, the
 newest turn it has read, that it had not read them. Or it says nothing of that,
