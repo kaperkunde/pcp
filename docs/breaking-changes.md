@@ -4,7 +4,19 @@ What changed in how an assistant or an MCP client talks to PCP, newest
 first, and what to do about it. An old argument name keeps working for one
 release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
-unknown key.
+unknown key. An argument that was removed is taken without effect for one
+release, with a note too, and then refused the same way.
+
+## A download link has no download limit
+
+`share_file` no longer takes `max_downloads`, and its links and those of
+`share_result` serve the file as often as it is asked for until they expire:
+set a store link's time with `expires_in_minutes`. Links made before are no
+longer limited either. The answers of both tools have no `downloads` any more.
+
+`max_downloads` is still taken for this release, without effect, and the
+answer says so; the next release refuses it. A program or wrapper that passes
+it leaves it out.
 
 ## A limit on calls says when to try again
 

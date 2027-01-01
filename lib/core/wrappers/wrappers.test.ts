@@ -56,7 +56,7 @@ function resolvedUses(): Set<string> {
 }
 import { createMailAccount } from "../mail/accounts"
 import { getServer } from "../servers"
-import { syncServerTools } from "../upstream"
+import { syncServerTools, withStorageFolder } from "../upstream"
 import { createFakeJmap } from "../mail/fake-jmap"
 import { writeServer } from "../server-meta"
 import { scratchDatabase } from "../test-db"
@@ -3522,6 +3522,41 @@ describe("a wrapper whose calls no longer fit", () => {
     } finally {
       await jmap.close()
     }
+  })
+
+  it("runs a call with an argument a tool dropped, and says to leave it out", async () => {
+    const store = await ensureOwnStore(ctx)
+    await db().apiToken.update({
+      where: { id: scope.tokenId },
+      data: { shareFiles: true },
+    })
+    await withStorageFolder(ctx, store, { publicUrl: PUBLIC_URL }, (folder) =>
+      folder.save("a.txt", Buffer.from("hello"), { overwrite: true }),
+    )
+    await writeToolAccess(ctx, scope.tokenId, store, "share_file", "allowed")
+    const { wrapper } = await approved([
+      {
+        name: "hand_out",
+        description: "A link to one file.",
+        input_schema: { type: "object", properties: {} },
+        program:
+          'return await pcp.call("pcp-files", "share_file", { path: "a.txt", max_downloads: 2 })',
+        calls: ["pcp-files/share_file"],
+      },
+    ])
+    await writeToolAccess(ctx, scope.tokenId, wrapper.id, "hand_out", "allowed")
+
+    const result = await call("execute_destructive", {
+      server: wrapper.slug,
+      tool: "hand_out",
+      arguments: {},
+    })
+
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain("/api/files/")
+    expect(result.text).toContain(
+      `calls pcp-files/share_file with max_downloads, which was removed and does nothing (it is refused from the next release): fix it with update_wrapper (edit tool hand_out's program: leave max_downloads out).`,
+    )
   })
 })
 

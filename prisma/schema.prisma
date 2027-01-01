@@ -1936,9 +1936,6 @@ model FileLink {
   /// The file, AES-256-GCM under the link's key with "file_link:<id>"; null
   /// for an upload that has not arrived.
   ciphertext   Bytes?
-  /// Downloads served, or 1 once an upload arrived.
-  uses         Int       @default(0)
-  maxUses      Int       @map("max_uses")
   createdAt    DateTime  @default(now()) @map("created_at")
   /// The link works until then; an upload that arrived waits until then to
   /// become a kept result.
@@ -1968,9 +1965,6 @@ model FileLink {
   /// A "store" link: that object's file key, AES-256-GCM under the link's
   /// key with "file_link_file_key:<id>", so only the link opens it.
   fileKey      Bytes?    @map("file_key")
-  /// A "store" link: bytes served so far, ranges counted; it serves
-  /// maxUses times the file's size.
-  servedBytes  Float     @default(0) @map("served_bytes")
 
   @@index([tokenId, resultId])
   @@index([expiresAt])

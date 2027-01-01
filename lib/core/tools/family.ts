@@ -17,6 +17,7 @@ import {
   withRetryAfter,
   type ToolErrorCode,
 } from "./outcome"
+import { withoutDropped, type DroppedArguments } from "./dropped"
 import { placeholdersFor, type ValidateOptions } from "./validate"
 
 /**
@@ -26,7 +27,8 @@ import { placeholdersFor, type ValidateOptions } from "./validate"
  * tools at /mcp (define.ts), and checked by the same validator:
  *
  *   defineInnerTool({ name, title, description, input, output?,
- *                     annotations, aliases?, retired?, synonyms?, rules? })
+ *                     annotations, aliases?, retired?, dropped?, synonyms?,
+ *                     rules? })
  *
  * They are not served at /mcp: the gateway reaches them through execute
  * and run_code, a wrapper's program through its calls, and each family runs
@@ -71,18 +73,43 @@ export type InnerTool<I extends AnyObject = AnyObject> = Omit<
    * then zod's refinements. The arguments as the tool reads them, or every
    * problem in PCP's words.
    */
-  check(args: unknown, options?: CheckOptions): ArgumentCheck<z.output<I>>
+  check(
+    args: unknown,
+    options?: CheckOptions,
+  ): ArgumentCheck<z.output<I>> & {
+    /** The arguments given that the tool no longer takes (dropped.ts). */
+    dropped?: string[]
+  }
+  dropped?: DroppedArguments
 }
 
 export function defineInnerTool<I extends AnyObject>(
-  spec: InnerToolSpec<I>,
+  spec: InnerToolSpec<I> & { dropped?: DroppedArguments },
 ): InnerTool<I> {
   const tool = kitDefineInnerTool(spec)
 
   return {
     ...tool,
-    check: (args, options = {}) =>
-      tool.check(args, { placeholders: placeholdersFor(options) }),
+    ...(spec.dropped ? { dropped: spec.dropped } : {}),
+    check: (args, options = {}) => {
+      const kept = withoutDropped(
+        args !== null && typeof args === "object" && !Array.isArray(args)
+          ? (args as Record<string, unknown>)
+          : {},
+        spec.dropped,
+      )
+      const checked = tool.check(kept.args, {
+        placeholders: placeholdersFor(options),
+      })
+
+      return kept.names.length === 0
+        ? checked
+        : {
+            ...checked,
+            notes: [...kept.notes, ...checked.notes],
+            dropped: kept.names,
+          }
+    },
   }
 }
 

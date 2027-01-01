@@ -299,7 +299,6 @@ export async function createUploadLink(
         wrappedKey: asBytes(
           encrypt(ctx.dek, linkKey(secret, slot.id), keyAad(slot.id)),
         ),
-        maxUses: 1,
         createdAt: now,
         // Until it stops taking files; a file that arrives, a day.
         expiresAt: acceptUntil,
@@ -655,7 +654,6 @@ export async function uploadToPage(
       where: { id: slot.id, receivedAt: null },
       data: {
         receivedAt: now,
-        uses: 1,
         sealedName: sealLinkName(linkKey(secret, slot.id), slot.id, name),
         length: bytes.length,
         mediaType,

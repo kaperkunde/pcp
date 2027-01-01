@@ -27,9 +27,7 @@ import { encryptStream, newKey, newObjectId, OBJECT_ID } from "./storage/crypt"
 import { objectPath, openSealedObject } from "./storage/encrypted"
 import { storedPassOnlyMessage, type StorageFolder } from "./storage/files"
 import {
-  DEFAULT_STORE_LINK_DOWNLOADS,
   DEFAULT_STORE_LINK_MINUTES,
-  MAX_STORE_LINK_DOWNLOADS,
   MAX_STORE_LINK_MINUTES,
   MIN_STORE_LINK_MINUTES,
   OBJECTS_FOLDER,
@@ -62,10 +60,10 @@ import { featureOn, requireFeature } from "./edition"
  *   do not reach the copy; the copy goes with the link.
  *
  * Either way the file is read in ranges (HTTP Range) as it streams. A link
- * serves maxUses times the file's size, ranges counted, so a player that
- * seeks or a download that resumes costs what it reads. It works while its
- * token is live and still has `shareFiles`, until it expires (up to
- * MAX_STORE_LINK_MINUTES). Every use is in the request log by name; links
+ * works while its token is live and still has `shareFiles`, until it expires
+ * (up to MAX_STORE_LINK_MINUTES), however often and however much of it is
+ * read: a player asks for range after range and drops most of them early, so
+ * a count would end a link its reader has barely used. Every use is in the request log by name; links
  * are never exported, are wiped with the vault, go with their token, and
  * the cleanup removes rows past their time and the copies no row names.
  */
@@ -109,8 +107,6 @@ export async function shareRefusal(
 export type SharedStoreFile = {
   url: string
   expiresAt: Date
-  /** Whole downloads it serves; ranges count what they read. */
-  maxDownloads: number
   name: string
   mediaType: string
   size: number
@@ -215,7 +211,6 @@ export async function shareStoreFile(
     direct: boolean
     path: string
     minutes?: number
-    downloads?: number
     maxBytes: number
   },
   now = new Date(),
@@ -228,13 +223,6 @@ export async function shareStoreFile(
     MIN_STORE_LINK_MINUTES,
     MAX_STORE_LINK_MINUTES,
     "A link's time in minutes",
-  )
-  const downloads = checkedBound(
-    input.downloads,
-    DEFAULT_STORE_LINK_DOWNLOADS,
-    1,
-    MAX_STORE_LINK_DOWNLOADS,
-    "A link's downloads",
   )
 
   await roomForLink(ctx, input.tokenId, now)
@@ -304,7 +292,6 @@ export async function shareStoreFile(
         fileKey: asBytes(
           encrypt(linkKey(secret, id), file.fileKey, linkFileKeyAad(id)),
         ),
-        maxUses: downloads,
         createdAt: now,
         expiresAt,
       },
@@ -319,7 +306,6 @@ export async function shareStoreFile(
   return {
     url: fileLinkUrl(input.publicUrl, secret),
     expiresAt,
-    maxDownloads: downloads,
     name: file.name,
     mediaType,
     size: file.size,
@@ -398,9 +384,8 @@ const CHANGED: LinkRefusal = {
 }
 
 /**
- * The file a store link serves, whole or the range asked for, counted
- * against what it may serve. Null when the secret is no store link's (a
- * file link's, which downloadByLink serves).
+ * The file a store link serves, whole or the range asked for. Null when the
+ * secret is no store link's (a file link's, which downloadByLink serves).
  */
 export async function openStoreLink(
   secret: string,
@@ -486,24 +471,6 @@ export async function openStoreLink(
   if (!there?.isFile()) {
     await logUse(link, "file_link/store_download", false, started)
     return link.storeId ? CHANGED : GONE
-  }
-
-  // What it may serve is maxUses times the file; each request costs what
-  // it reads (at least one, so an empty file counts its downloads).
-  const cost = Math.max(range.length, 1)
-  const budget = link.maxUses * Math.max(size, 1)
-  const { count } = await db().fileLink.updateMany({
-    where: { id: link.id, servedBytes: { lte: budget - cost } },
-    data: { servedBytes: { increment: cost } },
-  })
-
-  if (count === 0) {
-    await logUse(link, "file_link/store_download", false, started)
-    return {
-      ok: false,
-      status: 410,
-      message: `This link has served the file ${link.maxUses} times, as often as it works. Ask for a new one.`,
-    }
   }
 
   const fileKey = decrypt(
