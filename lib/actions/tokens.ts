@@ -31,6 +31,7 @@ import {
   setGroupLevelShared,
   writeGroupLevel,
 } from "@/lib/core/tool-groups/rows"
+import { endKnockTrust } from "@/lib/core/voice/knock-trust"
 import {
   type ActionState,
   field,
@@ -192,6 +193,23 @@ export async function setVoiceKeysAction(
   return result
 }
 
+/** Takes a phone's knocks away again; only the phone can ask for them anew. */
+export async function endKnockTrustAction(
+  id: string,
+): Promise<UpdateTokenResult> {
+  const { ctx } = await requireSession()
+
+  const result = await guarded(async () => {
+    await endKnockTrust(ctx, id)
+
+    return { message: "Knocks on this phone approve nothing any more." }
+  })
+
+  revalidateTokenPages()
+
+  return result
+}
+
 /** Where a token's instructions show: its Advanced page and the notice's. */
 function revalidateInstructions(id: string) {
   revalidatePath(`/tokens/${id}/advanced`)
@@ -281,7 +299,7 @@ export async function setToolAccessAction(
 export async function endAllowanceAction(
   tokenId: string,
   target:
-    | { kind: "tool"; serverId: string; toolName: string }
+    | { kind: "tool"; serverId: string; toolName: string; session?: string }
     | { kind: "site"; host: string }
     | { kind: "secret"; secretId: string; origin: string },
 ): Promise<ActionState> {
@@ -303,6 +321,7 @@ export async function endAllowanceAction(
               kind: "tool",
               serverId: String(target?.serverId),
               toolName: String(target?.toolName),
+              ...(target?.session ? { session: String(target.session) } : {}),
             },
     )
     return {}

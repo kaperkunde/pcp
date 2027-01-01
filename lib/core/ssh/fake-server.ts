@@ -13,11 +13,7 @@ import { generateOwnKey, hostKeyLine } from "./keys"
  * Never used outside tests.
  */
 
-/** What the server does with a command. */
-export type FakeRun = (
-  command: string,
-  stdin: Buffer,
-) =>
+type FakeOutcome =
   | {
       stdout?: string | Buffer
       stderr?: string | Buffer
@@ -28,6 +24,12 @@ export type FakeRun = (
   | { flood: true }
   /** Never answers. */
   | { hang: true }
+
+/** What the server does with a command. */
+export type FakeRun = (
+  command: string,
+  stdin: Buffer,
+) => FakeOutcome | Promise<FakeOutcome>
 
 export type FakeSshOptions = {
   /** The login's authorized_keys: one public key line, or none yet. */
@@ -241,8 +243,11 @@ export async function startFakeSsh(options: FakeSshOptions): Promise<FakeSsh> {
               closed = true
             })
             stream.on("data", (data: Buffer) => input.push(data))
-            stream.on("end", () => {
-              const outcome = options.run(info.command, Buffer.concat(input))
+            stream.on("end", async () => {
+              const outcome = await options.run(
+                info.command,
+                Buffer.concat(input),
+              )
 
               if ("hang" in outcome) {
                 return

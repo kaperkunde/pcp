@@ -1,4 +1,3 @@
-import { linkLabel } from "../owner-link"
 import { noteApproval, noteApprovalEnded, noteConfigChanged } from "./channel"
 import { onVoiceConfigChanged } from "./config"
 import { onOwnerAsked, onRequestEnded } from "./link"
@@ -9,8 +8,12 @@ import { onOwnerAsked, onRequestEnded } from "./link"
  * session pinned to its conversation, shown as a card with the link, and
  * when they end. The label is the one the assistant's own link got, and the
  * details are PCP's own facts to say aloud (approval-details.ts); nothing
- * the owner alone reads (a group's or folder's name) is ever in either. A
- * spoken yes answers nothing: the owner presses the button on PCP's page.
+ * the owner alone reads (a group's or folder's name) is ever in either. What
+ * the request does goes beside them as `facts` (approval-facts.ts), and after
+ * it what the assistant said it is for as `why`, its own words. A
+ * spoken word answers nothing: the owner presses the button on PCP's page,
+ * declines with a tap on the phone (decline.ts), or knocks on one they trust
+ * once it read the facts out in full (knock.ts).
  *
  * Every stream, turn and voice tool calls watchApprovals; subscribing again
  * changes nothing.
@@ -28,12 +31,18 @@ export function watchApprovals(): void {
         asked.tokenId,
         {
           request_id: asked.requestId,
-          label: linkLabel(asked.label),
+          label: asked.label,
           ...(asked.details ? { details: asked.details } : {}),
+          ...(asked.facts ? { facts: asked.facts } : {}),
+          // Never the assistant's word alone: only beside the facts.
+          ...(asked.facts && asked.why ? { why: asked.why } : {}),
+          knock: asked.knock ?? false,
+          revision: asked.revision ?? "",
           url: asked.url,
           at: new Date().toISOString(),
         },
         asked.expiresAt,
+        asked.asker ?? null,
       ),
     ),
     onRequestEnded(({ vaultId, requestId, outcome }) =>

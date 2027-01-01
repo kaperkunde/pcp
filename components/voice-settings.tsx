@@ -209,11 +209,7 @@ export function VoiceProviderCard({
               <Field
                 label="Voice (optional)"
                 htmlFor={field("voice")}
-                hint={
-                  provider.usualVoice && !provider.defaultVoice
-                    ? `Its id at the provider; you can also choose it in the app. Empty: ${provider.usualVoice}.`
-                    : "Its id at the provider; you can also choose it in the app."
-                }
+                hint="Its id at the provider. Empty: the app chooses, or you do there."
               >
                 <Input
                   id={field("voice")}

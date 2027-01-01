@@ -134,6 +134,7 @@ test("issues an API token and describes the servers behind it", async ({
       "make_folder",
       "move",
       "delete",
+      "check_call",
       "check_permission",
       "withdraw_request",
       "check_server",

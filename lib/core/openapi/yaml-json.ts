@@ -1,10 +1,9 @@
-import { existsSync } from "node:fs"
-import path from "node:path"
 import { Worker } from "node:worker_threads"
 
 import * as yaml from "js-yaml"
 
 import { MB, SPEC_MEMORY_FACTOR } from "../resources/limits"
+import { workerFile } from "../worker-file"
 import { countNodes } from "./nodes"
 
 /**
@@ -57,24 +56,6 @@ export function convertInline(text: string, maxNodes: number): string {
   return JSON.stringify(value ?? null)
 }
 
-function workerFile(): string | null {
-  const roots = [process.cwd()]
-
-  if (process.argv[1]) {
-    roots.push(path.dirname(process.argv[1]))
-  }
-
-  for (const root of roots) {
-    const file = path.join(root, WORKER_FILE)
-
-    if (existsSync(file)) {
-      return file
-    }
-  }
-
-  return null
-}
-
 /** Why the worker could not be used, once known, so later calls skip it. */
 let workerBroken = false
 
@@ -82,7 +63,7 @@ export function convertInWorker(
   text: string,
   { maxNodes, specBytes }: YamlOptions,
 ): Promise<string> {
-  const file = workerBroken ? null : workerFile()
+  const file = workerBroken ? null : workerFile(WORKER_FILE)
 
   if (!file) {
     return Promise.resolve().then(() => convertInline(text, maxNodes))

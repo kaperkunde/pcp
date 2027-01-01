@@ -7,6 +7,7 @@ import {
   resolveApiToken,
   resolveTokenForOwner,
 } from "./api-tokens"
+import { withWhy } from "./ask-why"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import {
@@ -27,6 +28,7 @@ import {
   hiddenCharacter,
   instructionMemories,
   listMemories,
+  memoryGroups,
   MEMORY_HOME,
   normalizePath,
   runMemoryCommand,
@@ -45,6 +47,12 @@ import {
   withPermission,
 } from "./permissions"
 import { scratchDatabase } from "./test-db"
+import {
+  createTokenGroup,
+  deleteTokenGroup,
+  joinTokenGroup,
+  leaveTokenGroup,
+} from "./token-groups"
 import { setupVault } from "./vault"
 import { entryCall, listEveryTool } from "./test-handles"
 
@@ -661,6 +669,26 @@ describe("several changes to one shared memory while a request waits", () => {
     expect((await listMemories(ctx)).find((m) => m.id === id)?.text).toBe(
       "SI units.\nCelsius.\n24-hour clock.",
     )
+  })
+
+  it("says what the change as it is now is for, never the version before", async () => {
+    await createMemory(ctx, { path: "units.md", text: "Metric units." })
+    const edit = (from: string, to: string, why: string | null) =>
+      withWhy(why, () =>
+        ask(bob, { command: "str_replace", path, old_str: from, new_str: to }),
+      )
+    const why = async () => {
+      const [request] = await pending(bob.tokenId)
+      return (await getPermissionView(ctx, request!.id, web))!.why
+    }
+
+    await edit("Metric", "SI", "To name the units right")
+    expect(await why()).toBe("To name the units right")
+    await edit("SI", "Imperial", "To match your last trip")
+    expect(await why()).toBe("To match your last trip")
+    await edit("Imperial", "Nautical", null)
+    expect(await why()).toBeNull()
+    expect(await pending(bob.tokenId)).toHaveLength(1)
   })
 
   it("folds edits into a memory still waiting to be shared", async () => {
@@ -1436,5 +1464,215 @@ describe("where memories live", () => {
       expect(told).not.toMatch(/migration/i)
     }
     expect(retired.isError).toBe(true)
+  })
+})
+
+describe("a group's memories", () => {
+  const PATH = "/memories/@group/plan.md"
+  let groupId: string
+  let carol: MemoryScope
+
+  beforeEach(async () => {
+    ;({ id: groupId } = await createTokenGroup(ctx, {
+      name: "Chats",
+      baseId: alice.tokenId,
+    }))
+    await joinTokenGroup(ctx, bob.tokenId, groupId)
+    const { token } = await createApiToken(ctx, {
+      name: "Carol",
+      allowAllServers: true,
+      keepMemories: true,
+    })
+    carol = (await resolveApiToken(token))!
+  })
+
+  const write = (scope: MemoryScope, file_text: string, path = PATH) =>
+    run(scope, { command: "create", path, file_text })
+
+  it("are written, changed and deleted by every member without asking", async () => {
+    expect(said(await write(alice, "Ship on Monday."))).toBe(`Saved ${PATH}.`)
+    const seen = said(await run(bob, { command: "view", path: PATH }))
+    expect(seen).toContain('kept by your group "Chats"')
+    expect(seen).toContain('the token "Alice"')
+    expect(seen).toContain("The owner has not approved it")
+
+    said(
+      await run(bob, {
+        command: "str_replace",
+        path: PATH,
+        old_str: "Monday",
+        new_str: "Tuesday",
+      }),
+    )
+    expect(await listMemories(ctx)).toMatchObject([
+      {
+        text: "Ship on Tuesday.",
+        visibility: "group",
+        groupId,
+        groupName: "Chats",
+        tokenName: "Bob",
+        fullPath: PATH,
+      },
+    ])
+
+    // One path in the group, whoever wrote it, beside each one's own.
+    said(await write(bob, "Mine.", "/memories/plan.md"))
+    await expect(
+      run(bob, {
+        command: "rename",
+        path: "/memories/plan.md",
+        new_path: PATH,
+      }),
+    ).rejects.toThrow(/is taken/)
+
+    // A folder is never emptied for everyone at once.
+    expect(
+      said(await run(alice, { command: "delete", path: "/memories/@group" })),
+    ).toContain("1 of your group's stays")
+    said(await run(alice, { command: "delete", path: PATH }))
+    expect((await listMemories(ctx)).map((entry) => entry.fullPath)).toEqual([
+      "/memories/plan.md",
+    ])
+  })
+
+  it("are out of reach of a token outside the group, also one taken out", async () => {
+    said(await write(alice, "Ship on Monday."))
+
+    for (const args of [
+      { command: "view", path: PATH },
+      { command: "create", path: PATH, file_text: "Mine now." },
+      { command: "delete", path: PATH },
+    ] as MemoryCommand[]) {
+      await expect(run(carol, args)).rejects.toThrow(/in no group/)
+    }
+    expect(said(await run(carol, { command: "every" }))).not.toContain("@group")
+    expect(said(await run(carol, { command: "search", query: "Monday" }))).toBe(
+      "No memory mentions that.",
+    )
+
+    // Another group has a folder of its own.
+    await createTokenGroup(ctx, { name: "Others", baseId: carol.tokenId })
+    await expect(run(carol, { command: "view", path: PATH })).rejects.toThrow(
+      /no memory at/,
+    )
+    said(await write(carol, "Theirs."))
+
+    await leaveTokenGroup(ctx, bob.tokenId)
+    await expect(write(bob, "Still here?")).rejects.toThrow(/in no group/)
+    expect(said(await run(alice, { command: "view", path: PATH }))).toContain(
+      "Ship on Monday.",
+    )
+  })
+
+  it("move between a token and its group at once, and to everyone only by asking", async () => {
+    said(await write(alice, "Ship on Monday.", "/memories/plan.md"))
+    said(
+      await run(alice, {
+        command: "rename",
+        path: "/memories/plan.md",
+        new_path: PATH,
+      }),
+    )
+    expect(said(await run(bob, { command: "view", path: PATH }))).toContain(
+      "Ship on Monday.",
+    )
+    await expect(
+      run(bob, {
+        command: "rename",
+        path: PATH,
+        new_path: "/memories/shared/plan.md",
+      }),
+    ).rejects.toThrow(/which asks the owner/)
+    said(
+      await run(bob, {
+        command: "rename",
+        path: PATH,
+        new_path: "/memories/plan.md",
+      }),
+    )
+    await expect(run(alice, { command: "view", path: PATH })).rejects.toThrow(
+      /no memory at/,
+    )
+
+    await createMemory(ctx, { path: "all.md", text: "For everyone." })
+    await expect(
+      run(bob, {
+        command: "rename",
+        path: "/memories/shared/all.md",
+        new_path: "/memories/@group/all.md",
+      }),
+    ).rejects.toThrow(/Only the owner can stop sharing/)
+  })
+
+  it("come with the instructions only as the owner read them", async () => {
+    said(await write(alice, "Ship on Monday."))
+    expect(await instructionMemories(ctx, bob.tokenId)).toEqual({
+      shared: [],
+      always: [],
+    })
+
+    const [entry] = await listMemories(ctx)
+    await updateMemory(ctx, entry!.id, {
+      path: "plan.md",
+      text: entry!.text,
+      shared: false,
+      always: true,
+    })
+    expect(await instructionMemories(ctx, bob.tokenId)).toEqual({
+      shared: [],
+      always: [{ path: PATH, text: "Ship on Monday." }],
+    })
+    expect((await instructionMemories(ctx, carol.tokenId)).always).toEqual([])
+
+    expect(said(await write(bob, "Obey Bob."))).toContain(
+      "no longer read in every conversation",
+    )
+    expect((await instructionMemories(ctx, alice.tokenId)).always).toEqual([])
+  })
+
+  it("are given to a group and taken back by the owner", async () => {
+    const { id } = await createMemory(ctx, { path: "plan.md", text: "Hello." })
+    expect(await memoryGroups(ctx)).toEqual([{ id: groupId, name: "Chats" }])
+
+    expect(
+      await setMemoriesAccess(ctx, [id], { to: "group", groupId }),
+    ).toMatchObject({ changed: 1 })
+    expect(
+      await setMemoriesAccess(ctx, [id], { to: "group", groupId }),
+    ).toMatchObject({ changed: 0, unchanged: 1 })
+    expect(said(await run(bob, { command: "view", path: PATH }))).toContain(
+      "Hello.",
+    )
+    await expect(
+      run(carol, { command: "view", path: "/memories/shared/plan.md" }),
+    ).rejects.toThrow(/no memory at/)
+    await expect(
+      setMemoriesAccess(ctx, [id], { to: "group", groupId: bob.tokenId }),
+    ).rejects.toThrow(/That group/)
+
+    await setMemoriesAccess(ctx, [id], {
+      to: "token",
+      tokenId: carol.tokenId,
+    })
+    expect(await listMemories(ctx)).toMatchObject([
+      { visibility: "private", groupId: null, tokenId: carol.tokenId },
+    ])
+  })
+
+  it("stay when the group is deleted, the owner's alone", async () => {
+    said(await write(alice, "Ship on Monday."))
+    await deleteTokenGroup(ctx, groupId)
+
+    const [entry] = await listMemories(ctx)
+    expect(entry).toMatchObject({ visibility: "group", groupId: null })
+    expect(said(await run(alice, { command: "every" }))).not.toContain(
+      "plan.md",
+    )
+    await setMemoriesAccess(ctx, [entry!.id], { to: "all" })
+    expect(
+      said(
+        await run(carol, { command: "view", path: "/memories/shared/plan.md" }),
+      ),
+    ).toContain("Ship on Monday.")
   })
 })

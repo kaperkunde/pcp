@@ -11,6 +11,8 @@ import type { VaultContext } from "../context"
 import { db } from "../db"
 import { buildGatewayServer, ownToolsOf } from "../gateway"
 import type { GatewayScope } from "../gateway-servers"
+import { setHostJson } from "../host-settings"
+import { TLS_CONFIG_KEY } from "../network/tls"
 import { listOwnerNotices } from "../owner-notices"
 import { createSecret, deleteSecret } from "../secrets"
 import { scratchDatabase } from "../test-db"
@@ -32,6 +34,7 @@ import {
   carryReport,
   discardReport,
   editReport,
+  knownEmails,
   listReports,
   readReport,
   sendReport,
@@ -54,6 +57,7 @@ let url: string
 let got: Array<{ path?: string; auth?: string; body: Record<string, unknown> }>
 let sendKeys: unknown[]
 let status: number
+let statusOf: (body: Record<string, unknown>) => number
 let answer: unknown
 
 beforeEach(async () => {
@@ -63,19 +67,17 @@ beforeEach(async () => {
   got = []
   sendKeys = []
   status = 201
+  statusOf = () => status
   answer = { id: "r", issue: 12, outcome: "new" }
   kaido = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on("data", (chunk: Buffer) => chunks.push(chunk))
     req.on("end", () => {
-      got.push({
-        path: req.url,
-        auth: req.headers.authorization,
-        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
-      })
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      got.push({ path: req.url, auth: req.headers.authorization, body })
       sendKeys.push(req.headers["idempotency-key"])
       res
-        .writeHead(status, { "Content-Type": "application/json" })
+        .writeHead(statusOf(body), { "Content-Type": "application/json" })
         .end(JSON.stringify(answer))
     })
   })
@@ -222,6 +224,7 @@ describe("the owner's report", () => {
         body: {
           reporter: expect.stringMatching(/^pcp-/),
           text: report.outgoing,
+          reporterTrusted: true,
         },
       },
     ])
@@ -229,6 +232,22 @@ describe("the owner's report", () => {
       /already answered/,
     )
     expect(got).toHaveLength(1)
+  })
+
+  it("goes without vouching to a Kaido that does not know that field, as the same report", async () => {
+    await direct()
+    statusOf = (body) => ("reporterTrusted" in body ? 400 : 201)
+    const report = await write()
+
+    expect(await sendReport(ctx, report.id, report.basis)).toMatchObject({
+      status: "sent",
+      issue: 12,
+    })
+    expect(got.map(({ body }) => "reporterTrusted" in body)).toEqual([
+      true,
+      false,
+    ])
+    expect(sendKeys[1]).toBe(sendKeys[0])
   })
 
   it("sends nothing when the text changed since it was shown", async () => {
@@ -304,6 +323,70 @@ describe("a report sent without a key", () => {
         body: { text: report.outgoing },
       },
     ])
+  })
+
+  it("keeps the address for the next reports only where the owner said so, once it went", async () => {
+    await toPage()
+    const report = await write()
+    const send = (id: string, basis: string, remember: boolean) =>
+      sendReport(ctx, id, basis, "ada@example.org", remember)
+    const kept = async () => (await readSupportConfig(ctx)).email
+
+    status = 404
+    await expect(send(report.id, report.basis, true)).rejects.toThrow(/404/)
+    expect(await kept()).toBeNull()
+
+    status = 201
+    answer = { outcome: "received", issue: 4 }
+    await send(report.id, report.basis, false)
+    expect(await kept()).toBeNull()
+
+    const before = await readSupportConfig(ctx)
+    const next = await write("Another one.")
+    await send(next.id, next.basis, true)
+    expect(await readSupportConfig(ctx)).toEqual({
+      ...before,
+      email: "ada@example.org",
+    })
+  })
+
+  it("offers the address given for HTTPS, and never fills it in or sends it", async () => {
+    await toPage()
+    expect(await knownEmails(ctx)).toEqual([])
+    await setHostJson(TLS_CONFIG_KEY, {
+      domain: "pcp.example.com",
+      email: "ada@example.org",
+      agreedAt: new Date().toISOString(),
+    })
+    expect(await knownEmails(ctx)).toEqual(["ada@example.org"])
+    expect((await readSupportConfig(ctx)).email).toBeNull()
+
+    answer = { outcome: "received", issue: 4 }
+    const report = await write()
+    await sendReport(ctx, report.id, report.basis)
+    expect(got[0]!.body).toEqual({ text: report.outgoing })
+  })
+
+  it("says that a report joined one of before only at the same host", async () => {
+    await toPage()
+    answer = { outcome: "received", issue: 4 }
+    const sent = async (text: string) => {
+      const { id, basis } = await write(text)
+      return sendReport(ctx, id, basis)
+    }
+    const host = new URL(url).host
+
+    expect(await sent("First.")).toMatchObject({ host, joined: false })
+    expect(await sent("Second.")).toMatchObject({ host, joined: true })
+
+    url = url.replace("127.0.0.1", "localhost")
+    await toPage()
+    expect(await sent("Third.")).toMatchObject({ issue: 4, joined: false })
+
+    // With a key, the other side says it itself.
+    await direct()
+    answer = { id: "r", issue: 30, outcome: "merged" }
+    expect(await sent("Fourth.")).toMatchObject({ issue: 30, joined: true })
   })
 
   it("asks for an address where the page needs one, and refuses a broken one unsent", async () => {
@@ -428,6 +511,8 @@ describe("the AI agent's trouble", () => {
     expect(got).toHaveLength(1)
     expect(got[0]!.body.text).toContain("Kind of request: call.")
     expect(got[0]!.body.text).not.toContain("model wrote")
+    // Nobody read it, so nobody vouches for it.
+    expect(got[0]!.body).not.toHaveProperty("reporterTrusted")
     expect((await listReports(ctx))[0]).toMatchObject({
       status: "sent",
       auto: true,

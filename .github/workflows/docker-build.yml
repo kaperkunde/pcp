@@ -1,9 +1,10 @@
 # Builds the Docker image on a pull request that changes what the build is
 # made of, and throws it away: a base image, a package or a step that no
 # longer works shows there, not after the merge, when build-images.yml
-# builds, pushes and signs. Nothing is published here: no registry login, no
-# secret, and a token that only reads, for a fork's pull request too
-# (`pull_request`, never `pull_request_target`).
+# builds, pushes and signs. The snapshot command is run in what was built.
+# Nothing is published here: no registry login, no secret, and a token that
+# only reads, for a fork's pull request too (`pull_request`, never
+# `pull_request_target`).
 #
 # The paths are the files the Dockerfile takes by name, what leaves files out
 # of its context, and the Node version. The app's own code is not among them:
@@ -48,7 +49,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: docker build --provenance=false .
+        run: docker build --provenance=false --tag pcp:check .
       # The image pcp.gg runs (no Chromium), from the same layers.
       - name: Build the hosted image
-        run: docker build --provenance=false --target runner-hosted .
+        run: docker build --provenance=false --target runner-hosted --tag pcp:check-hosted .
+      # The database snapshot a host takes (ARCHITECTURE.md, "Backups"), as
+      # the image's own user while PCP runs: a file that user cannot open, or
+      # a module the image lacks, shows only here.
+      - name: Take a snapshot in both images
+        run: |
+          for image in pcp:check pcp:check-hosted; do
+            echo "$image"
+            docker run --detach --name snapshot-check "$image"
+            for _ in $(seq 60); do
+              health=$(docker inspect --format '{{.State.Health.Status}}' snapshot-check)
+              [ "$health" = starting ] || break
+              sleep 2
+            done
+            if [ "$health" != healthy ]; then
+              docker logs snapshot-check
+              exit 1
+            fi
+            test "$(docker exec snapshot-check id -un)" = pcp
+            docker exec snapshot-check node /app/scripts/snapshot.mjs /data/snapshot.db
+            docker exec snapshot-check test -s /data/snapshot.db
+            docker rm --force --volumes snapshot-check
+          done

@@ -44,8 +44,8 @@ import { TOUCH_ID_REJECTED } from "@/lib/core/constants"
  * After a restore the vault's Touch ID key is gone with the rest of it, so
  * the app's copy is forgotten rather than offered (`restored`).
  *
- * `next` is where to go on to once unlocked (an assistant's sign-in page),
- * sent along with whichever way the owner unlocks.
+ * `next` is where to go on to once unlocked (the page asked for, or
+ * an assistant's sign-in), sent along with whichever way the owner unlocks.
  */
 export function LoginForm({
   username,

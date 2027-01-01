@@ -355,3 +355,39 @@ export async function setToolReview(
 ): Promise<void> {
   await writeToolRule(ctx, serverId, tool, { review })
 }
+
+/** A tool's rule under the tool's new name; one it has there already stays. */
+export async function renameToolRule(
+  ctx: VaultContext,
+  serverId: string,
+  from: string,
+  to: string,
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  const found = await ruleRow(ctx, serverId, from, tx)
+
+  if (!found) {
+    return
+  }
+
+  const { id } = found.row
+
+  if (await ruleRow(ctx, serverId, to, tx)) {
+    await tx.agentToolRule.delete({ where: { id } })
+    return
+  }
+
+  const { instructions, review } = found.opened
+  const next: Sealed = {
+    tool: to,
+    instructions,
+    ...(review === false ? { review } : {}),
+  }
+  await tx.agentToolRule.update({
+    where: { id },
+    data: {
+      nameKey: toolNameKey(ctx, serverId, to),
+      sealed: asBytes(encryptString(ctx.dek, JSON.stringify(next), aad(id))),
+    },
+  })
+}

@@ -8,7 +8,13 @@ import {
   type ClientProfile,
   type ClientProfileId,
 } from "./profiles"
-import { conversationKey, sessionKey, startSession } from "./sessions"
+import { readSessionHandle, type KnownSession } from "./session-handle"
+import {
+  connectionKey,
+  conversationKey,
+  sessionKey,
+  startSession,
+} from "./sessions"
 
 /**
  * Which app a request to /mcp comes from, and the profile PCP answers it
@@ -46,10 +52,17 @@ export type DetectedClient = {
   version?: string
   /** The session the request belongs to (sessions.ts). */
   sessionKey: string
+  /**
+   * The session handle the request passed, checked (session-handle.ts); none
+   * where the client names its conversation itself.
+   */
+  session?: KnownSession
 }
 
 /** The token's side of detection, as ResolvedToken carries it. */
 export type TokenClient = {
+  /** The vault, whose key a session handle is checked with. */
+  ctx?: VaultContext
   tokenId: string
   /** The owner's choice; null detects. */
   clientProfile: ClientProfileId | null
@@ -123,7 +136,8 @@ export function chosenProfile(
 /**
  * The client of one request and the profile it is answered with. An
  * initialize starts its session over: its conversation's when it names one,
- * else the one the client's requests without an id share.
+ * else its connection's, else the one the client's requests without an id
+ * share.
  */
 export function detectClient(
   token: TokenClient,
@@ -148,7 +162,14 @@ export function detectClient(
   const chosen = token.clientProfile !== null
   const key = request.conversation
     ? conversationKey(token.tokenId, request.conversation)
-    : sessionKey(token.tokenId, client?.name ?? detected.id)
+    : request.connection
+      ? connectionKey(token.tokenId, request.connection)
+      : sessionKey(token.tokenId, client?.name ?? detected.id)
+
+  const session =
+    token.ctx && !request.conversation
+      ? readSessionHandle(token.ctx.dek, token.tokenId, request.session)
+      : null
 
   if (request.initialize) {
     startSession(key)
@@ -161,6 +182,7 @@ export function detectClient(
     ...(client?.name ? { name: client.name } : {}),
     ...(client?.version ? { version: client.version } : {}),
     sessionKey: key,
+    ...(session ? { session } : {}),
   }
 }
 

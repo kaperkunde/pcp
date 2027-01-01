@@ -8,6 +8,7 @@ import type { ToolErrorCode } from "../../tools/outcome"
 import { DEVICE_CALL_TIMEOUT_MS, MAX_DEVICE_MESSAGE_CHARS } from "../limits"
 import { callDevice, type DeviceErrorCode } from "../link"
 import { deviceTool } from "./catalogue"
+import { phoneToolName } from "./names"
 import { readDevice } from "./server"
 
 /**
@@ -30,7 +31,7 @@ const CODES: Record<
   },
   not_found: {
     code: "not_found",
-    says: "The owner's iPhone has nothing by that id. List again for the ids as they are now.",
+    says: "The owner's iPhone did not find it. If you gave an id, list again for the ids as they are now.",
   },
   invalid: {
     code: "validation",
@@ -90,7 +91,7 @@ export async function callDeviceTool(
   })
   const answer = token
     ? await callDevice(ctx.vaultId, token.id, {
-        tool: toolName,
+        tool: phoneToolName(tool.name, device),
         arguments: checked.args,
         timeoutMs: DEVICE_CALL_TIMEOUT_MS,
         ...(signal ? { signal } : {}),

@@ -484,7 +484,7 @@ export async function changeVoiceProvider(
   })
 }
 
-/** Null is PCP's own choice for the provider; left out, it stays as it is. */
+/** Null: PCP's own model, a voice of the app's; left out, it stays as it is. */
 export type VoiceChoice = { model?: string | null; voice?: string | null }
 
 /**

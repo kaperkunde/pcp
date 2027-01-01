@@ -4,6 +4,7 @@ import { isSetUp } from "../vault"
 import { runUpdateRound } from "./check"
 import { desktopInstaller, installHost } from "./install"
 import {
+  ASSISTANT_RECHECK_MS,
   CHECK_NOW_LIMIT,
   type UpdateChannel,
   UPDATE_FIRST_TICK_MS,
@@ -220,6 +221,25 @@ export function checkNow(): Promise<UpdateStatus> {
   requireFeature("updates")
 
   return chain(() => round(true))
+}
+
+/**
+ * update_pcp's check, before the owner is asked: asks at once, unless the
+ * last check is only just made (ASSISTANT_RECHECK_MS), and nothing while the
+ * owner has checking off. Answers what is known then.
+ */
+export function checkForAssistant(): Promise<UpdateStatus> {
+  requireFeature("updates")
+
+  return chain(async () => {
+    const status = await getUpdateStatus()
+    const age = Date.now() - Date.parse(status.lastCheckedAt ?? "")
+
+    return (age >= 0 && age < ASSISTANT_RECHECK_MS) ||
+      !(await getUpdateConfig()).check
+      ? status
+      : round(true)
+  })
 }
 
 /** Whether the timer is running (for tests). */

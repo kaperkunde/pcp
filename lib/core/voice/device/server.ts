@@ -1,10 +1,13 @@
 import { z } from "zod"
 
+import type { Prisma } from "@/lib/generated/prisma/client"
+
 import { storeTools, type SyncResult } from "../../catalogue"
 import type { VaultContext } from "../../context"
 import { db } from "../../db"
 import { PcpError } from "../../errors"
 import { newId } from "../../ids"
+import { sealedLevelName } from "../../level-names"
 import { hiddenCharacter } from "../../memories"
 import {
   findServer,
@@ -30,7 +33,10 @@ import {
   type DeviceGroup,
   type DeviceToolSpec,
   grantedTools,
+  SESSION_LOG_CATALOGUE,
 } from "./catalogue"
+import { phoneToolName, SESSION_LOG_TOOL } from "./names"
+import { hasFormerName, takeNewName } from "./renamed"
 
 /**
  * The owner's phone as a server in the registry (kind "device"): one per
@@ -38,7 +44,9 @@ import {
  * with its token (api-tokens.ts removeDeviceServers). The phone sends states
  * only, never a name, description or schema of a tool; its tools are PCP's
  * catalogue for the groups it was granted. An ordinary server otherwise:
- * its levels start at ask and are the owner's to change.
+ * its levels start at ask, but for its app's session log, which is made allowed
+ * for all tokens as a token's own log is (log-server/server.ts), and are the
+ * owner's to change.
  */
 
 /** One line the phone says of itself: short, and only what shows on screen. */
@@ -63,11 +71,15 @@ export const ANNOUNCEMENT = z.object({
   locale: line(40),
   time_zone: line(60),
   catalogue: z.number().int().min(1),
+  /** Whether the app knows the session log by its new name (names.ts). */
+  session_log: z.boolean().default(false),
   capabilities: z.object({
     time: state,
     location: state,
     calendar: state,
     reminders: state,
+    // Left out by an app from before it kept one.
+    logs: state.default("unavailable"),
   }),
 })
 
@@ -84,7 +96,11 @@ export type AnnouncedDevice = {
 }
 
 export const DEVICE_DESCRIPTION =
-  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, and the calendars and reminders on it."
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the PCP app's own log of its voice sessions."
+
+/** The same until the session log had its name. */
+const FORMER_DESCRIPTION =
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the log of the call."
 
 /** The server's page, for a link the phone shows. */
 function pageOf(scope: Pick<VoiceScope, "publicUrl">, id: string): string {
@@ -140,10 +156,22 @@ export async function announceDevice(
     // An app older or newer than PCP: the tools both know.
     catalogue: Math.min(body.catalogue, DEVICE_CATALOGUE),
     capabilities: body.capabilities,
+    sessionLog: body.session_log,
   }
   let server = await deviceServer(ctx, scope.tokenId)
 
   if (server) {
+    await renameSessionLog(ctx, server)
+
+    // Before the phone counts as knowing its log, so that a failure between
+    // the two leaves it to the next announcement.
+    if (
+      hasSessionLog(device) &&
+      !hasSessionLog(await readDevice(ctx, server.id))
+    ) {
+      await allowSessionLog(ctx, server.id)
+    }
+
     await writeServer(ctx, server.id, { device })
   } else {
     server = await makeServer(scope, body.name, device)
@@ -159,11 +187,46 @@ export async function announceDevice(
     },
     catalogue: DEVICE_CATALOGUE,
     tools: grantedTools(device.capabilities).map(({ name, group, tier }) => ({
-      name,
+      name: phoneToolName(name, device),
       group,
       tier,
     })),
   }
+}
+
+/** Whether the phone's app, as far as PCP knows it, has a log to read. */
+function hasSessionLog(device: DeviceMeta | null | undefined): boolean {
+  return (device?.catalogue ?? 0) >= SESSION_LOG_CATALOGUE
+}
+
+/**
+ * Allows the session log for all tokens. Only as the phone first has it: what
+ * the owner chose since, no level for all tokens included, stays.
+ */
+async function allowSessionLog(
+  ctx: VaultContext,
+  serverId: string,
+  client: Pick<Prisma.TransactionClient, "vaultToolAccess"> = db(),
+): Promise<void> {
+  const { key, sealed } = sealedLevelName(
+    ctx,
+    "vault_tool_access",
+    serverId,
+    serverId,
+    SESSION_LOG_TOOL,
+  )
+
+  await client.vaultToolAccess.upsert({
+    where: { serverId_toolName: { serverId, toolName: key } },
+    create: {
+      vaultId: ctx.vaultId,
+      serverId,
+      toolName: key,
+      sealed,
+      access: "allowed",
+    },
+    update: {},
+  })
 }
 
 async function makeServer(
@@ -216,6 +279,11 @@ async function makeServer(
     }
 
     await tx.mcpServer.create({ data })
+
+    if (hasSessionLog(device)) {
+      await allowSessionLog(ctx, id, tx)
+    }
+
     return true
   })
   const server = made
@@ -288,4 +356,36 @@ export async function syncDeviceTools(
   await setServerStatus(ctx, server.id, "ok", "", { lastSyncedAt: new Date() })
 
   return { status: "ok", message: "", toolCount }
+}
+
+/** The session log's new name on a phone's server, with all that goes by it. */
+async function renameSessionLog(
+  ctx: VaultContext,
+  server: Pick<OpenServer, "id" | "description">,
+): Promise<void> {
+  await takeNewName(ctx, server.id)
+
+  // The owner's own words stay.
+  if (server.description === FORMER_DESCRIPTION) {
+    await writeServer(ctx, server.id, { description: DEVICE_DESCRIPTION })
+  }
+}
+
+/**
+ * Brings the phones that still have the session log under its former name up
+ * to date, on the vault's next request: a phone may not announce itself for
+ * long. One look at the tools once there is nothing to do.
+ */
+export async function ensureSessionLogName(ctx: VaultContext): Promise<void> {
+  const servers = await findServers(ctx, {
+    vaultId: ctx.vaultId,
+    kind: "device",
+  })
+
+  for (const server of servers) {
+    if (await hasFormerName(ctx, server.id)) {
+      await renameSessionLog(ctx, server)
+      await syncDeviceTools(ctx, server)
+    }
+  }
 }

@@ -72,14 +72,24 @@ describe("linkLastText", () => {
 })
 
 describe("backgroundCheck", () => {
-  it("is only for a link already delivered, falls back to the next message, and never sends the link again", () => {
+  it("is only where the owner sees the link meanwhile, falls back to the next message, and never sends the link again", () => {
     const said = backgroundCheck("that check")
 
     expect(said).toContain("keep that check running")
-    expect(said).toMatch(/after the owner has the link/)
+    expect(said).toMatch(/where the owner sees the link while you work on/)
     expect(said).toMatch(/without sending the link again/)
     expect(said).toMatch(/until the request is answered or ends/)
     expect(said).toMatch(/If you are not sure[^.]*wait for their message/)
     expect(said).toMatch(/Never say it is still waiting without a check/)
+  })
+
+  it("lets an app that shows progress messages wait within the turn, which still ends with the link", () => {
+    const said = backgroundCheck("that check")
+
+    expect(said).toMatch(/in this same turn where your app shows your progress/)
+    expect(said).toMatch(/Send the link there first/)
+    expect(said).toMatch(/stop after about ten minutes[^.]*end your reply with/)
+    // The rule against a tool call after a link leaves room for it.
+    expect(OWNER_LINK_RULE).toMatch(/but for a check you keep waiting/)
   })
 })

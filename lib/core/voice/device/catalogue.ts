@@ -7,26 +7,39 @@ import {
   type ArgumentRule,
   type InnerTool,
 } from "../../tools/family"
+import { currentToolName, SESSION_LOG_TOOL } from "./names"
 
 /**
- * The tools of the owner's phone, catalogue 1: its time, its place, its
- * calendars and its reminders. PCP owns every name, description and schema;
- * the phone only says which groups it offers (voice/device/server.ts) and
- * runs what it is sent, so nothing a phone says ever becomes a tool's text.
+ * The tools of the owner's phone: its time, its place, its calendars, its
+ * reminders and its app's session log. PCP owns every name, description and
+ * schema; the phone only says which groups it offers (voice/device/server.ts)
+ * and runs what it is sent, so nothing a phone says ever becomes a tool's text.
  * Each is on PCP's one tool interface (tools/family.ts), its arguments
  * checked before the phone hears of the call.
  *
  * A fixed set on purpose: none adds or mails attendees. A tool added, or an
  * argument, raises DEVICE_CATALOGUE; the app is built against the same list.
+ * The number is the one the app gives the newest addition PCP has: 2 and 3
+ * are additions PCP does not offer. The app goes by the tools it is answered.
+ * A new name raises nothing: names.ts has the one an older app knows.
  */
 
-export const DEVICE_CATALOGUE = 1
+export const DEVICE_CATALOGUE = 4
+
+/**
+ * The catalogue the session log came with. The log is the app's own, of its
+ * voice sessions with an assistant and never the phone's call history, so no
+ * permission of iOS stands before it, and it starts at allowed for all tokens
+ * (voice/device/server.ts).
+ */
+export const SESSION_LOG_CATALOGUE = 4
 
 export const DEVICE_GROUPS = [
   "time",
   "location",
   "calendar",
   "reminders",
+  "logs",
 ] as const
 
 export type DeviceGroup = (typeof DEVICE_GROUPS)[number]
@@ -145,6 +158,15 @@ const REMINDER = z.object({
   completed_at: when.nullable(),
   notes: orNull,
   priority: z.enum(["none", "low", "medium", "high"]),
+})
+
+const LOG_LINE = z.object({
+  at: when,
+  // Text, not a closed list: one line of a new kind must not cost the page.
+  kind: said,
+  text: said,
+  asked: said.optional(),
+  returned: said.optional(),
 })
 
 const DELETED = z.object({ deleted: z.literal(true) })
@@ -514,6 +536,39 @@ const TOOLS: readonly DeviceToolSpec[] = [
     input: z.strictObject({ reminder_id: reminderId }),
     output: DELETED,
   }),
+  tool({
+    group: "logs",
+    tier: "read",
+    name: SESSION_LOG_TOOL,
+    title: "Get the voice session's log",
+    description:
+      "Gets the session log of the PCP app on the owner's iPhone: what was said in voice sessions with an assistant, not the phone's call history. The app keeps it of its own voice sessions only, never of calls with other people. Oldest line first: why it was silent, answered itself or cut in, and what its on-device model chose. Of the voice session that is on, or an earlier one of the same conversation. Each line has its time, a kind (call: the voice session itself; pcp: to and from PCP; turn: what the session did, and its waits; model: a question to the on-device model, with what it was asked and what it returned; voice: the spoken voice) and its text, which holds what was said. calls says how many voice sessions have a log; next, when not null, is the after to go on with.",
+    input: z.strictObject({
+      calls_ago: z
+        .number()
+        .int()
+        .min(0)
+        .max(4)
+        .optional()
+        .describe(
+          "Which voice session: 0 (the default) for the one that is on, 1 for the one before it in this conversation, and so on.",
+        ),
+      after: z
+        .number()
+        .int()
+        .min(0)
+        .max(10_000_000)
+        .optional()
+        .describe(
+          "Where to go on: the next of the answer before. Default: 0, from the start.",
+        ),
+    }),
+    output: z.object({
+      calls: z.number().int().min(0),
+      lines: z.array(LOG_LINE),
+      next: z.number().int().min(0).nullable(),
+    }),
+  }),
 ]
 
 /** Every tool, in the catalogue's order. */
@@ -521,8 +576,11 @@ export function deviceTools(): readonly DeviceToolSpec[] {
   return TOOLS
 }
 
+/** A tool by its name, or by the one it had until this release. */
 export function deviceTool(name: string): DeviceToolSpec | undefined {
-  return TOOLS.find((each) => each.name === name)
+  const now = currentToolName("device", name)
+
+  return TOOLS.find((each) => each.name === now)
 }
 
 /** The tools of the groups the phone says are granted. */

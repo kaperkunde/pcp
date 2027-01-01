@@ -44,12 +44,14 @@ import {
  *   exits module checked from the exit's side (lib/core/exits/check.ts),
  *   to the loopback port of an exit container PCP started itself, or to a
  *   port a service PCP started publishes on the SSH server, at the address
- *   it is bound to there (services.ts serviceDial). Never remote forwarding
+ *   it is bound to there (services.ts serviceDial, and publication.ts for
+ *   one the owner made public). Never remote forwarding
  *   (tcpip-forward), never a Unix socket (streamlocal), never the agent or
  *   X11: a channel the server opens towards PCP is refused (ssh2 refuses
  *   every one PCP did not ask for, and PCP asks for none). A channel opens
  *   only on a host whose key the owner pinned, and a connection is made
- *   only with the key a request handed in (no reconnect in the background).
+ *   only with the key a request handed in (no reconnect in the background),
+ *   or a public address's own copy of it, which only that address opens.
  */
 
 /** Modern algorithms only: ssh2's defaults still carry SHA-1 ones. */

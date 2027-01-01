@@ -642,15 +642,15 @@ async function writeExport(
 
         // A revoked token has no key: its grant is blanked the way revoking
         // blanks it, whether it was revoked before the export or since.
-        const apiTokens = tables.apiTokens.map((token) =>
-          carried.has(token.id)
-            ? {
-                ...token,
-                revokedAt: carried.get(token.id)!,
-                deviceServerId: null,
-              }
-            : token,
-        )
+        // No phone's knock is trusted by a restore: the owner may have taken
+        // that away since, and the phone can ask again.
+        const apiTokens = tables.apiTokens.map((token) => ({
+          ...token,
+          knockKey: null,
+          ...(carried.has(token.id)
+            ? { revokedAt: carried.get(token.id)!, deviceServerId: null }
+            : {}),
+        }))
         const revokedGrants = new Set(
           apiTokens.filter((token) => token.revokedAt).map((t) => t.grantId),
         )
@@ -865,6 +865,7 @@ export async function wipeVault(
   // Nor are tools and sites allowed for a while: an answer to a request,
   // for the tokens this restore replaces, and over within hours.
   await tx.apiTokenToolAllowance.deleteMany(byToken)
+  await tx.apiTokenSessionAllowance.deleteMany(byToken)
   await tx.apiTokenSiteAllowance.deleteMany(byToken)
   await tx.apiTokenSecretAllowance.deleteMany(byToken)
   await tx.memory.deleteMany(byVault)
@@ -898,6 +899,8 @@ export async function wipeVault(
   await tx.openApiSpec.deleteMany(byServer)
   await tx.wrapperSpec.deleteMany(byServer)
   await tx.serviceSpec.deleteMany(byServer)
+  // Public addresses are not exported: a restore starts with none.
+  await tx.servicePublication.deleteMany(byServer)
   // Objects a store may hold with no entry: the next request or cleanup
   // that opens the store removed them; a restore starts without.
   await tx.storagePending.deleteMany(byServer)

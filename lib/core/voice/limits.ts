@@ -89,14 +89,29 @@ export const BACKGROUND_AFTER_MS: readonly number[] = [
   6 * SECOND,
   15 * SECOND,
 ]
+/**
+ * How long after those words the calls that session has open at PCP answer
+ * early, the first time: sooner, since PCP needs nobody for it, and long
+ * enough for the words to be there when the answer is.
+ */
+export const EARLY_ANSWER_AFTER_MS = 0.5 * SECOND
 /** The tools an `activity` event names, newest first. */
 export const MAX_ACTIVITY_TOOLS = 5
 export const MAX_TURN_CHARS = 8_000
+/**
+ * The largest file the owner sends along (less where the owner's limit on one
+ * file is lower), how many go with a turn, and how much of a name is kept.
+ */
+export const MAX_VOICE_FILE_BYTES = 10 * 1024 * 1024
+export const MAX_TURN_FILES = 8
+export const MAX_FILE_NAME_CHARS = 200
 /** What a session shows on the phone at once, and how much a snapshot has. */
 export const MAX_SHOW_CHARS = 4_000
 export const MAX_SHOW_LINKS = 8
 export const MAX_SHOW_URL_CHARS = 2_000
 export const MAX_KEPT_SHOWS = 20
+/** The action a session's own safety check blocked, as `speak` names it. */
+export const MAX_BLOCKED_CHARS = 500
 
 /** What a session a call moves to may be told of what was said before. */
 export const MAX_HANDOVER_LINES = 12
@@ -107,6 +122,10 @@ export const MAX_LISTED_SESSIONS = 100
 export const LIST_SESSIONS_TIMEOUT_MS = 20 * SECOND
 /** What is offered to start a session with: models, environments. */
 export const MAX_SESSION_CHOICES = 200
+/** The most environments the Agent Sessions protocol lists at once. */
+export const MAX_LISTED_ENVIRONMENTS = 100
+/** How long a start waits to hear whether there is an environment for it. */
+export const START_LOOK_TIMEOUT_MS = 5 * SECOND
 /** Sessions of one conversation, as a deletion names them. */
 export const MAX_CONVERSATION_SESSIONS = 20
 /** Joined sessions PCP remembers, never to delete them with a conversation. */
@@ -174,6 +193,19 @@ export const MAX_VOICE_BODY_BYTES = 64 * 1024
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 /** POST /conversations/delete. */
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
+/** POST /permissions/{request_id}/decline. */
+export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** POST /permissions/{request_id}/knock. */
+export const KNOCK_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** PUT and DELETE /device/knock. */
+export const KNOCK_TRUST_RATE: RateLimit = { max: 10, windowMs: MINUTE }
+/**
+ * No voice says more than this many characters of the facts in a second: a
+ * knock that comes sooner was not felt after they were read out.
+ */
+export const MAX_SPOKEN_CHARS_PER_SECOND = 50
+/** PUT /conversations/{voice_id}/files/{file_id}. */
+export const FILE_RATE: RateLimit = { max: 60, windowMs: MINUTE }
 /** PUT /device. */
 export const ANNOUNCE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
 export const KEY_HANDOFF_RATE: RateLimit = {
@@ -200,5 +232,15 @@ export const COMPACTION_CHECK_WAIT_MS = 1_500
 export const MAX_APPROVAL_LABEL_CHARS = 60
 /** A server's or tool's name in a request's details. */
 export const MAX_APPROVAL_NAME_CHARS = 200
+/**
+ * A request's facts, said aloud (approval-facts.ts): the whole text, one value
+ * in it, a value that says whom, what or how much, and how much of a list.
+ */
+export const MAX_FACTS_CHARS = 600
+export const MAX_FACT_VALUE_CHARS = 80
+export const MAX_KEY_FACT_VALUE_CHARS = 160
+export const MAX_FACT_ITEMS = 3
 /** Requests whose vault PCP remembers, to say when one ends. */
 export const MAX_REMEMBERED_REQUESTS = 500
+/** Requests PCP remembers it sent a phone, which that phone may decline. */
+export const MAX_REMEMBERED_SENT = 500

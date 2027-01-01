@@ -5,19 +5,27 @@ import { db } from "../db"
 import { invalid, notFound, PcpError } from "../errors"
 import { newId } from "../ids"
 import { maskKeptText } from "../kept-masks"
+import { getTlsConfig } from "../network/tls"
 import { vaultOwnerFacts } from "../repos/share-review"
 import { openJson, sealJson } from "../sealed"
 import { supportEndpoint } from "../upstream"
 import { PCP_COMMIT, PCP_VERSION } from "../version"
-import { checkEmail, readSupportConfig, type SupportConfig } from "./config"
+import {
+  checkEmail,
+  readSupportConfig,
+  rememberSupportEmail,
+  type SupportConfig,
+} from "./config"
 import {
   SUPPORT_AGENT_PER_DAY,
   SUPPORT_ASSISTANT_PER_DAY,
   SUPPORT_ASSISTANT_SENDS_PER_DAY,
   SUPPORT_DAY_MS,
+  SUPPORT_EMAILS_OFFERED,
   SUPPORT_KEEP_MS,
   SUPPORT_LISTED,
   SUPPORT_MAX_DETAILS_CHARS,
+  SUPPORT_MAX_EMAIL_CHARS,
   SUPPORT_MAX_TEXT_CHARS,
   SUPPORT_SEND_TIMEOUT_MS,
   SUPPORT_STALE_SEND_MS,
@@ -58,6 +66,10 @@ type Stored = {
   /** It went by itself, so without `details`. */
   auto?: true
   issue?: number
+  /** The host that has it. */
+  host?: string
+  /** It was added to an issue that was there already. */
+  joined?: true
   /** A link the support page mailed, which the owner still has to open. */
   confirm?: Confirm
 }
@@ -79,6 +91,10 @@ export type Report = {
   removed: number
   auto: boolean
   issue: number | null
+  /** The host it was sent to. */
+  host: string | null
+  /** It joined an issue that was reported before. */
+  joined: boolean
   confirm: Confirm | null
   createdAt: Date
 }
@@ -143,6 +159,8 @@ function openReport(ctx: VaultContext, row: Row): Report {
     removed: stored.removed,
     auto: stored.auto === true,
     issue: stored.issue ?? null,
+    host: stored.host ?? null,
+    joined: stored.joined === true,
     confirm: stored.confirm ?? null,
     createdAt: row.createdAt,
   }
@@ -581,8 +599,13 @@ async function handOver(
   ctx: VaultContext,
   config: SupportConfig,
   report: Report,
-  email: string,
-): Promise<{ issue: number | null; confirm: Confirm["for"] | null }> {
+  { email, vouched }: { email: string; vouched: boolean },
+): Promise<{
+  issue: number | null
+  host: string
+  merged: boolean
+  confirm: Confirm["for"] | null
+}> {
   const signal = AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS)
   const sendKey = keyedHash(
     ctx.dek,
@@ -591,45 +614,94 @@ async function handOver(
   )
 
   if (config.direct && config.reporter) {
-    const { issue } = await requestReport(
-      await supportEndpoint(ctx, config.direct),
-      { reporter: config.reporter, text: report.outgoing },
+    const endpoint = await supportEndpoint(ctx, config.direct)
+    const { issue, merged } = await requestReport(
+      endpoint,
+      { reporter: config.reporter, text: report.outgoing, vouched },
       sendKey,
       signal,
     )
-    return { issue, confirm: null }
+    return { issue, merged, host: new URL(endpoint.url).host, confirm: null }
   }
 
-  return requestPageReport(
-    pageEndpoint(pageReportsUrl(config.page)!),
+  const endpoint = pageEndpoint(pageReportsUrl(config.page)!)
+  const { issue, confirm } = await requestPageReport(
+    endpoint,
     { text: report.outgoing, ...(email ? { email } : {}) },
     sendKey,
     signal,
   )
+  // Without a key the answer does not tell whether the issue is a new one.
+  return { issue, merged: false, host: new URL(endpoint.url).host, confirm }
 }
 
-/** Sends a report the owner agreed to, exactly as it was shown (`basis`). */
+/** Whether another report of this vault got the same number at that host. */
+async function hasIssue(
+  ctx: VaultContext,
+  id: string,
+  host: string,
+  issue: number,
+): Promise<boolean> {
+  const rows = await db().supportReport.findMany({
+    where: { vaultId: ctx.vaultId, status: "sent", id: { not: id } },
+  })
+  return rows
+    .map((row) => openReport(ctx, row))
+    .some((report) => report.issue === issue && report.host === host)
+}
+
+/**
+ * Email addresses PCP has of the owner's, to choose one for answers: the one
+ * they gave for HTTPS first, then those of their servers. Offered, never
+ * filled in: they gave them for something else.
+ */
+export async function knownEmails(ctx: VaultContext): Promise<string[]> {
+  const [tls, facts] = await Promise.all([getTlsConfig(), vaultOwnerFacts(ctx)])
+
+  return [...new Set([...(tls?.email ? [tls.email] : []), ...facts.emails])]
+    .filter((email) => email.length <= SUPPORT_MAX_EMAIL_CHARS)
+    .slice(0, SUPPORT_EMAILS_OFFERED)
+}
+
+/**
+ * Sends a report the owner agreed to, exactly as it was shown (`basis`).
+ * `remember` keeps the address for the next ones, once this one went.
+ */
 export async function sendReport(
   ctx: VaultContext,
   id: string,
   basis: string,
   email = "",
+  remember = false,
 ): Promise<Report> {
-  await deliver(ctx, id, { basis, email: checkEmail(email) })
+  const address = checkEmail(email)
+  await deliver(ctx, id, { basis, email: address })
+
+  if (remember && address) {
+    await rememberSupportEmail(ctx, address)
+  }
+
   return (await readReport(ctx, id))!
 }
 
 /**
  * Sends a waiting report for an assistant the owner's level lets through,
  * exactly as it read it (`basis`), with the email address the owner set.
+ * `ownerAllowed`: the owner read this very report on the request and said yes.
  */
 export async function sendAssistantReport(
   ctx: VaultContext,
   report: AssistantReport,
   basis: string,
+  ownerAllowed = false,
 ): Promise<AssistantReport> {
   const { email } = await readSupportConfig(ctx)
-  await deliver(ctx, report.id, { basis, email: email ?? "", assistant: true })
+  await deliver(ctx, report.id, {
+    basis,
+    email: email ?? "",
+    assistant: true,
+    ownerAllowed,
+  })
   return { ...(await readReport(ctx, report.id))!, own: report.own }
 }
 
@@ -648,7 +720,10 @@ function assistantSends(ctx: VaultContext): Promise<number> {
 async function deliver(
   ctx: VaultContext,
   id: string,
-  how: { basis: string; email: string; assistant?: true } | { auto: true },
+  how:
+    | { basis: string; email: string; assistant?: false }
+    | { basis: string; email: string; assistant: true; ownerAllowed: boolean }
+    | { auto: true },
 ): Promise<void> {
   const byAssistant = "basis" in how && how.assistant === true
   const config = await requireOn(ctx)
@@ -722,10 +797,22 @@ async function deliver(
     }
 
     const email = "basis" in how ? how.email : ""
-    const { issue, confirm } = await handOver(ctx, config, report, email)
+    // Only what the owner read and let go: never what a level or the AI
+    // agent let through, whose words a stranger's text may have shaped.
+    const vouched = "basis" in how && (!how.assistant || how.ownerAllowed)
+    const { issue, host, merged, confirm } = await handOver(
+      ctx,
+      config,
+      report,
+      { email, vouched },
+    )
+    const joined =
+      merged || (issue !== null && (await hasIssue(ctx, id, host, issue)))
     await setStatus(ctx, id, ["sending"], "sent", {
       ...stored,
       ...(issue !== null ? { issue } : {}),
+      host,
+      joined: joined || undefined,
       confirm: confirm ? { email, for: confirm } : undefined,
     })
   } catch (error) {

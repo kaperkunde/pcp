@@ -12,11 +12,12 @@ import type {
   ServerContext,
 } from "@modelcontextprotocol/server"
 
+import { internalFault, type InternalFault } from "../internal-fault"
+import { whyOf, withWhy } from "../ask-why"
 import { withLogNote, type LogNote } from "../request-log"
 import { publishedSchema, type Tool } from "./define"
 import {
   expectedPcpError,
-  INTERNAL_MESSAGE,
   NOTES_META_KEY,
   PCP_META,
   toCallToolResult,
@@ -31,8 +32,9 @@ import { RESULT_HANDLE, validate } from "./validate"
  * mapped to a result and checked against the output the tool declares, and
  * its line in the request log. What PCP adds:
  *
- * - its meta keys, its words for a fault ("Something went wrong inside
- *   PCP."), and a PcpError as a refusal in its own words;
+ * - its meta keys, its words for a fault (its kind and a reference that is
+ *   in the server log too, internal-fault.ts), and a PcpError as a refusal
+ *   in its own words;
  * - a kept result's handle standing for a string in the arguments;
  * - its permission links recognised in an answer passed on, and marked as
  *   needsOwner's are (permissionLinkIn);
@@ -71,6 +73,26 @@ export type ServeHooks = {
    * answers that PCP went wrong rather than the answer unmasked.
    */
   mask?: (result: CallToolResult) => Promise<CallToolResult>
+  /**
+   * The app reads structuredContent and not the text (its client profile's
+   * structuredAnswers): a JSON answer has it always (withStructuredJson).
+   */
+  structuredAnswers?: boolean
+  /**
+   * Runs a registered tool's whole call (`run`, its answer as the client gets
+   * it) so that it may answer before it is done (calls/early.ts). `routed` is
+   * the tool it became (Dispatch). Not used for a tool that declares an
+   * output, which an early answer would not fit.
+   */
+  release?: (
+    call: {
+      entry: Tool
+      routed: Tool | null
+      args: unknown
+      signal: AbortSignal
+    },
+    run: (signal: AbortSignal) => Promise<CallToolResult>,
+  ) => Promise<CallToolResult>
 }
 
 /**
@@ -87,18 +109,24 @@ export function permissionLinkIn(
   }) as NeedsOwner | null
 }
 
-/** What PCP's server log says of what no client hears. */
-function report(event: ServeEvent): void {
+/**
+ * What PCP's server log says of what no client hears; `fault` is what the
+ * client was told instead, whose reference finds the line.
+ */
+function report(event: ServeEvent, fault: InternalFault): void {
   switch (event.kind) {
     case "threw":
       console.error("[gateway] tool failed", {
         tool: event.tool,
+        reference: fault.reference,
+        reason: fault.reason,
         error: event.error,
       })
       break
     case "output_mismatch":
       console.error("[gateway] answer does not fit the output schema", {
         tool: event.tool,
+        reference: fault.reference,
         problems: event.problems,
       })
       break
@@ -109,17 +137,31 @@ function report(event: ServeEvent): void {
   }
 }
 
-/** The package's options for PCP's hooks. */
+/** The package's options for PCP's hooks, for one call. */
 function serveOptions(hooks: ServeHooks): ServeOptions<unknown, LogNote> {
+  // The package words a fault itself only for an answer outside its schema.
+  const mismatch = internalFault(null, "answer_shape")
+  let thrown = mismatch
+
   return {
     meta: PCP_META,
-    expectedError: expectedPcpError,
-    internalMessage: INTERNAL_MESSAGE,
+    expectedError: (error) => {
+      const expected = expectedPcpError(error)
+
+      if (expected) {
+        return expected
+      }
+
+      thrown = internalFault(error)
+      return { message: thrown.message, code: "internal" }
+    },
+    internalMessage: mismatch.message,
     placeholders: [RESULT_HANDLE],
     ownerLink: (result) => permissionLinkIn(result, hooks.publicUrl),
     log: hooks.log,
     scope: withLogNote,
-    report,
+    report: (event) =>
+      report(event, event.kind === "threw" ? thrown : mismatch),
   }
 }
 
@@ -233,6 +275,71 @@ export function withoutRepeatedStructure(
   return rest
 }
 
+/** Where withStructuredJson puts the texts beside an answer's JSON. */
+export const STRUCTURED_NOTES_KEY = "pcp_notes"
+
+/**
+ * An answer whose text is JSON with that JSON as structuredContent too, for
+ * an app that reads it in place of the text. Read from the text as it is
+ * sent (shaped, cut, masked), so it never holds more than that says. The
+ * texts beside the JSON (a lead, a reminder, a note on a preview) go in
+ * under `pcp_notes`, or such an app would lose them; a list then goes under
+ * `result`, as an older protocol wraps one. Left as it is: an answer that
+ * has structuredContent, an error, one in words, and one with several JSON
+ * texts or anything but text, which one value cannot stand for.
+ */
+export function withStructuredJson(result: CallToolResult): CallToolResult {
+  if (result.isError === true || result.structuredContent !== undefined) {
+    return result
+  }
+
+  const values: object[] = []
+  const notes: string[] = []
+
+  for (const part of result.content) {
+    if (part.type !== "text") {
+      return result
+    }
+
+    const value = jsonIn(part.text)
+
+    if (value) {
+      values.push(value)
+    } else {
+      notes.push(part.text)
+    }
+  }
+
+  const [value] = values
+
+  if (value === undefined || values.length > 1) {
+    return result
+  }
+
+  const structured =
+    notes.length === 0
+      ? value
+      : {
+          ...(Array.isArray(value) ? { result: value } : value),
+          [STRUCTURED_NOTES_KEY]: notes,
+        }
+
+  return {
+    ...result,
+    structuredContent: structured as CallToolResult["structuredContent"],
+  }
+}
+
+/** The object or list a text is the JSON of; null for anything else. */
+function jsonIn(text: string): object | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === "object" ? value : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * What a tool answers when masking a value kept from the assistant (#158)
  * left its structured answer outside the tool's output schema.
@@ -258,8 +365,14 @@ export async function masked(
   try {
     out = await mask(result)
   } catch (error) {
-    console.error("[gateway] an answer could not be masked", { tool, error })
-    return toCallToolResult(toolError(INTERNAL_MESSAGE, { code: "internal" }))
+    const { reference, reason, message } = internalFault(error)
+    console.error("[gateway] an answer could not be masked", {
+      tool,
+      reference,
+      reason,
+      error,
+    })
+    return toCallToolResult(toolError(message, { code: "internal" }))
   }
 
   if (
@@ -315,25 +428,40 @@ export function registerTool(
     },
     async (args, ctx) => {
       const routed = dispatch?.(args) ?? null
-      const served = routed
-        ? await serveTool(routed.tool, routed.args, ctx, hooks)
-        : await serveTool(tool, args, ctx, hooks)
-      const result = routed?.plain ? withoutRepeatedStructure(served) : served
-      const lead = [note, routed?.note].filter(
-        (line): line is string => typeof line === "string" && line !== "",
-      )
+      const run = async (signal: AbortSignal) => {
+        const request = { ...ctx, mcpReq: { ...ctx.mcpReq, signal } }
+        const served = await withWhy(whyOf(args), () =>
+          routed
+            ? serveTool(routed.tool, routed.args, request, hooks)
+            : serveTool(tool, args, request, hooks),
+        )
+        const result = routed?.plain ? withoutRepeatedStructure(served) : served
+        const lead = [note, routed?.note].filter(
+          (line): line is string => typeof line === "string" && line !== "",
+        )
 
-      const answer =
-        lead.length > 0 ? withLeadText(result, lead.join("\n")) : result
+        const answer =
+          lead.length > 0 ? withLeadText(result, lead.join("\n")) : result
 
-      return hooks.mask
-        ? masked(
-            answer,
-            hooks.mask,
-            tool.name,
-            tool.output ? () => tool.outputSchema() : undefined,
+        const shown = hooks.mask
+          ? await masked(
+              answer,
+              hooks.mask,
+              tool.name,
+              tool.output ? () => tool.outputSchema() : undefined,
+            )
+          : answer
+
+        return hooks.structuredAnswers ? withStructuredJson(shown) : shown
+      }
+      const { signal } = ctx.mcpReq
+
+      return hooks.release && !tool.output
+        ? hooks.release(
+            { entry: tool, routed: routed?.tool ?? null, args, signal },
+            run,
           )
-        : answer
+        : run(signal)
     },
   )
 }

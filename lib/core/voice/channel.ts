@@ -1,4 +1,7 @@
+import { type Asker, askerOf, whose } from "../clients/askers"
+import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
+import type { ApprovalFacts } from "./approval-facts"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
@@ -14,6 +17,7 @@ import {
   MAX_KEPT_FALLBACKS,
   MAX_KEPT_SHOWS,
   MAX_REMEMBERED_DELETED,
+  MAX_REMEMBERED_SENT,
   MAX_REPLAY_EVENTS,
   MAX_SHORT_TURN_MESSAGES,
   MAX_WAITING_SAYS,
@@ -38,15 +42,18 @@ import {
   type FallbackLine,
   type SaidLine,
   saidLateNote,
+  stillSays,
   tellsOfLine,
   turnMessage,
   wantsReply,
+  withoutStillSaid,
 } from "./turn-text"
 import {
   type FallbackBody,
   keptTurn,
   type KeptTurn,
   type TurnBody,
+  type TurnFile,
 } from "./turns"
 
 /**
@@ -101,7 +108,7 @@ type SayEntry = {
   sentAt: number
   expiresAt: number
   waiters: Set<() => void>
-  /** Taken back unheard, since a turn of the owner's crossed it. */
+  /** Taken back unheard, since the owner spoke before it began. */
   crossed?: boolean
 }
 
@@ -110,12 +117,39 @@ export type Approval = {
   label: string
   /** Left out when PCP has none: the phone then says the label. */
   details?: ApprovalDetails
+  /**
+   * What the request does, said first: PCP's sentences, made from the request
+   * itself, with any text it carries in quotes (approval-facts.ts).
+   */
+  facts?: ApprovalFacts
+  /**
+   * What the assistant that asks says it is for: its words, not PCP's, for
+   * the phone to give as such. Left out when it said nothing.
+   */
+  why?: string
+  /**
+   * Whether a knock on a trusted phone may answer it, once the phone read
+   * `facts` out to the end (knock-rules.ts). Says nothing of whether this
+   * phone is trusted: `hello` does.
+   */
+  knock: boolean
+  /** The version of all this; what a knock signs. */
+  revision: string
   url: string
   at: string
+  asker: ApprovalAsker
 }
+
+/**
+ * Who asked: the session on the call, another one, or one PCP cannot tell
+ * from it. The label says the last two, and only "session" is the call's own.
+ */
+export type ApprovalAsker = "session" | "another" | "unknown"
 
 type ApprovalEntry = {
   approval: Approval
+  /** When PCP first had this revision for the phone. */
+  revisedAt: number
   expiresAt: number
   /** The phone's own: it is told only that it ended. */
   own: boolean
@@ -258,6 +292,8 @@ export type Channel = {
   canShow: boolean
   /** What was shown lately, for a snapshot: the phone knows it by its id. */
   shows: Array<{ show: Show; expiresAt: number }>
+  /** Where each session of the call is shown, by its id, as its service said. */
+  pages: Map<string, string>
   inbox: Map<string, TurnEntry>
   /** Turns that reached the session, by id (bounded). */
   delivered: Map<string, number>
@@ -301,7 +337,13 @@ export type Channel = {
   joined: boolean
   next: Leg | null
   /** What the call moved away from: voice ids, sessions, their tokens. */
-  left: { ids: Set<string>; sessions: Set<string>; tokens: Set<string> }
+  left: {
+    ids: Set<string>
+    sessions: Set<string>
+    tokens: Set<string>
+    /** Those of them PCP can tell apart by what their client sent. */
+    askers: Set<string>
+  }
   /** Every session of the call that was there before it. */
   guests: Set<string>
   /** Guests the call left that did not hear of it (session-join.ts). */
@@ -344,13 +386,15 @@ type State = {
   channels: Map<string, Channel>
   /** The conversations the owner deleted, oldest first (bounded). */
   deleted: Set<string>
+  /** The requests each phone was sent, oldest first (bounded). */
+  sent: Set<string>
 }
 
 const STATE = Symbol.for("pcp.voice-channels")
 
 function state(): State {
   const holder = globalThis as unknown as { [STATE]?: State }
-  holder[STATE] ??= { channels: new Map(), deleted: new Set() }
+  holder[STATE] ??= { channels: new Map(), deleted: new Set(), sent: new Set() }
   return holder[STATE]
 }
 
@@ -361,6 +405,16 @@ export function forgetChannels(): void {
 }
 
 const keyOf = (vaultId: string, voiceId: string) => `${vaultId}\n${voiceId}`
+
+/** Adds the newest, and drops the oldest over `max`. */
+function remember(set: Set<string>, key: string, max: number): void {
+  set.delete(key)
+  set.add(key)
+  for (const old of set) {
+    if (set.size <= max) break
+    set.delete(old)
+  }
+}
 
 /** Ends what has run out: says, approvals, idle channels. */
 export function sweep(now = Date.now()): void {
@@ -428,6 +482,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     ring: [],
     says: new Map(),
     canShow: false,
+    pages: new Map(),
     shows: [],
     inbox: new Map(),
     delivered: new Map(),
@@ -449,7 +504,12 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     guest: false,
     joined: false,
     next: null,
-    left: { ids: new Set(), sessions: new Set(), tokens: new Set() },
+    left: {
+      ids: new Set(),
+      sessions: new Set(),
+      tokens: new Set(),
+      askers: new Set(),
+    },
     guests: new Set(),
     farewells: [],
     said: [],
@@ -604,6 +664,8 @@ export function moveCall(channel: Channel, leg: Leg): void {
     left.ids.delete(leg.speakerId)
     if (channel.sessionId) left.sessions.add(channel.sessionId)
     if (channel.speakerTokenId) left.tokens.add(channel.speakerTokenId)
+    const asker = askerOf(channel.speakerSession)
+    if (asker) left.askers.add(asker)
 
     channel.speakerId = leg.speakerId
     channel.speakerTokenId = null
@@ -641,6 +703,19 @@ export function moveCall(channel: Channel, leg: Leg): void {
     if (leg.guest) channel.guests.add(leg.sessionId)
   }
 }
+
+/** Where the owner opens a session, once its service said so. */
+export function notePage(
+  channel: Channel,
+  sessionId: string | null,
+  url: string | null | undefined,
+): void {
+  if (sessionId && url) channel.pages.set(sessionId, url)
+}
+
+/** The page of the session the call is at; null when PCP does not know it. */
+export const pageOf = ({ sessionId, pages }: Channel): string | null =>
+  (sessionId && pages.get(sessionId)) || null
 
 /** The guests to tell that the call left them, each once. */
 export const takeFarewells = (channel: Channel): Channel["farewells"] =>
@@ -905,8 +980,8 @@ function takeFallbacks(channel: Channel, body: TurnBody): TurnBody["local"] {
     noteFallback(channel, {
       text,
       at,
-      // With words of the owner's, it was said before them.
-      turn: body.heard === "" ? body.n : body.n - 1,
+      // With words or files of the owner's, it was said before them.
+      turn: body.heard === "" && !body.files?.length ? body.n : body.n - 1,
       waited_ms: fallback.waited_ms,
       reason: fallback.reason,
     })
@@ -1133,7 +1208,8 @@ export function speak(channel: Channel, input: SayInput): Spoken {
  * call once it was posted.
  */
 export function noteComing(channel: Channel, body: TurnBody): () => void {
-  if (!changesAnswer(keptTurn(body, () => null))) return () => {}
+  const files = body.files?.map(({ name }) => ({ name }))
+  if (!changesAnswer(keptTurn(body, () => null, files))) return () => {}
 
   let arrived = () => {}
   const coming = new Promise<void>((resolve) => {
@@ -1325,27 +1401,42 @@ function takeBack(channel: Channel, entries: SayEntry[]): void {
 }
 
 /**
- * Lines on their way to the phone as the owner's turn was on its way here:
- * it says them, since it had none to hold when they spoke. They are taken
- * back and the turn tells of them. One that began, or that the phone tells of
- * itself, is left to it.
+ * Lines the owner had not begun to hear when they spoke, which are taken back
+ * so that the first thing they hear next answers them; the turn tells the
+ * session. Some were on their way to the phone as the turn was on its way
+ * here: it had none to hold when they spoke. Those are kept for when the
+ * session says nothing. Others the phone holds, and would say first
+ * (stillSays): those only the session says again. One that began, or that the
+ * phone tells of in another way, is left to it.
  */
 function takeBackCrossed(channel: Channel, turn: KeptTurn): void {
   if (!changesAnswer(turn)) return
 
   const now = Date.now()
-  const crossed = waitingSays(channel).filter(
-    ({ state: at, sentAt, say }) =>
-      at === "waiting" &&
-      now - sentAt < CROSSED_LINE_MS &&
-      turn.answer_to !== say.say_id &&
-      !tellsOfLine(turn, say.text),
+  const waiting = waitingSays(channel).filter(
+    ({ state, say }) => state === "waiting" && turn.answer_to !== say.say_id,
   )
+  const held = waiting.filter(({ say }) => stillSays(turn, say.text))
+  const crossed = waiting.filter(
+    ({ sentAt, say }) =>
+      now - sentAt < CROSSED_LINE_MS && !tellsOfLine(turn, say.text),
+  )
+  const back = waiting.filter(
+    (entry) => held.includes(entry) || crossed.includes(entry),
+  )
+  if (back.length === 0) return
+
+  for (const entry of back) entry.crossed = true
+  takeBack(channel, back)
+  turn.not_said = back.map(({ say }) => firstWords(say.text))
+  if (held.length > 0) {
+    turn.local = withoutStillSaid(
+      turn,
+      held.map(({ say }) => say.text),
+    )
+  }
   if (crossed.length === 0) return
 
-  for (const entry of crossed) entry.crossed = true
-  takeBack(channel, crossed)
-  turn.not_said = crossed.map(({ say }) => firstWords(say.text))
   keep(
     channel,
     // What came with them is on the screen already.
@@ -1605,8 +1696,13 @@ export function noteTurnOf(
  * it went (turnSent, turnNotSent). A turn id seen before changes nothing,
  * except one that could not be sent and is posted again. A turn that only
  * reports what the phone said in the session's place ends no held call.
+ * `files`: what the owner sent along with it, looked up (files.ts).
  */
-export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
+export function postTurn(
+  channel: Channel,
+  body: TurnBody,
+  files: TurnFile[] = [],
+): PostedTurn {
   channel.lastUsed = Date.now()
   const interrupted = body.interrupted
   noteTurnOf(channel, body)
@@ -1624,8 +1720,10 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
   }
 
   const local = takeFallbacks(channel, body)
-  const turn = keptTurn({ ...body, local }, (say, option) =>
-    optionLabel(channel, say, option),
+  const turn = keptTurn(
+    { ...body, local },
+    (say, option) => optionLabel(channel, say, option),
+    files,
   )
 
   if (
@@ -1635,7 +1733,8 @@ export function postTurn(channel: Channel, body: TurnBody): PostedTurn {
     body.handled_locally &&
     !turn.heard &&
     !turn.interrupted &&
-    !turn.option
+    !turn.option &&
+    !turn.files
   ) {
     markDelivered(channel, body.turn_id, turn)
     noteThrough(channel)
@@ -1926,14 +2025,8 @@ export function deleteChannel(
 } | null {
   const key = keyOf(vaultId, voiceId)
   const channel = find(vaultId, voiceId)
-  const { deleted } = state()
 
-  deleted.delete(key)
-  deleted.add(key)
-  for (const old of deleted) {
-    if (deleted.size <= MAX_REMEMBERED_DELETED) break
-    deleted.delete(old)
-  }
+  remember(state().deleted, key, MAX_REMEMBERED_DELETED)
 
   if (!channel) return null
 
@@ -1999,19 +2092,31 @@ export function noteConfigChanged(vaultId: string, what: "voice"): void {
 /**
  * A request waits for the owner: shown on the phone when it is the pinned
  * session's, or one's the call left, which works on; the phone's own is only
- * remembered, to say when it ends.
+ * remembered, to say when it ends. One another conversation on the same token
+ * asked is not this call's, and one that may be another session's says so.
  */
 export function noteApproval(
   vaultId: string,
   tokenId: string,
-  approval: Approval,
+  asked: Omit<Approval, "asker">,
   expiresAt: number,
+  askedBy: Asker = null,
 ): void {
   for (const channel of channelsOf(vaultId)) {
-    const speaker =
-      channel.speakerTokenId === tokenId || channel.left.tokens.has(tokenId)
+    const asker = approvalAsker(channel, tokenId, askedBy)
+    const speaker = asker !== null
 
     if (!speaker && channel.deviceTokenId !== tokenId) continue
+    const approval = shownApproval(asked, asker ?? "session")
+
+    if (speaker) {
+      remember(
+        state().sent,
+        sentKey(vaultId, channel.deviceTokenId, approval.request_id),
+        MAX_REMEMBERED_SENT,
+      )
+    }
+
     const known = channel.approvals.get(approval.request_id)
 
     if (known) {
@@ -2021,6 +2126,9 @@ export function noteApproval(
       // A change folded into it may ask something else (a deletion, say):
       // the phone never goes on saying what was asked before.
       if (!sameAsked(known.approval, approval)) {
+        if (known.approval.revision !== approval.revision) {
+          known.revisedAt = Date.now()
+        }
         known.approval = { ...approval, at: known.approval.at }
         if (!known.own) emit(channel, "approval", known.approval)
       }
@@ -2030,6 +2138,7 @@ export function noteApproval(
 
     channel.approvals.set(approval.request_id, {
       approval,
+      revisedAt: Date.now(),
       expiresAt,
       own: !speaker,
       tokenId,
@@ -2038,8 +2147,102 @@ export function noteApproval(
   }
 }
 
+const sentKey = (vaultId: string, deviceTokenId: string, requestId: string) =>
+  `${vaultId}\n${deviceTokenId}\n${requestId}`
+
+/**
+ * Whether this phone was sent that request as an `approval`, also once it is
+ * over or its conversation is: what it may decline (decline.ts).
+ */
+export const sentToPhone = (
+  vaultId: string,
+  deviceTokenId: string,
+  requestId: string,
+): boolean => state().sent.has(sentKey(vaultId, deviceTokenId, requestId))
+
+/**
+ * A waiting request as this phone was last sent it, and when; null for one
+ * it was not sent, one of its own, or one that is over (knock.ts).
+ */
+export function approvalOnPhone(
+  vaultId: string,
+  deviceTokenId: string,
+  requestId: string,
+): { approval: Approval; revisedAt: number } | null {
+  for (const channel of channelsOf(vaultId)) {
+    const entry = channel.approvals.get(requestId)
+
+    if (
+      entry &&
+      !entry.own &&
+      channel.deviceTokenId === deviceTokenId &&
+      entry.expiresAt > Date.now()
+    ) {
+      return entry
+    }
+  }
+
+  return null
+}
+
+/** Who asked, as this call sees it; null when it is none of its sessions. */
+function approvalAsker(
+  channel: Channel,
+  tokenId: string,
+  askedBy: Asker,
+): ApprovalAsker | null {
+  const { speakerTokenId, speakerSession, left } = channel
+
+  const wasLeft = askedBy !== null && left.askers.has(askedBy)
+
+  if (speakerTokenId !== tokenId) {
+    if (!left.tokens.has(tokenId)) return null
+    // The session the call went to may share the token, and not speak yet.
+    return speakerTokenId || wasLeft ? "another" : "unknown"
+  }
+
+  switch (whose(askerOf(speakerSession), askedBy)) {
+    case "own":
+      return "session"
+    case "apart":
+      return "another"
+    case "unknown":
+      return "unknown"
+    case "other":
+      return wasLeft ? "another" : null
+  }
+}
+
+/**
+ * Another session's goes without details: the phone would word those as the
+ * call's own, and without them it says the label.
+ */
+function shownApproval(
+  { details, ...asked }: Omit<Approval, "asker">,
+  asker: ApprovalAsker,
+): Approval {
+  const lead = {
+    session: "",
+    another: "Another session: ",
+    unknown: "Maybe another session: ",
+  }[asker]
+
+  return {
+    ...asked,
+    label: linkLabel(`${lead}${asked.label}`),
+    ...(details && asker !== "another" ? { details } : {}),
+    asker,
+  }
+}
+
 const sameAsked = (a: Approval, b: Approval): boolean =>
-  a.label === b.label && JSON.stringify(a.details) === JSON.stringify(b.details)
+  a.asker === b.asker &&
+  a.label === b.label &&
+  a.why === b.why &&
+  a.knock === b.knock &&
+  a.revision === b.revision &&
+  JSON.stringify(a.facts) === JSON.stringify(b.facts) &&
+  JSON.stringify(a.details) === JSON.stringify(b.details)
 
 export function noteApprovalEnded(
   vaultId: string,
@@ -2047,17 +2250,29 @@ export function noteApprovalEnded(
   outcome: RequestOutcome,
 ): void {
   for (const channel of channelsOf(vaultId)) {
-    if (channel.approvals.delete(requestId)) {
-      emit(channel, "approval_done", { request_id: requestId, outcome })
+    const entry = channel.approvals.get(requestId)
+
+    if (entry) {
+      channel.approvals.delete(requestId)
+      emit(channel, "approval_done", approvalDone(entry, outcome))
     }
   }
 }
+
+const approvalDone = (
+  { approval, own }: ApprovalEntry,
+  outcome: RequestOutcome,
+) => ({
+  request_id: approval.request_id,
+  outcome,
+  ...(own ? {} : { asker: approval.asker }),
+})
 
 function expireApprovals(channel: Channel, now: number): void {
   for (const [id, entry] of channel.approvals) {
     if (entry.expiresAt <= now) {
       channel.approvals.delete(id)
-      emit(channel, "approval_done", { request_id: id, outcome: "expired" })
+      emit(channel, "approval_done", approvalDone(entry, "expired"))
     }
   }
 }

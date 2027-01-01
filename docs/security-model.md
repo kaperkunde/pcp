@@ -33,11 +33,19 @@ Consequences worth knowing:
   an API that wants a signed token is used the same way: PCP signs with it,
   neither the key nor the token reaches an assistant, and only the token is
   kept in memory between calls.
+- A service you make public can be used by anyone who has its address,
+  without your levels and without PCP asking you: only the service's own
+  sign-in stands in between. The address leads to one port of that service,
+  never to another service, the machine or PCP, and works until you turn it
+  off. It is off until you turn it on. PCP keeps no line of what passes
+  through it.
 - The one value PCP hands out is your voice provider's key, to a phone you
   marked as yours with "Share voice keys" ticked; a phone keeps its copy
   until you replace the key at the provider. A phone's token is not an
   assistant's: it works only with the voice app's part of PCP, and what you
-  say in a call never answers a permission request. A call's words pass
+  say in a call never answers a permission request. Two knocks on the phone
+  do, once per request, if you turned that on for it on PCP's page, and only
+  for a request it could read out to you in full. A call's words pass
   through PCP's memory and are not stored there, except those a tool call has
   to ask you about: they are kept, encrypted, in that request, as any
   call's arguments are. An assistant may read which voice providers you set up
@@ -47,8 +55,9 @@ Consequences worth knowing:
 - A report about PCP itself (Support) leaves your PCP only on your press
   (or an assistant's call you allow, below),
   after you read all of it: PCP sends it to its public support page, with your
-  email address only if you fill it in, or to an address and with a key you
-  filled in; or you carry it to the page yourself.
+  email address only if you fill it in (PCP remembers it for the next ones
+  unless you untick that), or to an address and with a key you filled in; or
+  you carry it to the page yourself where PCP cannot send it.
   PCP takes out what looks private first, but it cannot recognise everything:
   read it. Problems your AI agent runs into go by themselves only if you turn
   that on, and then hold nothing the agent or a request wrote.
@@ -71,7 +80,8 @@ Consequences worth knowing:
   request's page are its words, which the request may have shaped, and
   nothing uses them until you save them. You can turn its reviews of a
   tool off at one press, even while it reviews; a review under way then
-  approves nothing. Whether it reviews a tool, and its instructions, an
+  approves nothing. It may suggest that you always allow a tool that is not
+  Destructive; only your own answer does that. Whether it reviews a tool, and its instructions, an
   assistant can only propose, for you to read and save. It reviews a token's requests a limited number of times
   an hour. It runs a call itself only for a tool you set to Agent approves,
   only when it recommends approving, at most a few dozen times an hour a

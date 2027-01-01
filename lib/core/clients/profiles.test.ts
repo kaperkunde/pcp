@@ -35,6 +35,7 @@ describe("client profiles", () => {
     expect(matchProfile({ clientName: "claude-ai" }).id).toBe("claude-ai")
     expect(matchProfile({ clientName: "claude-code" }).id).toBe("claude-code")
     expect(matchProfile({ clientName: "openai-mcp" }).id).toBe("chatgpt")
+    expect(matchProfile({ clientName: "codex-mcp-client" }).id).toBe("chatgpt")
     expect(
       matchProfile({ headers: { "x-anthropic-client": "claude-ai" } }).id,
     ).toBe("claude-ai")

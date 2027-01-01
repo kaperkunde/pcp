@@ -178,10 +178,12 @@ export default async function TokenPage({
                 tokenName,
               })),
               title: request.title,
+              why: request.why,
               lines: request.lines,
               full: request.full,
               warning: request.warning,
               decisions: request.decisions,
+              session: request.asker?.code ?? null,
               secret: request.secretToEnter,
               valueFrom: request.valueFrom,
               allowForFixed:
@@ -230,6 +232,7 @@ export default async function TokenPage({
           <VoiceDeviceSection
             tokenId={id}
             shareKeys={token.voiceKeys}
+            knocks={token.knocks}
             server={
               servers.find((server) => server.id === token.deviceServerId) ??
               null

@@ -2,10 +2,12 @@ import type { PaceRangeInput } from "../pacing/input"
 import type { PaceRange } from "../pacing/limits"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
+import { currentWhy, withWhy } from "../ask-why"
 import type { ToolTier } from "../constants"
 import { readFields, type AnswerShape } from "../answers"
 import { isConnectResult } from "../connect"
 import { isPcpError, passOnlyMessage } from "../errors"
+import { internalFault } from "../internal-fault"
 import { maskKeptText } from "../kept-masks"
 import { bareType, isTextType } from "../media-types"
 import type { CodeCallOutcome, PermissionScope } from "../permissions"
@@ -287,8 +289,18 @@ export type RunCodeOptions = RunOptions & {
    * not run at all (a declaration the owner has to answer first, #226).
    */
   before?: () => Promise<CallToolResult | null>
-  /** Lines every answer of the run ends its text with (#226's counts). */
-  lines?: () => string[]
+  /**
+   * Whether the owner's yes waits for this very run (#226): then the same
+   * program having run a moment ago does not hold it back. One still
+   * running does.
+   */
+  allowed?: () => Promise<boolean>
+  /**
+   * Called once the run ended, before it answers (failed: it did not
+   * finish, nor stop for the owner): lines every answer of the run ends its
+   * text with (#226's counts).
+   */
+  after?: (failed: boolean) => Promise<string[]>
 }
 
 export type RunProgress = { runId: string; elapsedMs: number; calls: number }
@@ -322,7 +334,8 @@ export async function runCode(
     progressMs = RUN_PROGRESS_MS,
     progress,
     before,
-    lines = () => [],
+    allowed,
+    after = async () => [],
     ...options
   }: RunCodeOptions,
 ): Promise<CallToolResult> {
@@ -351,7 +364,10 @@ export async function runCode(
       DUPLICATE_RUN_MS,
     )
 
-    if (earlier) {
+    if (
+      earlier &&
+      (earlier.state === "running" || !allowed || !(await allowed()))
+    ) {
       return duplicateAnswer(earlier)
     }
   }
@@ -386,10 +402,16 @@ export async function runCode(
     .then(
       async (run): Promise<{ answer: CallToolResult } | { busy: string }> => {
         if ("busy" in run) {
-          return run
+          return { busy: [run.busy, ...(await after(true))].join("\n\n") }
         }
 
-        const answer = await answerFor(scope, run, input, limits, lines())
+        const answer = await answerFor(
+          scope,
+          run,
+          input,
+          limits,
+          await after(run.state === "failed"),
+        )
         record.state = run.state
         record.reason = run.reason
         record.endedAt = Date.now()
@@ -400,7 +422,11 @@ export async function runCode(
     .catch((error: unknown) => {
       // PCP failed around the run (its answer could not be put together):
       // the run is over all the same, and what it did is still said.
+      const { reference, reason, message } = internalFault(error)
       console.error("[run_code] a run failed inside PCP", {
+        run: record.id,
+        reference,
+        reason,
         error: error instanceof Error ? error.message : "unknown",
       })
       record.state = "failed"
@@ -411,7 +437,7 @@ export async function runCode(
         answer: text(
           [
             `Run ${record.id}: failed. Exit reason: ${reasonLabel("internal")}.`,
-            "Something went wrong inside PCP.",
+            message,
             ...effectLines(record.trace),
           ].join("\n\n"),
           true,
@@ -863,6 +889,9 @@ export async function runProgram(
   const halt: { stop: { at: string; result: CallToolResult } | null } = {
     stop: null,
   }
+  // What the entry that runs it said it is for goes with each of its calls: a
+  // sandbox's arrive over a socket, outside the entry's async context.
+  const why = currentWhy()
   let active = 0
   const queue: Array<() => void> = []
 
@@ -1014,25 +1043,27 @@ export async function runProgram(
         // A note of the call's own, for the request it made; the run itself
         // asked the owner too, so it goes on run_code's note as well.
         traced = await withLogNote(async (note) => ({
-          outcome: await call({
-            server,
-            tool,
-            args: bareHandles(args) as Record<string, unknown>,
-            run: {
-              runId,
-              signal: controller.signal,
-              deadline,
-              onRun: (inner) => {
-                entry.runId = inner
+          outcome: await withWhy(why, () =>
+            call({
+              server,
+              tool,
+              args: bareHandles(args) as Record<string, unknown>,
+              run: {
+                runId,
+                signal: controller.signal,
+                deadline,
+                onRun: (inner) => {
+                  entry.runId = inner
+                },
               },
-            },
-            lookedUp: (readOnly) => {
-              entry.readOnly = readOnly
-            },
-            ...(pace ? { pace } : {}),
-            ...(rerun ? { rerun } : {}),
-            ...shape,
-          }),
+              lookedUp: (readOnly) => {
+                entry.readOnly = readOnly
+              },
+              ...(pace ? { pace } : {}),
+              ...(rerun ? { rerun } : {}),
+              ...shape,
+            }),
+          ),
           note,
         }))
       } catch (error) {
@@ -1654,7 +1685,7 @@ export async function runProgram(
     return { ok: true, value: null }
   }
 
-  const bridge: Bridge = async (op, payload) => {
+  const handle: Bridge = async (op, payload) => {
     if (++requests > MAX_REQUESTS_PER_RUN) {
       overCalls = true
       return refuse(TOO_MANY_REQUESTS)
@@ -1694,6 +1725,23 @@ export async function runProgram(
     }
   }
 
+  /** Every request, with a fault of PCP's told to the program by reference. */
+  const bridge: Bridge = async (op, payload) => {
+    try {
+      return await handle(op, payload)
+    } catch (error) {
+      const { reference, reason, message } = internalFault(error)
+      console.error("[run_code] a program's request failed inside PCP", {
+        label,
+        op,
+        reference,
+        reason,
+        error: error instanceof Error ? error.message : "unknown",
+      })
+      return refuse(message)
+    }
+  }
+
   let result: RunResult
   let internal = false
 
@@ -1707,14 +1755,17 @@ export async function runProgram(
     })
   } catch (error) {
     // A failure of PCP's, not the program's: what it printed so far stays.
+    const { reference, reason, message } = internalFault(error)
     console.error("[run_code] the executor failed", {
       label,
+      reference,
+      reason,
       error: error instanceof Error ? error.message : "unknown",
     })
     internal = true
     result = {
       kind: "error",
-      message: "Something went wrong inside PCP while the program ran.",
+      message,
       output: output.text(),
       dropped: output.dropped,
     }

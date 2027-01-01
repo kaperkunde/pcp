@@ -33,6 +33,8 @@ import { PermissionFiles } from "@/components/permission-files"
 import { PermissionKeptValues } from "@/components/permission-kept-values"
 import { PermissionLines } from "@/components/permission-lines"
 import { PermissionOutcome } from "@/components/permission-outcome"
+import { PermissionWhy } from "@/components/permission-why"
+import { RefreshWhileRunning } from "@/components/refresh-while-running"
 import { PermissionReview } from "@/components/permission-review"
 import { AGENT_MAX_INSTRUCTIONS_CHARS } from "@/lib/core/agent/limits"
 import { reviewRuleFor } from "@/lib/core/agent/request-rule"
@@ -143,6 +145,9 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+  const knocked = view.knockedOn
+    ? `You approved it with a knock on ${view.knockedOn.name ?? "a phone since removed"}.`
+    : null
 
   // A hand-over is answered on its tab while the tab is open. Only whether
   // it is open is asked: nothing here waits for its page to answer.
@@ -240,6 +245,17 @@ export default async function PermissionPage({
             </Link>{" "}
             {pending ? "is asking" : "asked"} ·{" "}
             <RelativeDate value={view.createdAt} />
+            {view.asker ? (
+              <>
+                {` · Session ${view.asker.code}`}
+                {view.asker.app ? ` of ${view.asker.app}` : null}
+                {view.asker.since ? (
+                  <>
+                    , first seen <RelativeDate value={view.asker.since} />
+                  </>
+                ) : null}
+              </>
+            ) : null}
           </span>
         </div>
 
@@ -249,6 +265,8 @@ export default async function PermissionPage({
             {view.title}
           </h1>
         </div>
+
+        {view.why ? <PermissionWhy why={view.why} /> : null}
 
         {/* Your agent's review first, over the request's details (#252). */}
         {reviewing || review || (pending && agentRule) ? (
@@ -373,6 +391,7 @@ export default async function PermissionPage({
               id={view.id}
               revision={view.revision}
               decisions={view.decisions}
+              session={view.asker?.code ?? null}
               secret={
                 view.secretChange?.action === "rotate"
                   ? {
@@ -425,21 +444,23 @@ export default async function PermissionPage({
           <PermissionOutcome
             status={
               memory && showOutcome
-                ? null
+                ? knocked
                 : view.interrupted
                   ? "You allowed this, but how it ended was not recorded."
                   : ((access
                       ? ACCESS_STATUS
                       : view.kind === "run"
                         ? RUN_STATUS
-                        : STATUS)[view.status] ?? view.status)
+                        : STATUS)[view.status] ?? view.status) +
+                    (knocked ? ` ${knocked}` : "")
             }
             tone={STATUS_TONE[view.status] ?? "off"}
             outcome={showOutcome ? view.outcome : null}
             outcomeIsError={view.outcomeIsError}
-            tell={!UNANSWERED.has(view.status)}
+            tell={!UNANSWERED.has(view.status) && view.kind !== "knock_trust"}
           />
         )}
+        {view.status === "running" ? <RefreshWhileRunning /> : null}
         {view.connect ? (
           <div className="flex flex-wrap items-center gap-3">
             {/* A plain anchor, not next/link: the route redirects to the
@@ -631,8 +652,10 @@ function PendingNote({ view }: { view: PermissionView }) {
         <p className={note}>
           Allow this run lets this one run of the program make the calls above,
           each up to its count, without stopping to ask you. It sets no level:
-          the next run asks again, and a call the program did not declare still
-          asks you on its own. Your levels on{" "}
+          the next run asks again, unless this one fails and certainly did
+          nothing: then the same run may be tried again on your yes while it
+          lasts. A call the program did not declare still asks you on its own.
+          Your levels on{" "}
           <Link href={`/tokens/${view.tokenId}`} className="underline">
             the token&apos;s page
           </Link>{" "}
@@ -802,6 +825,17 @@ function PendingNote({ view }: { view: PermissionView }) {
               </Link>
             </>
           )}
+          .
+        </p>
+      )
+    case "knock_trust":
+      return (
+        <p className={note}>
+          No is remembered: the phone asks again only when you turn it on in the
+          app. Either way you can change it on{" "}
+          <Link href={`/tokens/${view.tokenId}`} className="underline">
+            the phone&apos;s page
+          </Link>
           .
         </p>
       )

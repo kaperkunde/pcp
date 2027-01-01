@@ -165,6 +165,13 @@ import {
   type PcpAccess,
   type PcpVariables,
 } from "./services/pcp-access"
+import {
+  dropPublication,
+  makePublication,
+  publicationView,
+  sealPublications,
+  type IdentityOf,
+} from "./services/publication"
 import { SIGNIN_CALL_TIMEOUT_MS } from "./services/limits"
 import {
   checkSigninCode,
@@ -318,7 +325,7 @@ import {
   voiceTarget,
   type VoiceTarget,
 } from "./voice/target"
-import { requireFeature } from "./edition"
+import { featureOn, requireFeature } from "./edition"
 import { familyNotInEdition } from "./tools/family"
 import { offServers } from "./off-servers"
 
@@ -3962,6 +3969,11 @@ export type CallOptions = {
    */
   folderPass?: FolderPass
   /**
+   * The owner read this very call and allowed it (runCall). Only a report
+   * about PCP looks at it (support/server.ts).
+   */
+  ownerAllowed?: boolean
+  /**
    * Where a wrapper's call may carry the owner's secrets
    * (lib/core/wrappers/placeholders.ts): each {"$secret": name} in the
    * arguments is replaced here, only at a place this names, and the values
@@ -4390,6 +4402,7 @@ async function dispatchKind(
     pace,
     timeoutMs,
     folderPass,
+    ownerAllowed,
   }: CallOptions,
   placed: string[],
   /** A Google server's call again, with its token renewed first. */
@@ -4450,7 +4463,7 @@ async function dispatchKind(
       server,
       toolName,
       open ? await resolveHandles(args, open) : args,
-      { tokenId, publicUrl },
+      { tokenId, publicUrl, ownerAllowed },
     )
   }
 
@@ -5808,6 +5821,54 @@ export async function takeServiceAccess(
   }
 }
 
+/** PCP's key for a service's SSH server, for its public address to seal. */
+function publicationIdentity(ctx: VaultContext): IdentityOf {
+  requireFeature("services")
+  return (host) => sshIdentity(ctx, host)
+}
+
+/**
+ * Makes a service reachable from outside, at an address of its own on PCP
+ * (services/publication.ts). Only for the owner's own action or their yes
+ * to a request that showed what it opens. Nothing of the service changes.
+ */
+export async function publishService(
+  ctx: VaultContext,
+  id: string,
+  { publicUrl, basis }: { publicUrl: string; basis?: string },
+): Promise<string> {
+  const loaded = await loadService(ctx, id)
+  requireChangeable(loaded)
+
+  if (basis !== undefined) {
+    requireBasis(loaded, basis)
+  }
+
+  if (!sshTarget(loaded.host!).hostKey) {
+    throw new PcpError(
+      "state",
+      `PCP has not pinned ${loaded.host!.name}'s host key yet, so it does not connect: check the server on its page first.`,
+    )
+  }
+
+  await makePublication(ctx, loaded, publicationIdentity(ctx))
+  const view = (await publicationView(loaded))!
+
+  return `${loaded.server.name} is public now, at ${publicUrl.replace(/\/+$/, "")}${view.path}\nWhoever has this address reaches the service directly, with no levels and no question from PCP: share it as you would a password.${loaded.intent === "stopped" ? " The service is stopped, so the address answers once it is started." : ""}`
+}
+
+/** Takes a service's public address away: it answers nothing from now on. */
+export async function unpublishService(
+  ctx: VaultContext,
+  id: string,
+): Promise<string> {
+  const { server } = await loadService(ctx, id)
+
+  return (await dropPublication(ctx, id))
+    ? `${server.name} is no longer public: its address answers nothing any more, and what was open through it was ended.`
+    : `${server.name} has no public address.`
+}
+
 /**
  * Writes a change of a service and makes its container again with it. When
  * it does not come up, what the service had is written back and its
@@ -6015,6 +6076,14 @@ export async function reconcileServices(
   { publicUrl }: { publicUrl: string },
   options: { now?: number; budgetMs?: number } = {},
 ): Promise<ReconcileRun> {
+  if (featureOn("services")) {
+    // A service whose port moved, or whose SSH server changed, answers at
+    // its public address again from here on.
+    await sealPublications(ctx, publicationIdentity(ctx)).catch((error) =>
+      console.error("[services] could not renew the public addresses", error),
+    )
+  }
+
   return reconcileServicesWith(
     ctx,
     (loaded) => serviceAccess(ctx, loaded, { publicUrl, bindGenerated: true }),

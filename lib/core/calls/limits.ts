@@ -53,3 +53,14 @@ export const UNGUARDED_KINDS: ReadonlySet<string> = new Set([
   "voice",
   "support",
 ])
+
+/**
+ * A call that is to answer early (early.ts) is left this long from its start
+ * to end by itself: most do, and then nothing has to be collected.
+ */
+export const EARLY_CALL_MIN_MS = 500
+/** How long check_call waits for one: under a client's minute. */
+export const CHECK_CALL_WAIT_MS = 45_000
+/** How long one is remembered once it ended, as its kept answer, and how many. */
+export const EARLY_CALL_KEEP_MS = 24 * 60 * 60_000
+export const MAX_EARLY_CALLS = 500

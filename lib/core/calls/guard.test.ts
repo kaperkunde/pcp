@@ -15,6 +15,7 @@ import {
 } from "./config"
 import {
   callHash,
+  didNothing,
   endCall,
   endOfOutcome,
   guardCall,
@@ -347,5 +348,35 @@ describe("pruneCallRecords", () => {
 
     expect(await pruneCallRecords(now)).toBe(1)
     expect(await db().callRecord.count()).toBe(1)
+  })
+})
+
+describe("whether a failed call certainly did nothing", () => {
+  const failed = (extra: object = {}) => ({
+    ok: false as const,
+    error: "No.",
+    ...extra,
+  })
+
+  it.each([
+    ["PCP's refusal, whatever the server", "wrapper", { refused: true }],
+    ["an MCP tool's error", "mcp", { reported: true }],
+    ["pacing's", "mcp", { reported: true, code: "paced" }],
+    ["an API's 4xx", "openapi", { reported: true, error: "HTTP 409 Conflict" }],
+  ])("is so for %s", (_what, kind, extra) => {
+    expect(didNothing(kind, failed(extra))).toBe(true)
+  })
+
+  it.each([
+    ["one that failed on its way", "mcp", { transit: true }],
+    ["a timeout", "mcp", { reported: true, code: "timeout" }],
+    ["an answer too long for the program", "mcp", {}],
+    ["a wrapper's error", "wrapper", { reported: true, code: "rate_limited" }],
+    ["an SSH command's", "ssh", { reported: true }],
+    ["an API's 5xx", "openapi", { reported: true, error: "HTTP 500 Oops" }],
+    ["an API's 408", "openapi", { reported: true, error: "HTTP 408 Timeout" }],
+    ["a file an API sent too large", "openapi", { reported: true }],
+  ])("is not known for %s", (_what, kind, extra) => {
+    expect(didNothing(kind, failed(extra))).toBe(false)
   })
 })

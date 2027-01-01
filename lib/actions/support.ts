@@ -72,10 +72,11 @@ export async function sendReportAction(
   id: string,
   basis: string,
   email: string,
+  remember: boolean,
 ): Promise<SupportResult> {
   const ctx = await requireContext()
   const result = await guarded(async () => {
-    await sendReport(ctx, id, basis, email)
+    await sendReport(ctx, id, basis, email, remember)
     return {}
   })
 

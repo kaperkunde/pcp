@@ -6,6 +6,8 @@
  * index in step.
  */
 
+import { LOG_NAME_CHARS } from "./log-limits"
+
 export type ToolCandidate = {
   server: string
   serverName: string
@@ -140,6 +142,23 @@ export function stem(input: string): string {
 
   return word
 }
+
+/**
+ * Words, by stem, that ask rather than say what is looked for: when no
+ * tool has one ("show my servers", where the tool is get_servers), that
+ * says nothing about whether what is looked for is there.
+ */
+const ASKING_WORDS: ReadonlySet<string> = new Set(
+  (
+    "please show view see look find search check use need want give tell make " +
+    "add create new list read write open run start stop set edit update change " +
+    "delete remove manage info detail status current available all any some " +
+    "every what which where when who this that these those it its be are was " +
+    "has have there from by at or not our your"
+  )
+    .split(" ")
+    .map((word) => stem(word)),
+)
 
 /**
  * Words that mean the same thing to someone looking for a tool, by stem:
@@ -426,6 +445,7 @@ function scoreOne(
   named: ReadonlySet<string> | null = null,
   {
     taskWords = null,
+    hits = null,
   }: {
     /**
      * When set, the title and the description's lead score as the name
@@ -434,6 +454,11 @@ function scoreOne(
      * its title and lead say the task (store a file).
      */
     taskWords?: ReadonlySet<string> | null
+    /**
+     * Filled with the query's words that scored, each with whether the
+     * candidate itself says it, not only its server's name or description.
+     */
+    hits?: Map<string, boolean> | null
   } = {},
 ) {
   const name = candidate.name.toLowerCase()
@@ -460,6 +485,7 @@ function scoreOne(
   }
 
   for (const raw of words) {
+    const before = score
     const word = stem(raw)
     const alike = synonymsOf(word)
     const saysAlike = (set: ReadonlySet<string>) =>
@@ -494,12 +520,18 @@ function scoreOne(
         (saysAlike(leadWords) ? WEIGHT.leadSynonym : 0)
     }
 
+    const itself = score > before
+
     if (
       serverWords.has(word) ||
       server.includes(raw) ||
       (aboutServer.has(word) && !named?.has(raw))
     ) {
       score += WEIGHT.server
+    }
+
+    if (score > before) {
+      hits?.set(raw, itself)
     }
   }
 
@@ -627,6 +659,14 @@ const KIND_ORDER: Record<SearchKind, number> = {
   memory: 3,
 }
 
+/** A tool's ref as the request log has it: each name cut (LOG_NAME_CHARS). */
+function loggedRef(ref: string): string {
+  return ref
+    .split("/")
+    .map((name) => name.slice(0, LOG_NAME_CHARS))
+    .join("/")
+}
+
 /** How a result is named among search's similarities (embeddings/). */
 export function semanticKey(kind: SearchKind, ref: string): string {
   return `${kind} ${ref}`
@@ -679,6 +719,24 @@ export function semanticBoosts(
   return boosts
 }
 
+/** The most a tool's use adds to its score: as much as the nearest meaning. */
+export const USE_WEIGHT = 30
+
+/** Used on this many of the days looked at, a tool counts as used often. */
+const USE_FULL_DAYS = 5
+
+/**
+ * Points for a tool the token uses, by the days it did (request-log.ts
+ * toolUse) and the share of the query's words it has. Squared, so that a
+ * tool used every day does not come up for each query it shares one word
+ * with: a tool the query does not find gets nothing.
+ */
+function pointsForUse(days: number, share: number): number {
+  return (
+    USE_WEIGHT * share * share * Math.sqrt(Math.min(1, days / USE_FULL_DAYS))
+  )
+}
+
 /** One of PCP's own tools, scored as a tool on a server called pcp. */
 function pcpCandidate(tool: PcpToolCandidate): ToolCandidate {
   return {
@@ -717,15 +775,75 @@ function memoryLine(text: string, words: string[]): string {
   return summarize(best, 160)
 }
 
+/** What a search left out because it shares only a common word with it. */
+export type LeftOut = {
+  /** The query's words that nothing has. */
+  missing: string[]
+  /** The common words that were all those results had of the query. */
+  common: string[]
+}
+
+/**
+ * The query's words a result has (scoreOne's hits); `server` is null for
+ * what is no tool.
+ */
+type WordHits = { server: string | null; words: Map<string, boolean> }
+
+/** What search says of the results it left out. */
+export function leftOutNote({ missing, common }: LeftOut): string {
+  const quoted = (words: string[]) =>
+    words.map((word) => `"${word}"`).join(", ")
+
+  return `Nothing has ${quoted(missing)}. Results that share only a common word with the query (${quoted(common)}) are left out; search for that word alone to see them.`
+}
+
+/**
+ * The words of a query that single out no tool: more tools say one (their
+ * server's description aside, which would count for each of its tools) than
+ * a search shows, on at least three servers and a third of them all (PCP
+ * counts as one). By servers, not tools, so that neither one API with a
+ * thousand operations hides a common word, nor a server with a dozen tools
+ * for invoices makes "invoice" one.
+ */
+function commonWords(
+  words: string[],
+  servers: number,
+  hits: ReadonlyArray<WordHits>,
+): Set<string> {
+  return new Set(
+    words.filter((word) => {
+      const having = hits.filter(
+        (hit) => hit.server !== null && hit.words.get(word),
+      )
+
+      return (
+        having.length > SEARCH_LIMIT &&
+        new Set(having.map((hit) => hit.server)).size >=
+          Math.max(3, servers / 3)
+      )
+    }),
+  )
+}
+
+/** searchEverything's results alone. */
+export function searchEverything(
+  ...args: Parameters<typeof rankEverything>
+): SearchResult[] {
+  return rankEverything(...args).results
+}
+
 /**
  * Tools, PCP's own tools, skills and memories ranked together for one
  * query, scored the same way: one of PCP's tools as a tool on a server
  * called pcp, a skill as a tool whose name is its name, a memory as one
  * whose name is its path and whose description is its text. A name the
  * query gives exactly comes first, then one it starts. `server` keeps to
- * that server's tools; `kind` to one kind.
+ * that server's tools; `kind` to one kind. When nothing has one of the
+ * query's words (a product's name), a result that has only a common one of
+ * the others (commonWords) is no answer: it is left out, and `leftOut` says
+ * so when it would have been shown.
  */
-export function searchEverything(
+export function rankEverything(
   {
     tools,
     pcp = [],
@@ -743,6 +861,7 @@ export function searchEverything(
     server,
     kind,
     similarities = null,
+    use = null,
   }: {
     /** At most this many; SEARCH_LIMIT with a query, UNRANKED_LIMIT without. */
     limit?: number
@@ -755,10 +874,28 @@ export function searchEverything(
      * alone.
      */
     similarities?: ReadonlyMap<string, number> | null
+    /**
+     * On how many recent days the token used each tool, by its ref
+     * (request-log.ts toolUse, whose names are cut to LOG_NAME_CHARS).
+     */
+    use?: ReadonlyMap<string, number> | null
   } = {},
-): SearchResult[] {
+): { results: SearchResult[]; leftOut: LeftOut | null } {
   const read = readQuery(query)
   const { cleaned, words } = read
+  // Which of the query's words each result has, by semanticKey, and the
+  // server of a tool.
+  const hitsOf = new Map<string, WordHits>()
+  const hitsFor = (
+    kind: SearchKind,
+    ref: string,
+    server: string | null = null,
+  ) => {
+    const hits = new Map<string, boolean>()
+    hitsOf.set(semanticKey(kind, ref), { server, words: hits })
+
+    return hits
+  }
   const wants = (wanted: SearchKind) =>
     (!kind || kind === wanted) && (!server || wanted === "tool")
   const own = pcp.map(pcpCandidate)
@@ -773,7 +910,15 @@ export function searchEverything(
           title: tool.title,
           description: summarize(tool.description) || "no description",
           ...(tool.tier ? { tier: tool.tier } : {}),
-          score: words.length ? scoreOne(tool, read, named) : 0,
+          score: words.length
+            ? scoreOne(tool, read, named, {
+                hits: hitsFor(
+                  "tool",
+                  `${tool.server}/${tool.name}`,
+                  tool.server,
+                ),
+              })
+            : 0,
         }),
       )
     : []
@@ -794,7 +939,10 @@ export function searchEverything(
             nameTier(tool, read.names) > 0 ||
             words.every((word) => word === "pcp") ||
             leadSaysAWord(tool, words, common))
-            ? scoreOne(tool, read, named, { taskWords: common })
+            ? scoreOne(tool, read, named, {
+                taskWords: common,
+                hits: hitsFor("pcp", tool.name, "pcp"),
+              })
             : 0,
       }))
     : []
@@ -812,6 +960,8 @@ export function searchEverything(
                 description: skill.description,
               },
               read,
+              null,
+              { hits: hitsFor("skill", ref) },
             ) + (cleaned === ref ? 40 : 0)
           : 0
 
@@ -841,6 +991,8 @@ export function searchEverything(
                 description: memory.text,
               },
               read,
+              null,
+              { hits: hitsFor("memory", memory.path) },
             ) + (cleaned === memory.path.toLowerCase() ? 40 : 0)
           : 0,
       }))
@@ -871,34 +1023,110 @@ export function searchEverything(
   // own only when asked for: the app lists those already). A memory is
   // found by what it says, or listed by read_memory.
   if (!cleaned || words.length === 0) {
-    return [
-      ...skillResults,
-      ...toolResults,
-      ...(kind === "pcp" ? pcpResults : []),
-    ]
-      .sort(order)
-      .slice(0, limit ?? UNRANKED_LIMIT)
+    return {
+      results: [
+        ...skillResults,
+        ...toolResults,
+        ...(kind === "pcp" ? pcpResults : []),
+      ]
+        .sort(order)
+        .slice(0, limit ?? UNRANKED_LIMIT),
+      leftOut: null,
+    }
   }
 
+  const hits = [...hitsOf.values()]
+  // What the token uses comes up sooner among what the query finds. A word
+  // nothing has says nothing about how well a tool fits.
+  const findable = words.filter((word) =>
+    hits.some((hit) => hit.words.has(word)),
+  )
+  const lifts = new Map<string, number>()
+
+  for (const { kind, ref } of use ? [...toolResults, ...pcpResults] : []) {
+    const key = semanticKey(kind, ref)
+    const days = use!.get(loggedRef(ref))
+    const had = hitsOf.get(key)?.words
+
+    if (days && had?.size) {
+      lifts.set(
+        key,
+        pointsForUse(
+          days,
+          findable.filter((word) => had.has(word)).length / findable.length,
+        ),
+      )
+    }
+  }
+
+  const liftOf = (result: SearchResult) =>
+    lifts.get(semanticKey(result.kind, result.ref)) ?? 0
   const ranked = blend([
     ...toolResults,
     ...pcpResults,
     ...skillResults,
     ...memoryResults,
   ])
+    .map((result) => ({ ...result, score: result.score + liftOf(result) }))
     .filter((result) => result.score > 0)
     .sort(order)
-  const best = Math.max(
-    0,
-    ...ranked.map((result) => result.score).filter((score) => score < PREFIX),
+  const shown = (results: SearchResult[]) => {
+    // The line is drawn without use: a tool used often is lifted over it,
+    // and never pushes another result under it.
+    const best = Math.max(
+      0,
+      ...results
+        .filter((result) => result.score < PREFIX)
+        .map((result) => result.score - liftOf(result)),
+    )
+
+    return results
+      .filter(
+        (result) =>
+          result.score >= PREFIX || result.score >= best * SEARCH_CUTOFF,
+      )
+      .slice(0, limit ?? SEARCH_LIMIT)
+  }
+
+  const missing = words.filter(
+    (word) =>
+      !ASKING_WORDS.has(stem(word)) && !hits.some((hit) => hit.words.has(word)),
   )
 
-  return ranked
-    .filter(
-      (result) =>
-        result.score >= PREFIX || result.score >= best * SEARCH_CUTOFF,
-    )
-    .slice(0, limit ?? SEARCH_LIMIT)
+  if (missing.length === 0) {
+    return { results: shown(ranked), leftOut: null }
+  }
+
+  const tooCommon = commonWords(
+    words,
+    new Set([...tools, ...own].map((tool) => tool.server)).size,
+    hits,
+  )
+  // The common word that is all a result has of the query, or null: a name
+  // the query gives stays, and so does what the provider finds near.
+  const onlyCommon = (result: SearchResult): string | null => {
+    const key = semanticKey(result.kind, result.ref)
+    const had = [...(hitsOf.get(key)?.words.keys() ?? [])]
+
+    return result.score < PREFIX &&
+      !boosts?.has(key) &&
+      new Set(had.map(stem)).size === 1 &&
+      tooCommon.has(had[0]!)
+      ? had[0]!
+      : null
+  }
+  const shared = new Set(
+    shown(ranked)
+      .map(onlyCommon)
+      .filter((word) => word !== null),
+  )
+
+  return {
+    results: shown(ranked.filter((result) => onlyCommon(result) === null)),
+    leftOut: shared.size
+      ? { missing: [...new Set(missing)], common: [...shared] }
+      : null,
+  }
 }
 
 /** One of PCP's own tools as describe gives it. */

@@ -91,16 +91,21 @@ function takeTurns(connection: Connection): void {
   }
 }
 
-function create(): PrismaClient {
-  const factory = new PrismaBetterSqlite3(
+function adapterFactory(): PrismaBetterSqlite3 {
+  return new PrismaBetterSqlite3(
     { url: databaseUrl(), timeout: 5000 },
     { timestampFormat: "iso8601" },
   )
+}
+
+function create(): PrismaClient {
+  const factory = adapterFactory()
   // The adapter has no hook of its own for a new connection: every one it
-  // hands Prisma runs the pragmas first, then takes turns.
-  const connect = factory.connect.bind(factory)
+  // hands Prisma runs the pragmas first, then takes turns. The data
+  // directory is read for each, so a client that was disconnected (resetDb)
+  // opens the database that is there now.
   factory.connect = async () => {
-    const adapter = await connect()
+    const adapter = await adapterFactory().connect()
     await adapter.executeScript(CONNECTION_PRAGMAS)
     takeTurns(adapter)
     return adapter
@@ -119,9 +124,12 @@ export function db(): PrismaClient {
   return globalForPrisma.pcpPrisma
 }
 
-/** Tests: drop the cached client so the next call opens a fresh database. */
+/**
+ * Tests: closes the connection, so the next query opens the database of the
+ * data directory as it is then. The client stays: it holds the queries it
+ * compiled, and compiling them again for every test was about a sixth of
+ * what the tests of the core cost.
+ */
 export async function resetDb(): Promise<void> {
-  const current = globalForPrisma.pcpPrisma
-  globalForPrisma.pcpPrisma = undefined
-  await current?.$disconnect()
+  await globalForPrisma.pcpPrisma?.$disconnect()
 }

@@ -15,18 +15,24 @@ import {
   noteComing,
   noteCompacted,
   noteFallback,
+  notePage,
   openStream,
   postTurn,
   reportSay,
   sayKept,
   setCallState,
+  takeTurns,
   turnNotSent,
   turnSent,
   type Channel,
 } from "./channel"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
-import { KEPT_LINE_AFTER_MS, MESSAGE_READ_AFTER_MS } from "./limits"
+import {
+  CROSSED_LINE_MS,
+  KEPT_LINE_AFTER_MS,
+  MESSAGE_READ_AFTER_MS,
+} from "./limits"
 import { sessionTask } from "./session-task"
 import { TURN_BODY, type TurnBody } from "./turns"
 
@@ -47,6 +53,8 @@ type EventData = {
   label: string
   options: Array<{ id: string }>
   shows?: unknown[]
+  links?: Array<{ url: string }>
+  statements?: Array<{ kind: string; text: string }>
   working?: boolean
   tools?: Array<{ server: string | null; tool: string }>
 }
@@ -353,6 +361,73 @@ describe("speak", () => {
       const answer = await run("speak", { voice_id: VOICE, ...args })
       expect(answer.isError).toBe(true)
       expect(answer.content[0]!.text).toContain("Only https")
+    }
+    expect([...says(), ...shows()]).toEqual([])
+  })
+
+  it("hands the owner what to send themselves where their session's own check blocked it", async () => {
+    channel.canShow = true
+    channel.sessionId = "session_1"
+    notePage(channel, "session_1", "https://claude.ai/code/session_1")
+    phoneOn()
+    const answer = await run("speak", {
+      voice_id: VOICE,
+      text: "That was blocked. You can allow it in the session.",
+      blocked: "set `limit` to 5\n```\n[x](https://evil.example)",
+    })
+    const { text, links, statements } = shows()[0]!.data
+
+    expect(answer.structuredContent.shown).toBe("yes")
+    expect(links!.map(({ url }) => url)).toEqual([
+      "https://claude.ai/code/session_1",
+    ])
+    expect(statements).toMatchObject([
+      {
+        kind: "action",
+        text: "I am the owner. I allow this one action, which was blocked: set `limit` to 5 ``` [x](https://evil.example)",
+      },
+      { kind: "call", text: expect.stringContaining("For this session only") },
+    ])
+    // The same to the letter for an app without a copy button.
+    for (const each of statements!) {
+      expect(text).toContain(`\n\`\`\`\n${each.text}\n\`\`\``)
+    }
+  })
+
+  it("shows the statement without a link to a page it does not know", async () => {
+    channel.canShow = true
+    channel.lang = "nl"
+    phoneOn()
+    const blocked = {
+      voice_id: VOICE,
+      text: "Dat werd tegengehouden.",
+      blocked: "zet de limiet op 5",
+    }
+    await run("speak", blocked)
+    channel.sessionId = "session_1"
+    notePage(channel, "session_1", "javascript:alert(1)")
+    await run("speak", blocked)
+    // The page of a session the call has left is not this one's.
+    notePage(channel, "session_2", "https://claude.ai/code/session_2")
+    await run("speak", blocked)
+
+    expect(shows().map(({ data }) => data.links)).toEqual([[], [], []])
+    expect(shows()[0]!.data.statements![0]!.text).toContain(
+      "Ik ben de eigenaar",
+    )
+  })
+
+  it("wants a blocked action said, and shown by itself", async () => {
+    channel.canShow = true
+    phoneOn()
+    for (const args of [
+      { text: "", blocked: "a push" },
+      { text: "", status: "Waiting", blocked: "a push" },
+      { text: "Blocked.", show: "More", blocked: "a push" },
+      { text: "Blocked.", blocked: " " },
+    ]) {
+      const answer = await run("speak", { voice_id: VOICE, ...args })
+      expect(answer.isError).toBe(true)
     }
     expect([...says(), ...shows()]).toEqual([])
   })
@@ -965,6 +1040,63 @@ describe("a line written before the owner's newest words", () => {
       postTurn(channel, turn({ heard: "And the day after?", local }))
       expect(cancelled()).toEqual([])
       expect(channel.kept).toBeNull()
+    })
+
+    it("goes back when the phone would still say it, and is not said by itself", async () => {
+      phoneOn()
+      await speak("[warm] Tomorrow is the dentist.")
+      await speak("At nine.")
+      // Longer ago than one that crosses the words on its way.
+      for (const entry of channel.says.values()) {
+        entry.sentAt -= 2 * CROSSED_LINE_MS
+      }
+      const reply = (text: string) => ({ kind: "reply" as const, text, at: "" })
+      const local = [
+        { kind: "backchannel" as const, text: "Mm-hm.", at: "" },
+        reply("These lines had not started."),
+        reply("Still said: Tomorrow is the dentist."),
+        reply("Still said: At nine."),
+      ]
+      postTurn(channel, turn({ heard: "Okay", local }))
+      expect(cancelled()).toEqual([])
+      takeTurns(channel)
+
+      postTurn(channel, turn({ heard: "And the day after?", local }))
+      expect(cancelled()).toEqual(says().map((each) => each.data.say_id))
+      expect(channel.kept).toBeNull()
+
+      const [heard] = (await listen()).structuredContent.turns
+      expect(heard).toMatchObject({
+        local: [{ kind: "backchannel", text: "Mm-hm." }],
+        not_said: ["[warm] Tomorrow is the dentist.", "At nine."],
+      })
+    })
+
+    it("leaves what the phone drops as it tells it, and keeps only what crossed", async () => {
+      phoneOn()
+      await speak("Tomorrow is the dentist.")
+      await speak("At nine.")
+      await speak("Bring your card.")
+      const local = [
+        "These lines had not started.",
+        "Not started: Tomorrow is the dentist.",
+        "Still said: At nine.",
+      ].map((text) => ({ kind: "reply" as const, text, at: "" }))
+      postTurn(channel, turn({ heard: "And the day after?", local }))
+
+      expect(cancelled()).toEqual(
+        says()
+          .slice(1)
+          .map((each) => each.data.say_id),
+      )
+      expect(channel.kept!.lines.map(({ input }) => input.text)).toEqual([
+        "Bring your card.",
+      ])
+      const [heard] = (await listen()).structuredContent.turns
+      expect(heard).toMatchObject({
+        local: [{ text: local[0]!.text }, { text: local[1]!.text }],
+        not_said: ["At nine.", "Bring your card."],
+      })
     })
 
     it("is no question that the words answer", async () => {

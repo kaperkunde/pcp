@@ -49,6 +49,7 @@ import { hasReference } from "./schema-check"
 import { secretLiterals } from "./secret-literals"
 import { requireFeature } from "../edition"
 import { offServers } from "../off-servers"
+import { currentToolName } from "../voice/device/names"
 
 /**
  * What a wrapper is: its tools, each a program over the vault's other tools
@@ -568,17 +569,19 @@ export async function resolveDefinition(
       requireFeature(off)
     }
 
-    if (!schemas.has(toolKey(server.id, split.tool))) {
+    const name = currentToolName(server.kind, split.tool)
+
+    if (!schemas.has(toolKey(server.id, name))) {
       throw invalid(`${what}: ${split.slug} has no tool called ${split.tool}.`)
     }
 
-    const refused = reach?.(server, split.tool)
+    const refused = reach?.(server, name)
 
     if (refused) {
       throw invalid(`${what}: ${refused}`)
     }
 
-    return { serverId: server.id, tool: split.tool, server }
+    return { serverId: server.id, tool: name, server }
   }
 
   const names = new Set<string>()

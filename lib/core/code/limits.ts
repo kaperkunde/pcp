@@ -56,6 +56,11 @@ export const MAX_SLEEP_MS = 60_000
 export const MAX_WAITS_PER_RUN = 200
 /** Time the program itself spends computing, waiting on calls not counted. */
 export const RUN_CPU_MS = 15_000
+/**
+ * How long a program that was stopped has to end by itself (the engine asks
+ * between its steps) before its thread is ended for it.
+ */
+export const PROGRAM_STOP_GRACE_MS = 1_000
 /** How deep the program's own calls may nest. */
 export const RUN_STACK_BYTES = 1024 * 1024
 /** Tool calls one run may make. */
@@ -78,7 +83,8 @@ export const MAX_DECLARED_ARGS_CHARS = 2_000
 /**
  * How long the owner's yes to a declaration waits for the run it is for:
  * the same program with the same declaration, sent again through the same
- * entry by the same token. The first such run uses it; none after.
+ * entry by the same token. The first such run uses it, and none after,
+ * unless that run certainly did nothing (permissions.ts keepApprovedRun).
  */
 export const RUN_APPROVAL_MS = 30 * 60_000
 /** Tool calls of one run under way at the same time; the rest wait. */

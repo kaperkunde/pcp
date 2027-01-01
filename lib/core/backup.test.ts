@@ -127,6 +127,7 @@ import { ensureSealed } from "./sealing/convert"
 import { toolNamed, toolsWhere } from "./test-servers"
 import { readDevice } from "./voice/device/server"
 import { announce, signInPhone } from "./voice/fake-phone"
+import { endKnockTrust, readKnock, trustKnocks } from "./voice/knock-trust"
 
 // Export and restore against a scratch database: the file carries the
 // vault's rows as they are, a restore puts them back whole, and every way a
@@ -978,6 +979,25 @@ describe("restoring", { timeout: 60_000 }, () => {
     })
   })
 
+  it("never brings back a phone whose knocks were trusted", async () => {
+    const { ctx } = await populate()
+    const phone = await signInPhone(ctx)
+    await trustKnocks(ctx, phone.tokenId, { publicKey: "key" })
+    expect((await readKnock(ctx, phone.tokenId))?.state).toBe("on")
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    await endKnockTrust(ctx, phone.tokenId)
+
+    await restoreExport(
+      (await readExport(file, EXPORT_PASSWORD)).payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await readKnock(ctx, phone.tokenId)).toEqual({
+      state: "ask",
+      publicKey: null,
+    })
+  })
+
   it("carries the owner's phone, never one revoked since, and restores a file from before phones", async () => {
     const { ctx, token } = await populate()
     const { tokenId } = (await resolveApiToken(token))!
@@ -1729,6 +1749,54 @@ describe("restoring", { timeout: 60_000 }, () => {
     await expect(
       readExport(await encodeExport(broken, EXPORT_PASSWORD), EXPORT_PASSWORD),
     ).rejects.toThrow("a token is missing")
+  })
+
+  it("carries what a group keeps with its group, and refuses one no group keeps", async () => {
+    const { ctx, token } = await populate()
+    const { tokenId } = (await resolveApiToken(token))!
+    const { id: groupId } = await createTokenGroup(ctx, {
+      name: "Chats",
+      baseId: tokenId,
+    })
+    await runMemoryCommand(
+      { ctx, tokenId },
+      { command: "create", path: "/memories/@group/a.md", file_text: "Hi." },
+    )
+    await runSkillCommand(
+      { ctx, tokenId, skillIds: null },
+      {
+        command: "create",
+        path: "/skills/@group/diary/SKILL.md",
+        file_text: "---\nname: diary\ndescription: Keep a diary.\n---\nWrite.",
+      },
+    )
+    const before = [await listMemories(ctx), await listSkills(ctx)]
+    expect(before[1]![0]).toMatchObject({ visibility: "group", groupId })
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const { payload } = await readExport(file, EXPORT_PASSWORD)
+    await restoreExport(
+      payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect([await listMemories(ctx), await listSkills(ctx)]).toEqual(before)
+
+    for (const [groupIdNow, visibility] of [
+      [tokenId, "group"],
+      [groupId, "shared"],
+    ]) {
+      const broken = await openRaw(file, EXPORT_PASSWORD)
+      Object.assign((broken.tables.skills as Record<string, unknown>[])[0]!, {
+        groupId: groupIdNow,
+        visibility,
+      })
+      await expect(
+        readExport(
+          await encodeExport(broken, EXPORT_PASSWORD),
+          EXPORT_PASSWORD,
+        ),
+      ).rejects.toThrow(/group/)
+    }
   })
 
   it("refuses a file whose token sees a skill it does not carry", async () => {

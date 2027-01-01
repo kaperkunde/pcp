@@ -1,25 +1,28 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import {
-  chmodSync,
+  copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import type { Duplex } from "node:stream"
 
 import type { FakeRun } from "../ssh/fake-server"
 
 /**
  * A Docker (or Podman) for tests: the command the SSH test server gets is
- * run by a real sh, with a `docker` on its PATH that is a small Node
- * program recording each call's words and the env file it was handed, and
- * keeping containers in a JSON file. So quoting is tested against a real
+ * run by a real sh, with a `docker` on its PATH that hands each call's words
+ * to the test's process, which records them and the env file it was handed,
+ * and keeps the containers. So quoting is tested against a real
  * shell, and what reached the engine's command line against what PCP sent.
  * Never used outside tests.
  */
@@ -118,194 +121,483 @@ export type FakeDocker = {
   close: () => void
 }
 
-const PROGRAM = String.raw`
-const fs = require("node:fs")
-const file = process.env.FAKE_DOCKER_STATE
-const state = JSON.parse(fs.readFileSync(file, "utf8"))
-const args = process.argv.slice(2)
-state.calls.push(args)
-const save = () => fs.writeFileSync(file, JSON.stringify(state))
-const out = (text) => process.stdout.write(text)
-const fail = (text, code = 1) => { save(); process.stderr.write(text); process.exit(code) }
-const option = (name) => { const at = args.indexOf(name); return at === -1 ? null : args[at + 1] }
-const command = args[0]
+/**
+ * What `docker`, `podman`, `ss`, `curl` and `wget` are on the login's PATH:
+ * a few lines of sh that hand the words they got, exactly, to the test's
+ * process over file descriptor 3 (each ended by a NUL, which no word can
+ * hold, and their count first), then write what it answered and exit as it
+ * said. The programs themselves are the functions below. They were Node
+ * programs once, and starting Node for every call was over half of what the
+ * services' tests spent.
+ */
+const CLIENT = String.raw`#!/bin/sh
+if [ "$1" = cp ] && [ "$2" = - ]; then cat >"$FAKE_DOCKER_IO/in"; fi
+printf '%s\0' "$#" "${"$"}{0##*/}" "$PWD" "$@" >&3
+IFS= read -r code <&3 || exit 70
+if [ -s "$FAKE_DOCKER_IO/out" ]; then cat "$FAKE_DOCKER_IO/out"; fi
+if [ -s "$FAKE_DOCKER_IO/err" ]; then cat "$FAKE_DOCKER_IO/err" >&2; fi
+exit "$code"
+`
 
-if (command === "version") {
-  out(state.version + "\n")
-} else if (command === "pull") {
-  const image = args[args.length - 1]
-  if (state.failPull.includes(image)) fail("Error: pull access denied for " + image + "\n")
-  out(image + "\n")
-} else if (command === "build") {
-  if (state.failBuild) fail(state.failBuild + "\n")
-  const file = option("--file")
-  const iid = option("--iidfile")
-  const context = args[args.length - 1]
-  if (!fs.existsSync(file)) fail("Error: no such file " + file + "\n")
-  if (!fs.statSync(context).isDirectory()) fail("Error: context is no folder\n")
-  const buildArgs = []
-  args.forEach((word, at) => { if (word === "--build-arg") buildArgs.push(args[at + 1]) })
-  const walk = (dir, prefix) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(dir + "/" + entry.name, prefix + entry.name + "/") : [prefix + entry.name])
-  state.builds.push({ file, containerfile: fs.readFileSync(file, "utf8"), context, contextFiles: walk(context, "").sort(), tag: option("--tag"), buildArgs })
-  process.stdout.write("STEP 1/2: FROM scratch\n")
-  fs.writeFileSync(iid, "sha256:" + state.buildId)
-  if (!state.images.includes("sha256:" + state.buildId)) state.images.push("sha256:" + state.buildId)
-} else if (command === "rmi") {
-  const id = args[args.length - 1]
-  state.images = state.images.filter((each) => each !== id)
-  state.imagesRemoved.push(id)
-} else if (command === "image" && args[1] === "inspect" && args.includes("{{.Size}}")) {
-  const id = args[args.length - 1]
-  if (!state.images.includes(id)) fail("Error: No such image: " + id + "\n")
-  out(String(state.imageSize) + "\n")
-} else if (command === "image" && args[1] === "inspect" && args.includes("{{.Id}}")) {
-  const id = args[args.length - 1]
-  if (!state.images.includes(id)) fail("Error: No such image: " + id + "\n")
-  out(id + "\n")
-} else if (command === "image" && args[1] === "inspect") {
-  const source = args[args.length - 1]
-  const repo = source.replace(/:[^:/]+$/, "")
-  out(JSON.stringify([repo + "@" + state.digest]) + "\n")
-} else if (command === "run") {
-  const name = option("--name")
-  if (state.containers[name]) fail("Error: Conflict. The container name \"/" + name + "\" is already in use\n", 125)
-  const envPath = option("--env-file")
-  const env = fs.readFileSync(envPath, "utf8")
-  state.envFiles.push(env)
-  const publish = [], volumes = [], capAdd = [], devices = []
-  let at = 1, image = null
-  while (at < args.length) {
-    const word = args[at]
-    if (!word.startsWith("--")) { image = word; break }
-    if (word === "--publish") publish.push(args[at + 1])
-    if (word === "--volume") volumes.push(args[at + 1])
-    if (word === "--cap-add") capAdd.push(args[at + 1])
-    if (word === "--device") devices.push(args[at + 1])
-    at += word === "--detach" ? 1 : 2
+/** One program's call: its words, where it ran, and what reads its stdin. */
+type Call = {
+  program: string
+  args: string[]
+  cwd: string
+  stdin: () => Buffer
+}
+
+type Answer = { out?: string | Buffer; err?: string; code?: number }
+
+/** Ends a program with an error, as its process would. */
+class Failed extends Error {
+  constructor(
+    readonly text: string,
+    readonly code = 1,
+  ) {
+    super(text)
   }
-  const label = (option("--label") || "").replace(/^pcp\.service=/, "") || null
-  for (const mount of volumes) { const volume = mount.split(":")[0]; if (!state.volumes.includes(volume)) state.volumes.push(volume); fs.mkdirSync(require("node:path").join(require("node:path").dirname(file), "volumes", volume), { recursive: true }) }
-  const taken = publish.map((spec) => Number(spec.split(":").slice(-2, -1)[0])).find((port) => state.busyPorts.includes(port))
+}
+
+function fail(text: string, code?: number): never {
+  throw new Failed(text, code)
+}
+
+function answer(state: FakeDockerState, dir: string, call: Call): Answer {
+  try {
+    switch (call.program) {
+      case "ss":
+        return { out: listening(state) }
+      case "curl":
+      case "wget":
+        return download(state, call)
+      default:
+        return { out: engineCall(state, dir, call) }
+    }
+  } catch (error) {
+    return error instanceof Failed
+      ? { err: error.text, code: error.code }
+      : { err: `${String(error)}\n`, code: 1 }
+  }
+}
+
+function container(state: FakeDockerState, name: string): FakeContainer {
+  return state.containers[name] ?? fail(`Error: No such container: ${name}\n`)
+}
+
+/** The engine: changes `state` and answers what it writes. */
+function engineCall(
+  state: FakeDockerState,
+  dir: string,
+  { args, cwd, stdin }: Call,
+): string | Buffer {
+  state.calls.push(args)
+  const [command, second] = args
+  const last = args[args.length - 1] ?? ""
+  const option = (name: string): string | null => {
+    const at = args.indexOf(name)
+    return at === -1 ? null : (args[at + 1] ?? null)
+  }
+
+  switch (command) {
+    case "version":
+      return `${state.version}\n`
+
+    case "pull":
+      if (state.failPull.includes(last)) {
+        fail(`Error: pull access denied for ${last}\n`)
+      }
+      return `${last}\n`
+
+    case "build": {
+      if (state.failBuild) {
+        fail(`${state.failBuild}\n`)
+      }
+      const file = path.resolve(cwd, option("--file")!)
+      const context = path.resolve(cwd, last)
+      if (!existsSync(file)) {
+        fail(`Error: no such file ${file}\n`)
+      }
+      if (!statSync(context).isDirectory()) {
+        fail("Error: context is no folder\n")
+      }
+      const id = `sha256:${state.buildId}`
+      state.builds.push({
+        file,
+        containerfile: readFileSync(file, "utf8"),
+        context,
+        contextFiles: filesUnder(context).sort(),
+        tag: option("--tag"),
+        buildArgs: args.filter((_, at) => args[at - 1] === "--build-arg"),
+      })
+      writeFileSync(path.resolve(cwd, option("--iidfile")!), id)
+      if (!state.images.includes(id)) {
+        state.images.push(id)
+      }
+      return "STEP 1/2: FROM scratch\n"
+    }
+
+    case "rmi":
+      state.images = state.images.filter((each) => each !== last)
+      state.imagesRemoved.push(last)
+      return ""
+
+    case "image": {
+      if (second !== "inspect") {
+        break
+      }
+      const size = args.includes("{{.Size}}")
+      if (size || args.includes("{{.Id}}")) {
+        if (!state.images.includes(last)) {
+          fail(`Error: No such image: ${last}\n`)
+        }
+        return `${size ? state.imageSize : last}\n`
+      }
+      const repo = last.replace(/:[^:/]+$/, "")
+      return `${JSON.stringify([`${repo}@${state.digest}`])}\n`
+    }
+
+    case "run":
+      return runContainer(state, dir, args, cwd, option)
+
+    case "inspect": {
+      const c =
+        state.containers[last] ?? fail(`Error: No such object: ${last}\n`)
+      const status = {
+        Status: c.state,
+        Running: c.state === "running",
+        StartedAt: "2026-10-29T10:00:00Z",
+        ExitCode: c.exitCode,
+        Error: "",
+        ...(c.health ? { Health: { Status: c.health } } : {}),
+      }
+      const imageId = c.image.startsWith("sha256:")
+        ? c.image
+        : `sha256:${"f".repeat(64)}`
+      const labels = c.label ? { "pcp.service": c.label } : {}
+      return `${JSON.stringify([status, c.image, labels, imageId])}\n`
+    }
+
+    case "logs":
+      container(state, last)
+      return state.logs
+
+    case "start":
+    case "restart":
+    case "stop": {
+      const c = container(state, last)
+      c.state = command === "stop" ? "exited" : "running"
+      c.exitCode = 0
+      return ""
+    }
+
+    case "rm":
+      container(state, last)
+      if (state.failRm) {
+        fail(`${state.failRm}\n`)
+      }
+      delete state.containers[last]
+      return ""
+
+    case "volume":
+      if (second === "rm") {
+        if (state.failVolumeRm) {
+          fail(`${state.failVolumeRm}\n`)
+        }
+        for (const volume of args.slice(2)) {
+          if (!state.volumes.includes(volume)) {
+            fail(`Error: No such volume: ${volume}\n`)
+          }
+          state.volumes = state.volumes.filter((each) => each !== volume)
+          state.volumesRemoved.push(volume)
+        }
+        return ""
+      }
+      if (second === "inspect") {
+        if (!state.volumes.includes(last)) {
+          fail(`Error: No such volume: ${last}\n`)
+        }
+        return `${JSON.stringify([{ Name: last }])}\n`
+      }
+      break
+
+    case "cp":
+      return copy(state, dir, args, stdin)
+  }
+
+  return fail(`unknown command ${command}\n`)
+}
+
+function filesUnder(dir: string, prefix = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? filesUnder(path.join(dir, entry.name), `${prefix}${entry.name}/`)
+      : [prefix + entry.name],
+  )
+}
+
+function runContainer(
+  state: FakeDockerState,
+  dir: string,
+  args: string[],
+  cwd: string,
+  option: (name: string) => string | null,
+): string {
+  const name = option("--name")!
+  if (state.containers[name]) {
+    fail(
+      `Error: Conflict. The container name "/${name}" is already in use\n`,
+      125,
+    )
+  }
+
+  const env = readFileSync(path.resolve(cwd, option("--env-file")!), "utf8")
+  state.envFiles.push(env)
+
+  const given: Record<string, string[]> = {
+    "--publish": [],
+    "--volume": [],
+    "--cap-add": [],
+    "--device": [],
+  }
+  let at = 1
+  while (at < args.length && args[at]!.startsWith("--")) {
+    given[args[at]!]?.push(args[at + 1]!)
+    at += args[at] === "--detach" ? 1 : 2
+  }
+  const publish = given["--publish"]!
+  const volumes = given["--volume"]!
+
+  for (const mount of volumes) {
+    const volume = mount.split(":")[0]!
+    if (!state.volumes.includes(volume)) {
+      state.volumes.push(volume)
+    }
+    mkdirSync(path.join(dir, "volumes", volume), { recursive: true })
+  }
+
+  const made: FakeContainer = {
+    name,
+    image: args[at]!,
+    label: (option("--label") ?? "").replace(/^pcp\.service=/, "") || null,
+    state: "created",
+    exitCode: 0,
+    health: null,
+    args: args.slice(at + 1),
+    publish,
+    volumes,
+    capAdd: given["--cap-add"]!,
+    devices: given["--device"]!,
+    env,
+  }
+  state.containers[name] = made
+
+  const taken = publish
+    .map((spec) => Number(spec.split(":").slice(-2, -1)[0]))
+    .find((port) => state.busyPorts.includes(port))
   if (taken !== undefined) {
-    state.containers[name] = { name, image, label, state: "created", exitCode: 0, health: null, args: args.slice(at + 1), publish, volumes, capAdd, devices, env }
-    fail("Error: cannot listen on the TCP port: listen tcp4 127.0.0.1:" + taken + ": bind: address already in use\n", 126)
+    fail(
+      `Error: cannot listen on the TCP port: listen tcp4 127.0.0.1:${taken}: bind: address already in use\n`,
+      126,
+    )
   }
   if (state.runFailsAfterCreate) {
-    state.containers[name] = { name, image, label, state: "created", exitCode: 0, health: null, args: args.slice(at + 1), publish, volumes, capAdd, devices, env }
-    fail(state.runFailsAfterCreate + "\n", 125)
+    fail(`${state.runFailsAfterCreate}\n`, 125)
   }
-  state.containers[name] = { name, image, label, state: state.runState, exitCode: state.runState === "exited" ? 1 : 0, health: state.runHealth, args: args.slice(at + 1), publish, volumes, capAdd, devices, env }
-  out("c0ffee\n")
-} else if (command === "inspect") {
-  const name = args[args.length - 1]
-  const c = state.containers[name]
-  if (!c) fail("Error: No such object: " + name + "\n")
-  const s = { Status: c.state, Running: c.state === "running", StartedAt: "2026-10-29T10:00:00Z", ExitCode: c.exitCode, Error: "" }
-  if (c.health) s.Health = { Status: c.health }
-  const imageId = c.image.startsWith("sha256:") ? c.image : "sha256:" + "f".repeat(64)
-  out(JSON.stringify([s, c.image, c.label ? { "pcp.service": c.label } : {}, imageId]) + "\n")
-} else if (command === "logs") {
-  const name = args[args.length - 1]
-  if (!state.containers[name]) fail("Error: No such container: " + name + "\n")
-  out(state.logs)
-} else if (command === "start" || command === "restart") {
-  const c = state.containers[args[args.length - 1]]
-  if (!c) fail("Error: No such container\n")
-  c.state = "running"; c.exitCode = 0
-} else if (command === "stop") {
-  const c = state.containers[args[args.length - 1]]
-  if (!c) fail("Error: No such container\n")
-  c.state = "exited"; c.exitCode = 0
-} else if (command === "rm") {
-  const name = args[args.length - 1]
-  if (!state.containers[name]) fail("Error: No such container: " + name + "\n")
-  if (state.failRm) fail(state.failRm + "\n")
-  delete state.containers[name]
-} else if (command === "volume" && args[1] === "rm") {
-  if (state.failVolumeRm) fail(state.failVolumeRm + "\n")
-  for (const volume of args.slice(2)) {
-    if (!state.volumes.includes(volume)) fail("Error: No such volume: " + volume + "\n")
-    state.volumes = state.volumes.filter((each) => each !== volume)
-    state.volumesRemoved.push(volume)
-  }
-} else if (command === "volume" && args[1] === "inspect") {
-  const volume = args[args.length - 1]
-  if (!state.volumes.includes(volume)) fail("Error: No such volume: " + volume + "\n")
-  out(JSON.stringify([{ Name: volume }]) + "\n")
-} else if (command === "cp") {
-  // A container's volumes are folders of the fake's own (volumes/<name>),
-  // and the tar streams the machine's own tar: what PCP builds and reads
-  // is tested against a real one.
-  const child = require("node:child_process")
-  const path = require("node:path")
-  const root = path.join(path.dirname(file), "volumes")
-  const resolve = (spec) => {
+
+  made.state = state.runState
+  made.exitCode = state.runState === "exited" ? 1 : 0
+  made.health = state.runHealth
+  return "c0ffee\n"
+}
+
+/**
+ * `cp` in and out. A container's volumes are folders of the fake's own
+ * (volumes/<name>), and the tar streams the machine's own tar: what PCP
+ * builds and reads is tested against a real one.
+ */
+function copy(
+  state: FakeDockerState,
+  dir: string,
+  args: string[],
+  stdin: () => Buffer,
+): string | Buffer {
+  const resolve = (spec: string) => {
     const at = spec.indexOf(":")
     const name = spec.slice(0, at)
     const inner = spec.slice(at + 1)
-    const c = state.containers[name]
-    if (!c) fail("Error: No such container: " + name + "\n")
-    for (const mount of c.volumes) {
-      const [volume, mounted] = mount.split(":")
-      if (inner === mounted || inner.startsWith(mounted + "/")) {
-        fs.mkdirSync(path.join(root, volume), { recursive: true })
-        return { name, inner, where: path.join(root, volume, inner.slice(mounted.length)) }
+
+    for (const mount of container(state, name).volumes) {
+      const [volume, mounted] = mount.split(":") as [string, string]
+      if (inner === mounted || inner.startsWith(`${mounted}/`)) {
+        const root = path.join(dir, "volumes", volume)
+        mkdirSync(root, { recursive: true })
+        return {
+          name,
+          inner,
+          where: path.join(root, inner.slice(mounted.length)),
+        }
       }
     }
-    fail("Error: the fake keeps files in volumes only, not at " + inner + "\n")
+    return fail(
+      `Error: the fake keeps files in volumes only, not at ${inner}\n`,
+    )
   }
-  const there = (where) => { try { fs.lstatSync(where); return true } catch { return false } }
+  const tar = (words: string[], input?: Buffer): Buffer => {
+    const made = spawnSync("tar", words, {
+      input,
+      maxBuffer: 1024 * 1024 * 1024,
+    })
+    if (made.status !== 0) {
+      fail(`Error: ${String(made.stderr)}`)
+    }
+    return made.stdout
+  }
+
   if (args[1] === "-") {
-    const target = resolve(args[2])
-    if (!there(target.where) || !fs.statSync(target.where).isDirectory()) fail("Error: No such container:path: " + args[2] + "\n")
-    const input = fs.readFileSync(0)
+    const target = resolve(args[2]!)
+    if (!statSync(target.where, { throwIfNoEntry: false })?.isDirectory()) {
+      fail(`Error: No such container:path: ${args[2]}\n`)
+    }
+    const input = stdin()
     state.copiedIn.push({ to: target.inner, bytes: input.length })
-    const made = child.spawnSync("tar", ["-x", "-f", "-", "-C", target.where, "--no-same-owner"], { input })
-    if (made.status !== 0) fail("Error: " + String(made.stderr))
-  } else {
-    const source = resolve(args[1])
-    if (!there(source.where)) fail("Error response from daemon: Could not find the file " + source.inner + " in container " + source.name + "\n")
-    const made = child.spawnSync("tar", ["-c", "-f", "-", "-C", path.dirname(source.where), path.basename(source.where)], { maxBuffer: 1024 * 1024 * 1024 })
-    if (made.status !== 0) fail("Error: " + String(made.stderr))
-    save()
-    process.stdout.write(made.stdout)
-    return
+    tar(["-x", "-f", "-", "-C", target.where, "--no-same-owner"], input)
+    return ""
   }
-} else {
-  fail("unknown command " + command + "\n")
+
+  const source = resolve(args[1]!)
+  if (!lstatSync(source.where, { throwIfNoEntry: false })) {
+    fail(
+      `Error response from daemon: Could not find the file ${source.inner} in container ${source.name}\n`,
+    )
+  }
+  return tar([
+    "-c",
+    "-f",
+    "-",
+    "-C",
+    path.dirname(source.where),
+    path.basename(source.where),
+  ])
 }
-save()
-`
 
 /**
  * ss for tests: the listening TCP ports of the fake host, as `ss -Hltn`
  * writes them: the busy ports a test set (the fake does not make a
  * container's own ports busy: tests launch several on one port).
  */
-const SS = String.raw`
-const fs = require("node:fs")
-const state = JSON.parse(fs.readFileSync(process.env.FAKE_DOCKER_STATE, "utf8"))
-for (const port of state.busyPorts) process.stdout.write("LISTEN 0 4096 0.0.0.0:" + port + " 0.0.0.0:*\n")
-`
+function listening(state: FakeDockerState): string {
+  return state.busyPorts
+    .map((port) => `LISTEN 0 4096 0.0.0.0:${port} 0.0.0.0:*\n`)
+    .join("")
+}
 
 /**
  * curl and wget for tests: each records the address it was given and hands
  * over the test's tarball (state.tarball), as GitHub would.
  */
-const DOWNLOADER = String.raw`
-const fs = require("node:fs")
-const path = require("node:path")
-const file = process.env.FAKE_DOCKER_STATE
-const state = JSON.parse(fs.readFileSync(file, "utf8"))
-const args = process.argv.slice(2)
-const program = path.basename(process.argv[1])
-const url = args[args.length - 1]
-state.downloads.push({ program, url, args })
-fs.writeFileSync(file, JSON.stringify(state))
-const at = args.indexOf(program === "curl" ? "-o" : "-O")
-if (!state.tarball || !url.startsWith("https://")) { process.stderr.write(program + ": (22) The requested URL returned error: 404\n"); process.exit(22) }
-fs.copyFileSync(state.tarball, args[at + 1])
-`
+function download(
+  state: FakeDockerState,
+  { program, args, cwd }: Call,
+): Answer {
+  const url = args[args.length - 1] ?? ""
+  state.downloads.push({ program, url, args })
+
+  if (!state.tarball || !url.startsWith("https://")) {
+    fail(`${program}: (22) The requested URL returned error: 404\n`, 22)
+  }
+
+  const at = args.indexOf(program === "curl" ? "-o" : "-O")
+  copyFileSync(state.tarball, path.resolve(cwd, args[at + 1]!))
+  return {}
+}
+
+/**
+ * Runs a command as the login shell would, and answers the programs it
+ * calls (CLIENT) one after the other, as a script calls them.
+ */
+async function runInShell(
+  command: string,
+  stdin: Buffer,
+  {
+    dir,
+    env,
+    answerCall,
+  }: {
+    dir: string
+    env: Record<string, string>
+    answerCall: (call: Call) => Answer
+  },
+): Promise<{ stdout: Buffer; stderr: Buffer; exitCode: number }> {
+  const io = mkdtempSync(path.join(dir, "io-"))
+
+  try {
+    return await new Promise((resolve, reject) => {
+      const child = spawn("/bin/sh", ["-c", command], {
+        cwd: dir,
+        env: { ...env, FAKE_DOCKER_IO: io } as unknown as NodeJS.ProcessEnv,
+        timeout: 20_000,
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
+      })
+      const stdout: Buffer[] = []
+      const stderr: Buffer[] = []
+      const calls = child.stdio[3] as Duplex
+      let asked = Buffer.alloc(0)
+
+      child.stdout!.on("data", (data: Buffer) => stdout.push(data))
+      child.stderr!.on("data", (data: Buffer) => stderr.push(data))
+      // A command that reads none of its standard input, or ends before its
+      // answer, is no failure of the test's.
+      child.stdin!.on("error", () => {})
+      calls.on("error", () => {})
+
+      calls.on("data", (data: Buffer) => {
+        asked = Buffer.concat([asked, data])
+        const words = asked.toString("utf8").split("\0")
+        // The count, the program, its folder, its words, and what follows
+        // the last NUL.
+        if (words.length < 2 || words.length < Number(words[0]) + 4) {
+          return
+        }
+        asked = Buffer.alloc(0)
+
+        // The test ended, and its folder went, with the command under way.
+        if (!existsSync(io)) {
+          child.kill()
+          return
+        }
+
+        const [, program, cwd, ...args] = words.slice(0, -1) as [
+          string,
+          string,
+          string,
+          ...string[],
+        ]
+        const { out, err, code } = answerCall({
+          program,
+          args,
+          cwd,
+          stdin: () => readFileSync(path.join(io, "in")),
+        })
+        writeFileSync(path.join(io, "out"), out ?? "")
+        writeFileSync(path.join(io, "err"), err ?? "")
+        calls.write(`${code ?? 0}\n`)
+      })
+
+      child.on("error", reject)
+      child.on("close", (exitCode) =>
+        resolve({
+          stdout: Buffer.concat(stdout),
+          stderr: Buffer.concat(stderr),
+          exitCode: exitCode ?? 1,
+        }),
+      )
+      child.stdin!.end(stdin)
+    })
+  } finally {
+    rmSync(io, { recursive: true, force: true })
+  }
+}
 
 /**
  * A repository's tarball at a commit as GitHub's codeload serves it: every
@@ -354,7 +646,6 @@ export function startFakeDocker({
   const bin = path.join(dir, "bin")
   const basics = path.join(dir, "basics")
   const tmp = path.join(dir, "tmp")
-  const stateFile = path.join(dir, "state.json")
   mkdirSync(bin)
   mkdirSync(basics)
   mkdirSync(tmp)
@@ -381,21 +672,12 @@ export function startFakeDocker({
     }
   }
 
-  const script = path.join(bin, engine)
-  writeFileSync(script, `#!${process.execPath}\n${PROGRAM}`)
-  chmodSync(script, 0o755)
-
-  writeFileSync(path.join(bin, "ss"), `#!${process.execPath}\n${SS}`)
-  chmodSync(path.join(bin, "ss"), 0o755)
-
-  // A test takes either away by deleting it (`withoutDownloader`).
-  for (const downloader of ["curl", "wget"]) {
-    const file = path.join(bin, downloader)
-    writeFileSync(file, `#!${process.execPath}\n${DOWNLOADER}`)
-    chmodSync(file, 0o755)
+  // A test takes a program away by deleting it (`withoutDownloader`).
+  for (const program of [engine, "ss", "curl", "wget"]) {
+    writeFileSync(path.join(bin, program), CLIENT, { mode: 0o755 })
   }
 
-  const initial: FakeDockerState = {
+  const state: FakeDockerState = {
     version: "27.3.1",
     containers: {},
     runState: "running",
@@ -421,48 +703,37 @@ export function startFakeDocker({
     imagesRemoved: [],
     copiedIn: [],
   }
-  writeFileSync(stateFile, JSON.stringify(initial))
-
-  const read = (): FakeDockerState =>
-    JSON.parse(readFileSync(stateFile, "utf8")) as FakeDockerState
   const commands: string[] = []
+  let closed = false
 
   return {
     commands,
     run: (command, stdin) => {
       commands.push(command)
+
+      if (closed) {
+        return { stderr: "the fake engine is closed\n", exitCode: 1 }
+      }
+
       // The login shell: sh, with only the fake engine and the basics on
       // its PATH.
-      const result = spawnSync("/bin/sh", ["-c", command], {
-        input: stdin,
-        cwd: dir,
-        env: {
-          PATH: `${bin}:${basics}`,
-          TMPDIR: tmp,
-          FAKE_DOCKER_STATE: stateFile,
-        } as unknown as NodeJS.ProcessEnv,
-        timeout: 20_000,
-        // A file copied out with cp comes back whole.
-        maxBuffer: 64 * 1024 * 1024,
+      return runInShell(command, stdin, {
+        dir,
+        env: { PATH: `${bin}:${basics}`, TMPDIR: tmp },
+        answerCall: (call) => answer(state, dir, call),
       })
-
-      return {
-        stdout: result.stdout ?? "",
-        stderr: result.stderr ?? "",
-        exitCode: result.status ?? 1,
-      }
     },
-    state: read,
-    update: (change) => {
-      const state = read()
-      change(state)
-      writeFileSync(stateFile, JSON.stringify(state))
-    },
+    // A copy: what a test read stays as it was.
+    state: () => structuredClone(state),
+    update: (change) => change(state),
     leftovers: () => readdirSync(tmp),
     dir,
     volumeDir: (volume) => path.join(dir, "volumes", volume),
     withoutDownloader: (program) => rmSync(path.join(bin, program)),
     withoutSs: () => rmSync(path.join(bin, "ss")),
-    close: () => rmSync(dir, { recursive: true, force: true }),
+    close: () => {
+      closed = true
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    },
   }
 }

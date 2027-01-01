@@ -13,6 +13,7 @@ import {
   checkServiceImage,
   giveServiceAccess,
   launchService,
+  publishService,
   readServiceLogs,
   relaunchService,
   readServiceStatus,
@@ -20,6 +21,7 @@ import {
   removeService,
   runServiceAction,
   takeServiceAccess,
+  unpublishService,
   updateService,
 } from "@/lib/core/upstream"
 import {
@@ -205,6 +207,35 @@ export async function takeServiceAccessAction(
 
   revalidate(id)
   revalidatePath("/tokens")
+  return result
+}
+
+/**
+ * The owner's switch for a service's public address
+ * (services/publication.ts): on only once they ticked what it opens.
+ */
+export async function setServicePublicAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const id = field(formData, "id")
+  const publicUrl = await publicUrlFor(ctx)
+
+  const result = await guarded(async () => {
+    if (field(formData, "public") !== "on") {
+      return { message: await unpublishService(ctx, id) }
+    }
+
+    if (field(formData, "understood") !== "on") {
+      throw invalid("Tick that you know who can use it then.")
+    }
+
+    await publishService(ctx, id, { publicUrl })
+    return { message: "It is public now, at the address above." }
+  })
+
+  revalidate(id)
   return result
 }
 

@@ -209,8 +209,8 @@ importers:
         specifier: 0.2.1
         version: 0.2.1(react@19.3.1)
       '@kaperkunde/pcpgg-protocol':
-        specifier: 0.2.4
-        version: 0.2.4
+        specifier: 0.3.0
+        version: 0.3.0
       '@kaperkunde/security':
         specifier: 0.7.0
         version: 0.7.0
@@ -269,8 +269,8 @@ importers:
         specifier: ^4.6.2
         version: 4.6.2
       nodemailer:
-        specifier: ^10.6.11
-        version: 10.6.11
+        specifier: ^11.4.1
+        version: 11.4.1
       patchright-core:
         specifier: 1.66.1
         version: 1.66.1
@@ -321,8 +321,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@kaperkunde/config':
-        specifier: 1.0.1
-        version: 1.0.1(@playwright/test@1.66.1)(eslint-config-next@16.5.3(@typescript-eslint/parser@8.72.1(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(eslint-config-prettier@10.2.0(eslint@10.17.0(jiti@2.7.0)))(eslint@10.17.0(jiti@2.7.0))(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.3.1(@types/node@24.19.5)(jiti@2.7.0)(yaml@2.9.1)))
+        specifier: 1.2.1
+        version: 1.2.1(@playwright/test@1.66.1)(eslint-config-next@16.5.3(@typescript-eslint/parser@8.72.1(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(eslint-config-prettier@10.2.0(eslint@10.17.0(jiti@2.7.0)))(eslint@10.17.0(jiti@2.7.0))(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.3.1(@types/node@24.19.5)(jiti@2.7.0)(yaml@2.9.1)))
       '@playwright/test':
         specifier: 1.66.1
         version: 1.66.1
@@ -693,8 +693,8 @@ packages:
     resolution: {integrity: sha512-q8xHuoQLCzkWM+T/Ijlb8QZV7YHOLVhTrI4kNLLTtW4q3eiOLViIHCXgxe0tmtgSIJM74HhXpebWtdNVvFwtEw==}
     engines: {node: '>=22'}
 
-  '@kaperkunde/config@1.0.1':
-    resolution: {integrity: sha512-2E4oQfR43yPty3bIaeo7nsxlISVMRXhaL3lo6guyqvo0ZdksgQ6uNi+28YWnmphxTZ1Wp+dqDWWWC4Lxug5jPg==}
+  '@kaperkunde/config@1.2.1':
+    resolution: {integrity: sha512-aNyYY92AzTuG0tb55SF13lYwbihH78lh+m52CEa2STw6ICFtwFE95D/vKsmc3GlMo5AGV1WDLKLBBp8q66DXVA==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -753,8 +753,8 @@ packages:
       react:
         optional: true
 
-  '@kaperkunde/pcpgg-protocol@0.2.4':
-    resolution: {integrity: sha512-OlaXV6+lddMsABpPgO0Se1J9/uwG11ny81DTB5uAoTQsbv3DgNYjrOpFDwv3SckMPfi8HIzsfJrc9PsHoKPMfQ==}
+  '@kaperkunde/pcpgg-protocol@0.3.0':
+    resolution: {integrity: sha512-h4uoC51J8L21SnNyNs3p/qWqg3yRBQwtPFmne0NeYXCBc/kCmHKk4+Mu8FQ1DLzLEVluZh4b4W1nC1ZFWVLeqA==}
     engines: {node: '>=24'}
 
   '@kaperkunde/security@0.7.0':
@@ -3346,8 +3346,8 @@ packages:
     resolution: {integrity: sha512-PfvofsGQ+MiOQIPkX9fU8ELUWmy5zL74CdQaph/ismKszfFkfwXaw0cGiwbwym2hT9k5+mdyl8O5WQ1MD8EHmA==}
     engines: {node: '>=18'}
 
-  nodemailer@10.6.11:
-    resolution: {integrity: sha512-Y5u2wkYQx/PmCG7UdN35eBSbp6SZV4fk59TRmgSWtqDFgoSZyOJI1tbCeCmyTUQGq/tmlS4Wl2an/reKg/g71Q==}
+  nodemailer@11.4.1:
+    resolution: {integrity: sha512-Vfj6SpGMgdMBoWm9YD3Z90aNNc8Aln5fUYFeaBebKzcAsgTJ1oBqqW/QqtQOHVbBlyMkl+6W/1ms2B7tz7K+zg==}
     engines: {node: '>=20.0.0'}
 
   npm-run-path@4.0.1:
@@ -4700,7 +4700,7 @@ snapshots:
       cockatiel: 4.0.0
       p-queue: 10.0.0
 
-  '@kaperkunde/config@1.0.1(@playwright/test@1.66.1)(eslint-config-next@16.5.3(@typescript-eslint/parser@8.72.1(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(eslint-config-prettier@10.2.0(eslint@10.17.0(jiti@2.7.0)))(eslint@10.17.0(jiti@2.7.0))(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.3.1(@types/node@24.19.5)(jiti@2.7.0)(yaml@2.9.1)))':
+  '@kaperkunde/config@1.2.1(@playwright/test@1.66.1)(eslint-config-next@16.5.3(@typescript-eslint/parser@8.72.1(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0)))(eslint-config-prettier@10.2.0(eslint@10.17.0(jiti@2.7.0)))(eslint@10.17.0(jiti@2.7.0))(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.3.1(@types/node@24.19.5)(jiti@2.7.0)(yaml@2.9.1)))':
     optionalDependencies:
       '@playwright/test': 1.66.1
       eslint: 10.17.0(jiti@2.7.0)
@@ -4727,7 +4727,7 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@kaperkunde/pcpgg-protocol@0.2.4':
+  '@kaperkunde/pcpgg-protocol@0.3.0':
     dependencies:
       '@kaperkunde/security': 0.7.0
       ws: 8.23.4
@@ -7322,7 +7322,7 @@ snapshots:
 
   node-releases@2.0.65: {}
 
-  nodemailer@10.6.11: {}
+  nodemailer@11.4.1: {}
 
   npm-run-path@4.0.1:
     dependencies:

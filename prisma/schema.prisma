@@ -46,7 +46,7 @@ model Vault {
   callRecords          CallRecord[]
   supportReports       SupportReport[]
   fileLinks            FileLink[]
-  hostedPages HostedPage[]
+  hostedPages          HostedPage[]
   uploadLinks          UploadLink[]
   browserProfile       BrowserProfile?
   browserPersistent    BrowserPersistentProfile?
@@ -205,6 +205,13 @@ model ApiToken {
   /// the owner's confirmed approval of the sign-in or the switch on the
   /// token's page.
   voiceKeys            Boolean   @default(false) @map("voice_keys")
+  /// The public key whose signed knocks the owner lets answer a request
+  /// (lib/core/voice/knock-trust.ts): AES-256-GCM under the vault's data key
+  /// with "api_token:<id>:knock" as associated data, so nobody without the
+  /// vault's key can put another in its place. Null while none is trusted.
+  knockKey             Bytes?    @map("knock_key")
+  /// The owner refused this phone's knocks, or took them away.
+  knockOff             Boolean   @default(false) @map("knock_off")
   /// The server (mcp_server, kind `device`) with this phone's own tools; null
   /// until it announced itself. A plain id: a relation would rebuild the table.
   deviceServerId       String?   @map("device_server_id")
@@ -227,16 +234,19 @@ model ApiToken {
   toolGroupAccess    ApiTokenToolGroupAccess[]
   folderLevels       FolderLevel[]
   permissionRequests PermissionRequest[]
-  memories           Memory[]
-  privateSkills      Skill[]
+  memories           Memory[]                  @relation("MemoryToken")
+  groupMemories      Memory[]                  @relation("MemoryGroup")
+  privateSkills      Skill[]                   @relation("SkillToken")
+  groupSkills        Skill[]                   @relation("SkillGroup")
   webFetchRules      WebFetchRule[]
   toolResults        ToolResult[]
   callRecords        CallRecord[]
   fileLinks          FileLink[]
-  hostedPages HostedPage[]
+  hostedPages        HostedPage[]
   uploadLinks        UploadLink[]
   oauthCredentials   OAuthCredential[]
   toolAllowances     ApiTokenToolAllowance[]
+  sessionAllowances  ApiTokenSessionAllowance[]
   siteAllowances     ApiTokenSiteAllowance[]
   secretAllowances   ApiTokenSecretAllowance[]
 
@@ -315,6 +325,32 @@ model ApiTokenToolAllowance {
   @@id([tokenId, serverId, toolName])
   @@index([until])
   @@map("api_token_tool_allowance")
+}
+
+/// A tool the owner allowed one session of a token for a while ("Allow for
+/// this session" on a request, lib/core/allowances.ts): as
+/// ApiTokenToolAllowance, for that session's calls alone.
+model ApiTokenSessionAllowance {
+  tokenId   String    @map("token_id")
+  token     ApiToken  @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  /// The session, as asked_by names it (clients/askers.ts): a hash, never
+  /// the handle or id it goes by.
+  session   String
+  serverId  String    @map("server_id")
+  server    McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// The tool's name as a keyed hash under the vault's key, bound to the
+  /// server.
+  toolName  String    @map("tool_name")
+  /// The tool's name, AES-256-GCM under the vault's data key with
+  /// "api_token_session_allowance:<token id>:<session>:<server id>:<name hash>"
+  /// as associated data.
+  sealed    Bytes
+  until     DateTime
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@id([tokenId, session, serverId, toolName])
+  @@index([until])
+  @@map("api_token_session_allowance")
 }
 
 /// A site the owner allowed one token for a while, for web fetch and the
@@ -591,8 +627,11 @@ model PermissionRequest {
   /// assistant took it back) | closed (a hand-over's tab closed first)
   status               String            @default("pending")
   /// Where the owner answered: app | form | url | web; agent when the
-  /// owner's AI agent allowed a call at Agent approves (#237)
+  /// owner's AI agent allowed a call at Agent approves (#237); knock when
+  /// they knocked on a phone they trust (lib/core/voice/knock.ts)
   via                  String?
+  /// knock: that phone's token. A plain id: a relation would rebuild the table.
+  knockedBy            String?           @map("knocked_by")
   /// The result text, clipped, encrypted with "permission_request:<id>:result".
   resultCiphertext     Bytes?            @map("result_ciphertext")
   resultIsError        Boolean           @default(false) @map("result_is_error")
@@ -622,6 +661,19 @@ model PermissionRequest {
   /// data key with "permission_request:<id>:folder" as associated data.
   /// Null for a call no folder's level asks about.
   folderCiphertext     Bytes?            @map("folder_ciphertext")
+  /// Which session of the token asked (clients/askers.ts), as "conversation:"
+  /// or "connection:" and a hash of the id its client sent, or "session:" and
+  /// a hash of the handle PCP gave it. Null when the client gives nothing to
+  /// tell by, or several sessions asked the same.
+  askedBy              String?           @map("asked_by")
+  /// What the assistant said the call is for (ask-why.ts), AES-256-GCM under
+  /// the vault's data key with "permission_request:<id>:why" as associated
+  /// data. Null when it said nothing.
+  whyCiphertext        Bytes?            @map("why_ciphertext")
+  /// That session's app, in its own words, and when it was first seen, as
+  /// JSON, AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:asker" as associated data.
+  askerCiphertext      Bytes?            @map("asker_ciphertext")
   createdAt            DateTime          @default(now()) @map("created_at")
   expiresAt            DateTime          @map("expires_at")
   decidedAt            DateTime?         @map("decided_at")
@@ -701,10 +753,16 @@ model Memory {
   /// The token that wrote it. Null for the owner's own, and once the token
   /// is deleted: the memory stays, it is the owner's.
   tokenId    String?   @map("token_id")
-  token      ApiToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  token      ApiToken? @relation("MemoryToken", fields: [tokenId], references: [id], onDelete: SetNull)
+  /// The group of tokens (an api_token row with is_group) that keeps a group
+  /// memory: its members read and write it without asking. Null for any
+  /// other, and once the group is deleted: the memory stays, the owner's
+  /// alone.
+  groupId    String?   @map("group_id")
+  group      ApiToken? @relation("MemoryGroup", fields: [groupId], references: [id], onDelete: SetNull)
   /// assistant | owner
   author     String    @default("assistant")
-  /// private | shared
+  /// private | group | shared
   visibility String    @default("private")
   /// Read in every conversation: its text goes into the gateway's
   /// instructions. Only the owner sets it, and an assistant's change to one
@@ -718,6 +776,7 @@ model Memory {
 
   @@index([vaultId, visibility])
   @@index([tokenId])
+  @@index([groupId])
   @@map("memory")
 }
 
@@ -731,19 +790,25 @@ model Skill {
   vault        Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
   /// owner | assistant: who wrote the text as it is now.
   author       String    @default("owner")
-  /// shared | private. A shared skill is seen by the tokens the owner
+  /// shared | group | private. A shared skill is seen by the tokens the owner
   /// chooses (allSkills, ApiTokenSkill); a private one only by the token
   /// that keeps it (`tokenId`), which writes it without asking, and by the
-  /// owner. A private one is never in a linked repository.
+  /// owner; a group one by the tokens of the group that keeps it
+  /// (`groupId`), which write it without asking. Only a shared one is ever in
+  /// a linked repository.
   visibility   String    @default("shared")
   /// The token a private skill is kept by. Null for a shared skill, and for
   /// a private one once its token is deleted: it stays, the owner's alone,
   /// seen by no token.
   tokenId      String?   @map("token_id")
-  token        ApiToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  token        ApiToken? @relation("SkillToken", fields: [tokenId], references: [id], onDelete: SetNull)
+  /// The group of tokens a group skill is kept by. Null for any other, and
+  /// once the group is deleted: it stays, the owner's alone.
+  groupId      String?   @map("group_id")
+  group        ApiToken? @relation("SkillGroup", fields: [groupId], references: [id], onDelete: SetNull)
   /// The name, description, version, body, tools and files as JSON,
   /// AES-256-GCM under the vault's data key with "skill:<id>" as associated
-  /// data. Shared names are unique per vault, a private skill's per token,
+  /// data. Shared names are unique per vault, others per token or group,
   /// by checking, as memory paths are.
   ciphertext   Bytes
   /// The owner's own note on the skill (its one instance), at most 300
@@ -761,6 +826,7 @@ model Skill {
 
   @@index([vaultId])
   @@index([tokenId])
+  @@index([groupId])
   @@map("skill")
 }
 
@@ -1111,10 +1177,12 @@ model McpServer {
   toolGroupings      ToolGrouping[]
   folderLevels       FolderLevel[]
   toolAllowances     ApiTokenToolAllowance[]
+  sessionAllowances  ApiTokenSessionAllowance[]
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?
   wrapperSpec        WrapperSpec?
   serviceSpec        ServiceSpec?            @relation("ServiceOwn")
+  servicePublication ServicePublication?
   servicesHosted     ServiceSpec[]           @relation("ServiceHost")
   registeredBy       ServiceSpec?            @relation("ServiceRegistered")
   storageRoot        StorageRoot?            @relation("StorageOwn")
@@ -1427,6 +1495,34 @@ model ServiceSpec {
   @@map("service_spec")
 }
 
+/// A service the owner made reachable from outside, at an address of its own
+/// on PCP (lib/core/services/publication.ts). No row: it is not. The random
+/// secret in the address is the credential: only its hash is here in the
+/// clear, and what PCP needs to reach that one service without the vault's
+/// key opens with a key derived from it, so the row alone opens nothing.
+/// Never exported; turning it off deletes the row, and with it the address.
+model ServicePublication {
+  id         String    @id
+  serverId   String    @unique @map("server_id")
+  server     McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// SHA-256 of the address's secret, which a request is looked up by.
+  secretHash String    @unique @map("secret_hash")
+  /// The address's secret, for the owner's page and to seal `target` again:
+  /// AES-256-GCM under the vault's data key with "service_publication:<id>".
+  secret     Bytes
+  /// The SSH server, PCP's key for it and the service's port there, as JSON:
+  /// AES-256-GCM under a key derived from the address's secret with
+  /// "service_publication_target:<id>". Null once the SSH server's address
+  /// or key changed, until a request with the vault's key seals it again.
+  target     Bytes?
+  /// What `target` was made from, as a hash of rows as they are stored
+  /// (publicationBasis): while they differ, the address answers nothing.
+  basis      String    @default("")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@map("service_publication")
+}
+
 /// storage: a store of files assistants read and write (lib/core/storage/):
 /// a folder on one of the owner's SSH servers, reached over SFTP on PCP's
 /// own SSH connection (backend "sftp"), or PCP's own store in its data
@@ -1686,11 +1782,17 @@ model ToolResult {
   /// as associated data. Using it in another call meets those folders'
   /// levels. Null when it came from no store.
   origin     Bytes?
+  /// A file the owner sent along in a voice conversation
+  /// (lib/core/voice/files.ts): a keyed hash of that conversation's id. The
+  /// phone's token holds it until the session of the call uses it, and it is
+  /// deleted with the conversation. Null for every other result.
+  voiceCall  String?    @map("voice_call")
   createdAt  DateTime   @default(now()) @map("created_at")
   expiresAt  DateTime   @map("expires_at")
 
   @@index([tokenId, createdAt])
   @@index([expiresAt])
+  @@index([voiceCall])
   /// The live pass-only results a token's answers are masked with (#158).
   @@index([tokenId, passOnly, expiresAt])
   @@map("tool_result")
@@ -1742,26 +1844,26 @@ model CallRecord {
 /// owner, an assistant or the owner's AI agent. It waits here until the
 /// owner sends it or discards it. Not exported; removed by the cleanup.
 model SupportReport {
-  id         String    @id
-  vaultId    String    @map("vault_id")
-  vault      Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  id         String   @id
+  vaultId    String   @map("vault_id")
+  vault      Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
   /// owner | assistant | agent
   source     String
   /// The assistant's token, for its limits; no relation, so a report
   /// outlives its token.
-  tokenId    String?   @map("token_id")
+  tokenId    String?  @map("token_id")
   /// waiting | sending | sent | carried (the owner took it to the support
   /// page) | discarded
   status     String
   /// What makes two reports the same one, as a keyed hash under the vault's
   /// key: the same trouble is kept once.
-  contentKey String    @map("content_key")
+  contentKey String   @map("content_key")
   /// The report as JSON, AES-256-GCM under the vault's data key with
   /// "support_report:<id>" as associated data.
   sealed     Bytes
-  createdAt  DateTime  @default(now()) @map("created_at")
+  createdAt  DateTime @default(now()) @map("created_at")
   /// When its status last changed.
-  changedAt  DateTime  @default(now()) @map("changed_at")
+  changedAt  DateTime @default(now()) @map("changed_at")
 
   @@unique([vaultId, contentKey])
   @@index([vaultId, status])

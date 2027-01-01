@@ -1,7 +1,7 @@
 import http from "node:http"
 import https from "node:https"
 import { isIP, type Socket } from "node:net"
-import type { Duplex } from "node:stream"
+import { pipeline, Readable, type Duplex } from "node:stream"
 import tls from "node:tls"
 
 import { NotPublicError, publicLookup } from "@kaperkunde/security/net"
@@ -62,7 +62,11 @@ export type SendInit = {
   method?: string
   headers?: Record<string, string>
   /** Bytes go as they are (see asBytes in crypto.ts for a Buffer). */
-  body?: string | Uint8Array<ArrayBuffer>
+  body?:
+    | string
+    | Uint8Array<ArrayBuffer>
+    /** Sent as it is read; only with a `dial`. */
+    | Readable
   signal?: AbortSignal
 }
 
@@ -79,11 +83,15 @@ export async function send(
   // The hosted wall: from PCP's own machine, public addresses only.
   const wall = !options.dial && !privateAddressesAllowed()
 
+  if (init.body instanceof Readable && !options.dial) {
+    throw new TypeError("Only a dialed request streams its body.")
+  }
+
   if (!options.publicOnly && !options.dial && !wall) {
     return fetch(rawUrl, {
       method: init.method,
       headers: init.headers,
-      body: init.body,
+      body: init.body as Exclude<SendInit["body"], Readable>,
       signal: init.signal,
       redirect: "manual",
       cache: "no-store",
@@ -222,7 +230,13 @@ function sendPinned(
           : error,
       ),
     )
-    request.end(init.body)
+
+    if (init.body instanceof Readable) {
+      // A failure on either side reaches request's own "error" above.
+      pipeline(init.body, request, () => {})
+    } else {
+      request.end(init.body)
+    }
   })
 }
 

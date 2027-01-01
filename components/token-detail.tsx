@@ -7,6 +7,7 @@ import { useState, useTransition } from "react"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { LocalDate } from "@/components/local-date"
 import { PermissionConflicts } from "@/components/permission-conflicts"
+import { PermissionWhy } from "@/components/permission-why"
 import { PermissionDecision } from "@/components/permission-decision"
 import { ServerScopeFields } from "@/components/server-scope-fields"
 import { ShownInFull } from "@/components/shown-in-full"
@@ -46,6 +47,8 @@ export type WaitingRequest = {
   /** Other requests waiting on the same item. */
   conflicts: Array<{ id: string; tokenName: string }>
   title: string
+  /** What it is for, in the assistant's words. */
+  why: string | null
   lines: string[]
   /** Everything it carries, when the lines cut it short. */
   full: ShownText[] | null
@@ -70,6 +73,8 @@ export type WaitingRequest = {
   allowForFixed?: boolean
   /** A memory to share: the toggle for reading it in every conversation. */
   every: { asked: boolean } | null
+  /** The short code of the session that asked, where PCP knows it. */
+  session: string | null
   /** A proposed server at a private address: "Allow private addresses". */
   privateAddresses: boolean
 }
@@ -81,6 +86,9 @@ export type AllowanceItem =
       serverId: string
       serverName: string
       toolName: string
+      /** The one session it is for, and its short code; none for all. */
+      session?: string
+      sessionCode?: string | null
       until: string
     }
   | { kind: "site"; host: string; until: string }
@@ -101,7 +109,7 @@ function allowanceKey(allowance: AllowanceItem): string {
     case "secret":
       return `secret:${allowance.secretId}:${allowance.origin}`
     default:
-      return `tool:${allowance.serverId}/${allowance.toolName}`
+      return `tool:${allowance.serverId}/${allowance.toolName}/${allowance.session ?? ""}`
   }
 }
 
@@ -126,6 +134,7 @@ export function TokenWaiting({ waiting }: { waiting: WaitingRequest[] }) {
             <span className="text-[15px] font-medium break-words">
               {item.title}
             </span>
+            {item.why ? <PermissionWhy why={item.why} /> : null}
             {item.lines.length > 0 ? (
               <ul className="flex list-disc flex-col gap-1 pl-5 break-words whitespace-pre-wrap text-muted-foreground">
                 {item.lines.map((line, index) => (
@@ -154,6 +163,7 @@ export function TokenWaiting({ waiting }: { waiting: WaitingRequest[] }) {
                 id={item.id}
                 revision={item.revision}
                 decisions={item.decisions}
+                session={item.session}
                 secret={item.secret}
                 valueFrom={item.valueFrom}
                 every={item.every}
@@ -198,6 +208,7 @@ export function TokenAllowances({
                   kind: "tool",
                   serverId: allowance.serverId,
                   toolName: allowance.toolName,
+                  ...(allowance.session ? { session: allowance.session } : {}),
                 },
         ),
       )
@@ -237,8 +248,12 @@ export function TokenAllowances({
                 )
               ) : (
                 <>
-                  {allowance.kind === "site" ? "Site" : "Tool"}, until{" "}
-                  <LocalDate value={allowance.until} />
+                  {allowance.kind === "site"
+                    ? "Site"
+                    : allowance.session
+                      ? `Tool, in session ${allowance.sessionCode} only`
+                      : "Tool"}
+                  , until <LocalDate value={allowance.until} />
                 </>
               )
             }

@@ -13,8 +13,9 @@ import {
 
 // How the owner's key pages look, at a desktop window and a phone's width,
 // compared with the pictures in e2e/screenshots (taken in CI, whose Chromium
-// and fonts they belong to). A change to a page's look shows here as a
-// failed comparison; the pictures change only when the look is meant to.
+// and fonts they belong to; elsewhere only `pnpm test:e2e:screens` compares,
+// with the base's pages). A change to a page's look shows here as a failed
+// comparison; the pictures change only when the look is meant to.
 //
 // The project runs right after setup, on the fresh database `pnpm test:e2e`
 // makes, so the pages hold only what this spec adds: one secret, one server
@@ -63,10 +64,25 @@ function changing(page: Page) {
   ]
 }
 
+/**
+ * A mask hides a date and keeps its width, and a short day (1/1) fits a line
+ * that a long one (12/31) wraps. Every full date is set to the longest.
+ */
+async function sameWidthDates(page: Page) {
+  await page.locator("time").evaluateAll((times) => {
+    for (const time of times) {
+      if (/^\d+\/\d+\/\d{4}, /.test(time.textContent ?? "")) {
+        time.textContent = "12/31/2026, 12:00:00 PM"
+      }
+    }
+  })
+}
+
 async function shoot(page: Page, name: string) {
   await page.waitForLoadState("networkidle")
   // Fonts and the icons are in before the picture is taken.
   await page.evaluate(() => document.fonts.ready)
+  await sameWidthDates(page)
   await expect.soft(page).toHaveScreenshot(`${name}.png`, {
     fullPage: true,
     animations: "disabled",

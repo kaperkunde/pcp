@@ -5,7 +5,11 @@ import { visible } from "../permission-rules"
 import type { PermissionAsk, PermissionView } from "../permissions"
 import { openServer, SERVER_META_SELECT } from "../server-meta"
 import { isCalendarKind, isMailKind } from "../servers"
-import { isServiceAccess, isServiceSettings } from "../services/changes"
+import {
+  isServiceAccess,
+  isServicePublic,
+  isServiceSettings,
+} from "../services/changes"
 import { isServiceUpdate } from "../services/updates"
 import { highestTier, toolTier } from "../tool-tiers"
 import { MAX_APPROVAL_NAME_CHARS } from "./limits"
@@ -138,7 +142,7 @@ async function factsOf(
       return {
         action: action === "remove" ? "delete" : "change",
         // A removal's request names no server on its row (permissions.ts).
-        server: await nameNow(ctx, serverId),
+        server: await serverNameNow(ctx, serverId),
         server_kind: view.serverKind,
       }
     }
@@ -152,7 +156,8 @@ async function factsOf(
     case "service_change":
       return isServiceUpdate(ask.input) ||
         isServiceSettings(ask.input) ||
-        isServiceAccess(ask.input)
+        isServiceAccess(ask.input) ||
+        isServicePublic(ask.input)
         ? server
         : { action: "create", server_kind: "service" }
     case "register": {
@@ -171,7 +176,7 @@ async function factsOf(
       return {
         action: action === "create" || action === "delete" ? action : "change",
         // Its name now: the request may carry a new one.
-        server: serverId ? await nameNow(ctx, serverId) : null,
+        server: serverId ? await serverNameNow(ctx, serverId) : null,
         server_kind: "wrapper",
       }
     }
@@ -237,6 +242,7 @@ async function factsOf(
     case "met_sites_clear":
       return { action: "delete" }
     case "repo_change":
+    case "knock_trust":
     case "pcp_update":
       return {}
   }
@@ -278,7 +284,8 @@ function methodAccess(method: string): ToolTier | null {
   }
 }
 
-async function nameNow(
+/** A server's name as the vault has it now. */
+export async function serverNameNow(
   ctx: VaultContext,
   serverId: string,
 ): Promise<string | null> {

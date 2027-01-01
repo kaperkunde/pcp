@@ -5,7 +5,12 @@ import { FormNote } from "@kaperkunde/ui/form-status"
 import { PageColumn, PageHeader } from "@kaperkunde/ui/page"
 import { ReportActions } from "@/components/support-forms"
 import { readSupportConfig } from "@/lib/core/support/config"
-import { readReport, sendsBy, type Report } from "@/lib/core/support/reports"
+import {
+  knownEmails,
+  readReport,
+  sendsBy,
+  type Report,
+} from "@/lib/core/support/reports"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Report" }
@@ -16,6 +21,12 @@ const FROM: Record<Report["source"], string> = {
   agent: "Your AI agent ran into this while it reviewed a request.",
 }
 
+function arrived(report: Report): string {
+  const at = report.host ? ` at ${report.host}` : ""
+  const number = report.issue ? ` as number ${report.issue}` : ""
+  return `It arrived${at}${number}.${report.joined ? " It was reported before, and yours was added to it." : ""}`
+}
+
 function outcome(report: Report): string | null {
   switch (report.status) {
     case "sent":
@@ -23,9 +34,9 @@ function outcome(report: Report): string | null {
         return `Open the link that was mailed to ${report.confirm.email} within 48 hours: the report arrives only then. If no mail came, check the address and send it again.`
       }
       if (report.confirm) {
-        return `It arrived as number ${report.issue}. Open the link that was mailed to ${report.confirm.email} to get answers.`
+        return `${arrived(report)} Open the link that was mailed to ${report.confirm.email} to get answers.`
       }
-      return `It arrived${report.issue ? ` as number ${report.issue}` : ""}.${report.auto ? " It went by itself, as you set." : ""}`
+      return `${arrived(report)}${report.auto ? " It went by itself, as you set." : ""}`
     case "carried":
       return "You took this to the support page, which says so there once it arrived."
     case "discarded":
@@ -56,6 +67,9 @@ export default async function ReportPage({
   const open =
     report.status === "waiting" || report.status === "carried" || again
   const sends = sendsBy(config)
+  const saved = report.confirm?.email ?? config.email ?? ""
+  const offered =
+    open && sends === "page" && !saved ? await knownEmails(ctx) : []
   const site = new URL(config.page).host
 
   return (
@@ -87,9 +101,9 @@ export default async function ReportPage({
         {open ? (
           <p className="text-xs text-muted-foreground">
             {config.direct
-              ? `Send gives it to ${new URL(config.direct.url).host} with your key and a random ID of this PCP.`
+              ? `Send gives it to ${new URL(config.direct.url).host} with your key and a random ID of this PCP, as read by you.`
               : sends
-                ? `Send gives it to ${site}, with your email address if you fill it in and nothing else about you.`
+                ? `Send gives it to ${site}, with the email address below, if there is one, and nothing else about you.`
                 : `It goes to ${site}, by your own hand: PCP copies the text and opens the page, where you paste it and can leave an email address for answers.`}
           </p>
         ) : null}
@@ -102,7 +116,9 @@ export default async function ReportPage({
           body={report.body}
           page={config.page}
           sends={sends}
-          email={report.confirm?.email ?? config.email ?? ""}
+          email={saved}
+          savedEmail={config.email ?? ""}
+          offered={offered}
           carried={report.status === "carried"}
           again={again}
         />

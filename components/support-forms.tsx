@@ -5,7 +5,7 @@ import { useActionState, useState, useTransition, type FormEvent } from "react"
 import { Button, buttonVariants } from "@kaperkunde/ui/button"
 import { Disclosure } from "@kaperkunde/ui/disclosure"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
-import { Input, Textarea } from "@kaperkunde/ui/input"
+import { Checkbox, Input, Textarea } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { List } from "@kaperkunde/ui/list"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
@@ -90,7 +90,9 @@ export function ReportActions({
   body,
   page,
   sends,
-  email: mailedTo,
+  email: filledIn,
+  savedEmail,
+  offered,
   carried,
   again,
 }: {
@@ -102,8 +104,12 @@ export function ReportActions({
   page: string
   /** PCP can send it itself: with the owner's key, or to the page's app. */
   sends: "key" | "page" | null
-  /** Where the link of an earlier send was mailed. */
+  /** Where the link of an earlier send was mailed, or the one that is set. */
   email: string
+  /** The address set for answers, or empty. */
+  savedEmail: string
+  /** Addresses of the owner's servers, while there is none to fill in. */
+  offered: string[]
   /** The owner took it to the support page before. */
   carried: boolean
   /** Sent, but it arrives only with the link that was mailed. */
@@ -111,11 +117,16 @@ export function ReportActions({
 }) {
   const [state, setState] = useState<SupportResult>(IDLE)
   const [copied, setCopied] = useState<boolean | null>(null)
-  const [email, setEmail] = useState(mailedTo)
+  const [email, setEmail] = useState(filledIn)
+  const [remember, setRemember] = useState(!again)
   const [pending, startTransition] = useTransition()
   const run = (action: () => Promise<SupportResult>) =>
     startTransition(async () => setState(await action()))
 
+  const asksToRemember =
+    sends === "page" && email.trim() !== "" && email.trim() !== savedEmail
+
+  // Only where PCP cannot send it itself, or a send failed.
   // A link, so a phone and the desktop app open it as any other; the copy
   // is made in the same press, which is when a browser allows it.
   const carry = (
@@ -162,18 +173,48 @@ export function ReportActions({
           />
         </Field>
       ) : null}
+      {offered.length > 0 && !email ? (
+        <div className="flex flex-wrap gap-2">
+          {offered.map((address) => (
+            <Button
+              key={address}
+              type="button"
+              variant="secondary"
+              className="max-w-full"
+              onClick={() => setEmail(address)}
+            >
+              <span className="truncate">Use {address}</span>
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      {asksToRemember ? (
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox
+            checked={remember}
+            onChange={(event) => setRemember(event.target.checked)}
+          />
+          Remember it for the next reports, also ones an assistant sends
+        </label>
+      ) : null}
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         {sends ? (
           <Button
             type="button"
             size="lg"
             disabled={pending}
-            onClick={() => run(() => sendReportAction(id, basis, email))}
+            onClick={() =>
+              run(() =>
+                sendReportAction(id, basis, email, asksToRemember && remember),
+              )
+            }
           >
             {pending ? "Sending…" : again ? "Send again" : "Send"}
           </Button>
         ) : null}
-        {again ? null : carry}
+        {again || (sends && state.status !== "error" && copied === null)
+          ? null
+          : carry}
         {carried || again ? null : (
           <Button
             type="button"
@@ -330,7 +371,7 @@ export function SupportSettingsForm({
       <Field
         label="Send from PCP: key (optional)"
         htmlFor="support-secret"
-        hint="One of your secrets, sent to that address only. It goes with a random ID of this PCP, never your name or email address."
+        hint="One of your secrets, sent to that address only. It goes with a random ID of this PCP, never your name or email address. Where a Kaido lets the key speak for trusted accounts, a report you read and sent, or allowed an assistant to send, counts as a trusted one."
       >
         <SecretPicker
           id="support-secret"

@@ -24,6 +24,7 @@ import {
   forgetChannels,
   hold,
   noteApproval,
+  pageOf,
   postTurn,
   setCallState,
   speak,
@@ -53,6 +54,8 @@ const routes = {
   providers: await import("@/app/api/voice/v1/sessions/providers/route"),
   options:
     await import("@/app/api/voice/v1/sessions/providers/[provider_id]/options/route"),
+  readiness:
+    await import("@/app/api/voice/v1/sessions/providers/[provider_id]/readiness/route"),
   join: await import("@/app/api/voice/v1/conversations/[voice_id]/session/route"),
   state:
     await import("@/app/api/voice/v1/conversations/[voice_id]/state/route"),
@@ -333,6 +336,199 @@ describe("starting at a chosen service", () => {
   })
 })
 
+describe("whether a repository can start at a service", () => {
+  const readiness = async (id: string, query = "repo=ada/new") =>
+    call(
+      "readiness",
+      "GET",
+      `/sessions/providers/${id}/readiness?${query}`,
+      undefined,
+      { provider_id: id },
+    )
+  const env = (id: string, repo: string | null, branch: string | null) => ({
+    id,
+    name: `${repo}@${branch}`,
+    kind: "cloud",
+    repo,
+    branch,
+  })
+  const bound = (...environments: object[]) => {
+    two.environments = { bound_to_repos: true, environments }
+  }
+  const starts = () => sent(two, "start_session")
+
+  beforeEach(async () => {
+    for (const id of [oneId, twoId]) {
+      await level(id, "get_session", "allowed")
+      await level(id, "answer_question", "allowed")
+    }
+    await level(twoId, "list_environments", "allowed")
+  })
+
+  it("needs no environment where the service takes none, or ties none", async () => {
+    expect((await readiness(oneId)).body).toEqual({
+      provider: oneId,
+      repo: "ada/new",
+      branch: null,
+      state: "ready",
+      environment: null,
+      blocker: null,
+      left: [],
+    })
+    two.environments = { bound_to_repos: false, environments: [] }
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "ready",
+      environment: null,
+    })
+  })
+
+  it("finds the environment of the repository and branch, and the start leaves it to the service", async () => {
+    bound(
+      env("env_dev", "ada/new", "develop"),
+      env("env_main", "Ada/New", "main"),
+      env("env_old", "ada/old", "main"),
+    )
+    // Without a branch it is the one start_session names as its default.
+    expect((await readiness(twoId)).body).toMatchObject({
+      branch: "main",
+      state: "ready",
+      environment: { id: "env_main" },
+    })
+    expect(
+      (await readiness(twoId, "repo=ada/new&branch=develop")).body,
+    ).toMatchObject({ state: "ready", environment: { id: "env_dev" } })
+    expect(sent(two, "list_environments")[0]).toEqual({ limit: 100 })
+    expect(starts()).toEqual([])
+
+    expect((await start({ provider: twoId })).status).toBe(201)
+    expect(starts()).toHaveLength(1)
+    expect(starts()[0]).not.toHaveProperty("environment_id")
+  })
+
+  it("refuses a start with no environment before anything is sent, and starts once there is one", async () => {
+    bound(env("env_old", "ada/old", "main"))
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "blocked",
+      environment: null,
+      blocker: {
+        code: "no_environment",
+        url: expect.stringMatching(`/servers/${twoId}$`),
+        environments: [],
+      },
+    })
+
+    const refused = await start({ provider: twoId })
+    expect(refused.status).toBe(403)
+    expect(refused.body.error).toMatchObject({
+      code: "needs_owner",
+      kind: "setup",
+      request_id: null,
+      blocker: { code: "no_environment" },
+    })
+    expect(starts()).toEqual([])
+
+    // The same for one that has none at all yet.
+    bound()
+    expect((await readiness(twoId)).body.state).toBe("blocked")
+
+    bound(env("env_new", "ada/new", "main"))
+    expect((await start({ provider: twoId })).status).toBe(201)
+    expect(starts()).toHaveLength(1)
+  })
+
+  it("never starts a second session after a restart and a refusal", async () => {
+    bound(env("env_new", "ada/new", "main"))
+    await start({ provider: twoId })
+    forgetChannels()
+    bound()
+    expect((await start({ provider: twoId })).status).toBe(403)
+    bound(env("env_new", "ada/new", "main"))
+    expect((await start({ provider: twoId })).status).toBe(409)
+    expect(starts()).toHaveLength(1)
+  })
+
+  it("keeps the call where it is when a switch has no environment", async () => {
+    await start()
+    bound()
+    const answer = await start({ provider: twoId, switch_id: "s1" })
+
+    expect(answer.body.error.blocker.code).toBe("no_environment")
+    expect(channel()).toMatchObject({ provider: oneId, next: null })
+  })
+
+  it("asks which where several fit, and says when a choice is stale", async () => {
+    bound(
+      env("env_a", "ada/new", "main"),
+      env("env_b", "ada/new", null),
+      env("env_old", "ada/old", "main"),
+    )
+    expect((await readiness(twoId)).body.blocker).toMatchObject({
+      code: "choose_environment",
+      environments: [{ id: "env_a" }, { id: "env_b" }],
+    })
+    const chosen = (id: string) =>
+      readiness(twoId, `repo=ada/new&environment_id=${id}`)
+    expect((await chosen("env_b")).body.environment.id).toBe("env_b")
+    expect((await chosen("env_old")).body.blocker.code).toBe(
+      "environment_mismatch",
+    )
+    expect((await chosen("env_gone")).body.blocker.code).toBe(
+      "environment_gone",
+    )
+    expect(
+      (await start({ provider: twoId, environment_id: "env_gone" })).status,
+    ).toBe(403)
+    expect(starts()).toEqual([])
+    expect(
+      (await start({ provider: twoId, environment_id: "env_b" })).status,
+    ).toBe(201)
+    expect(starts()).toMatchObject([{ environment_id: "env_b" }])
+  })
+
+  it("is unknown, never ready, where the service does not say, and starts all the same", async () => {
+    // Says nothing of repositories, as a service of before.
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "unknown",
+      environment: null,
+      blocker: null,
+      left: [],
+    })
+    // A full page: there may be more.
+    bound(
+      ...Array.from({ length: 100 }, (_, i) => env(`e${i}`, "ada/old", "main")),
+    )
+    expect((await readiness(twoId)).body.state).toBe("unknown")
+    two.failEnvironments = true
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "unknown",
+      left: [{ message: expect.any(String) }],
+    })
+    await level(twoId, "list_environments", "ask")
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "unknown",
+      left: [{ code: "setup_required" }],
+    })
+
+    expect((await start({ provider: twoId })).status).toBe(201)
+  })
+
+  it("names what is to be set up first, and refuses what it cannot look up", async () => {
+    await level(twoId, "send_message", "ask")
+    expect((await readiness(twoId)).body).toMatchObject({
+      state: "blocked",
+      blocker: { code: "needs_access", url: null },
+    })
+    expect(sent(two, "list_environments")).toEqual([])
+
+    expect((await readiness("gone")).status).toBe(404)
+    expect((await readiness(twoId, "")).status).toBe(400)
+    expect((await readiness(twoId, "repo=nope")).status).toBe(400)
+    expect(
+      (await readiness(oneId, "repo=ada/new&environment_id=env_1")).status,
+    ).toBe(400)
+  })
+})
+
 describe("joining a session that is there", () => {
   it("tells it of the call without touching its work, once", async () => {
     const { status, body } = await join("session_old", oneId)
@@ -359,6 +555,13 @@ describe("joining a session that is there", () => {
     const speaker = speakerChannel(ctx.vaultId, "its-token", idIn(message!))
     expect(speaker).toBe(channel())
     expect(speaker.voiceId).toBe(VOICE)
+  })
+
+  it("knows where that session is shown", async () => {
+    const url = "https://claude.ai/code/session_old"
+    one.status = { state: "waiting", session: { id: "session_old", url } }
+    await join("session_old", oneId)
+    expect(pageOf(channel())).toBe(url)
   })
 
   it("refuses one that is over", async () => {
@@ -433,7 +636,14 @@ describe("switching during a call", () => {
     noteApproval(
       ctx.vaultId,
       "token-1",
-      { request_id: "r1", label: "Push", url: "https://x", at: "" },
+      {
+        request_id: "r1",
+        label: "Push",
+        knock: false,
+        revision: "",
+        url: "https://x",
+        at: "",
+      },
       Date.now() + 60_000,
     )
     expect(now.approvals.get("r1")).toMatchObject({ own: false })
@@ -602,6 +812,20 @@ describe("a service whose sessions have no access to PCP", () => {
         url: expect.stringMatching(`/servers/${id}#pcp-access$`),
       })
     }
+    for (const tool of ["get_session", "answer_question"]) {
+      await level(twoId, tool, "allowed")
+    }
+    const ready = await call(
+      "readiness",
+      "GET",
+      `/sessions/providers/${twoId}/readiness?repo=ada/new`,
+      undefined,
+      { provider_id: twoId },
+    )
+    expect(ready.body.blocker).toMatchObject({
+      code: "needs_pcp",
+      url: expect.stringMatching(`/servers/${id}#pcp-access$`),
+    })
     expect(two.calls.some(({ tool }) => tool === "start_session")).toBe(false)
 
     const { body } = await call("providers", "GET", "/sessions/providers")

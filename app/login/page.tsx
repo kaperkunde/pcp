@@ -4,7 +4,7 @@ import { redirect } from "next/navigation"
 import { AuthShell } from "@/components/auth-shell"
 import { LoginForm } from "@/components/login-form"
 import { isSetUp, ownerVault } from "@/lib/core/vault"
-import { returnPath } from "@/lib/server/return-path"
+import { isAssistantSignIn, returnPath } from "@/lib/server/return-path"
 import { currentSession } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Sign in" }
@@ -20,8 +20,8 @@ export default async function LoginPage({
   }
 
   const query = await searchParams
-  // Where to go on once signed in: an assistant's sign-in, if that sent
-  // the owner here.
+  // Where to go on once signed in: the page, or the assistant's sign-in,
+  // that sent the owner here.
   const next = returnPath(query.next)
 
   if (await currentSession()) {
@@ -39,7 +39,7 @@ export default async function LoginPage({
           <p>
             Restored. Sign in with the password of the PCP the export came from.
           </p>
-        ) : next ? (
+        ) : isAssistantSignIn(next) ? (
           <p>
             An assistant wants to connect to PCP. Unlock the vault to see what
             it asks for.

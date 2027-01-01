@@ -509,6 +509,12 @@ const DECISION_LABELS: Record<PermissionKind, Record<string, string>> = {
     allow_once: "Clear the sites",
     decline: "Not now",
   },
+  // The owner's phone, whose knocks would answer requests: PCP's own question,
+  // never an assistant's. The no is remembered (voice/knock-trust.ts).
+  knock_trust: {
+    allow_once: "Trust this phone",
+    decline: "No",
+  },
   // One run of a program whose declaration names calls that ask (#226):
   // that run only, never a level or a standing yes.
   run: {

@@ -128,3 +128,17 @@ describe("the client", () => {
     }
   })
 })
+
+describe("the next test's scratch database", () => {
+  it("is what db() reads once the last one is gone, whatever was asked before", async () => {
+    await write("first")
+    expect(await keys()).toEqual(["first"])
+
+    await cleanup()
+    ;({ cleanup } = await scratchDatabase())
+
+    expect(await keys()).toEqual([])
+    await write("second")
+    expect(await keys()).toEqual(["second"])
+  })
+})

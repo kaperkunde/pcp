@@ -37,6 +37,20 @@ const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
  * documents it for tool calls only, so an initialize or a listing has none.
  */
 const CONVERSATION_META = "openai/session"
+/**
+ * Codex's ids on a tool call: `sessionId` at the top of `_meta`, and the same
+ * in the turn's metadata, which only Codex sends. sessionId is a common name,
+ * so it is read only beside that. A subagent has a thread id of its own and
+ * its parent's session id, and counts as its parent.
+ */
+const CODEX_TURN_META = "x-codex-turn-metadata"
+const CODEX_SESSION_META = "sessionId"
+const CODEX_TURN_SESSION = "session_id"
+/**
+ * The id PCP gives a connection at initialize, which MCP has the client send
+ * back on every later request (until revision 2026-07-28, which has none).
+ */
+export const CONNECTION_HEADER = "mcp-session-id"
 /** What such an id may look like: visible ASCII, bounded. */
 const CONVERSATION_ID = /^[\x21-\x7e]{1,200}$/
 
@@ -79,11 +93,22 @@ function capabilities(declared: unknown): Record<string, string[]> {
 /**
  * The conversation a request's `_meta` names, as a hash (the id itself is
  * kept nowhere), or undefined without a usable id. The client's own word: it
- * picks what PCP says once (clients/sessions.ts) and grants nothing.
+ * picks what PCP says once (clients/sessions.ts) and which session the owner
+ * allowed a tool for (allowances.ts), always within the token.
  */
 function conversation(meta: Record<string, unknown>): string | undefined {
-  const id = meta[CONVERSATION_META]
+  const turn = meta[CODEX_TURN_META]
 
+  return (
+    hashedId(meta[CONVERSATION_META]) ??
+    (isObject(turn)
+      ? (hashedId(meta[CODEX_SESSION_META]) ??
+        hashedId(turn[CODEX_TURN_SESSION]))
+      : undefined)
+  )
+}
+
+function hashedId(id: unknown): string | undefined {
   return typeof id === "string" && CONVERSATION_ID.test(id)
     ? sha256Hex(id)
     : undefined
@@ -156,7 +181,7 @@ export type ClientSeen = {
   client?: ClientInfo
   protocolVersion?: string
   capabilities?: Record<string, string[]>
-  /** It named its conversation (`CONVERSATION_META`); never the id. */
+  /** It named its conversation (`conversation`); never the id. */
   conversation?: true
   userAgent?: string
   /** The values of `LABEL_HEADERS` the request carried. */
@@ -212,17 +237,26 @@ export function clientSeen(
  * (clients/detect.ts): the client named by initialize or, under 2026-07-28,
  * in the request's `_meta`, its user agent and the values of the headers
  * that label it. Whether it is an initialize, which starts a session, and
- * the conversation it names, hashed, where the client sends one.
+ * the conversation it names and the connection it came over, hashed, where
+ * the client sends one. `session` is what a tool call passed as its session
+ * handle, unchecked (clients/session-handle.ts). `given` is the id PCP is
+ * giving this initialize.
  */
 export type RequestClient = {
   initialize: boolean
   client?: ClientInfo
   conversation?: string
+  connection?: string
+  session?: string
   userAgent?: string
   labels: Record<string, string>
 }
 
-export function requestClient(body: string, headers: Headers): RequestClient {
+export function requestClient(
+  body: string,
+  headers: Headers,
+  given: string | null = null,
+): RequestClient {
   const message = parse(body)
   const params = isObject(message?.params) ? message.params : {}
   const meta = isObject(params._meta) ? params._meta : {}
@@ -236,11 +270,18 @@ export function requestClient(body: string, headers: Headers): RequestClient {
         ? clientInfo(meta[CLIENT_INFO_META])
         : undefined
   const named = conversation(meta)
+  const connection = hashedId(given ?? headers.get(CONNECTION_HEADER))
+  const args =
+    message?.method === "tools/call" && isObject(params.arguments)
+      ? params.arguments
+      : {}
 
   return {
     initialize,
     ...(client?.name ? { client } : {}),
     ...(named ? { conversation: named } : {}),
+    ...(connection ? { connection } : {}),
+    ...(typeof args.session === "string" ? { session: args.session } : {}),
     userAgent: text(headers.get("user-agent") ?? undefined),
     labels,
   }

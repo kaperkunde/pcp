@@ -4,17 +4,20 @@
  * rules repeated for an app that does not show them (profiles.ts), and the
  * owner's answers to the token's requests, each told once.
  *
- * /mcp is stateless: MCP gives a request no session id, in either protocol
- * era. Where the client names the conversation itself (ChatGPT's
- * `openai/session` on a tool call, client-hello.ts), a session is a token
- * and that conversation. Otherwise it is a token and the client it came from
+ * /mcp keeps nothing it needs between requests. Where the client names the
+ * conversation itself (ChatGPT's `openai/session` on a tool call,
+ * client-hello.ts), a session is a token and that conversation. Else, where
+ * it sends back the Mcp-Session-Id PCP gave its initialize, a token and that
+ * connection. Otherwise it is a token and the client it came from
  * (its name, or its profile without one), begun again by an initialize; two
  * conversations of such an app on one token at once share a session, which
  * is accepted. Either is forgotten after SESSION_IDLE_MS without a request,
  * so one picked up after a long pause gets the reminder again. The id is the
- * client's own word and no credential: it decides only what is said once,
- * never what a token may do or read. In memory only, bounded, and
- * nothing of a request's content: three flags, a time, and the ids of the
+ * client's own word and no credential: here it decides only what is said
+ * once, never what a token may do or read. A session handle
+ * (session-handle.ts) changes none of these keys but that of the answers
+ * told (answersKey): they go to the session that asked. In memory only,
+ * bounded, and nothing of a request's content: three flags, two times, and the ids of the
  * owner's answers told lately with when they were given.
  */
 
@@ -35,6 +38,7 @@ export const ANSWERED_SLACK_MS = 60_000
 export const MAX_ANSWERED_TOLD = 500
 
 type SessionState = {
+  startedAt: number
   lastAt: number
   /** read_memory (or memory) every ran in it. */
   memoryRead: boolean
@@ -83,8 +87,42 @@ export function conversationKey(tokenId: string, conversation: string): string {
   return `${tokenId}\nconversation\n${conversation}`
 }
 
+/** The key of one connection of a token, by its Mcp-Session-Id's hash. */
+export function connectionKey(tokenId: string, connection: string): string {
+  return `${tokenId}\nconnection\n${connection}`
+}
+
+/**
+ * Where the owner's answers told to a session are kept: under its handle's
+ * hash when it passed one, so sessions that share a connection each hear of
+ * their own, else under its key.
+ */
+export function answersKey(
+  tokenId: string,
+  client: { sessionKey: string; session?: { hash: string } },
+): string {
+  return client.session
+    ? `${tokenId}\nsession\n${client.session.hash}`
+    : client.sessionKey
+}
+
+/** The conversation or connection a key names; null for a client's alone. */
+export function conversationId(
+  key: string,
+): { kind: "conversation" | "connection"; hash: string } | null {
+  const named = /^[^\n]*\n(conversation|connection)\n([0-9a-f]{64})$/.exec(key)
+
+  return (
+    named && {
+      kind: named[1] as "conversation" | "connection",
+      hash: named[2]!,
+    }
+  )
+}
+
 function fresh(now: number): SessionState {
   return {
+    startedAt: now,
     lastAt: now,
     memoryRead: false,
     reminded: false,
@@ -115,6 +153,35 @@ function current(key: string, now: number): SessionState {
   state.lastAt = now
   keep(key, state)
   return state
+}
+
+/** When the session under a key was first seen, as far as it is remembered. */
+export function sessionStartedAt(key: string, now = Date.now()): number {
+  return current(key, now).startedAt
+}
+
+/**
+ * A session passes its handle for the first time: what it was told under
+ * `from` counts as told under `to`, where its calls look from now on.
+ */
+export function continueSession(
+  from: string,
+  to: string,
+  now = Date.now(),
+): void {
+  const state = sessions.get(from)
+
+  if (!state || sessions.has(to)) {
+    return
+  }
+
+  keep(to, {
+    ...state,
+    lastAt: now,
+    notesTold: new Map(state.notesTold),
+    answeredTold: new Map(state.answeredTold),
+    answeredRunning: new Map(state.answeredRunning),
+  })
 }
 
 /** An initialize: the client starts over, and so does its session. */

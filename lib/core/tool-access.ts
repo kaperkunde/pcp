@@ -599,6 +599,7 @@ export async function clearAllowances(
   const where = { tokenId }
 
   await tx.apiTokenToolAllowance.deleteMany({ where })
+  await tx.apiTokenSessionAllowance.deleteMany({ where })
   await tx.apiTokenSiteAllowance.deleteMany({ where })
 }
 

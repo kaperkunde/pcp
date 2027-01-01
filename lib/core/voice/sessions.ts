@@ -13,6 +13,7 @@ import {
 import { closePendingRequests } from "../permission-close"
 import { answeredCall, withPermission } from "../permissions"
 import { loadResourceLimits } from "../resources/state"
+import { serviceBehind } from "../services/services"
 import {
   readSignin,
   signinPageUrl,
@@ -29,6 +30,7 @@ import {
   deviceChannel,
   type Leg,
   moveCall,
+  notePage,
   noteTurnOf,
   type SessionRef,
 } from "./channel"
@@ -41,10 +43,18 @@ import {
   COMPACTION_CHECK_WAIT_MS,
   DELETE_SESSION_TIMEOUT_MS,
   DELETE_START_WAIT_MS,
+  LIST_SESSIONS_TIMEOUT_MS,
   MAX_APPROVAL_LABEL_CHARS,
+  MAX_LISTED_ENVIRONMENTS,
+  START_LOOK_TIMEOUT_MS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
 import { pcpReach, pcpReachNote, requirePcpReach } from "./pcp-reach"
+import {
+  type EnvironmentAsk,
+  environmentFit,
+  type EnvironmentFit,
+} from "./session-environment"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
 import type { TurnBody } from "./turns"
@@ -263,6 +273,9 @@ export const runsFreely = (server: GatewayServer, name: string): boolean =>
   server.tools.some(
     (tool) => tool.name === name && tool.access === "allowed" && !tool.grouping,
   )
+
+export const has = (server: GatewayServer, name: string): boolean =>
+  server.tools.some((tool) => tool.name === name)
 
 /** The server of a session on one of this phone's calls, where PCP knows. */
 const providerOf = (scope: VoiceScope, sessionId: string): string | null =>
@@ -549,19 +562,39 @@ type Start =
 export const text = (value: unknown, max = 500) =>
   typeof value === "string" ? cleanSpoken(value).slice(0, max) : null
 
+type InputSchema = {
+  properties?: Record<
+    string,
+    { const?: unknown; enum?: unknown[]; default?: unknown }
+  >
+  additionalProperties?: unknown
+}
+
+async function inputSchemaOf(
+  scope: VoiceScope,
+  server: GatewayServer,
+  tool: string,
+): Promise<InputSchema> {
+  const { id } = server.tools.find((each) => each.name === tool)!
+
+  return JSON.parse(
+    (await inputSchemasOf(scope.ctx, [id])).get(id) ?? "{}",
+  ) as InputSchema
+}
+
 /** The arguments beyond the core that a service's start_session takes. */
 export async function startTakes(
   scope: VoiceScope,
   server: GatewayServer,
-): Promise<{ connectors: boolean; model: boolean; environment: boolean }> {
-  const { id } = server.tools.find((tool) => tool.name === "start_session")!
-  const schema = JSON.parse(
-    (await inputSchemasOf(scope.ctx, [id])).get(id) ?? "{}",
-  ) as {
-    properties?: Record<string, { const?: unknown; enum?: unknown[] }>
-    additionalProperties?: unknown
-  }
-  const { connectors, model, environment_id } = schema.properties ?? {}
+): Promise<{
+  connectors: boolean
+  model: boolean
+  environment: boolean
+  /** The branch a start without one is on, where the service says. */
+  defaultBranch: string | null
+}> {
+  const schema = await inputSchemaOf(scope, server, "start_session")
+  const { connectors, model, environment_id, branch } = schema.properties ?? {}
 
   return {
     // One that gives a session none takes only false here, or no such thing.
@@ -570,6 +603,146 @@ export async function startTakes(
       : schema.additionalProperties !== false,
     model: model !== undefined,
     environment: environment_id !== undefined,
+    defaultBranch: typeof branch?.default === "string" ? branch.default : null,
+  }
+}
+
+export type Left = { code: VoiceError["code"]; message: string } & Record<
+  string,
+  unknown
+>
+
+/** A reading tool's answer, or why there is none; never a throw or a request. */
+export async function look<T>(
+  scope: VoiceScope,
+  server: GatewayServer,
+  tool: string,
+  args: Record<string, unknown>,
+  waitMs = LIST_SESSIONS_TIMEOUT_MS,
+): Promise<{ value: T } | { left: Left }> {
+  try {
+    if (!runsFreely(server, tool)) {
+      throw new VoiceError(
+        "setup_required",
+        `This phone may not use ${tool} of ${server.name} without asking.`,
+        { setup: await setupFor(scope, server) },
+      )
+    }
+
+    const value = await within(
+      read<T>(scope, server.id, tool, args),
+      waitMs,
+      null,
+    )
+
+    if (value === null) {
+      throw new VoiceError("timeout", `${server.name} did not answer yet.`)
+    }
+
+    return { value }
+  } catch (error) {
+    const known = asVoiceError(error)
+    if (!known) console.error(`[voice] ${tool} failed`, error)
+    const { code, message, extra } =
+      known ?? new VoiceError("internal", "PCP could not read this.")
+
+    return { left: { ...extra, code, message } }
+  }
+}
+
+/** What a service says of an environment for a start; it changes nothing. */
+export async function environmentAt(
+  scope: VoiceScope,
+  server: GatewayServer,
+  ask: EnvironmentAsk,
+  waitMs: number,
+): Promise<{ fit: EnvironmentFit; left: Left | null }> {
+  if (!(await startTakes(scope, server)).environment) {
+    return { fit: { state: "ready", environment: null }, left: null }
+  }
+
+  if (!has(server, "list_environments")) {
+    return { fit: { state: "unknown" }, left: null }
+  }
+
+  const { properties } = await inputSchemaOf(scope, server, "list_environments")
+  const limited = properties?.limit !== undefined
+  const seen = await look<{ environments?: unknown }>(
+    scope,
+    server,
+    "list_environments",
+    limited ? { limit: MAX_LISTED_ENVIRONMENTS } : {},
+    waitMs,
+  )
+
+  if ("left" in seen) return { fit: { state: "unknown" }, left: seen.left }
+
+  const { environments } = seen.value
+  const complete =
+    !limited ||
+    (Array.isArray(environments) &&
+      environments.length < MAX_LISTED_ENVIRONMENTS)
+
+  return { fit: environmentFit(seen.value, ask, complete), left: null }
+}
+
+/** A start with no environment for it, in words, and where to mend it. */
+export async function environmentBlocker(
+  scope: VoiceScope,
+  server: GatewayServer,
+  { repo, branch }: EnvironmentAsk,
+  { code, environments }: Extract<EnvironmentFit, { state: "blocked" }>,
+) {
+  const where = branch ? `${repo} on ${branch}` : repo
+  const service = await serviceBehind(scope.ctx, server.id)
+
+  return {
+    code,
+    message: {
+      no_environment: `${server.name} has no environment for ${where}, and PCP cannot make one there. Add it to ${server.name}, then try again.`,
+      choose_environment: `${server.name} has more than one environment for ${where}: choose one.`,
+      environment_gone: `${server.name} no longer has the chosen environment.`,
+      environment_mismatch: `The chosen environment of ${server.name} is not for ${where}.`,
+    }[code],
+    url: `${base(scope)}/servers/${service?.server.id ?? server.id}`,
+    label: "Open it in PCP",
+    environments,
+  }
+}
+
+/**
+ * Refuses a start the service would refuse, before anything is sent. As
+ * what the owner has to mend, never as a failed start: a start made before
+ * PCP restarted stays guarded. A start sends no environment PCP worked out
+ * by itself, so the same start stays the same call.
+ */
+async function requireEnvironment(
+  scope: VoiceScope,
+  server: GatewayServer,
+  input: StartInput,
+): Promise<void> {
+  if (!runsFreely(server, "list_environments")) return
+
+  const { environment, defaultBranch } = await startTakes(scope, server)
+  if (!environment) return
+
+  const ask = {
+    repo: input.repo,
+    branch: input.branch ?? defaultBranch,
+    environmentId: input.environmentId ?? null,
+  }
+  const { fit } = await environmentAt(scope, server, ask, START_LOOK_TIMEOUT_MS)
+
+  if (fit.state === "blocked") {
+    const blocker = await environmentBlocker(scope, server, ask, fit)
+
+    throw new VoiceError("needs_owner", blocker.message, {
+      url: blocker.url,
+      label: blocker.label,
+      request_id: null,
+      kind: "setup",
+      blocker,
+    })
   }
 }
 
@@ -794,7 +967,10 @@ export async function startSession(
     const { connectors } = await startTakes(scope, server)
     const reach = await pcpReach(scope, server, connectors)
     // One the owner already allowed may have started: it is looked at first.
-    if (!before || !("asked" in before)) requirePcpReach(server.name, reach)
+    if (!before || !("asked" in before)) {
+      requirePcpReach(server.name, reach)
+      await requireEnvironment(scope, server, input)
+    }
     const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
     const leg = await legFor(
       scope,
@@ -855,6 +1031,7 @@ export async function startSession(
   try {
     const done = await pending
     channel.starts.set(key, { done } satisfies Start)
+    notePage(channel, done.session_id, done.url)
 
     if (channel.deleted) {
       if (channel.removeLate) await removeStarted(scope, done)
@@ -1118,7 +1295,7 @@ export async function lookupSession(
 // ---- Status, questions, permission prompts ----------------------------------
 
 export type Status = {
-  session?: { title?: string }
+  session?: { title?: string; url?: string | null }
   state?: string
   recent?: Array<{ tool?: string; tools?: string[] }>
   messages?: Array<{ seq?: number; at?: string; text?: string }>
@@ -1180,6 +1357,7 @@ export async function statusOf(
       await noticeCompaction(scope.ctx, channel, sessionId, last)
     }
 
+    notePage(channel, sessionId, text(status.session?.url, 2000))
     // Not where the owner spoke meanwhile: it may be at work by now.
     channel.settled =
       channel.sessionId === sessionId &&

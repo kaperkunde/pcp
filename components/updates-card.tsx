@@ -39,7 +39,7 @@ const DOWNLOADS = [
 ]
 
 const DISCLOSURE =
-  "PCP asks GitHub once a day which release is the latest. GitHub sees this PCP's address and version, nothing else."
+  "PCP asks GitHub once a day which release is the latest, and again when an assistant asks to update PCP. GitHub sees this PCP's address and version, nothing else."
 
 /** What the channel's newest version is called. */
 function latestName(channel: UpdateChannel): string {

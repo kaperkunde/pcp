@@ -368,6 +368,62 @@ describe("how a run ends", () => {
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 
+  it("leaves PCP answering everything else while it computes", async () => {
+    let last = performance.now()
+    let longest = 0
+    const beat = setInterval(() => {
+      const now = performance.now()
+      longest = Math.max(longest, now - last)
+      last = now
+    }, 10)
+
+    const result = await javaScriptExecutor({ cpuMs: 1_500 })({
+      code: `for (;;) {}`,
+      bridge: async () => ({ ok: true, value: null }),
+      signal: new AbortController().signal,
+    })
+    clearInterval(beat)
+
+    expect(result).toMatchObject({ kind: "error", reason: "cpu" })
+    // In PCP's own thread this is the whole 1.5 seconds.
+    expect(longest).toBeLessThan(750)
+  })
+
+  it("stops a program that computes when the run is aborted", async () => {
+    const controller = new AbortController()
+    const output = new Output()
+    const running = runJavaScript({
+      code: `console.log("began"); await pcp.call("files", "list"); for (;;) {}`,
+      bridge: async () => {
+        setTimeout(() => controller.abort("Out of time."), 100)
+        return { ok: true, value: null }
+      },
+      signal: controller.signal,
+      output,
+    })
+
+    expect(await running).toMatchObject({
+      kind: "error",
+      message: "Out of time.",
+      output: "began\n",
+    })
+  })
+
+  it("stops a program that computes when one of its calls needs the owner", async () => {
+    const result = await run(
+      `pcp.call("mail", "send"); await pcp.call("files", "list"); for (;;) {}`,
+      async (_op, payload) => {
+        if ((payload as { tool: string }).tool === "list") {
+          return { ok: true, value: null }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        return { stop: true }
+      },
+    )
+
+    expect(result.kind).toBe("stopped")
+  })
+
   it("stops a thrown value whose getter never returns", async () => {
     const result = await javaScriptExecutor({ cpuMs: 300 })({
       code: `const e = {}; Object.defineProperty(e, "x", { enumerable: true, get() { for (;;) {} } }); throw e`,

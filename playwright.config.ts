@@ -1,7 +1,7 @@
 import path from "node:path"
 
 import { appPlaywrightConfig } from "@kaperkunde/config/playwright"
-import { defineConfig, devices } from "@playwright/test"
+import { chromium, defineConfig, devices } from "@playwright/test"
 
 import {
   E2E_EDGE_HTTP_PORT,
@@ -11,6 +11,9 @@ import {
   E2E_PCPGG_RELAY_URL,
   E2E_RELEASES_URL,
 } from "./e2e/lib/network"
+import { nameMachineChromium } from "./scripts/machine-chromium"
+
+nameMachineChromium(chromium)
 
 const baseURL = process.env.PCP_URL ?? "http://localhost:3000"
 
@@ -40,7 +43,8 @@ function signedIn(project: string) {
 // e2e/.artifacts, one worker, so the projects (which share one database and
 // one owner) run in order, traces and screenshots kept on failure, and a
 // Chromium of the machine's own when PLAYWRIGHT_CHROMIUM_EXECUTABLE names one
-// (a sandbox without network, say).
+// (a sandbox without network, say; nameMachineChromium finds a cloud
+// container's).
 export default defineConfig(
   appPlaywrightConfig({
     globalSetup: "./e2e/global-setup.ts",
@@ -105,12 +109,15 @@ export default defineConfig(
         // The owner's key pages at a desktop window and a phone's width,
         // compared with the pictures in e2e/screenshots. Right after setup,
         // so the pages hold only what the spec adds. The committed pictures
-        // are CI's (its Chromium and fonts); anywhere else they are kept in
-        // e2e/.screenshots, made on the first run and compared after.
+        // are CI's (its Chromium and fonts), so anywhere else the pages are
+        // opened but not compared, except by `pnpm test:e2e:screens`
+        // (e2e/scripts/screens.mjs), which first draws the base's pages into
+        // e2e/.screenshots on the same machine.
         name: "screens",
         testMatch: /screens\.spec\.ts/,
         dependencies: ["setup"],
         use: signedIn("screens"),
+        ignoreSnapshots: !process.env.CI && !process.env.PCP_E2E_SCREENSHOTS,
         snapshotPathTemplate: process.env.CI
           ? "{testDir}/../screenshots/{arg}{ext}"
           : "{testDir}/../.screenshots/{arg}{ext}",
@@ -249,7 +256,8 @@ export default defineConfig(
       {
         // Two assistants in one group: it starts with the first one's
         // permissions, a change to it reaches both, one keeps a level and an
-        // option of its own, and deleting it changes nothing for them.
+        // option of its own, it keeps memories and a skill both write, and
+        // deleting it changes nothing for them.
         name: "token-groups",
         testMatch: /token-groups\.spec\.ts/,
         dependencies: ["setup"],

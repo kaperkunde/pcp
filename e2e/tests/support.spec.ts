@@ -125,10 +125,18 @@ test("the owner has PCP send a report to the page's app without a key", async ({
 
   await page.getByLabel("What went wrong").fill(`Search is slow ${RUN}`)
   await page.getByRole("button", { name: "Read it first" }).click()
+  // One press sends it: taking it there by hand is offered once that failed.
+  const carry = page.getByRole("link", { name: /Copy and open/ })
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible()
+  await expect(carry).toHaveCount(0)
   await page.getByRole("button", { name: "Send", exact: true }).click()
   await expect(page.getByText(/needs an email address/)).toBeVisible()
+  await expect(carry).toBeVisible()
 
   await page.getByLabel(/Your email address/).fill("ada@example.org")
+  await expect(page.getByLabel(/Remember it/)).toBeChecked()
   await page.getByRole("button", { name: "Send", exact: true }).click()
   await expect(
     page.getByText(/link that was mailed to ada@example.org/),
@@ -137,7 +145,7 @@ test("the owner has PCP send a report to the page's app without a key", async ({
   // The link was opened since: sent once more, it says so.
   confirmed = true
   await page.getByRole("button", { name: "Send again" }).click()
-  await expect(page.getByText("It arrived as number 9.")).toBeVisible()
+  await expect(page.getByText(/It arrived at .* as number 9\./)).toBeVisible()
   await expect(page.getByRole("button", { name: /^Send/ })).toHaveCount(0)
 
   const text = expect.stringContaining(`Problem: Search is slow ${RUN}`)
@@ -147,6 +155,15 @@ test("the owner has PCP send a report to the page's app without a key", async ({
     { text, email: "ada@example.org" },
   ])
   expect(got).toEqual([])
+
+  // The address is there for the next one.
+  await page.goto("/support")
+  await page.getByLabel("What went wrong").fill(`Search is slower ${RUN}`)
+  await page.getByRole("button", { name: "Read it first" }).click()
+  await expect(page.getByLabel(/Your email address/)).toHaveValue(
+    "ada@example.org",
+  )
+  await expect(page.getByLabel(/Remember it/)).toHaveCount(0)
 })
 
 test("an assistant's report waits for the owner, who has PCP send it with their key", async ({
@@ -184,7 +201,7 @@ test("an assistant's report waits for the owner, who has PCP send it with their 
   ).toContainText(`Idea: Let search sort by name ${RUN}.`)
   expect(got).toEqual([])
   await page.getByRole("button", { name: "Send", exact: true }).click()
-  await expect(page.getByText("It arrived as number 7.")).toBeVisible()
+  await expect(page.getByText(/It arrived at .* as number 7\./)).toBeVisible()
 
   expect(got).toHaveLength(1)
   expect(got[0]!.auth).toBe("Bearer support-key-0123456789")

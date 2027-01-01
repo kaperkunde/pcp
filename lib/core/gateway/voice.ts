@@ -13,6 +13,7 @@ import {
   listensAfterHeld,
   noteKeptTold,
   noteWorking,
+  pageOf,
   phoneState,
   show,
   speak,
@@ -34,11 +35,12 @@ import { VOICE_ID } from "../voice/ids"
 import {
   DEFAULT_HOLD_SECONDS,
   KEPT_LINE_AFTER_MS,
+  MAX_BLOCKED_CHARS,
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
   MAX_SHOW_CHARS,
 } from "../voice/limits"
-import { shownContent, spokenLine } from "../voice/show"
+import { blockedContent, shownContent, spokenLine } from "../voice/show"
 import {
   cleanSpoken,
   heldBackNote,
@@ -301,6 +303,15 @@ export function registerVoiceTools(
           .describe(
             "Markdown shown on the phone, not spoken. A link, [short label](https://…), becomes a button beside its site's address; https only. It approves nothing: PCP's own permission requests appear by themselves.",
           ),
+        blocked: z
+          .string()
+          .min(1)
+          .max(MAX_BLOCKED_CHARS)
+          .regex(/\S/)
+          .optional()
+          .describe(
+            "Only when your own app's safety check (auto mode, say) refused what they asked for, never for a permission request of PCP's: that one action, exact and complete, in their language, to follow \"I allow this one action:\". Their phone then shows a statement they can send in this session themselves, and a link to it. Say in text that it was blocked; leave show out.",
+          ),
         lang,
         turn: seenTurn,
         interrupt: z
@@ -314,9 +325,17 @@ export function registerVoiceTools(
             '"spoken" holds until the phone finished saying it or they interrupted. Default "none".',
           ),
       })
-      // Something to say, a status line, or something to show.
+      // Something to say, a status line, or something to show; what was
+      // blocked is said, and shown by itself.
       .meta({
         allOf: [
+          {
+            if: { required: ["blocked"] },
+            then: {
+              properties: { text: { pattern: "\\S" } },
+              not: { required: ["show"] },
+            },
+          },
           {
             if: { properties: { text: { const: "" } }, required: ["text"] },
             then: {
@@ -350,6 +369,7 @@ export function registerVoiceTools(
         status?: string
         working?: boolean
         show?: string
+        blocked?: string
         lang?: "en" | "nl"
         turn?: number
         interrupt?: boolean
@@ -359,7 +379,7 @@ export function registerVoiceTools(
     ) {
       try {
         const { text, links } = spokenLine(args.text)
-        const content = shownContent(args.show ?? "", links)
+        let content = shownContent(args.show ?? "", links)
         const status = args.status ? cleanSpoken(args.status) : ""
 
         if (!text && !status && !content) {
@@ -378,6 +398,14 @@ export function registerVoiceTools(
         }
 
         const channel = open(args.voice_id)
+        if (args.blocked) {
+          content = blockedContent(
+            args.blocked,
+            args.lang ?? channel.lang,
+            pageOf(channel),
+            links,
+          )
+        }
         const line = {
           kind: "speak" as const,
           text,

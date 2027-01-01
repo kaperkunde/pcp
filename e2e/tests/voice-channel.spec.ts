@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
 
 import { expect, test, type BrowserContext } from "@playwright/test"
 
@@ -400,6 +400,31 @@ test("a tool of the phone's runs on it once the owner allows the call", async ({
   expect(text(checked)).toContain("2026-12-27T12:00:00")
 })
 
+test("the phone declines a request itself, and the session hears of it", async ({
+  baseURL,
+}) => {
+  await session(baseURL!, "execute_read", {
+    server: SERVER,
+    tool: "get_time",
+    arguments: {},
+    // Other parts of the answer: another request than the one allowed above.
+    fields: ["now"],
+  })
+  const { request_id: id } = await stream.next("approval")
+  const declined = await voice(baseURL!, `/permissions/${id}/decline`, "POST")
+  expect(declined.status).toBe(204)
+  expect(await stream.next("approval_done")).toMatchObject({
+    request_id: id,
+    outcome: "declined",
+  })
+
+  const checked = await session(baseURL!, "execute_read", {
+    tool: "check_permission",
+    arguments: { id },
+  })
+  expect(text(checked)).toContain("The owner said no")
+})
+
 test("ending the call releases a held listen", async ({ baseURL }) => {
   const listening = session(baseURL!, "execute_read", {
     tool: "listen",
@@ -414,4 +439,111 @@ test("ending the call releases a held listen", async ({ baseURL }) => {
   )
   expect(ended.status).toBe(204)
   expect(text(await listening)).toContain("ended the call")
+})
+
+test("two knocks approve what the phone read out, once the owner trusts them", async ({
+  page,
+  baseURL,
+}) => {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+  })
+  const { x, y } = publicKey.export({ format: "jwk" })
+  const point = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(x!, "base64url"),
+    Buffer.from(y!, "base64url"),
+  ])
+  // Its sessions may change meanwhile, which it is told of the same way.
+  const tokenChanged = (times: number) =>
+    expect
+      .poll(
+        () =>
+          stream.events.filter(
+            ({ event, data }) =>
+              event === "config_changed" && data.what === "token",
+          ).length,
+      )
+      .toBe(times)
+  const trust = await voice(baseURL!, "/device/knock", "PUT", {
+    public_key: point.toString("base64"),
+  })
+  const { knock: state, url } = await trust.json()
+  expect(state).toBe("ask")
+
+  await page.goto(new URL(url).pathname)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "approve requests?",
+  )
+  await answerAndAdvance(
+    page,
+    page.getByRole("button", { name: "Trust this phone" }),
+  )
+  await tokenChanged(1)
+  const hello = await (await voice(baseURL!, "/hello", "GET")).json()
+  expect(hello.device.knock).toBe("on")
+  // The trust's own request ended too, as one of the phone's own.
+  await stream.next("approval_done")
+
+  await session(baseURL!, "execute_read", {
+    server: SERVER,
+    tool: "get_time",
+    arguments: {},
+    fields: ["time_zone"],
+  })
+  const { request_id: id, revision, knock } = await stream.next("approval")
+  expect(knock).toBe(true)
+  const knocked = () =>
+    voice(baseURL!, `/permissions/${id}/knock`, "POST", {
+      revision,
+      signature: sign(
+        "sha256",
+        Buffer.from(`pcp-knock-1\n${id}\n${revision}`),
+        privateKey,
+      ).toString("base64"),
+    })
+  // At once, it cannot have been read out yet.
+  expect((await knocked()).status).toBe(403)
+  await expect
+    .poll(async () => (await knocked()).status, { timeout: 20_000 })
+    .toBe(204)
+  expect(await stream.next("approval_done")).toMatchObject({
+    request_id: id,
+    outcome: "allowed",
+  })
+  const call = await stream.next("tool_call")
+  await voice(baseURL!, `/device/results/${call.call_id}`, "POST", {
+    ok: true,
+    result: {
+      now: "2026-12-27T12:00:00+01:00",
+      time_zone: "Europe/Amsterdam",
+      utc_offset_minutes: 60,
+      locale: "en-GB",
+      uses_24_hour: true,
+    },
+  })
+  await expect(async () => {
+    await page.goto(`/permissions/${id}`)
+    await expect(page.getByTestId("permission-outcome")).toContainText(
+      `You allowed this and it ran. You approved it with a knock on Call ${RUN}.`,
+    )
+  }).toPass()
+
+  await page.getByRole("link", { name: `Session ${RUN}` }).waitFor()
+  await page.goto("/log")
+  await expect(
+    page.getByText("with a knock on this phone").first(),
+  ).toBeVisible()
+  await page
+    .getByTestId("log-line")
+    .filter({ hasText: "with a knock on this phone" })
+    .first()
+    .getByRole("link", { name: `Call ${RUN}` })
+    .click()
+  await clickHydrated(page.getByRole("button", { name: "Turn off" }))
+  await expect(
+    page.getByText("Knocks on this phone approve nothing any more."),
+  ).toBeVisible()
+  await tokenChanged(2)
+  expect((await knocked()).status).toBe(403)
 })

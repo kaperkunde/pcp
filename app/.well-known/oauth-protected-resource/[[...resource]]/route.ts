@@ -1,5 +1,6 @@
 import { protectedResourceMetadata } from "@/lib/core/oauth-server/metadata"
 import { discoveryJson, preflight } from "@/lib/server/oauth-endpoints"
+import { publicServiceDiscovery } from "@/lib/server/public-services"
 import { publicUrlWithoutSession } from "@/lib/server/public-url"
 
 /**
@@ -19,7 +20,11 @@ export async function GET(
   const { resource = [] } = await params
 
   if (resource.length > 0 && resource.join("/") !== "mcp") {
-    return new Response("Not found", { status: 404 })
+    // A service's public address says its own, not PCP's.
+    return (
+      (await publicServiceDiscovery(request)) ??
+      new Response("Not found", { status: 404 })
+    )
   }
 
   return discoveryJson(

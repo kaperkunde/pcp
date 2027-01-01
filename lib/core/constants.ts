@@ -133,7 +133,8 @@ export const TOOL_TIER_HINTS: Record<ToolTier, string> = {
  * How the owner can answer an assistant's request. Each kind offers some of
  * them (lib/core/permission-rules.ts); "discard" is only for a memory an
  * assistant wants to share, and "allow_for" (for one of ALLOW_FOR_MINUTES)
- * only where "always" is offered. "always_value" and "block_value" are a
+ * only where "always" is offered. "allow_session" is offered by no kind: only
+ * on a call whose session PCP knows, beside "allow_for". "always_value" and "block_value" are a
  * per-value grouping's (#232, tool-groups/): offered by no kind, only on a
  * call that asks about a value no group decided, and they answer for that
  * value alone.
@@ -141,6 +142,7 @@ export const TOOL_TIER_HINTS: Record<ToolTier, string> = {
 export const PERMISSION_DECISIONS = [
   "allow_once",
   "allow_for",
+  "allow_session",
   "always",
   "block",
   "decline",
@@ -158,6 +160,12 @@ export type PermissionDecision = (typeof PERMISSION_DECISIONS)[number]
 export const ALLOW_FOR_MINUTES = [15, 60, 480] as const
 
 export type AllowForMinutes = (typeof ALLOW_FOR_MINUTES)[number]
+
+/**
+ * How long "Allow for this session" lasts at most (lib/core/allowances.ts),
+ * in minutes: nothing says for certain that a session has ended.
+ */
+export const SESSION_ALLOW_MINUTES = 480
 
 /** What the owner's page offers first. */
 export const DEFAULT_ALLOW_FOR_MINUTES: AllowForMinutes = 60
@@ -270,6 +278,7 @@ export type PermissionKind =
   | "repo_link"
   | "note_change"
   | "service_change"
+  | "knock_trust"
 
 /**
  * The HTTP methods web_fetch has a level for. Each is the default for a

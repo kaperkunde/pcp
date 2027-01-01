@@ -52,6 +52,8 @@ export type NotedTrouble = {
   /** The function that broke, if it is one the agent has. */
   tool: string | null
   details?: string
+  /** For a failure inside PCP: its kind and reference (internal-fault.ts). */
+  fault?: string
 }
 
 /** The toolbox with REPORT_TROUBLE in it, which adds to `noted`. */

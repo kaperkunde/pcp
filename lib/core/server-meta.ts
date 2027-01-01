@@ -77,6 +77,8 @@ export type DeviceMeta = {
   catalogue: number
   /** Each group's state: only "granted" ones have tools. */
   capabilities: Record<string, string>
+  /** Its app knows the session log by that name (voice/device/names.ts). */
+  sessionLog?: boolean
 }
 
 export type ServerMetaKey = keyof ServerMeta

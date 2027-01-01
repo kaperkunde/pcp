@@ -18,6 +18,7 @@ import {
 } from "@/lib/core/permissions"
 import type { AlsoAllowed } from "@/lib/also-allowed"
 import { type ActionState, guarded } from "@/lib/server/action-state"
+import { finishedOrRunning } from "@/lib/server/answer-wait"
 import { confirmOwner } from "@/lib/server/password-attempts"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { listOwnToolTiers } from "@/lib/core/own-tool-tiers"
@@ -42,6 +43,8 @@ export type DecidePermissionResult = ActionState<
      * standing rule that covers them (#211).
      */
     also?: AlsoAllowed
+    /** What it allowed still runs; the request's page says how it ends. */
+    running?: boolean
   } & QueueStep
 >
 
@@ -71,7 +74,9 @@ function revalidateAnswered(): void {
 /**
  * The owner's answer on /permissions/<id> or the token page to something an
  * assistant asked for (lib/core/permissions.ts). Only the signed-in owner
- * reaches this; the answer runs the call there and then.
+ * reaches this; the answer runs the call there and then. One that takes
+ * longer than a moment goes on after the answer (answer-wait.ts), so the
+ * page is free meanwhile.
  */
 export async function decidePermissionAction(
   id: string,
@@ -129,7 +134,20 @@ export async function decidePermissionAction(
   // What the call hands on to do once it has answered (an IMAP send's look
   // for its copy in Sent) runs once this answer is sent.
   const later = afterAnswerScope()
-  after(() => later.drain())
+  // The run, where it outlasts this answer: what it hands on waits for it.
+  let outlasting: Promise<unknown> | null = null
+  after(async () => {
+    try {
+      await outlasting
+    } catch (error) {
+      console.error("[permissions] an allowed request's run failed", {
+        id,
+        error,
+      })
+    }
+
+    await later.drain()
+  })
 
   const result = await later.run(() =>
     guarded(async () => {
@@ -148,13 +166,15 @@ export async function decidePermissionAction(
       }
 
       const settled: SettledWith = { requests: [], left: 0 }
-      const outcome = await decidePermission(
+      const claimed = Promise.withResolvers<void>()
+      const deciding = decidePermission(
         ctx,
         id,
         parseDecision(view.kind, decision, view.decisions),
         {
           publicUrl,
           settled,
+          onClaimed: claimed.resolve,
           secretValue:
             typeof secretValue === "string" ? secretValue : undefined,
           always: always === true,
@@ -203,6 +223,26 @@ export async function decidePermissionAction(
               : undefined,
         },
       )
+      const ended = await finishedOrRunning(deciding, claimed.promise)
+
+      if (ended === "running") {
+        outlasting = deciding
+
+        return {
+          message:
+            "PCP is still working on it. You need not wait: its page says how it ended.",
+          isError: false,
+          title: view.title,
+          running: true,
+          // What was added may need the owner next (to connect it, or to put
+          // a failed launch right): its page stays open for that.
+          ...(view.kind === "register" || view.kind === "service_change"
+            ? { next: null, stay: true }
+            : { next: await nextPendingRequest(ctx, id), stay: false }),
+        }
+      }
+
+      const outcome = ended.value
       const message = outcome.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n")

@@ -102,3 +102,17 @@ export const MAX_SIGNIN_EXPIRY_MS = 24 * 60 * 60_000
 
 /** PCP's own MCP address, as a service is handed it (pcp-access.ts). */
 export const MAX_PCP_ADDRESS_CHARS = 500
+
+/**
+ * Requests from outside a service's public address passes on at once
+ * (publication.ts), and those of every service together. Each takes a
+ * channel of the SSH connection PCP's own calls share
+ * (SSH_EXIT_MAX_CHANNELS), so they never have all of them. A stream that
+ * stays open counts.
+ */
+export const MAX_PUBLIC_REQUESTS_PER_SERVICE = 32
+export const MAX_PUBLIC_REQUESTS = 64
+/** How often a request under way is checked to still be allowed. */
+export const PUBLIC_RECHECK_MS = 15_000
+/** What a client is told to wait while the service is not there. */
+export const PUBLIC_RETRY_SECONDS = 30

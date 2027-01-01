@@ -1,9 +1,16 @@
+import { randomUUID } from "node:crypto"
+
 import { createMcpHandler, INVALID_REQUEST } from "@modelcontextprotocol/server"
 import { after } from "next/server"
 
 import { afterAnswerScope } from "@/lib/core/after-answer"
 import { resolveApiToken } from "@/lib/core/api-tokens"
-import { clientHello, clientSeen, requestClient } from "@/lib/core/client-hello"
+import {
+  clientHello,
+  clientSeen,
+  CONNECTION_HEADER,
+  requestClient,
+} from "@/lib/core/client-hello"
 import { detectClient, noteClientSeen } from "@/lib/core/clients/detect"
 import {
   buildGatewayServer,
@@ -26,6 +33,7 @@ import { loadResourceLimits } from "@/lib/core/resources/state"
 import { ensureOwnStore } from "@/lib/core/storage/roots"
 import { ensureLogServer } from "@/lib/core/log-server/server"
 import { ensureSupportServer } from "@/lib/core/support/server"
+import { ensureSessionLogName } from "@/lib/core/voice/device/server"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { requestUpkeep } from "@/lib/server/upkeep"
 
@@ -63,6 +71,8 @@ const mcpHandler = createMcpHandler(
     await ensureSupportServer(scope.ctx)
     // And PCP Log's always, its own log allowed to every token at first.
     await ensureLogServer(scope.ctx)
+    // A phone's session log under its new name, with the owner's levels.
+    await ensureSessionLogName(scope.ctx)
 
     const servers = await ensureCatalogue(
       scope,
@@ -90,14 +100,16 @@ const mcpHandler = createMcpHandler(
   },
 )
 
-// Stateless, in both eras: no session (Mcp-Session-Id) and no stream to
-// resume (Last-Event-ID), so neither header is asked for or shown.
+// Stateless, in both eras: nothing is kept that a request needs, and there is
+// no stream to resume (Last-Event-ID). An initialize gets an Mcp-Session-Id
+// only so that sessions sharing a token can be told apart
+// (lib/core/clients/askers.ts): it is never required, checked or ended.
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
-  "Access-Control-Expose-Headers": "WWW-Authenticate",
+    "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name",
+  "Access-Control-Expose-Headers": "WWW-Authenticate, Mcp-Session-Id",
 }
 
 function withCors(response: Response): Response {
@@ -183,6 +195,8 @@ async function handle(request: Request): Promise<Response> {
   }
 
   const body = request.method === "POST" ? await request.clone().text() : ""
+  // The id this connection is told apart by, given with its initialize.
+  let connection: string | null = null
 
   // The rate limit counts requests. A JSON-RPC batch is many calls in one, so
   // it would get around it: the current protocol has no batches either.
@@ -207,6 +221,7 @@ async function handle(request: Request): Promise<Response> {
     const hello = clientHello(body, request.headers)
 
     if (hello) {
+      connection = randomUUID()
       console.info("[mcp] initialize", JSON.stringify({ ...who, ...hello }))
     }
 
@@ -221,7 +236,10 @@ async function handle(request: Request): Promise<Response> {
   // (lib/core/clients/): the owner's choice for the token, else what this
   // request and the token's last initialize show. The client last seen is
   // kept on the token for its Advanced page once this answer is sent.
-  const client = detectClient(resolved, requestClient(body, request.headers))
+  const client = detectClient(
+    resolved,
+    requestClient(body, request.headers, connection),
+  )
   after(() => noteClientSeen(resolved.ctx, resolved, client).catch(() => {}))
 
   const scope: GatewayScope = {
@@ -248,7 +266,13 @@ async function handle(request: Request): Promise<Response> {
 
   requestUpkeep(resolved.ctx, scope.publicUrl)
 
-  return withCors(response)
+  const answer = withCors(response)
+
+  if (connection && response.ok) {
+    answer.headers.set(CONNECTION_HEADER, connection)
+  }
+
+  return answer
 }
 
 export { handle as GET, handle as POST, handle as DELETE }

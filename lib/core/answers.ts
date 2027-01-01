@@ -26,7 +26,9 @@ import { ERROR_META_KEY } from "./tools/outcome"
  *   mid-string.
  * - JSON is passed on compact, once: structuredContent that repeats the text
  *   is dropped, since the gateway's execute declares no output schema and
- *   a client that shows both would count it twice.
+ *   a client that shows both would count it twice. An app that reads only
+ *   structuredContent gets it back last of all (tools/serve.ts
+ *   withStructuredJson).
  *
  * Text that is not JSON is cut at MAX_ANSWER_CHARS, as before.
  *
@@ -1681,7 +1683,13 @@ export async function answerValue(
   { max }: { max: number },
 ): Promise<
   | { ok: true; value: unknown; notes?: string[] }
-  | { ok: false; error: string; code?: string; retryAfterMs?: number }
+  | {
+      ok: false
+      error: string
+      code?: string
+      retryAfterMs?: number
+      reported?: true
+    }
 > {
   if (result.isError) {
     const shown = shape.keep ? withheldError(result, shape.keep) : result
@@ -1699,6 +1707,7 @@ export async function answerValue(
     return {
       ok: false,
       error: clip(text || "The tool reported an error.", MAX_CODE_ERROR_CHARS),
+      reported: true,
       ...(retryAfterMs !== null
         ? { code: "paced", retryAfterMs }
         : coded

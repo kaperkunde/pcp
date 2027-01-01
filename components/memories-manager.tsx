@@ -34,25 +34,29 @@ import {
 } from "@/lib/core/constants"
 import type { MemorySummary } from "@/lib/core/memories"
 
-/** A token a memory can be given to: alive, and keeping memories. */
+/** A token (alive) or a group a memory can be given to, keeping memories. */
 export type MemoryReader = { id: string; name: string }
 
 type OnPick = (ids: string[], on: boolean) => void
 
 /**
- * The memories, in two groups: the ones every assistant reads (shared), and
- * the ones one assistant keeps for itself. Each row shows who wrote it and
+ * The memories, in three lists: the ones every assistant reads (shared), the
+ * ones a group of assistants keeps, and the ones one assistant keeps for
+ * itself. Each row shows who wrote it and
  * whether it is read in every conversation; Edit opens the whole memory.
  * Ticking rows lets the owner change who reads them, or delete them, together.
  */
 export function MemoriesManager({
   memories,
   readers,
+  groups,
 }: {
   memories: MemorySummary[]
   readers: MemoryReader[]
+  groups: MemoryReader[]
 }) {
   const shared = memories.filter((memory) => memory.visibility === "shared")
+  const grouped = memories.filter((memory) => memory.visibility === "group")
   const kept = memories.filter((memory) => memory.visibility === "private")
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
@@ -83,6 +87,7 @@ export function MemoriesManager({
           memories={memories}
           chosen={chosen}
           readers={readers}
+          groups={groups}
           picked={picked}
           pick={pick}
           error={error}
@@ -116,6 +121,27 @@ export function MemoriesManager({
           empty="Nothing shared yet. Add a memory, or agree when an assistant asks to share one."
         />
       </ListSection>
+      {groups.length > 0 || grouped.length > 0 ? (
+        <ListSection
+          title={`Kept by a group (${grouped.length})`}
+          description="Every assistant in the group reads and changes these, at /memories/@group/, without asking you. So look here now and then."
+          action={
+            <SelectAll
+              label="Select all of the groups'"
+              ids={grouped.map((memory) => memory.id)}
+              picked={picked}
+              pick={pick}
+            />
+          }
+        >
+          <MemoryList
+            memories={grouped}
+            picked={picked}
+            pick={pick}
+            empty="No group keeps a memory yet."
+          />
+        </ListSection>
+      ) : null}
       <ListSection
         title={`Kept by one assistant (${kept.length})`}
         description="Only the assistant that wrote one reads it, at /memories/. It needs nobody's say to write them, so look here now and then."
@@ -184,13 +210,14 @@ const memoriesOf = (count: number) => (count === 1 ? "memory" : "memories")
 
 /**
  * What the owner does to the ticked memories together: give them to all
- * tokens or to one, or delete them. Who reads a memory is the only thing
+ * tokens, a group or one, or delete them. Who reads a memory is the only thing
  * that changes; the words stay as they are.
  */
 function BulkBar({
   memories,
   chosen,
   readers,
+  groups,
   picked,
   pick,
   error,
@@ -200,6 +227,7 @@ function BulkBar({
   memories: MemorySummary[]
   chosen: MemorySummary[]
   readers: MemoryReader[]
+  groups: MemoryReader[]
   picked: ReadonlySet<string>
   pick: OnPick
   error: string | null
@@ -210,8 +238,9 @@ function BulkBar({
   const [pending, startTransition] = useTransition()
   const ids = chosen.map((memory) => memory.id)
   const reader = readers.find((item) => item.id === access)
-  // A token that stopped keeping memories while the page was open is not one.
-  const target = reader ? reader.id : "all"
+  const group = groups.find((item) => `group:${item.id}` === access)
+  // One that stopped keeping memories while the page was open is not one.
+  const target = reader || group ? access : "all"
   const some = ids.length > 0
   const these = `${ids.length} ${memoriesOf(ids.length)}`
   const them = ids.length === 1 ? "it" : "them"
@@ -261,6 +290,11 @@ function BulkBar({
             onChange={(event) => setAccess(event.target.value)}
           >
             <option value="all">All tokens (shared)</option>
+            {groups.map((item) => (
+              <option key={item.id} value={`group:${item.id}`}>
+                The group {item.name}
+              </option>
+            ))}
             {readers.map((item) => (
               <option key={item.id} value={item.id}>
                 Only {item.name}
@@ -274,7 +308,9 @@ function BulkBar({
               run(
                 reader
                   ? `Give ${these} to ${reader.name} alone? Only that token reads ${them} afterwards. Ones marked to be read in every conversation lose that mark when their readers change.`
-                  : `Share ${these} with all tokens? Every assistant whose token keeps memories will read ${them} and may act on ${them}. Ones marked to be read in every conversation lose that mark when their readers change.`,
+                  : group
+                    ? `Give ${these} to the group ${group.name}? Every assistant in it reads ${them} and may change or delete ${them} without asking you. Ones marked to be read in every conversation lose that mark when their readers change.`
+                    : `Share ${these} with all tokens? Every assistant whose token keeps memories will read ${them} and may act on ${them}. Ones marked to be read in every conversation lose that mark when their readers change.`,
                 () => setMemoriesAccessAction(ids, target),
               )
             }
@@ -370,8 +406,9 @@ function MemoryRow({
     { status: "idle" },
   )
   const id = `memory-${memory.id}`
-  // Only an assistant's own memory can be kept for it alone.
-  const canBePrivate = memory.tokenId !== null
+  // Only an assistant's or a group's memory can stay unshared.
+  const inGroup = memory.visibility === "group"
+  const canBePrivate = inGroup || memory.tokenId !== null
 
   function remove() {
     if (!window.confirm(`Delete the memory ${memory.fullPath}?`)) {
@@ -404,6 +441,12 @@ function MemoryRow({
           <code className="font-medium break-all">{memory.fullPath}</code>
           {memory.visibility === "shared" ? (
             <Badge>Shared</Badge>
+          ) : memory.visibility === "group" ? (
+            <Badge variant="secondary">
+              {memory.groupName
+                ? `Group ${memory.groupName}`
+                : "From a deleted group"}
+            </Badge>
           ) : memory.tokenName ? (
             <Badge variant="secondary">Only {memory.tokenName}</Badge>
           ) : null}
@@ -453,7 +496,7 @@ function MemoryRow({
             <Field
               label="Path"
               htmlFor={`${id}-path`}
-              hint="Inside /memories/, or /memories/shared/ when shared."
+              hint={`Inside /memories/, or /memories/shared/ when shared${inGroup ? "; /memories/@group/ while the group keeps it" : ""}.`}
             >
               <Input
                 id={`${id}-path`}
@@ -483,9 +526,13 @@ function MemoryRow({
                 name="shared"
                 label="Shared with all your assistants"
                 description={
-                  canBePrivate
-                    ? `Switched off, only ${memory.tokenName ?? "the assistant that wrote it"} reads it.`
-                    : "No assistant's token is behind this one, so it stays shared."
+                  inGroup
+                    ? memory.groupName
+                      ? `Switched off, the group ${memory.groupName} keeps it.`
+                      : "Switched off, no assistant reads it: its group was deleted."
+                    : canBePrivate
+                      ? `Switched off, only ${memory.tokenName ?? "the assistant that wrote it"} reads it.`
+                      : "No assistant's token is behind this one, so it stays shared."
                 }
                 defaultChecked={memory.visibility === "shared"}
                 disabled={!canBePrivate}

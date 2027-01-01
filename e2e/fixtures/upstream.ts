@@ -235,7 +235,8 @@ export type Upstream = {
    * one, it finds add_numbers in PCP's list and asks the owner for it
    * (#251). For one that names "Erin" it answers after four seconds and
    * suggests it need not review the tool (#254). One that names "Frank" it
-   * leaves to the owner at once (defer_to_owner, #263). Every request it got,
+   * leaves to the owner at once (defer_to_owner, #263). One that names the
+   * number 77001 it suggests always allowing the tool of. Every request it got,
    * headers and body.
    */
   llmUrl: string
@@ -320,6 +321,17 @@ function llmAnswer(body: Upstream["llmRequests"][number]["body"]) {
   }
 
   const asked = JSON.stringify(messages)
+
+  // A tool no call of which does harm: it suggests always allowing it.
+  if (asked.includes("77001")) {
+    return call("submit_review", {
+      summary: "It adds two numbers.",
+      recommendation: "approve",
+      reasons: ["Adding numbers changes nothing."],
+      risks: [],
+      always_allow: true,
+    })
+  }
 
   // A tool's call it need not review, it suggests (#254).
   if (asked.includes("Erin")) {
@@ -632,6 +644,10 @@ function buildServer(
         args: { to, message, ...(cc ? { cc } : {}) },
         authorization: authorization(),
       })
+      // Slow for "Tortoise", so the owner's page is seen while it runs.
+      if (to === "Tortoise") {
+        await new Promise((resolve) => setTimeout(resolve, 12_000))
+      }
       return { content: [{ type: "text", text: `Sent to ${to}: ${message}` }] }
     },
   )

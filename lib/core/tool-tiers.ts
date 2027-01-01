@@ -13,6 +13,7 @@ import {
   toolName,
   byToolName,
 } from "./tool-rows"
+import { currentToolName } from "./voice/device/names"
 import { ensureDefinition } from "./definition-rows"
 import { invalid, notFound } from "./errors"
 import { newId } from "./ids"
@@ -296,14 +297,14 @@ function tierResolver(
 
   async function tierOf(
     serverId: string,
-    name: string,
+    called: string,
     seen: Set<string> = new Set(),
   ): Promise<TierInfo> {
     // One of PCP's own tools a wrapper calls (pcp/<tool>): the owner's
     // choice in Settings → PCP's own tools, else the tool's own tier.
     if (serverId === OWN_SERVER_ID) {
-      const chosen = (await readOwnToolTiers(ctx, client))[name] ?? null
-      const own = programTool(name)?.tier ?? "destructive"
+      const chosen = (await readOwnToolTiers(ctx, client))[called] ?? null
+      const own = programTool(called)?.tier ?? "destructive"
 
       return {
         tier: chosen ?? own,
@@ -316,6 +317,8 @@ function tierResolver(
     await load([serverId])
 
     const place = places.get(serverId)
+    // A wrapper may still name a renamed tool as it was.
+    const name = currentToolName(place?.kind ?? "", called)
     const facts = tools.get(accessKey(serverId, name))
     const chosen = overrideOf(serverId, name)
     const override = chosen ? (chosen.tier as ToolTier) : null

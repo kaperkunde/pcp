@@ -9,6 +9,7 @@ import {
   setMemoriesAccess,
   updateMemory,
 } from "@/lib/core/memories"
+import { accessOf } from "@/lib/server/access-choice"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { requireContext } from "@/lib/server/session"
 
@@ -89,8 +90,9 @@ export async function deleteMemoriesAction(
 }
 
 /**
- * Several memories at once to all tokens (`"all"`) or to one token (its id):
- * who reads them is all that changes.
+ * Several memories at once to all tokens (`"all"`), to a group
+ * (`"group:<id>"`) or to one token (its id): who reads them is all that
+ * changes.
  */
 export async function setMemoriesAccessAction(
   ids: string[],
@@ -102,7 +104,7 @@ export async function setMemoriesAccessAction(
     const { changed, unchanged, unmarked } = await setMemoriesAccess(
       ctx,
       ids,
-      access === "all" ? { to: "all" } : { to: "token", tokenId: access },
+      accessOf(access),
     )
 
     return {

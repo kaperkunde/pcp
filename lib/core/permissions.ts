@@ -49,7 +49,12 @@ import {
   writeSavedAccess,
   type AccessAsk,
 } from "./access-requests"
-import { allowSiteFor, allowToolFor, parseAllowForMinutes } from "./allowances"
+import {
+  allowSiteFor,
+  allowToolFor,
+  allowToolForSession,
+  parseAllowForMinutes,
+} from "./allowances"
 import { openRequestTool, sealedLevelName } from "./level-names"
 import { canRereadTools, type SyncResult } from "./catalogue"
 import {
@@ -145,6 +150,7 @@ import { MAX_CALLS_PER_RUN } from "./code/limits"
 import type { CallRun } from "./code/run"
 import { featureOn, notInEditionMessage, requireFeature } from "./edition"
 import { invalid, isPcpError, notFound, PcpError } from "./errors"
+import { internalFault } from "./internal-fault"
 import { fetchWeb } from "./fetch/fetch"
 import type { FetchArgs } from "./fetch/request"
 import { newId } from "./ids"
@@ -253,6 +259,18 @@ import {
 } from "./tool-access"
 import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
+import {
+  type Asker,
+  askerCode,
+  askerOf,
+  askerOfClient,
+  type AskingClient,
+  isOneSession,
+  maybeAskedBy,
+  type Whose,
+  whoseOfClient,
+} from "./clients/askers"
+import { conversationId, sessionStartedAt } from "./clients/sessions"
 import { placeholdersIn } from "./masked-placeholders"
 import { collectHandleIds, restoreKeptPlaceholders } from "./result-handles"
 import {
@@ -370,6 +388,8 @@ import {
   changeService,
   giveServiceAccess,
   takeServiceAccess,
+  publishService,
+  unpublishService,
   launchService,
   needsConnecting,
   openExitForCall,
@@ -399,6 +419,8 @@ import {
   isServiceAccess,
   isServiceSettings,
   type ServiceAccessAsk,
+  isServicePublic,
+  type ServicePublicAsk,
   type ServiceSettingsAsk,
 } from "./services/changes"
 import { applyRepoLink, type RepoLinkAsk } from "./repos/assist-link"
@@ -434,7 +456,15 @@ import {
   runFetch,
   writeSiteAccess,
 } from "./web-fetch"
+import { currentWhy } from "./ask-why"
 import { approvalDetails } from "./voice/approval-details"
+import { spokenRequest, type SpokenRequest } from "./voice/knock-rules"
+import {
+  describeKnockTrust,
+  type KnockTrustAsk,
+  refuseKnocks,
+  trustKnocks,
+} from "./voice/knock-trust"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -466,8 +496,8 @@ import {
  *
  * The assistant ends its reply with the link and calls check_permission
  * on the owner's next message, whatever it says (their words rarely say
- * whether they answered), or keeps it waiting in the background where its
- * app can; it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
+ * whether they answered), or keeps it waiting where the owner sees the
+ * link meanwhile (backgroundCheck); it holds the call while they are still on it (lib/core/owner-wait.ts). The link has to come last: Claude's
  * apps fold the text written before a tool call into the tool's row and
  * show a summary of their own, so a link followed by check_permission in
  * the same reply was often never seen. Prompts in the client (elicitation)
@@ -541,7 +571,16 @@ export type PermissionScope = {
   ctx: VaultContext
   tokenId: string
   publicUrl: string
+  /** The app asking and its session; none outside an assistant's request. */
+  client?: SessionClient
 }
+
+/** The session, and its app's own name where it gave one. */
+type SessionClient = AskingClient & { name?: string }
+
+/** How a request stands to the session it is told to (clients/askers.ts). */
+const whoseRequest = (scope: PermissionScope, askedBy: Asker): Whose =>
+  scope.client ? whoseOfClient(scope.client, askedBy) : "own"
 
 /**
  * A new server as an assistant asked for it; never a secret's value. With
@@ -672,6 +711,7 @@ export type PermissionAsk =
         | ServiceUpdateAsk
         | ServiceSettingsAsk
         | ServiceAccessAsk
+        | ServicePublicAsk
     }
   | MemoryAsk
   | SkillAsk
@@ -695,6 +735,8 @@ export type PermissionAsk =
   | { kind: "token_change"; input: TokenChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
   | { kind: "met_sites_clear"; input: MetSitesAsk }
+  /** PCP's own, for the owner's phone: may its knocks answer requests? */
+  | { kind: "knock_trust"; input: KnockTrustAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
    * names calls that would ask: the owner answers once for all of them,
@@ -710,9 +752,13 @@ function isSecretKind(kind: string): kind is "secret_use" | "secret_request" {
 /** A service_change of a service there is, rather than one to launch. */
 function changesService(
   input: unknown,
-): input is ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk {
+): input is
+  ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk {
   return (
-    isServiceUpdate(input) || isServiceSettings(input) || isServiceAccess(input)
+    isServiceUpdate(input) ||
+    isServiceSettings(input) ||
+    isServiceAccess(input) ||
+    isServicePublic(input)
   )
 }
 
@@ -733,7 +779,11 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
           ? args.give
             ? "Give it access"
             : "Take it away"
-          : null
+          : isServicePublic(args)
+            ? args.give
+              ? "Make it public"
+              : "Turn it off"
+            : null
   }
 
   return null
@@ -742,11 +792,18 @@ function proposalYes(kind: PermissionKind, args: unknown): string | null {
 /** An image update or a change of settings the owner agreed to, made. */
 async function applyToService(
   ctx: VaultContext,
-  ask: ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk,
+  ask:
+    ServiceUpdateAsk | ServiceSettingsAsk | ServiceAccessAsk | ServicePublicAsk,
   executor: PermissionExecutor,
   publicUrl: string,
   pcpAccess: PcpAccessChoice | null,
 ): Promise<string> {
+  if (isServicePublic(ask)) {
+    return ask.give
+      ? publishService(ctx, ask.serviceId, { publicUrl, basis: ask.basis })
+      : unpublishService(ctx, ask.serviceId)
+  }
+
   if (isServiceAccess(ask)) {
     const { serviceId, basis, variables } = ask
 
@@ -814,18 +871,37 @@ export const defaultExecutor: PermissionExecutor = {
   syncTools: syncServerTools,
 }
 
+/** The session that asked, for the owner to know it by. */
+export type AskerShown = {
+  /** Short, the same for all it asks. */
+  code: string
+  /** Its app, in the app's own words. */
+  app: string | null
+  /** When PCP first saw it, as far as it knows. */
+  since: Date | null
+}
+
 export type PermissionView = {
   id: string
   kind: PermissionKind
   status: PermissionStatus | "expired"
   tokenId: string
   tokenName: string
+  /** Which session of the token asked, where known (clients/askers.ts). */
+  askedBy: Asker
+  /** That session as the owner's page shows it; null where not known. */
+  asker: AskerShown | null
   serverId: string | null
   serverName: string | null
   /** The server's kind, for the page's note on what allowing does. */
   serverKind: string | null
   tool: string
   title: string
+  /**
+   * What the assistant said it is for (ask-why.ts), null when it did not:
+   * its own words, which may be wrong, so never among PCP's `lines`.
+   */
+  why: string | null
   lines: string[]
   /**
    * The lines the owner reads and the assistant is not told: whether a
@@ -898,6 +974,8 @@ export type PermissionView = {
    * approves it recommended approving. Null while it waits.
    */
   decidedBy: "owner" | "agent" | null
+  /** The phone they approved it on with a knock, by its name where it is kept. */
+  knockedOn: { name: string | null } | null
   outcome: string | null
   outcomeIsError: boolean
   /** Its run ended with nothing recorded: it may have run. */
@@ -1068,6 +1146,7 @@ export async function runCall(
     decode,
     keep,
     ownerAllowed = false,
+    client,
     executor = defaultExecutor,
     deadline = callDeadline(),
     handles,
@@ -1079,6 +1158,8 @@ export async function runCall(
     publicUrl: string
     /** The token the call is made for: the one that may read a kept answer. */
     tokenId: string
+    /** The session making it, for what it may have to ask the owner. */
+    client?: SessionClient
     /**
      * The store folders and kept files the owner allowed once for this
      * call, as its request named them (#238).
@@ -1143,6 +1224,7 @@ export async function runCall(
       open: tracked.open,
       deadline,
       ...(folderPass ? { folderPass } : {}),
+      ...(ownerAllowed ? { ownerAllowed } : {}),
     })
     // A service that signs in, signed out: its sign-in link instead of the
     // bare error (services/signin.ts), its status read the same way. What
@@ -1213,7 +1295,13 @@ export async function runCall(
       )
     }
 
-    const owner = await ownerFirst(error, { ctx, tokenId, publicUrl, server })
+    const owner = await ownerFirst(error, {
+      ctx,
+      tokenId,
+      publicUrl,
+      server,
+      client,
+    })
 
     if (owner) {
       return owner
@@ -1228,7 +1316,10 @@ export async function runCall(
  * that ends with a link keeps it last (linkLastText), and a client that
  * reads only the first part reads the note too.
  */
-function withLeadNote(result: CallToolResult, note: string): CallToolResult {
+export function withLeadNote(
+  result: CallToolResult,
+  note: string,
+): CallToolResult {
   const [first, ...rest] = result.content
 
   return first?.type === "text"
@@ -1245,12 +1336,12 @@ function withLeadNote(result: CallToolResult, note: string): CallToolResult {
  */
 async function ownerFirst(
   error: unknown,
-  { ctx, tokenId, publicUrl, server }: PermissionScope & { server: OpenServer },
+  { server, ...scope }: PermissionScope & { server: OpenServer },
 ): Promise<CallToolResult | null> {
   // The browser needs the owner first: a site to allow, or a tab handed
   // over. Asked like any other request.
   if (isOwnerNeeded(error)) {
-    const asked = await withPermission({ ctx, tokenId, publicUrl }, error.ask)
+    const asked = await withPermission(scope, error.ask)
 
     return error.note ? withLeadNote(asked, error.note) : asked
   }
@@ -1260,7 +1351,7 @@ async function ownerFirst(
     error.code === "unauthorized" &&
     (server.authType === "oauth" || server.authType === "google")
   ) {
-    return connectResult(server, publicUrl)
+    return connectResult(server, scope.publicUrl)
   }
 
   return null
@@ -1284,6 +1375,8 @@ export type CodeCallOutcome =
        * answer in time), so it may have gone through.
        */
       transit?: boolean
+      /** The tool itself answered with this error. */
+      reported?: true
       /**
        * "paced": its turn under pacing was too far off; nothing was sent.
        * Otherwise the tool error's own code, when it gave one ("timeout",
@@ -1319,11 +1412,14 @@ export async function runCodeCall(
     max,
     secrets,
     run,
+    client,
     executor = defaultExecutor,
     folderPass,
   }: {
     publicUrl: string
     tokenId: string
+    /** The session making it, for what it may have to ask the owner. */
+    client?: SessionClient
     /** The store folders and kept files the owner allowed (#238). */
     folderPass?: FolderPass
     /** The most characters of JSON the program is handed. */
@@ -1393,7 +1489,13 @@ export async function runCodeCall(
     )
   } catch (thrown) {
     const error = tracked.scrubError(thrown)
-    const owner = await ownerFirst(error, { ctx, tokenId, publicUrl, server })
+    const owner = await ownerFirst(error, {
+      ctx,
+      tokenId,
+      publicUrl,
+      server,
+      client,
+    })
 
     if (owner) {
       return { owner }
@@ -1527,7 +1629,9 @@ function describeAsk(ask: PermissionAsk): {
             ? `service_settings:${ask.input.serviceId}`
             : isServiceAccess(ask.input)
               ? `service_access:${ask.input.serviceId}`
-              : `service:${ask.input.host.id}\n${ask.input.name}`,
+              : isServicePublic(ask.input)
+                ? `service_public:${ask.input.serviceId}`
+                : `service:${ask.input.host.id}\n${ask.input.name}`,
         args: ask.input as Record<string, unknown>,
       }
     case "fetch":
@@ -1628,6 +1732,8 @@ function describeAsk(ask: PermissionAsk): {
         target: `met_sites_clear:${ask.input.tokens}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "knock_trust":
+      return { target: "knock_trust", args: ask.input }
     case "run":
       // The whole run is its identity: the program, its language and entry,
       // the declaration and what of it asks.
@@ -1657,7 +1763,7 @@ function toolNameOf(ask: PermissionAsk): string {
       // An image update is asked by the service's own tool.
       return isServiceUpdate(ask.input)
         ? "update"
-        : isServiceSettings(ask.input) || isServiceAccess(ask.input)
+        : changesService(ask.input)
           ? "change_service"
           : "register_server"
     case "repo_link":
@@ -1710,6 +1816,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "update_pcp"
     case "met_sites_clear":
       return "clear_sites"
+    case "knock_trust":
+      return "knock"
     case "run":
       return ask.input.entry
     // A skill is changed through the memory tool, as a memory is.
@@ -1729,6 +1837,97 @@ function sealGroupAsk(
   )
 }
 
+/** What a request keeps of the session that asked it, beside its asker. */
+type AskerDetails = { app?: string; since?: string }
+
+/**
+ * The app and the first sight of the session asking: a handle says when it
+ * was made, a conversation is as old as its earliest request or as PCP
+ * remembers it.
+ */
+async function askerDetails(
+  scope: PermissionScope,
+  askedBy: Asker,
+): Promise<AskerDetails | null> {
+  const { client } = scope
+
+  if (!client || !askedBy) {
+    return null
+  }
+
+  let since = client.session?.since
+
+  if (!since && conversationId(client.sessionKey)) {
+    const earliest = await db().permissionRequest.findFirst({
+      where: { tokenId: scope.tokenId, askedBy },
+      orderBy: { createdAt: "asc" },
+    })
+    const kept = earliest && readAsker(scope.ctx, earliest)?.since
+
+    since = new Date(
+      Math.min(
+        sessionStartedAt(client.sessionKey),
+        kept?.getTime() ?? earliest?.createdAt.getTime() ?? Infinity,
+      ),
+    )
+  }
+
+  return {
+    ...(client.name ? { app: client.name } : {}),
+    ...(since ? { since: since.toISOString() } : {}),
+  }
+}
+
+function readAsker(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "askedBy" | "askerCiphertext">,
+): AskerShown | null {
+  const code = askerCode(row.askedBy)
+
+  if (!code) {
+    return null
+  }
+
+  const details = row.askerCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.askerCiphertext),
+          `${aad(row.id)}:asker`,
+        ),
+      ) as AskerDetails)
+    : {}
+
+  return {
+    code,
+    app: details.app ? visible(details.app, { oneLine: true }) : null,
+    since: details.since ? new Date(details.since) : null,
+  }
+}
+
+/**
+ * A call's answers with "Allow for this session" after "Allow for", where
+ * that is offered and PCP knows the one session that asked.
+ */
+function withSessionAnswer(
+  row: Pick<PermissionRequest, "askedBy">,
+  decisions: Array<{ value: PermissionDecision; label: string }>,
+): Array<{ value: PermissionDecision; label: string }> {
+  return isOneSession(row.askedBy)
+    ? decisions.flatMap((decision) =>
+        decision.value === "allow_for"
+          ? [
+              decision,
+              {
+                value: "allow_session" as const,
+                label: "Allow for this session",
+              },
+            ]
+          : [decision],
+      )
+    : decisions
+}
+
 function sealFolderAsk(
   ctx: VaultContext,
   id: string,
@@ -1737,6 +1936,31 @@ function sealFolderAsk(
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
   )
+}
+
+function sealWhy(
+  ctx: VaultContext,
+  id: string,
+  why: string,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(encryptString(ctx.dek, why, `${aad(id)}:why`))
+}
+
+/** What the assistant said the request is for (ask-why.ts), or null. */
+function readWhy(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "whyCiphertext">,
+): string | null {
+  return row.whyCiphertext
+    ? visible(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.whyCiphertext),
+          `${aad(row.id)}:why`,
+        ),
+        { oneLine: true },
+      )
+    : null
 }
 
 /** The store folders a call's request asks because of (#238), or null. */
@@ -2252,7 +2476,9 @@ async function summarizeRow(
   if (row.kind === "service_change") {
     const asked = isServiceUpdate(args)
       ? describeServiceUpdate(args)
-      : isServiceSettings(args) || isServiceAccess(args)
+      : isServiceSettings(args) ||
+          isServiceAccess(args) ||
+          isServicePublic(args)
         ? args.shown
         : describeServiceAsk(args as ServiceChangeAsk)
 
@@ -2362,6 +2588,11 @@ async function summarizeRow(
     const asked = await describeMetSitesAsk(ctx, args as MetSitesAsk, row)
 
     return { ...asked, lines: [...asked.lines, asker] }
+  }
+
+  if (row.kind === "knock_trust") {
+    // Nobody asks but the phone it names.
+    return describeKnockTrust(row.token.name)
   }
 
   if (row.kind === "pcp_update") {
@@ -2945,6 +3176,8 @@ async function toView(
     status,
     tokenId: row.tokenId,
     tokenName: row.token.name,
+    askedBy: row.askedBy,
+    asker: readAsker(ctx, row),
     serverId: row.serverId,
     serverName: row.server?.name ?? null,
     serverKind: row.server?.kind ?? null,
@@ -2952,6 +3185,7 @@ async function toView(
     ...summary,
     // Whatever made the lines, nothing in them hides from the owner.
     title: visible(summary.title),
+    why: readWhy(ctx, row),
     lines: [
       ...summary.lines,
       ...(proposal ? [proposedAccessLine(proposal, row.token.name)] : []),
@@ -2983,6 +3217,9 @@ async function toView(
     expiresAt: row.expiresAt,
     decidedAt: row.decidedAt,
     decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
+    knockedOn: row.knockedBy
+      ? { name: await tokenNameOf(ctx, row.knockedBy) }
+      : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     interrupted: isInterrupted(row),
@@ -2991,9 +3228,12 @@ async function toView(
       : kind === "call" && readFolderAsk(ctx, row)
         ? folderDecisions(readFolderAsk(ctx, row)!)
         : kind === "call" && readGroupAsk(ctx, row)
-          ? groupDecisions(
-              readGroupAsk(ctx, row)!,
-              await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
+          ? withSessionAnswer(
+              row,
+              groupDecisions(
+                readGroupAsk(ctx, row)!,
+                await valueAnswerOf(ctx, row, readGroupAsk(ctx, row)),
+              ),
             )
           : proposalYes(kind, readArgs(ctx, row))
             ? decisionsFor(kind).map((decision) =>
@@ -3057,7 +3297,9 @@ async function toView(
                               ? { ...decision, label: "Save it" }
                               : decision,
                           )
-                      : decisionsFor(kind),
+                      : kind === "call"
+                        ? withSessionAnswer(row, decisionsFor(kind))
+                        : decisionsFor(kind),
     connect:
       finished && row.server && needsConnecting(row.server)
         ? connectLinks(row.server, publicUrl)
@@ -3116,6 +3358,56 @@ async function toView(
         : null,
     pcpAccess: status === "pending" ? pcpAccessOfferOf(ctx, row) : null,
   }
+}
+
+/** A token's name, revoked or not; null once its row is gone. */
+async function tokenNameOf(
+  ctx: VaultContext,
+  id: string,
+): Promise<string | null> {
+  const token = await db().apiToken.findFirst({
+    where: { id, vaultId: ctx.vaultId },
+    select: TOKEN_NAME_SELECT,
+  })
+
+  return token && tokenName(ctx, token)
+}
+
+/** A stored request as it was asked. */
+function askOf(ctx: VaultContext, row: Row): PermissionAsk {
+  const args = readArgs(ctx, row)
+
+  return (
+    row.kind === "call"
+      ? {
+          kind: "call",
+          server: row.server,
+          tool: { name: row.toolName },
+          args,
+          restoreKept: row.restoreKept,
+        }
+      : { kind: row.kind, input: args }
+  ) as PermissionAsk
+}
+
+/**
+ * A waiting request as the owner's phone would be told of it now, for a
+ * knock on it (voice/knock.ts); null for one that is over, or whose token is.
+ */
+export async function readSpokenRequest(
+  ctx: VaultContext,
+  id: string,
+  publicUrl: string,
+): Promise<(SpokenRequest & { view: PermissionView }) | null> {
+  const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+
+  if (!row || !isOpen(row) || !tokenIsLive(row.token)) {
+    return null
+  }
+
+  const view = await toView(ctx, row, publicUrl)
+
+  return { view, ...(await spokenRequest(ctx, askOf(ctx, row), view)) }
 }
 
 /** A server the owner just turned on, its tools read again as their switch does. */
@@ -3558,6 +3850,8 @@ export async function withPermission(
   const { target, args } = describeAsk(ask)
   const argsHash = requestHash(scope.ctx.dek, ask.kind, target, args)
   const now = new Date()
+  const askedBy = askerOfClient(scope.client)
+  const why = currentWhy()
 
   // The same call the owner just allowed once, made again (a program run
   // again after it stopped there): answered with what that run did.
@@ -3613,6 +3907,9 @@ export async function withPermission(
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(foldInto))),
         argsHash,
         targetKey: key,
+        // It asks for something else now: words about the version before
+        // would not be about this one.
+        whyCiphertext: why ? sealWhy(scope.ctx, foldInto, why) : null,
         expiresAt: new Date(now.getTime() + PERMISSION_TTL_MS),
       },
     })
@@ -3628,8 +3925,25 @@ export async function withPermission(
     folded = true
   }
 
-  if (!id) {
+  if (id) {
+    // Another session asked for it before this one: it is no longer one's
+    // alone, so neither is told that it is.
+    await db().permissionRequest.updateMany({
+      where: { id, vaultId: scope.ctx.vaultId, askedBy: { not: askedBy } },
+      data: { askedBy: null, askerCiphertext: null },
+    })
+
+    // The first words stay, which the owner may have read; asked again with
+    // some, a request that had none gets them.
+    if (why) {
+      await db().permissionRequest.updateMany({
+        where: { id, vaultId: scope.ctx.vaultId, whyCiphertext: null },
+        data: { whyCiphertext: sealWhy(scope.ctx, id, why) },
+      })
+    }
+  } else {
     id = newId()
+    const details = await askerDetails(scope, askedBy)
     const requestServerId =
       ask.kind === "call"
         ? ask.server.id
@@ -3688,6 +4002,19 @@ export async function withPermission(
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
         targetKey: key,
+        askedBy,
+        ...(why ? { whyCiphertext: sealWhy(scope.ctx, id, why) } : {}),
+        ...(details
+          ? {
+              askerCiphertext: asBytes(
+                encryptString(
+                  scope.ctx.dek,
+                  JSON.stringify(details),
+                  `${aad(id)}:asker`,
+                ),
+              ),
+            }
+          : {}),
         expiresAt: new Date(now.getTime() + PERMISSION_TTL_MS),
       },
     })
@@ -3752,8 +4079,17 @@ export async function withPermission(
       requestId: id,
       label: view.title,
       details: await approvalDetails(scope.ctx, ask, view),
+      // From the request as stored, so that a knock on it is held to the same.
+      ...(await spokenRequest(scope.ctx, askOf(scope.ctx, row!), view)),
+      why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
+      // The phone knows its sessions by connection or conversation, never by
+      // a handle (voice/channel.ts), so this session's own is told as that.
+      asker:
+        view.askedBy === askedBy
+          ? askerOf(scope.client?.sessionKey)
+          : view.askedBy,
     })
   }
 
@@ -3999,28 +4335,16 @@ export async function answeredCall(
  * The owner's yes to a run (#226): whether one is waiting for this very run
  * (the token's, the same program, entry, language and declaration, the
  * same calls asking), and if so takes it, so it covers this run and no
- * other. Its id, or null when there is none to take. The owner's own
+ * other. Null when there is none to take. The owner's own
  * answer only: nothing else answers a `run` request (permission-cover.ts
  * never settles one, and the AI agent only reviews it).
  */
 export async function claimApprovedRun(
-  { ctx, tokenId }: PermissionScope,
+  scope: PermissionScope,
   ask: RunAsk,
   now = new Date(),
-): Promise<string | null> {
-  const { target, args } = describeAsk({ kind: "run", input: ask })
-  const found = await db().permissionRequest.findFirst({
-    where: {
-      vaultId: ctx.vaultId,
-      tokenId,
-      kind: "run",
-      argsHash: requestHash(ctx.dek, "run", target, args),
-      status: "executed",
-      reuseUntil: { gt: now },
-    },
-    orderBy: { decidedAt: "desc" },
-    select: { id: true },
-  })
+): Promise<ApprovedRun | null> {
+  const found = await findApprovedRun(scope, ask, now)
 
   if (!found) {
     return null
@@ -4032,7 +4356,64 @@ export async function claimApprovedRun(
     data: { reuseUntil: null },
   })
 
-  return count === 1 ? found.id : null
+  return count === 1 ? found : null
+}
+
+/** The owner's yes to a run: its request, when they gave it, until when. */
+export type ApprovedRun = { id: string; allowedAt: Date; until: Date }
+
+/** The yes claimApprovedRun would take, left where it is. */
+export async function findApprovedRun(
+  { ctx, tokenId }: PermissionScope,
+  ask: RunAsk,
+  now = new Date(),
+): Promise<ApprovedRun | null> {
+  const { target, args } = describeAsk({ kind: "run", input: ask })
+  const found = await db().permissionRequest.findFirst({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      kind: "run",
+      argsHash: requestHash(ctx.dek, "run", target, args),
+      status: "executed",
+      reuseUntil: { gt: now },
+    },
+    orderBy: { decidedAt: "desc" },
+    select: { id: true, decidedAt: true, reuseUntil: true },
+  })
+
+  return found?.decidedAt && found.reuseUntil
+    ? { id: found.id, allowedAt: found.decidedAt, until: found.reuseUntil }
+    : null
+}
+
+/**
+ * Gives back a yes a run took and certainly did nothing with
+ * (RunCoverage.unused), for the same run to take again until the time it
+ * always had. False when that time is over.
+ */
+export async function keepApprovedRun(
+  { ctx, tokenId }: PermissionScope,
+  taken: ApprovedRun,
+  now = new Date(),
+): Promise<boolean> {
+  if (taken.until <= now) {
+    return false
+  }
+
+  const { count } = await db().permissionRequest.updateMany({
+    where: {
+      id: taken.id,
+      vaultId: ctx.vaultId,
+      tokenId,
+      kind: "run",
+      status: "executed",
+      reuseUntil: null,
+    },
+    data: { reuseUntil: taken.until },
+  })
+
+  return count === 1
 }
 
 function readResultJson(
@@ -4146,7 +4527,8 @@ function noting(
  * The waiting request an ask replaces, if it replaces one: the one a skill
  * or memory change was made on top of, or the token's note proposal still
  * waiting for the same item (a note is proposed whole, so the newer one is
- * what the assistant wants).
+ * what the assistant wants), or the phone's own about its knocks, for the
+ * key it has now.
  */
 async function foldTarget(
   scope: PermissionScope,
@@ -4158,7 +4540,7 @@ async function foldTarget(
     return ask.fold
   }
 
-  if (ask.kind !== "note_change") {
+  if (ask.kind !== "note_change" && ask.kind !== "knock_trust") {
     return undefined
   }
 
@@ -4166,7 +4548,7 @@ async function foldTarget(
     where: {
       vaultId: scope.ctx.vaultId,
       tokenId: scope.tokenId,
-      kind: "note_change",
+      kind: ask.kind,
       targetKey: key,
       status: "pending",
       expiresAt: { gt: now },
@@ -4206,9 +4588,16 @@ export async function decidePermission(
     settings,
     pcpAccess,
     settled,
+    onClaimed,
+    knockedBy,
   }: {
     publicUrl: string
     tokenId?: string
+    /**
+     * The phone whose trusted knock this answer is (its token), checked by
+     * voice/knock.ts; left out for the owner's own on PCP's page.
+     */
+    knockedBy?: string
     /**
      * A proposed server at a private address: the owner ticked "Allow
      * private addresses" on PCP's page. Taken only where the page offered it
@@ -4277,6 +4666,12 @@ export async function decidePermission(
      * page to name.
      */
     settled?: SettledWith
+    /**
+     * Told once this answer holds the request and what it allows starts:
+     * from there on nothing is left for the owner to put right, and the
+     * outcome is stored on the request, so their page need not wait for it.
+     */
+    onClaimed?: () => void
   },
   executor: PermissionExecutor = defaultExecutor,
 ): Promise<CallToolResult> {
@@ -4305,8 +4700,8 @@ export async function decidePermission(
 
   const kind = row.kind as PermissionKind
   // Only a tool call (for the tool) and a web request (for the site) have
-  // "always", "allow_for" and "block": any other answer is about this one
-  // request.
+  // "always", "allow_for" and "block" (and "allow_session", offered with
+  // "allow_for" on a call): any other answer is about this one request.
   const settles =
     kind === "call" ||
     kind === "fetch" ||
@@ -4336,10 +4731,19 @@ export async function decidePermission(
   const groupAnswers = groupAsk !== null && !groupAsk.perValue
   const forValue = choice === "always_value" || choice === "block_value"
 
+  // One session's: a call's, where PCP still knows it as the only one that
+  // asked. Else offered as "Allow for" is.
+  const session =
+    choice === "allow_session" && kind === "call" && isOneSession(row.askedBy)
+      ? row.askedBy
+      : null
+
   if (
     !(forValue
       ? (await valueAnswerOf(ctx, row, groupAsk))?.offer === true
-      : decisionsFor(kind).some((offered) => offered.value === choice)) ||
+      : session !== null ||
+        decisionsFor(kind).some((offered) => offered.value === choice)) ||
+    (session !== null && (groupAnswers || folderAsk !== null)) ||
     (groupAnswers && choice === "allow_for") ||
     (folderAsk !== null && choice === "allow_for") ||
     ((groupAsk?.unreadable === true || groupAsk?.mixed === true) &&
@@ -4390,6 +4794,7 @@ export async function decidePermission(
   if (isMemoryKind(kind)) {
     return decideMemory(ctx, row, choice as MemoryDecision, publicUrl, {
       always: always === true,
+      knockedBy,
     })
   }
 
@@ -4467,6 +4872,11 @@ export async function decidePermission(
   }
 
   if (choice === "block" || choice === "decline") {
+    // Remembered before the request ends: no key stays on a no.
+    if (kind === "knock_trust") {
+      await refuseKnocks(ctx, row.tokenId)
+    }
+
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
     } else if (choice === "block" && folderAsk) {
@@ -4772,14 +5182,24 @@ export async function decidePermission(
     await allowSiteFor(ctx, row.tokenId, host, allowFor)
   } else if (allowFor && row.serverId) {
     await allowToolFor(ctx, row.tokenId, row.serverId, row.toolName, allowFor)
+  } else if (session && row.serverId) {
+    await allowToolForSession(
+      ctx,
+      row.tokenId,
+      session,
+      row.serverId,
+      row.toolName,
+    )
   }
 
   // One winner, however many answers race for it.
-  const claimed = await claim(row)
+  const claimed = await claim(row, { knockedBy })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
   }
+
+  onClaimed?.()
 
   let result: CallToolResult
   // What the yes made, for the "Also allow" it keeps (secret-scope-asks.ts).
@@ -4859,7 +5279,8 @@ export async function decidePermission(
                             readArgs(ctx, row) as
                               | ServiceUpdateAsk
                               | ServiceSettingsAsk
-                              | ServiceAccessAsk,
+                              | ServiceAccessAsk
+                              | ServicePublicAsk,
                             executor,
                             publicUrl,
                             chosenPcpAccess,
@@ -5114,27 +5535,32 @@ export async function decidePermission(
                                                                     row,
                                                                   ),
                                                                 )
-                                                              : await executeRegister(
-                                                                  ctx,
-                                                                  row,
-                                                                  publicUrl,
-                                                                  executor,
-                                                                  typedValue,
-                                                                  allowPrivate ===
-                                                                    true,
-                                                                  chosenAccess,
-                                                                  chosenLimits,
-                                                                )
+                                                              : kind ===
+                                                                  "knock_trust"
+                                                                ? text(
+                                                                    await trustKnocks(
+                                                                      ctx,
+                                                                      row.tokenId,
+                                                                      readArgs(
+                                                                        ctx,
+                                                                        row,
+                                                                      ) as KnockTrustAsk,
+                                                                    ),
+                                                                  )
+                                                                : await executeRegister(
+                                                                    ctx,
+                                                                    row,
+                                                                    publicUrl,
+                                                                    executor,
+                                                                    typedValue,
+                                                                    allowPrivate ===
+                                                                      true,
+                                                                    chosenAccess,
+                                                                    chosenLimits,
+                                                                  )
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] running an allowed request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("running an allowed request failed", row.id, error),
       true,
     )
   }
@@ -5188,7 +5614,10 @@ export async function decidePermission(
   // requests it covers, as if each had been allowed once (#211).
   if (
     settles &&
-    (choice === "always" || choice === "allow_for" || choice === "always_value")
+    (choice === "always" ||
+      choice === "allow_for" ||
+      choice === "allow_session" ||
+      choice === "always_value")
   ) {
     const also = await settleCovered(ctx, row, publicUrl, executor)
 
@@ -5390,15 +5819,8 @@ async function runSettled(
                   ? await executeSecretUse(ctx, row, null, publicUrl, executor)
                   : text("This request cannot be run.", true)
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] running a covered request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("running a covered request failed", row.id, error),
       true,
     )
   }
@@ -5467,7 +5889,7 @@ export async function approveByAgent(
     return false
   }
 
-  if ((await claim(row, "agent")).count !== 1) {
+  if ((await claim(row, { via: "agent" })).count !== 1) {
     return false
   }
 
@@ -5516,21 +5938,30 @@ export async function approveByAgent(
       ownerAllowed: false,
     })
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] a call the AI agent allowed failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     result = text(
-      isPcpError(error) ? error.message : "Something went wrong inside PCP.",
+      failureText("a call the AI agent allowed failed", row.id, error),
       true,
     )
   }
 
   await recordRun(ctx, row, "call", "allow_once", result, answered)
   return true
+}
+
+/**
+ * Why an answered request failed, as its outcome says it: a PcpError's own
+ * words, or a fault of PCP's by its kind and reference (internal-fault.ts),
+ * which the server log has beside the error. The outcome is kept on the
+ * request, so check_permission and the owner's page say the same.
+ */
+function failureText(what: string, id: string, error: unknown): string {
+  if (isPcpError(error)) {
+    return error.message
+  }
+
+  const { reference, reason, message } = internalFault(error)
+  console.error(`[permissions] ${what}`, { id, reference, reason, error })
+  return message
 }
 
 /**
@@ -6498,13 +6929,12 @@ async function decideMemory(
   row: Row,
   decision: MemoryDecision,
   publicUrl: string,
-  choice: MemoryChoice,
+  { knockedBy, ...choice }: MemoryChoice & { knockedBy?: string },
 ): Promise<CallToolResult> {
-  const claimed = await claim(
-    row,
-    "web",
-    decision === "allow_once" ? "allowed" : "declined",
-  )
+  const claimed = await claim(row, {
+    outcome: decision === "allow_once" ? "allowed" : "declined",
+    knockedBy,
+  })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
@@ -6521,18 +6951,9 @@ async function decideMemory(
       choice,
     )
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] a memory request failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     outcome = {
       status: "failed",
-      text: isPcpError(error)
-        ? error.message
-        : "Something went wrong inside PCP.",
+      text: failureText("a memory request failed", row.id, error),
     }
   }
 
@@ -6565,12 +6986,25 @@ async function decideMemory(
  */
 async function claim(
   { id, argsHash }: Pick<Row, "id" | "argsHash">,
-  via: "web" | "agent" = "web",
-  outcome: "allowed" | "declined" = "allowed",
+  {
+    via = "web",
+    outcome = "allowed",
+    knockedBy,
+  }: {
+    via?: "web" | "agent"
+    outcome?: "allowed" | "declined"
+    /** The phone they knocked on, for an answer that came so. */
+    knockedBy?: string
+  } = {},
 ) {
   const claimed = await db().permissionRequest.updateMany({
     where: { id, argsHash, status: "pending", expiresAt: { gt: new Date() } },
-    data: { status: "running", via, decidedAt: new Date() },
+    data: {
+      status: "running",
+      via: knockedBy ? "knock" : via,
+      knockedBy: knockedBy ?? null,
+      decidedAt: new Date(),
+    },
   })
 
   if (claimed.count === 1) {
@@ -6800,6 +7234,26 @@ export async function listPendingRequests(
 }
 
 /**
+ * What an answer about one request says first when another session of the
+ * token asked it: its outcome is then nothing for this one to go on with.
+ * Null for its own, and where PCP cannot tell: the id came from somewhere,
+ * most often the answer that asked.
+ */
+export function anotherSessionNote(
+  scope: PermissionScope,
+  askedBy: Asker,
+): string | null {
+  switch (whoseRequest(scope, askedBy)) {
+    case "other":
+      return "Another conversation using this access asked this, not yours: leave it to that one."
+    case "apart":
+      return "This was asked over another connection with this access: another session's, unless you asked it yourself before reconnecting or losing your session handle. If you did not, leave it to that one."
+    default:
+      return null
+  }
+}
+
+/**
  * check_permission: where a request stands. While it is still waiting for
  * the owner, the call is held until they answer or `waitMs` pass.
  */
@@ -6833,7 +7287,7 @@ export async function checkPermission(
 
   if (view.status === "pending") {
     return text(
-      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless this check runs in the background. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
+      `Still waiting for the owner:\n\n${assistantSummary(view)}\n\nThey can answer until ${view.expiresAt.toISOString()}. Stop here, unless you are keeping this check waiting. ${nextMessageCheck(`check_permission with id "${view.id}" again`)} ${backgroundCheck("that check")}\n\n${linkLastText(view.url, view.title)}`,
     )
   }
 
@@ -6958,7 +7412,13 @@ export async function checkPermissions(
     if (!view) {
       entries.push({ id, status: "unknown" })
       lines.push(`Request ${id}: there is no permission request with that id.`)
-    } else if (open(view)) {
+      continue
+    }
+
+    const note = anotherSessionNote(scope, view.askedBy)
+    if (note) lines.push(`Request ${id}: ${note}`)
+
+    if (open(view)) {
       entries.push({ id, status: view.status })
       lines.push(
         `Request ${id}: ${
@@ -7060,6 +7520,8 @@ export type AnsweredRequest = {
   decidedAt: Date
   /** What it came to, in a line: the first of check_permission's answer. */
   outcome: string
+  /** This session asked it; false when another one may have. */
+  own: boolean
 }
 
 /** The most characters of an answered request's outcome line. */
@@ -7098,6 +7560,8 @@ export async function listAnsweredRequests(
       tokenId: scope.tokenId,
       status: { in: [...ANSWERED_STATUSES] },
       decidedAt: { gte: since },
+      // Another conversation's answers are told to that one.
+      ...maybeAskedBy(askerOf(scope.client?.sessionKey)),
     },
     select: { id: true, decidedAt: true, status: true },
     orderBy: { decidedAt: "desc" },
@@ -7166,6 +7630,7 @@ export async function listAnsweredRequests(
       status: view.status,
       decidedAt,
       outcome: kept ? `${clipped} ${kept}` : clipped,
+      own: whoseRequest(scope, view.askedBy) === "own",
     })
   }
 
@@ -7201,6 +7666,10 @@ export function answeredLine(
 export const ANSWERED_NOTE_LEAD =
   "Answered by the owner since PCP last told you"
 
+/** Before requests PCP cannot tell to be this session's. */
+const PERHAPS_ANOTHERS =
+  "Another session using this access may have asked these, PCP cannot tell. Act only on one whose id an answer to you gave when you asked; leave the others alone:"
+
 /**
  * What a session's next answer says of requests the owner answered since
  * it last heard (clients/sessions.ts), once each; null for none.
@@ -7214,7 +7683,13 @@ export function answeredNote(
     return null
   }
 
-  const lines = answered.map((request) => answeredLine(request, now))
+  const mine = answered.filter((request) => request.own)
+  const perhaps = answered.filter((request) => !request.own)
+  const lines = [
+    ...mine.map((request) => answeredLine(request, now)),
+    ...(perhaps.length > 0 ? [PERHAPS_ANOTHERS] : []),
+    ...perhaps.map((request) => answeredLine(request, now)),
+  ]
   const rest =
     more > 0
       ? [`- and ${more} more: check_permission with no id lists them.`]
@@ -7227,42 +7702,68 @@ export function answeredNote(
  * check_permission with no id: the token's own requests still waiting for
  * the owner, oldest first, each with its id, kind, title, age and link;
  * then those the owner answered in the last ANSWERED_WINDOW_MS, newest
- * first, each with its id, kind, title and outcome. Only reads.
+ * first, each with its id, kind, title and outcome. Another conversation's
+ * are left out; those that may be another session's are said apart. Only reads.
  */
 export async function ownRequests(
   scope: PermissionScope,
   now = new Date(),
 ): Promise<{
-  open: PermissionView[]
+  /** `own`: this session asked it; false when another one may have. */
+  open: Array<PermissionView & { own: boolean }>
   answered: AnsweredRequest[]
   text: string
 }> {
-  const [open, { answered, more }] = await Promise.all([
+  const [all, { answered, more }] = await Promise.all([
     listOpenPermissions(scope.ctx, scope.tokenId, scope.publicUrl),
     listAnsweredRequests(scope, {
       since: new Date(now.getTime() - ANSWERED_WINDOW_MS),
     }),
   ])
 
+  const open = all
+    .map((view) => ({ ...view, whose: whoseRequest(scope, view.askedBy) }))
+    .filter((view) => view.whose !== "other")
+    .map((view) => ({ ...view, own: view.whose === "own" }))
+  const mine = open.filter((view) => view.own)
+  const perhaps = open.filter((view) => !view.own)
+  const openLine = (view: PermissionView) =>
+    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
+  const counted =
+    mine.length === 0
+      ? perhaps.length === 0
+        ? "You have no requests waiting for the owner."
+        : "PCP knows of no request waiting for the owner that is certainly yours."
+      : `${
+          mine.length === 1
+            ? "1 request of yours is"
+            : `${mine.length} requests of yours are`
+        } waiting for the owner.`
   const waiting =
     open.length === 0
-      ? "You have no requests waiting for the owner."
-      : `${
-          open.length === 1
-            ? "1 request of yours is"
-            : `${open.length} requests of yours are`
-        } waiting for the owner. check_permission with an id says where one stands; withdraw_request with an id takes back one you no longer need. Hand a link to the owner as a markdown link with its label, never the bare address.\n\n${open
-          .map(
-            (view) =>
-              `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`,
-          )
-          .join("\n")}`
+      ? counted
+      : [
+          `${counted} check_permission with an id says where one stands; withdraw_request with an id takes back one you no longer need. Hand a link to the owner as a markdown link with its label, never the bare address.`,
+          ...(mine.length > 0 ? [mine.map(openLine).join("\n")] : []),
+          ...(perhaps.length > 0
+            ? [`${PERHAPS_ANOTHERS}\n${perhaps.map(openLine).join("\n")}`]
+            : []),
+        ].join("\n\n")
 
   if (answered.length === 0) {
     return { open, answered, text: waiting }
   }
 
-  const listed = answered.map((request) => answeredLine(request, now))
+  const listed = [
+    ...answered.filter((request) => request.own),
+    ...answered.filter((request) => !request.own),
+  ].map((request) => answeredLine(request, now))
+  const firstPerhaps = answered.filter((request) => request.own).length
+
+  if (firstPerhaps < answered.length) {
+    listed.splice(firstPerhaps, 0, PERHAPS_ANOTHERS)
+  }
+
   const rest = more > 0 ? [`- and ${more} more, not listed.`] : []
 
   return {
@@ -7594,18 +8095,9 @@ export async function applyAccessRequest(
       )}`,
     }
   } catch (error) {
-    if (!isPcpError(error)) {
-      console.error("[permissions] saving tool levels failed", {
-        id: row.id,
-        error,
-      })
-    }
-
     outcome = {
       failed: true,
-      text: `${
-        isPcpError(error) ? error.message : "Something went wrong inside PCP."
-      } Nothing of this proposal was saved.`,
+      text: `${failureText("saving tool levels failed", row.id, error)} Nothing of this proposal was saved.`,
     }
   }
 

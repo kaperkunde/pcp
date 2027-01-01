@@ -17,10 +17,13 @@ import path from "node:path"
 import { decryptString, encryptString } from "./crypto"
 import { logDir } from "./data-dir"
 import {
+  LOG_NAME_CHARS,
   LOG_PAGE_SIZE,
   LOG_RETRY_MS,
   LOG_SCAN_LINES,
   MAX_LOG_PAGE_SIZE,
+  TOOL_USE_DAYS,
+  TOOL_USE_LINES_PER_DAY,
 } from "./log-limits"
 
 /**
@@ -79,6 +82,9 @@ export type RequestLogEntry = {
 
 /** A voice provider's key handed to the owner's phone, by its secret's name. */
 export const VOICE_KEY_LOG_TOOL = "voice_key"
+
+/** A request the owner approved with a knock, on the phone the line is of. */
+export const KNOCK_LOG_TOOL = "knock"
 
 const FILE = /^mcp-(\d{4}-\d{2}-\d{2})\.jsonl$/
 /** A day's file being written again (sealRequestLogDay), before its rename. */
@@ -328,7 +334,7 @@ export async function appendRequestLog(
 
   // Names come from the caller's arguments: cut them, so a request cannot
   // grow the log by what it chooses to send.
-  const clamp = (value: string | undefined) => value?.slice(0, 80)
+  const clamp = (value: string | undefined) => value?.slice(0, LOG_NAME_CHARS)
   const now = new Date()
   const { dek, ...rest } = entry
   const line = JSON.stringify(
@@ -661,6 +667,68 @@ export async function readRequestLog(
   }
 
   return { entries, next: null }
+}
+
+/**
+ * On how many of the last TOOL_USE_DAYS days a token used each tool, for
+ * search's ranking: "<server>/<tool>" as the line names them, and one of
+ * PCP's own by its bare name. Days, not calls, so a program's loop counts
+ * once. The token's own lines only (another's calls are read_other_logs' to
+ * tell), and only calls that went through or asked the owner; looking a
+ * tool up with search is not using it.
+ */
+export async function toolUse(
+  reader: LogReader,
+  tokenId: string,
+  now = new Date(),
+): Promise<Map<string, number>> {
+  const oldest = cutoffDay(TOOL_USE_DAYS, now)
+  const used = new Map<string, number>()
+
+  for (const day of await logDays()) {
+    if (day < oldest) {
+      break
+    }
+
+    let content: string
+
+    try {
+      content = await readFile(fileFor(day), "utf8")
+    } catch {
+      continue
+    }
+
+    // The ids are plain, so only the token's own lines are opened.
+    const own = content
+      .split("\n")
+      .filter((line) => line.includes(tokenId))
+      .slice(-TOOL_USE_LINES_PER_DAY)
+    const today = new Set<string>()
+
+    for (const line of own) {
+      const entry = parseLine(line, reader)
+
+      if (
+        entry?.tokenId !== tokenId ||
+        entry.tool === "search" ||
+        outcomeOf(entry) === "error"
+      ) {
+        continue
+      }
+
+      today.add(entry.tool)
+
+      if (entry.server && entry.upstreamTool) {
+        today.add(`${entry.server}/${entry.upstreamTool}`)
+      }
+    }
+
+    for (const tool of today) {
+      used.set(tool, (used.get(tool) ?? 0) + 1)
+    }
+  }
+
+  return used
 }
 
 // ---- Sealing the lines from before ------------------------------------------

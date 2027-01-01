@@ -177,10 +177,12 @@ describe("the owner's note in search's answers", () => {
     })
     expect(elsewhere).toContain("Owner's note on coolify")
 
-    // A tool's ref always carries it: it is what an assistant reads before a call.
-    const ref = JSON.parse(
-      await say("search", { ref: "coolify/restartApplication" }),
-    )
+    // A tool's ref always carries it: it is what an assistant reads before a
+    // call. The JSON is a text of its own, before the session handle's.
+    const [answer] = (
+      await say("search", { ref: "coolify/restartApplication" })
+    ).split("\n---\n")
+    const ref = JSON.parse(answer!)
     expect(ref.ownerNote).toBe(NOTE)
 
     await setPersonalNote(ctx, "server", ids.Coolify!, "moved to the new host")
@@ -206,5 +208,29 @@ describe("the owner's note in search's answers", () => {
         "Owner's note on coolify",
       )
     }
+  })
+})
+
+describe("a search for a product nothing has", () => {
+  it("says so in place of tools that share only a common word", async () => {
+    for (const name of ["Cloud", "Panel", "Chat"]) {
+      await createEndpoint(ctx, {
+        name,
+        description: "",
+        baseUrl: "https://api.example.com/v1",
+        specSource: "upload",
+        specText: operations(["createServer", "deleteServer"]),
+        readOnly: false,
+        authType: "none",
+      })
+    }
+
+    const say = await connect("five")
+    const text = await say("search", { query: "zzqx server" })
+
+    expect(text).toContain('Nothing has "zzqx".')
+    expect(text).not.toMatch(/^tool /m)
+    expect(text).not.toMatch(/^pcp /m)
+    expect(await say("search", { query: "server" })).toMatch(/^pcp /m)
   })
 })

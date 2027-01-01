@@ -63,6 +63,7 @@ test("offers none of what hosted PCP does not have", async ({ page }) => {
   await page.getByLabel("Your name").fill(OWNER_NAME)
   await page.getByLabel("Password", { exact: true }).fill(OWNER_PASSWORD)
   await page.getByLabel("Repeat password").fill(OWNER_PASSWORD)
+  await page.getByLabel("Email address (optional)").fill("ada@example.org")
   await page.getByRole("button", { name: "Create my PCP" }).click()
   await page.getByRole("link", { name: "I have saved it — continue" }).click()
 
@@ -84,6 +85,14 @@ test("offers none of what hosted PCP does not have", async ({ page }) => {
     page.getByText("pcp.gg hosts this PCP and updates it for you."),
   ).toBeVisible()
   await expect(page.getByRole("button", { name: /check now/i })).toHaveCount(0)
+
+  // The address from setup is shown with a report before it is sent.
+  await page.goto("/support")
+  await page.getByLabel("What went wrong").fill("The log stays empty.")
+  await page.getByRole("button", { name: "Read it first" }).click()
+  await expect(page.getByLabel(/^Your email address/)).toHaveValue(
+    "ada@example.org",
+  )
 
   const token = await createToken(page, "Hosted assistant")
   const found = allToolText(

@@ -14,7 +14,11 @@ import { readRequestLog } from "@/lib/core/request-log"
 import { createSecret } from "@/lib/core/secrets"
 import { scratchDatabase } from "@/lib/core/test-db"
 import { setupVault } from "@/lib/core/vault"
-import { addVoiceProvider, readVoiceProviders } from "@/lib/core/voice/config"
+import {
+  addVoiceProvider,
+  chooseVoice,
+  readVoiceProviders,
+} from "@/lib/core/voice/config"
 import { type FakePhone, signInPhone } from "@/lib/core/voice/fake-phone"
 import { TYPED_KEY_RATE, VOICE_LIST_RATE } from "@/lib/core/voice/limits"
 
@@ -119,6 +123,29 @@ afterEach(async () => {
   vi.restoreAllMocks()
   resetRateLimits()
   await cleanup()
+})
+
+describe("the voice, with none set in PCP", () => {
+  it("is left to an app that picks it, and told to one that cannot", async () => {
+    const orq = typed({ kind: "orq", default_voice: null })
+    const { body } = await ask(
+      providers.POST,
+      "POST",
+      "/voice/providers?picks_voice=1",
+      { body: orq },
+    )
+    expect(body).toMatchObject({ kind: "orq", default_voice: null })
+    const voice = async (query = "") =>
+      (await ask(setup.GET, "GET", `/voice${query}`)).body.providers[0]
+        .default_voice
+    expect(await voice("?picks_voice=1")).toBeNull()
+    expect(await voice()).toBe("sarah")
+
+    // The owner's own is everyone's.
+    await chooseVoice(ctx, body.id, { voice: "george" })
+    expect(await voice("?picks_voice=1")).toBe("george")
+    expect(await voice()).toBe("george")
+  })
 })
 
 describe("a voice key", () => {

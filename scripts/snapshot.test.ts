@@ -1,5 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -70,6 +76,19 @@ describe("the snapshot", () => {
 
     expect(dockerfile).toContain(
       "COPY --chmod=0644 scripts/snapshot.mjs ./scripts/snapshot.mjs",
+    )
+  })
+
+  // A folder that COPY --chmod makes itself gets the file's mode, so PCP's
+  // user could not open the script. docker-build.yml runs it in the image.
+  it("is in a folder the image's user can open", () => {
+    const dockerfile = readFileSync(
+      path.resolve(__dirname, "..", "Dockerfile"),
+      "utf8",
+    )
+
+    expect(dockerfile).toMatch(
+      /^WORKDIR \/app\/scripts\nWORKDIR \/app\nCOPY --chmod=0644 scripts\//m,
     )
   })
 })

@@ -67,7 +67,9 @@ import { readDevice } from "@/lib/core/voice/device/server"
 import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
+import { publicAuthWords, publicPort } from "@/lib/core/services/publication"
 import { ServicePcpAccess } from "@/components/service-pcp-access"
+import { ServicePublicAddress } from "@/components/service-public-address"
 import { DEFAULT_PCP_ENV } from "@/lib/core/services/pcp-access"
 import { pcpAccessSetup } from "@/lib/server/pcp-access-setup"
 
@@ -156,6 +158,11 @@ export default async function ServerPage({
   const wrapper = kind === "wrapper" ? await getWrapper(ctx, { id }) : null
   const device = kind === "device" ? await readDevice(ctx, id) : null
   const service = kind === "service" ? await serviceView(ctx, id) : null
+  // The port a public address would lead to; none for an exit's service.
+  const servicePort =
+    service && !service.failure && service.definition.registers.kind !== "exit"
+      ? publicPort(service.definition)
+      : null
   const replaced = await replacedTools(ctx, server.id)
   // Each tool's tier, and whether the owner chose it (tool-tiers.ts).
   const tiers = await loadToolTiers(ctx, [server])
@@ -600,6 +607,20 @@ export default async function ServerPage({
             defaults={DEFAULT_PCP_ENV}
             stopped={service.intent === "stopped"}
             setup={await pcpAccessSetup(ctx)}
+          />
+        ) : null}
+        {service && (service.publication || servicePort !== null) ? (
+          <ServicePublicAddress
+            serviceId={server.id}
+            name={server.name}
+            url={
+              service.publication
+                ? `${(await publicUrlFor(ctx)).replace(/\/+$/, "")}${service.publication.path}`
+                : null
+            }
+            answers={service.publication?.answers ?? false}
+            port={servicePort ?? 0}
+            auth={publicAuthWords(service.definition)}
           />
         ) : null}
         {service?.failure ? (

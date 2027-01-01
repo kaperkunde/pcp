@@ -6,6 +6,32 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## `get_call_log` is `get_session_log`
+
+The tool of the owner's phone that reads the log of a voice call is called
+`get_session_log`. It is what it was, with the same arguments and answer: the
+PCP app's own log of its voice sessions with an assistant, never the phone's
+call history. The owner's levels for it stay.
+
+The old name still works for this release: `search` with its ref, a program's
+`pcp.call` and a wrapper's calls reach the tool, with a note that names the new
+one. A call_handle from before is answered with the tool as it is now and a new
+handle, as after any change to a tool. The old name goes in the next release. A program or wrapper that calls `<phone>/get_call_log` changes
+the name.
+
+On the voice API (`/api/voice/v1/`) an app says that it knows the new name with
+`"session_log": true` as it announces the phone (`PUT /device`). PCP names the
+tool `get_session_log` to that app, in the answer and in a call, and
+`get_call_log` to one that does not say so.
+
+## ChatGPT and Codex get every JSON answer as `structuredContent` too
+
+For a token used from ChatGPT or Codex (its App setting under Advanced), an
+answer whose text is JSON has the same JSON as `structuredContent`, on every
+entry. What PCP says beside it (a reminder, a note on a preview) is in it as
+`pcp_notes`, and a list with such words is under `result`. The text is
+unchanged, and so are errors, answers in words and other apps' answers.
+
 ## A voice line written before the owner's newest words is not said
 
 `speak` and `ask` hand a line back when the owner said more than the session had
@@ -13,7 +39,9 @@ read: nothing is said, `say_id` or `ask_id` is null, `turns` has what they said
 and `not_spoken` says what to do, which is to make one answer of both. Pass the
 new, optional `turn` with them, the number of the newest turn you have read, so
 that PCP can tell this also for words that went as a message. A turn can have
-`not_said`: the start of a line of yours it crossed on the way.
+`not_said`: the start of a line of yours that they spoke before, which was taken
+back. A line the phone had kept to say later is taken back too, and PCP does not
+say that one by itself: put what still matters of it in your next line.
 
 ## A voice call's turns are shorter
 
@@ -47,6 +75,9 @@ follows them:
   "Nothing matches". A name the query gives, whole or begun, always stays
   and stays first. With an embeddings provider the same holds for how near
   a meaning is.
+- When nothing has one of the query's words, results that share only a common
+  word with it ("server") are left out too, and the answer says so. Search for
+  that word alone to see them.
 - "Owner's note on <server>: …" (and on a skill) follows the results the
   first time a session meets that server or skill, and again only if the
   owner changed the note. It is always in the answer of `search` with a
@@ -504,6 +535,7 @@ assistant simply calls again with it (or describes the tool again).
 - Errors PCP answers before the MCP server does (no token, too many
   requests, a batch) use JSON-RPC's Invalid Request, `-32600`, instead of
   `-32000`, which MCP leaves to older servers.
-- CORS no longer allows `Mcp-Session-Id` and `Last-Event-ID` or exposes
-  `Mcp-Session-Id`: `/mcp` is stateless in both protocol versions, with no
-  session and no stream to resume.
+- CORS no longer allows `Last-Event-ID`: `/mcp` is stateless in both protocol
+  versions, with no stream to resume. An `initialize` is answered with an
+  `Mcp-Session-Id`, only to tell sessions that share a token apart; a request
+  without it, or with an unknown one, works the same.

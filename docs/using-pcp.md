@@ -219,23 +219,44 @@ once you chose a provider on Settings → Search. Its instructions say so too.
    **Access to PCP** on its page; it can be taken away there too. Its levels
    are on its own page under **Assistants**, and removing the service revokes
    the token.
-   **Storage folders** are on them too: **Add a folder** on the SSH server's
-   page takes the folder's path (a Samba share, a scans folder), whose files
-   it should be, a umask (002 by default, so a group share sees ordinary
-   files) and **Read-only**. Assistants then list, find, get, save, move and
-   delete files there over SFTP, on the same SSH connection: `list_folder`,
-   `find_files`, `get_file` (the file comes back as a kept result's handle),
-   `save_file` (takes a handle, so a mail attachment, a scan or a converted
-   document goes into the folder in one call), `make_folder`, `move` and
-   `delete` (for good, Destructive). Every path stays inside the folder: PCP
-   refuses `..` and checks each path's real path on the server, so a link to
-   somewhere else is not followed. A file is written under a temporary
-   `.pcp-part` name and renamed into place when whole, and one already there
-   is replaced only when the call says `overwrite`. SFTP writes as PCP's
-   login: when you want the files to be another user's, the page says so
-   (sign PCP in as that user, or give the login the folder's group). The
-   folder's page has a file browser of its own: folders, sizes and dates,
-   download, upload, new folder, rename and delete.
+   An app that is not one of your assistants can reach a service too, also
+   when its machine is behind your router: under **Public address** on the
+   service's page, tick what that means and choose **Make it public**. PCP
+   then has an address for that service (`…/services/<random part>/…`) and
+   passes what comes to it on over SSH, so no port is opened anywhere. It is
+   off until you turn it on.
+   - The random part is the only thing PCP checks. Your levels do not apply
+     and PCP asks nobody: the service itself has to ask who is calling. The
+     address leads to everything on that one port, an admin page there
+     included, and to nothing else on the machine.
+   - Everything an app needs passes: MCP over HTTP, event streams, API keys,
+     OAuth (PCP also answers where apps look for a service's sign-in). A
+     service that writes its own address into its answers has to be told it:
+     turn the address on first, then set the variable the service has for it.
+     Cookies and WebSockets do not pass, so a web page you sign in to with a
+     form does not work through it.
+   - It works from wherever PCP itself is reached: on your own network only,
+     or from the internet with pcp.gg or your own HTTPS.
+   - **Turn off** ends it at once, open streams included. Turned on again it
+     is a new address. While the service is stopped, the address says it is
+     not available. A restore of an export starts without public addresses.
+     **Storage folders** are on them too: **Add a folder** on the SSH server's
+     page takes the folder's path (a Samba share, a scans folder), whose files
+     it should be, a umask (002 by default, so a group share sees ordinary
+     files) and **Read-only**. Assistants then list, find, get, save, move and
+     delete files there over SFTP, on the same SSH connection: `list_folder`,
+     `find_files`, `get_file` (the file comes back as a kept result's handle),
+     `save_file` (takes a handle, so a mail attachment, a scan or a converted
+     document goes into the folder in one call), `make_folder`, `move` and
+     `delete` (for good, Destructive). Every path stays inside the folder: PCP
+     refuses `..` and checks each path's real path on the server, so a link to
+     somewhere else is not followed. A file is written under a temporary
+     `.pcp-part` name and renamed into place when whole, and one already there
+     is replaced only when the call says `overwrite`. SFTP writes as PCP's
+     login: when you want the files to be another user's, the page says so
+     (sign PCP in as that user, or give the login the folder's group). The
+     folder's page has a file browser of its own: folders, sizes and dates,
+     download, upload, new folder, rename and delete.
 7. **API tokens.** Create a token per assistant or machine; PCP asks for your
    password (or Touch ID in the Mac app) to make one. A token can reach every
    server and endpoint or only the ones you pick, and can expire. Revoking it
@@ -288,58 +309,63 @@ and these tools, which are all its app lists:
 | Tool                  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `search`              | With no arguments, what you want followed in every conversation (your instructions, the memories you chose, your skills) and how PCP works, to read before its first reply. With a few words ("create a github issue"), finds tools across servers, your skills, the memories the token reads and PCP's own tools below, each with a ref. With a ref, a tool's full description, JSON Schema, whether it asks you first, for an API what it answers, and the `call_handle` that calls it; for a skill or a memory, its text. |
-| `execute_read`        | Runs the Read tool a `call_handle` stands for, after checking the arguments against its schema, with PCP adding the credentials; `fields`, `decode` and `keep` shape a long JSON answer. Or one of PCP's own Read tools below by its name (`tool`). A Write or Destructive tool is refused, naming the entry that runs it.                                                                                                                                                                                                   |
+| `execute_read`        | Runs the Read tool a `call_handle` stands for, after checking the arguments against its schema, with PCP adding the credentials; `fields`, `decode` and `keep` shape a long JSON answer. Or one of PCP's own Read tools below by its name (`tool`), with `fields` and `decode` too. A Write or Destructive tool is refused, naming the entry that runs it.                                                                                                                                                                   |
 | `execute_write`       | The same, for a Write tool (it changes things, deletes nothing for good) or a Read one.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `execute_destructive` | The same, for any tool, a Destructive one (it can change or delete for good, or says nothing about it) included.                                                                                                                                                                                                                                                                                                                                                                                                             |
 
+Among the tools a search finds, those the assistant itself used on several
+recent days (by its own lines in the log) come sooner.
+
 With `schemas: true`, a search gives each tool it finds with its schema and
 `call_handle` at once, so it can run without a second look; `searches` makes
-several searches in one call, each with its own limit.
+several searches in one call, each with its own limit. Such an answer keeps to
+40,000 characters: what does not fit is named, to be looked up alone.
 
 Behind them are PCP's own tools, which `search` finds and the `execute`
 tool of each one's tier runs by name, `{"tool": "check_permission",
 "arguments": {…}}`:
 
-| Tool                      | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_tools`              | Lists every tool on one server, with whether it runs at once or asks you first, a page of 200 at a time.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `check_permission`        | Says how a request went once you have answered it; waits a little if you are still on it. An app that can work in the background may keep it waiting, so you need not say you are done. With `ids` (up to 20) and a `mode`, `any` (the default, as soon as one is answered) or `all`, it waits on several together and lists each one's status. Without an id, lists the token's own requests still waiting for you.                                                                                                                                  |
-| `withdraw_request`        | Takes back one of the token's own requests while it still waits for you: it leaves your list, and nothing runs.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `check_server`            | Says whether a server is connected; waits a little if you are still signing in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `connect_account`         | Says whether a service that signs in to an account of yours (its definition declares a sign-in) is signed in, and as whom; when it is not, hands the assistant a link to the service's sign-in page in PCP for you. The assistant never sees the code.                                                                                                                                                                                                                                                                                                |
-| `get_server_limits`       | Reads a server's limits (calls at once, pause, calls a minute, time per call, bytes a day, cool-downs), which are yours and which are PCP's defaults, whether it is cooling down and why, and its calls, errors and answer times over the last minute, hour and day.                                                                                                                                                                                                                                                                                  |
-| `propose_server_limits`   | Proposes new limits for a server, with a note on why; you see them against the ones it has, may change them, and save them.                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `get_settings`            | Reads the settings an assistant may propose (listed below the table), each with its value and whether it can be proposed now, and lists what only you change. Also says how dynamic DNS goes (the name, the address last sent, an error), which only you change. A key shows by the secret's name, never its value.                                                                                                                                                                                                                                   |
-| `propose_settings_change` | Proposes changes to those settings, with a note on why; you always see each one before and after, may change the new values, and save them. Nothing changes until you do, and only if the settings are still as they were.                                                                                                                                                                                                                                                                                                                            |
-| `create_notification`     | Makes a notification id, so one conversation can wait for a push from another that also has PCP. Tell the other side the id; it works once, for a day or until PCP restarts.                                                                                                                                                                                                                                                                                                                                                                          |
-| `wait_for_notification`   | Waits on such an id until the other side triggers it, and answers with its message; up to `timeout_seconds` (45 unless the assistant asks for more, an hour at most). Called again, it goes on waiting, or answers at once if the message has come meanwhile.                                                                                                                                                                                                                                                                                         |
-| `notify`                  | Triggers such an id with a short message for whoever waits on it. It reaches assistants only, not your phone, and any of your tokens that has the id can use it.                                                                                                                                                                                                                                                                                                                                                                                      |
-| `get_version`             | Says which version this PCP runs, its commit and build date, whether a newer one is out on your channel (from the last check, asking GitHub nothing), what changed, whether this PCP can install an update itself, and how the last install went.                                                                                                                                                                                                                                                                                                     |
-| `update_pcp`              | Asks you to install the newer version the last check found and restart; you see the version and its release notes, and answer Install and restart or Not now, every time; PCP checks again when you agree and installs nothing if a newer one came out since. Where this PCP cannot install it itself, or nothing newer is known, it says so with your steps and asks nothing.                                                                                                                                                                        |
-| `report_problem`          | Writes a report about PCP itself, a problem or an idea, for you to read on PCP's page; nothing is sent until you send it there, or an assistant does with your permission (PCP Support). Called again with the same text it says what came of it. At most ten a day per token.                                                                                                                                                                                                                                                                        |
-| `read_result`             | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `register_server`         | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, OAuth, or signed requests; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                                                                                                                                                                           |
-| `propose_tool_groups`     | Proposes groups for the values of one argument of a tool (who a message goes to), or of several (a mail's `/to`, `/cc` and `/bcc`, each recipient in each list a value), with the two small programs that name them; you read it whole and save it in PCP, and give each group its level on a token's page. A call runs unasked only when every value is allowed. With `per_value`, a call whose values no group decides asks you, and you can answer for those values alone (Always allow for, or Block, those people), which makes a group of each. |
-| `list_token_groups`       | Lists your assistants and groups by name, and who is in which; never a token's value, nor what another one may do.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `propose_token_group`     | Proposes a group made from one assistant, or assistants to add to a group or take out, with a note on why; you always see what each one gains and loses, and nothing changes until you apply it, and only if it is all still so.                                                                                                                                                                                                                                                                                                                      |
-| `propose_tool_access`     | Proposes which tools its token may run, many at once and across servers, and hears which would change; or which tools your phone may run, each by name. You review and save it in PCP.                                                                                                                                                                                                                                                                                                                                                                |
-| `request_secret`          | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                                                                                                                                                                                               |
-| `edit_secret`             | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `rotate_secret`           | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                                                                                                                                                                              |
-| `change_secret_scope`     | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `change_sign_in`          | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                                                                                                                                                                                 |
-| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, and whether what runs in it can use PCP.                                                                                                                                                                                                                                                                                                                                                             |
-| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password.                                                                                                                                                                               |
-| `list_repositories`       | Lists the GitHub repositories you linked, with what PCP may do in each and how many items are linked. Only for a token that may read and change API endpoints, as the next three.                                                                                                                                                                                                                                                                                                                                                                     |
-| `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `sync_repository`         | Proposes syncing one now; you see which items it pushes, and the assistant hears only how many went which way.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `rename_token`            | Proposes another name for an assistant's access token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `revoke_token`            | Proposes revoking an assistant's access token, its own too. It stops working at once when you agree, for good.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `change_server`           | Proposes a change to a server: its name, short name, description or tools' descriptions, turning it on or off, read-only for a mail or calendar account or a storage folder, disconnecting its OAuth sign-in, or clearing its alert. You see each value now and after; its address, levels and your note stay as they are. An API endpoint's or a wrapper's own words go through `update_endpoint` and `update_wrapper`.                                                                                                                              |
-| `remove_server`           | Proposes taking an MCP server, API endpoint, mail or calendar account out of PCP (a Destructive tool); you see what goes with it and what still uses it. Your secrets stay. A service, SSH server, store or the browser only you remove, on its page.                                                                                                                                                                                                                                                                                                 |
-| `clear_sites`             | Proposes clearing the sites assistants reached for and you gave no level, its own token's or every token's; no level changes, and nothing goes until you agree.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `delete_secret`           | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Tool                      | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_tools`              | Lists every tool on one server, with whether it runs at once or asks you first, a page of 200 at a time.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `check_permission`        | Says how a request went once you have answered it; waits a little if you are still on it. An app that shows you the link while it works on (in the background, or as a progress message, as Codex does) may keep it waiting, so you need not say you are done. With `ids` (up to 20) and a `mode`, `any` (the default, as soon as one is answered) or `all`, it waits on several together and lists each one's status. Without an id, lists the token's own requests still waiting for you, those another session with the same token may have asked apart. |
+| `check_call`              | Gives the result of a call that PCP answered before it was done, which it does when you speak to that session on a voice call. Waits a little if the call is still going.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `withdraw_request`        | Takes back one of the token's own requests while it still waits for you: it leaves your list, and nothing runs.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `check_server`            | Says whether a server is connected; waits a little if you are still signing in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `connect_account`         | Says whether a service that signs in to an account of yours (its definition declares a sign-in) is signed in, and as whom; when it is not, hands the assistant a link to the service's sign-in page in PCP for you. The assistant never sees the code.                                                                                                                                                                                                                                                                                                      |
+| `get_server_limits`       | Reads a server's limits (calls at once, pause, calls a minute, time per call, bytes a day, cool-downs), which are yours and which are PCP's defaults, whether it is cooling down and why, and its calls, errors and answer times over the last minute, hour and day.                                                                                                                                                                                                                                                                                        |
+| `propose_server_limits`   | Proposes new limits for a server, with a note on why; you see them against the ones it has, may change them, and save them.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `get_settings`            | Reads the settings an assistant may propose (listed below the table), each with its value and whether it can be proposed now, and lists what only you change. Also says how dynamic DNS goes (the name, the address last sent, an error), which only you change. A key shows by the secret's name, never its value.                                                                                                                                                                                                                                         |
+| `propose_settings_change` | Proposes changes to those settings, with a note on why; you always see each one before and after, may change the new values, and save them. Nothing changes until you do, and only if the settings are still as they were.                                                                                                                                                                                                                                                                                                                                  |
+| `create_notification`     | Makes a notification id, so one conversation can wait for a push from another that also has PCP. Tell the other side the id; it works once, for a day or until PCP restarts.                                                                                                                                                                                                                                                                                                                                                                                |
+| `wait_for_notification`   | Waits on such an id until the other side triggers it, and answers with its message; up to `timeout_seconds` (45 unless the assistant asks for more, an hour at most). Called again, it goes on waiting, or answers at once if the message has come meanwhile.                                                                                                                                                                                                                                                                                               |
+| `notify`                  | Triggers such an id with a short message for whoever waits on it. It reaches assistants only, not your phone, and any of your tokens that has the id can use it.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `get_version`             | Says which version this PCP runs, its commit and build date, whether a newer one is out on your channel (from the last check, asking GitHub nothing), what changed, whether this PCP can install an update itself, and how the last install went.                                                                                                                                                                                                                                                                                                           |
+| `update_pcp`              | Checks for the newest version on your channel, then asks you to install it and restart; you see the version, the commit of a develop build and the release notes, and answer Install and restart or Not now, every time; PCP checks again when you agree and installs nothing if a newer one came out since. Where this PCP cannot install it itself, checking is off, or nothing newer is out, it says so with your steps and asks nothing.                                                                                                                |
+| `report_problem`          | Writes a report about PCP itself, a problem or an idea, for you to read on PCP's page; nothing is sent until you send it there, or an assistant does with your permission (PCP Support). Called again with the same text it says what came of it. At most ten a day per token.                                                                                                                                                                                                                                                                              |
+| `read_result`             | Reads a long answer or a kept value, a slice at a time from any offset or from where a text appears; a file is described, not shown.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `register_server`         | Proposes a new MCP server, an API from an OpenAPI 3 schema, a mail account (JMAP or IMAP) or a calendar account (CalDAV), with no auth, a secret by name, a user name and password, OAuth, or signed requests; or another server of one it sees (`definition`), with a note for you to keep and limits on how PCP calls it.                                                                                                                                                                                                                                 |
+| `propose_tool_groups`     | Proposes groups for the values of one argument of a tool (who a message goes to), or of several (a mail's `/to`, `/cc` and `/bcc`, each recipient in each list a value), with the two small programs that name them; you read it whole and save it in PCP, and give each group its level on a token's page. A call runs unasked only when every value is allowed. With `per_value`, a call whose values no group decides asks you, and you can answer for those values alone (Always allow for, or Block, those people), which makes a group of each.       |
+| `list_token_groups`       | Lists your assistants and groups by name, and who is in which; never a token's value, nor what another one may do.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `propose_token_group`     | Proposes a group made from one assistant, or assistants to add to a group or take out, with a note on why; you always see what each one gains and loses, and nothing changes until you apply it, and only if it is all still so.                                                                                                                                                                                                                                                                                                                            |
+| `propose_tool_access`     | Proposes which tools its token may run, many at once and across servers, and hears which would change; or which tools your phone may run, each by name. You review and save it in PCP.                                                                                                                                                                                                                                                                                                                                                                      |
+| `request_secret`          | Asks you to store a new secret on PCP's page, typed by you, made by PCP there, or taken from a result PCP kept for the assistant (a token another tool answered with: you never see it, and the assistant never did); the assistant gets its name only.                                                                                                                                                                                                                                                                                                     |
+| `edit_secret`             | Proposes a new name, description, login name or note for one of your secrets; you see each before and after, and what still names it by its old name.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `rotate_secret`           | Proposes a new value for one of your secrets, which you type on PCP's page, have PCP make, or take from a result PCP kept for the assistant; everything that uses it gets it, and a service that takes it is made again.                                                                                                                                                                                                                                                                                                                                    |
+| `change_secret_scope`     | Proposes where one of your secrets may be used: sites the browser types it at, and servers, services and wrappers that may name it; you tick which changes to make.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `change_sign_in`          | Proposes another sign-in for an MCP server or API endpoint you added: another stored secret, a new one you type in on PCP's page, another header or format, a user name and password, or OAuth. You see the sign-in now and after, every secret by name; its tools, their levels and tiers, its groups and its note stay as they are.                                                                                                                                                                                                                       |
+| `get_service`             | Reads how a service is set up: its SSH server, image, ports, variables (whether each takes a secret or a typed value, never the value), volumes, whether what runs in it can use PCP, and whether it has a public address (not the address).                                                                                                                                                                                                                                                                                                                |
+| `change_service`          | Proposes other ports, variables, secrets or volumes for a service that runs, with a line on why; you see each now and after. Once you agree PCP makes its container again, and puts back what it had if that does not come up healthy. Or that what runs in the service can use PCP, or no longer: you choose what its token reaches and confirm it with your password. Or a public address for it, or turning that off; the assistant gets the address once you agree.                                                                                     |
+| `list_repositories`       | Lists the GitHub repositories you linked, with what PCP may do in each and how many items are linked. Only for a token that may read and change API endpoints, as the next three.                                                                                                                                                                                                                                                                                                                                                                           |
+| `link_repository`         | Proposes linking a GitHub repository, with its access, trust and sign-in (a secret by name), and a line on why. Nothing is added or pushed by linking.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `unlink_repository`       | Proposes unlinking one; its items stay in your vault, and nothing is deleted on GitHub.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `sync_repository`         | Proposes syncing one now; you see which items it pushes, and the assistant hears only how many went which way.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `rename_token`            | Proposes another name for an assistant's access token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `revoke_token`            | Proposes revoking an assistant's access token, its own too. It stops working at once when you agree, for good.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `change_server`           | Proposes a change to a server: its name, short name, description or tools' descriptions, turning it on or off, read-only for a mail or calendar account or a storage folder, disconnecting its OAuth sign-in, or clearing its alert. You see each value now and after; its address, levels and your note stay as they are. An API endpoint's or a wrapper's own words go through `update_endpoint` and `update_wrapper`.                                                                                                                                    |
+| `remove_server`           | Proposes taking an MCP server, API endpoint, mail or calendar account out of PCP (a Destructive tool); you see what goes with it and what still uses it. Your secrets stay. A service, SSH server, store or the browser only you remove, on its page.                                                                                                                                                                                                                                                                                                       |
+| `clear_sites`             | Proposes clearing the sites assistants reached for and you gave no level, its own token's or every token's; no level changes, and nothing goes until you agree.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `delete_secret`           | Proposes deleting one of your secrets (a Destructive tool); you see what uses it, and it is deleted only once nothing does.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The settings an assistant may read and propose are the AI agent's model, steps
 and time limit; the image model; the web search provider; search's embeddings
@@ -379,6 +405,7 @@ described further down (`run_read`, `run_write`, `run_destructive` and
 | `update_endpoint`                          | **read and change API endpoints**                   | Changes an endpoint's name, description, schema or edits, base URL, read-only setting or tool descriptions, or reads its schema URL again; asks you for your note on it or an MCP server, or to detach one. |
 | `list_secrets`                             | **read and change API endpoints**                   | Lists your secrets by name, with what uses each, so an assistant can name one when it proposes an endpoint; never a value.                                                                                  |
 | `get_wrapper`                              | **propose wrappers**                                | Reads a wrapper's tools as you approved them: each one's program, schemas, the tools it calls, and where a secret goes in (by name).                                                                        |
+| `list_wrappers`                            | **propose wrappers**                                | Lists the wrappers it sees, each tool with the tools it calls and no programs; `calls` keeps to those that call one server or tool.                                                                         |
 | `create_wrapper`                           | **propose wrappers**                                | Proposes a wrapper, a server whose tools are short programs over your other tools, or another wrapper of one it sees (`definition`); you read every program first.                                          |
 | `update_wrapper`                           | **propose wrappers**                                | Proposes a change to a wrapper (a program whole, or as edits to the one it has), shown to you in full before and after; asks you for your note on it, or to detach one.                                     |
 | `delete_wrapper`                           | **propose wrappers**                                | Proposes deleting a wrapper.                                                                                                                                                                                |
@@ -450,12 +477,23 @@ waiting, with what came of your answer above it, until nothing is left.
 **Allow once** runs that one call, **Always allow** and
 **Block** also decide the calls after it, **Allow for** (15 minutes, an hour or
 eight hours) lets the calls after it run without asking until that time is up,
-and **Not now** runs nothing. What you allowed for a while is listed on the
+and **Not now** runs nothing. Those times cover every session of an assistant
+that uses the same access, also when several run at once. Where PCP knows which
+session asks, a tool's request says so (its app, a short code and when PCP first
+saw it) and also offers **Allow for this session**: that tool then runs without
+asking in that session alone, for eight hours at most. PCP knows it where the
+app names its conversation (ChatGPT, Codex) or the assistant passes back the
+session handle PCP gave it; a session that lost its handle is asked about again.
+What you allowed for a while is listed on the
 token's page under **Allowed for now**, where **End now** takes it back; it
 changes none of the token's settings and never lifts a block. A
 server, API, mail or calendar account an assistant proposes is only added once you
 agree; an OAuth one is then connected from a link to its page in PCP, where
 PCP registers itself with the provider if the provider lets apps do that.
+
+An assistant can say in one short sentence what a call is for. The request then
+shows it above the details, as the assistant's own words, and your phone gets it
+during a call, after what PCP itself says the request does. PCP does not check it: go by what PCP itself says will be sent.
 
 **An AI agent of your own.** On **Settings → AI agent**, connect a model
 through any OpenAI-compatible API: Anthropic (an API key from the Claude
@@ -494,6 +532,11 @@ Your agent may suggest it when reviewing a tool adds little; the same button
 does it, and nothing changes until you press it. The request's page then
 offers **Turn auto-review back on**, and a token's page has an
 **Auto-review** box beside each tool's level at Ask or Agent.
+
+When your agent recommends approving and judges that no call of the tool could
+do harm, it may suggest always allowing it. The review then says so and points
+to **Always allow** among your answers; nothing changes unless you choose it.
+PCP never shows this for a tool that is Destructive.
 
 When your agent cannot decide, or only you can judge a request, it hands it
 to you at once: the review says **Hands it to you** with its reason in one
@@ -685,6 +728,7 @@ voices to choose from, the other sets the model or the voice of one. Both ask
 you first until you give them another level, as any tool does. If you
 are in a call, you hear a change from the next thing said; you need not hang
 up. What you chose in the app itself wins over it.
+A voice is optional in PCP: with none set, the app chooses one.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those
@@ -715,6 +759,11 @@ to support it. Your phone may do this from the start; to turn it off, set
 `background_work` of that server to Ask you first or Blocked (on your phone's
 page, under its tools). The session then answers once the command is done.
 
+When the session is waiting on one of your tools through PCP instead, PCP
+answers that call early. The tool goes on, and the session collects its result
+once it has answered you. This needs nothing from your sessions service. It
+starts once the session has spoken to you on the call.
+
 An assistant can propose what your phone may do with a server's tools, also
 during a call: you see the levels on the request's page and save them there.
 
@@ -726,10 +775,27 @@ a session's status without asking you. It then gives the session the rules of
 the call once more, and names these skills again. An assistant can propose
 other skills for this, which you save.
 
+When an assistant needs your permission during a call, your phone shows the
+request with a link to PCP's page. Only there can you allow it. If your version
+of the app has **Decline**, a tap on it says no at once, as **Not now** on the
+page does; what you say aloud never answers a request.
+
 During a call an assistant can also show you something instead of saying it: a
 link to open, or text such as a list or steps, if your version of the app can
 show it. Each link comes with the address of the site it opens. Opening one
 approves nothing in PCP; PCP's own requests appear apart, as before.
+
+The assistant's own app can refuse something you asked for in a call. Claude
+Code's auto mode does this when it does not find your approval in the session,
+and what you say in a call does not count there as your own words. The assistant
+then says that it was blocked, and your phone shows two texts and, where PCP knows
+it, a link to the session. The first allows only that action. The second
+says that what comes in through this call is from you, for that session only; it
+is wider, so use it only if you want that. Read the text, copy it, and send it in
+the session yourself: PCP and the assistant never do that for you. Auto mode may
+still refuse. The text answers no permission request of PCP's: those stay on
+PCP's page. With a version of the app that cannot show texts, the assistant asks
+you to open the session and write there what you allow.
 
 If you say something more while the assistant is still working on its answer, PCP
 does not let the older answer through. The assistant gets it back with your new
@@ -744,20 +810,30 @@ the names of the tools it uses. PCP then tells the assistant what your phone
 said, so that you do not hear it twice.
 
 Your phone's own tools are a server under **Servers**, named after the phone:
-the time where you are, your location, your calendars and your reminders. The
-app asks you on the phone which of them it may use, and only those are there.
+the time where you are, your location, your calendars, your reminders and the
+app's session log. The app asks you on the phone which of them it may use, and
+only those are there.
 They run on the phone and only while a call is on; at other times an
 assistant is told that your phone is not in a call. Each tool asks you first
 until you give it a level, as any tool does. Mind that all your claude.ai
 chats share one token: with the location on **Allowed**, any of them can read
 it while a call is on.
 
+The session log is the exception: `get_session_log` is allowed for all tokens
+from the start, so that you can ask why your phone was silent, or what its own
+small model chose. It is the PCP app's own log of your voice sessions with an
+assistant: the one that is on and the few before it in that conversation, with
+what was said. It is not your phone's call history, which PCP never sees. To
+have it ask you first, or to block it, change its level like any other. An older
+app has no such log.
+
 What you say in a call is never an answer to a permission request. When
 something needs your permission, the app shows a button that opens PCP's page.
 
-PCP keeps no record of a call. Only words that go into something PCP has to
-ask you about, such as a message to a session you left at Ask, stay in that
-request, encrypted, as with any request.
+PCP keeps no record of a call. A long part of the log that an assistant read
+stays with its other long answers, encrypted, for a day. Beside that, only
+words that go into something PCP has to ask you about, such as a message to a
+session you left at Ask, stay in that request, encrypted, as with any request.
 
 When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait
@@ -778,13 +854,16 @@ secrets, your name) and shows you everything that is sent, to the letter,
 before anything leaves. You can still change the text, or discard it.
 
 Press **Send**, and PCP hands the report to its public support page. Fill in
-your email address if you want answers. The support page may need one: it then
-mails you a link, and the report arrives only once you open it. If no mail
-comes, check the address on the report's page and send it again.
+your email address if you want answers, or pick one your servers use. PCP
+remembers it for the next reports unless you untick that. The support page may
+need one: it then mails you a link, and the report arrives only once you open
+it. If no mail comes, check the address on the report's page and send it again.
+Once it arrived, the report's page says where, under which number, and whether
+PCP knows that it was reported before.
 
-You can also take it there yourself: **Copy and open the support page** copies
-the text and opens the page, where you paste it. Under **Where reports go**
-you can:
+Where PCP cannot send it, you can take it there yourself: **Copy and open the
+support page** copies the text and opens the page, where you paste it. Under
+**Where reports go** you can:
 
 - set another support page, for your own version of PCP;
 - fill in the address and key of a [Kaido](https://github.com/kaperkunde/kaido)
@@ -947,8 +1026,11 @@ with that very list, started by the assistant within 30 minutes: inside it,
 each listed call runs without asking, up to its count. It writes no level,
 answers no other request, and nothing else is covered: a call outside the
 list, or past its count, asks you as before, a blocked tool or group stays
-blocked, a repeated Write call is still held back, and every call still has
-its own line in the log. A program that sends no `requires` runs exactly as
+blocked, a Write call repeated within the run is still held back, and every
+call still has its own line in the log. When the run fails and certainly did
+nothing (the server turned the call down, say), your yes is not used up: the
+assistant may try the very same run again within those 30 minutes. If anything
+happened, or PCP cannot tell, it asks you again. A program that sends no `requires` runs exactly as
 above.
 
 **Shell and Python programs.** Where PCP runs in Docker or Podman from a
@@ -1046,7 +1128,9 @@ tab and a link into that list, where you watch it live and **Take over**:
 your mouse and keyboard go to the page, with the timing you made them, and
 the assistant's tools leave the tab alone until you **Hand back** to the
 token you choose (the one whose tab it was, unless you pick another; a tab
-you opened is no token's until you hand it to one). `hand_over` asks you the
+you opened is no token's until you hand it to one). On a phone, a swipe on the
+picture scrolls the site in it, a tap clicks, and a finger held still for a
+moment drags like a mouse. `hand_over` asks you the
 same way any request does, and its link, the bell and Home all lead to the
 tab, where the assistant's message waits on it: **Done** gives it back, and
 **Not now** gives it back undone.

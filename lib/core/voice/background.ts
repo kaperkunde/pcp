@@ -1,15 +1,20 @@
 import { afterAnswer } from "../after-answer"
+import { releaseCalls } from "../calls/early"
 import { BACKGROUND_TOOL } from "../constants"
 import { type Channel, noteBackground } from "./channel"
 import type { VoiceScope } from "./device-token"
-import { BACKGROUND_AFTER_MS } from "./limits"
+import { BACKGROUND_AFTER_MS, EARLY_ANSWER_AFTER_MS } from "./limits"
 import { callOnce, requireProvider, runsFreely } from "./sessions"
 
 /**
  * A session that waits on a long command cannot read what the owner says
  * until it ends. Its sessions service may move that work to the background,
- * where it goes on (`background_work` of the Agent Sessions protocol). When
- * PCP asks for it is fixed here, never the session's or a model's choice:
+ * where it goes on (`background_work` of the Agent Sessions protocol). It
+ * cannot move a call to an MCP server, so the calls the session has open at
+ * PCP itself answer early instead, while their work goes on (calls/early.ts):
+ * the first time after EARLY_ANSWER_AFTER_MS, and again at each step below,
+ * for one it began since. When PCP does either is fixed here, never the
+ * session's or a model's choice:
  *
  * 1. The owner's words went to the session as a message, since it was not
  *    listening, and it has said nothing for the first of BACKGROUND_AFTER_MS.
@@ -25,11 +30,21 @@ import { callOnce, requireProvider, runsFreely } from "./sessions"
  * The phone's level for the tool starts at allowed (defaultToolAccess).
  * Nothing depends on it: where the service has no such tool, the owner set
  * a level that does not allow it outright, or it fails, the words wait for the
- * session's next step, as they would without it.
+ * session's next step, as they would without it. An answer that nothing was
+ * known to move changes nothing either: the phone is not told that it did, and
+ * the next step asks again.
+ *
+ * The calls at PCP need no tool and no level. Whose they are goes by the token
+ * and the client conversation the session last spoke from, as `activity` does
+ * (channel.ts noteToolCall): a session that has not spoken yet has none, and
+ * the early answer says itself that it may be another session's.
  */
 
 /** Tests: shorter waits. */
-export const BACKGROUND_WAITS = { afterMs: BACKGROUND_AFTER_MS }
+export const BACKGROUND_WAITS = {
+  callsMs: EARLY_ANSWER_AFTER_MS,
+  afterMs: BACKGROUND_AFTER_MS,
+}
 
 /**
  * The owner's words reached `sessionId` as a message: watches over it once
@@ -53,21 +68,37 @@ export function freeForWords(
 
   afterAnswer(async () => {
     const start = Date.now()
+    const { callsMs, afterMs } = BACKGROUND_WAITS
 
-    try {
-      if (!(await canMove(scope, channel))) return
+    const movable = await canMove(scope, channel).catch((error: unknown) => {
+      console.error("[voice] running work cannot be moved", error)
+      return false
+    })
+    // Nothing to free: its first word, which would tell its calls, ends this.
+    if (!movable && !channel.speakerTokenId) return
 
-      for (const afterMs of BACKGROUND_WAITS.afterMs) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, Math.max(0, start + afterMs - Date.now()))
-        })
-        if (!waits()) return
-        await moveWork(scope, channel, sessionId)
-      }
-    } catch (error) {
-      console.error("[voice] running work was not moved", error)
+    for (const [step, ms] of [callsMs, ...afterMs].entries()) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, Math.max(0, start + ms - Date.now()))
+      })
+      if (!waits()) return
+      freeCalls(channel)
+      if (!movable || step === 0) continue
+
+      // The service failing leaves the calls at PCP to free all the same.
+      await moveWork(scope, channel, sessionId).catch((error: unknown) => {
+        console.error("[voice] running work was not moved", error)
+      })
     }
   })
+}
+
+/** The calls the session has open at PCP answer now, and go on. */
+function freeCalls(channel: Channel): void {
+  const { vaultId, speakerTokenId: tokenId, speakerSession: session } = channel
+  if (tokenId && releaseCalls({ vaultId, tokenId, session }) > 0) {
+    noteBackground(channel)
+  }
 }
 
 /** The service has the tool, and it asks the owner nothing. */

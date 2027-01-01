@@ -210,6 +210,19 @@ export async function saveSupportConfig(
   return config
 }
 
+/** Keeps the address given at setup, or sent with a report, for the next ones. */
+export async function rememberSupportEmail(
+  ctx: VaultContext,
+  email: string,
+): Promise<void> {
+  const config = await readSupportConfig(ctx)
+  await setSetting(
+    ctx,
+    SETTING_SUPPORT,
+    JSON.stringify(ConfigSchema.parse({ ...config, email })),
+  )
+}
+
 /** The vault's text secrets, to choose the key from. */
 export async function supportSecretChoices(
   ctx: VaultContext,

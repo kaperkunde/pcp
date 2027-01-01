@@ -1354,7 +1354,7 @@ describe("check_permission", () => {
     expect(textOf(late)).toContain(
       `On the owner's next message, whatever it says, call check_permission with id "${id}" again before you send the link again`,
     )
-    // A check kept in the background goes on, and does not send it again.
+    // A check kept waiting goes on, and does not send it again.
     expect(textOf(late)).toContain(backgroundCheck("that check"))
     expect(textOf(late).split("\n").at(-1)).toBe(
       `[Allow postcards/add_numbers?](${PUBLIC_URL}/permissions/${id})`,
@@ -1804,6 +1804,33 @@ describe("the owner's answer", () => {
     await Promise.all([answer(), answer(), answer()])
 
     expect(calls).toHaveLength(1)
+  })
+
+  it("tells when an answer holds the request, before the call ends, and only the one that runs it", async () => {
+    const { ctx, scope, server } = await setup()
+    const { executor } = stub()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const id = await onlyRequestId()
+    const seen: string[] = []
+    const answer = () =>
+      decidePermission(
+        ctx,
+        id,
+        "allow_once",
+        { publicUrl: PUBLIC_URL, onClaimed: () => seen.push("claimed") },
+        {
+          ...executor,
+          callTool: async () => {
+            seen.push("called")
+            return { content: [{ type: "text", text: "2" }] }
+          },
+        },
+      )
+
+    await answer()
+    await answer()
+
+    expect(seen).toEqual(["claimed", "called"])
   })
 
   it("Block declines without running and blocks the tool for the token", async () => {
@@ -3100,6 +3127,67 @@ describe("an assistant withdrawing its own request", () => {
     ).toBe(3)
   })
 
+  it("tells each session of a token its own requests, and says which may be another's", async () => {
+    const { ctx, scope, server } = await setup()
+    const session = (kind: string, letter: string) => ({
+      ...scope,
+      client: {
+        sessionKey: `${scope.tokenId}\n${kind}\n${letter.repeat(64)}`,
+      } as GatewayScope["client"],
+    })
+    const ids = async (of: GatewayScope) => {
+      const { open, answered, text } = await ownRequests(of)
+      const listed = [...open, ...answered].map(({ id, own }) => [id, own])
+      return { listed, text }
+    }
+    const askFor = async (of: GatewayScope, a: number) => {
+      await withPermission(of, call(server, "add_numbers", { a }))
+      return db().permissionRequest.findFirstOrThrow({
+        orderBy: { createdAt: "desc" },
+      })
+    }
+
+    // Conversations its client names: neither hears of the other's.
+    const one = session("conversation", "a")
+    const two = session("conversation", "b")
+    const first = await askFor(one, 1)
+    expect(first.askedBy).toBe(`conversation:${"a".repeat(32)}`)
+    expect((await ids(one)).listed).toEqual([[first.id, true]])
+    expect((await ids(two)).listed).toEqual([])
+
+    // Connections, and a client that gives nothing: told apart.
+    const wire = session("connection", "c")
+    const other = session("connection", "d")
+    expect((await ids(other)).listed).toEqual([[first.id, false]])
+    expect((await ids(other)).text).toContain(
+      "Another session using this access may have asked these",
+    )
+
+    // Asked by two sessions, it is no longer the first one's alone.
+    await askFor(two, 1)
+    expect((await ids(one)).listed).toEqual([[first.id, false]])
+    expect(await db().permissionRequest.count()).toBe(1)
+
+    // The answers go the same way.
+    await decidePermission(ctx, first.id, "decline", { publicUrl: PUBLIC_URL })
+    await db().permissionRequest.delete({ where: { id: first.id } })
+    const mine = await askFor(wire, 2)
+    await decidePermission(ctx, mine.id, "decline", { publicUrl: PUBLIC_URL })
+    expect((await ids(wire)).listed).toEqual([[mine.id, true]])
+    expect((await ids(other)).listed).toEqual([[mine.id, false]])
+    const note = async (of: GatewayScope) => {
+      const { answered, more } = await listAnsweredRequests(of, {
+        since: new Date(Date.now() - 60_000),
+      })
+      return answeredNote(answered, more)
+    }
+    expect(await note(wire)).not.toContain("may have asked")
+    expect(await note(other)).toContain("may have asked")
+    expect((await checkPermissions(other, [mine.id])).text).toContain(
+      "over another connection",
+    )
+  })
+
   it("lists the token's requests answered in the last hour after the open ones (#59)", async () => {
     const { ctx, scope, server } = await setup()
     const other = await otherScope(ctx)
@@ -3244,6 +3332,39 @@ describe("a request whose run ended with nothing recorded", () => {
       interrupted: true,
       outcome: INTERRUPTED_OUTCOME,
     })
+  })
+
+  it("says what kind of fault inside PCP it ran into, with the log's reference", async () => {
+    const { ctx, scope, server } = await setup()
+    await withPermission(scope, call(server, "add_numbers", { a: 1 }))
+    const id = await onlyRequestId()
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const shown = await decidePermission(
+      ctx,
+      id,
+      "allow_once",
+      { publicUrl: PUBLIC_URL },
+      {
+        callTool: async () => {
+          throw Object.assign(new Error("secret words"), { code: "P2028" })
+        },
+        syncTools: async () => ({ status: "ok", message: "", toolCount: 0 }),
+      },
+    )
+    const line = logged.mock.calls.find(
+      ([what]) => what === "[permissions] running an allowed request failed",
+    )![1] as { id: string; reference: string; reason: string }
+    logged.mockRestore()
+
+    expect(line).toMatchObject({ id, reason: "database_busy" })
+    const checked = textOf(await checkPermission(scope, id, { waitMs: 0 }))
+
+    for (const text of [textOf(shown), checked]) {
+      expect(text).toContain("its database was busy")
+      expect(text).toContain(line.reference)
+      expect(text).not.toContain("secret words")
+    }
   })
 
   it("does not stay running when its outcome cannot be stored, and the owner still sees the answer", async () => {
@@ -4086,6 +4207,9 @@ describe("a PCP update an assistant asked for (#161)", () => {
     await saveUpdateStatus(release("999.0.0"))
     const { ctx, scope, tokenId } = await setup()
     const proposed = await proposePcpUpdate()
+    // Its own check is not the one these tests count.
+    checks = 0
+    await saveUpdateStatus(release("999.0.0"))
 
     if (!("ask" in proposed)) {
       throw new Error(proposed.refused)
@@ -4241,6 +4365,7 @@ describe("a PCP update an assistant asked for (#161)", () => {
       ...(await getUpdateStatus()),
       ...release("999.1.0"),
     })
+    github = "v999.1.0"
     const proposed = await proposePcpUpdate()
     const again = await withPermission(scope, {
       kind: "pcp_update",

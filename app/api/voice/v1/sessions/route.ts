@@ -2,8 +2,15 @@ import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
 import { deviceChannel } from "@/lib/core/voice/channel"
+import { DEVICE_GROUPS } from "@/lib/core/voice/device/catalogue"
 import { VoiceError } from "@/lib/core/voice/errors"
-import { PROVIDER_ID, SWITCH_ID, VOICE_ID } from "@/lib/core/voice/ids"
+import {
+  line,
+  PROVIDER_ID,
+  REPO,
+  SWITCH_ID,
+  VOICE_ID,
+} from "@/lib/core/voice/ids"
 import {
   DEFAULT_LISTED_SESSIONS,
   MAX_LISTED_SESSIONS,
@@ -17,22 +24,9 @@ import { voiceRoute } from "@/lib/server/voice-route"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-const line = (max: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), {
-      message: "One line of visible characters.",
-    })
-
 const START = z.object({
   voice_id: z.string().regex(VOICE_ID),
-  repo: z
-    .string()
-    .max(140)
-    .regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
+  repo: REPO,
   branch: line(200).nullable(),
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),
@@ -45,7 +39,7 @@ const START = z.object({
   fills_in: z.boolean().optional(),
   // Left out by an app that does not answer each turn at once by itself.
   first_line: z.boolean().optional(),
-  device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
+  device_tools: z.array(z.enum(DEVICE_GROUPS)),
   // The rest is left out by an app that knows of one sessions service.
   provider: PROVIDER_ID.nullish(),
   model: line(200).nullish(),

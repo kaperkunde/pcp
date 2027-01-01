@@ -155,6 +155,8 @@ test("a tool nobody decided on asks first, through a link, even for a client tha
     server: SLUG,
     tool: "add_numbers",
     arguments: { a: 19, b: 23 },
+    // What it is for, in the assistant's words, for the owner to read.
+    why: "To add up what the trip cost",
   }
 
   const asked = await callTool(baseURL!, token, "execute_destructive", args)
@@ -187,6 +189,10 @@ test("a tool nobody decided on asks first, through a link, even for a client tha
   await expect(
     page.getByTestId("permission-lines").getByText("19", { exact: true }),
   ).toBeVisible()
+  await expect(page.getByTestId("permission-why")).toContainText(
+    "To add up what the trip cost",
+  )
+  await expect(page.getByTestId("permission-lines")).not.toContainText("trip")
   expect(callsOf("add_numbers")).toBe(0)
   // Another call of the tool waits too: Always allow covers it, so it runs
   // with this answer (#211), and the page names it.
@@ -645,6 +651,58 @@ test("Allow for lets a tool run without asking until the time is up or you end i
   ).toContain("Not done yet")
 })
 
+test("Allow for this session covers the session that asked, and no other on the token", async ({
+  page,
+  baseURL,
+}) => {
+  const name = `Two sessions ${RUN}`
+  const assistant = await createToken(page, name)
+  const handle = async () => {
+    const found = /\bps_[a-z2-7]+/.exec(
+      JSON.stringify(
+        (await callTool(baseURL!, assistant, "search", { query: "add" })).body,
+      ),
+    )
+    expect(found).not.toBeNull()
+    return found![0]
+  }
+  const add = async (session: string | undefined, a: number, b: number) =>
+    toolText(
+      await callTool(baseURL!, assistant, "execute_destructive", {
+        server: SLUG,
+        tool: "add_numbers",
+        arguments: { a, b },
+        ...(session ? { session } : {}),
+      }),
+    )
+  const [one, two] = [await handle(), await handle()]
+
+  // Without its handle PCP cannot tell the session: only the times are there.
+  await page.goto(permissionFrom(await add(undefined, 1, 1)).path)
+  await expect(page.getByText("every session using this access")).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Allow for this session" }),
+  ).toHaveCount(0)
+
+  await page.goto(permissionFrom(await add(one, 4, 5)).path)
+  await expect(page.getByText(/Session [0-9A-F]{4}.*first seen/)).toBeVisible()
+  await page.getByRole("button", { name: "Allow for this session" }).click()
+  await expect(page.getByTestId("permission-outcome").first()).toContainText(
+    "9",
+  )
+
+  expect(await add(one, 1, 2)).toBe("3")
+  expect(await add(two, 1, 3)).toContain("Not done yet")
+
+  await openToken(page, name)
+  await expect(
+    page.getByText(/Tool, in session [0-9A-F]{4} only/),
+  ).toBeVisible()
+  await page.getByRole("button", { name: "End now" }).click()
+  await expect(page.getByText("Allowed for now")).toHaveCount(0)
+  expect(await add(one, 6, 7)).toContain("Not done yet")
+})
+
 test("an assistant can propose a server with a stored secret; it is added once you agree", async ({
   page,
   baseURL,
@@ -926,6 +984,61 @@ test("answering a request takes you to the next one waiting, oldest first, until
   ).toHaveCount(0)
 })
 
+test("a request that takes long to run leaves the page free, and its page says how it ended", async ({
+  page,
+  baseURL,
+}) => {
+  const patient = await createToken(page, `Patient assistant ${RUN}`)
+  const ask = async (to: string, message = "Slowly") =>
+    permissionFrom(
+      toolText(
+        await callTool(baseURL!, patient, "execute_destructive", {
+          server: SLUG,
+          tool: "send_postcard",
+          arguments: { to, message },
+        }),
+      ),
+    )
+  const outcome = page.getByTestId("permission-outcome")
+
+  await answerEverythingWaiting(page)
+  const slow = await ask("Tortoise")
+  await page.goto(slow.path)
+  const allowed = Date.now()
+  await clickHydrated(page.getByRole("button", { name: "Allow once" }))
+
+  // A link works at once, and the answer does not take the owner back.
+  await page.getByRole("link", { name: "Skills", exact: true }).click()
+  await expect(page).toHaveURL(/\/skills$/, { timeout: 5_000 })
+
+  // So does another answer, while the first request still runs.
+  const quick = await ask("Hare")
+  await page.goto(quick.path)
+  await answerAndAdvance(page, page.getByRole("button", { name: "Not now" }))
+  await expect(page.getByText("You said no, so nothing ran.")).toBeVisible()
+
+  await page.goto(slow.path)
+  await expect(outcome).toContainText("it is running now")
+  expect(Date.now() - allowed).toBeLessThan(12_000)
+
+  // Its page follows the run to its end by itself.
+  await expect(outcome).toContainText("Sent to Tortoise: Slowly", {
+    timeout: 20_000,
+  })
+
+  // Staying on the page, the answer says that it goes on.
+  const again = await ask("Tortoise", "Again")
+  const next = await ask("Hare", "Again")
+  await page.goto(again.path)
+  await answerAndAdvance(page, page.getByRole("button", { name: "Allow for" }))
+  await expect(page).toHaveURL(new RegExp(`${next.path}$`), { timeout: 8_000 })
+  await expect(outcome).toContainText("PCP is still working on it.")
+  await page.getByRole("link", { name: "See how it went" }).click()
+  await expect(outcome).toContainText("Sent to Tortoise: Again", {
+    timeout: 20_000,
+  })
+})
+
 test("an assistant asks to update PCP; you see the version and its notes, and Not now installs nothing", async ({
   page,
   baseURL,
@@ -956,6 +1069,9 @@ test("an assistant asks to update PCP; you see the version and its notes, and No
 
     const asked = await callTool(baseURL!, updater, "update_pcp", {})
     expect(toolText(asked)).toContain("Not done yet")
+    expect(toolText(asked)).toContain(
+      "The request is to install PCP v999.0.0, the newest on the stable channel",
+    )
     const { path, id } = permissionFrom(toolText(asked))
 
     const read = await callTool(baseURL!, updater, "get_version", {})

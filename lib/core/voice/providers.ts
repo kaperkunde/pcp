@@ -65,7 +65,6 @@ type KindInfo = {
   /** Only the models above: the driver takes no other. */
   closed: boolean
   defaultModel: string | null
-  defaultVoice: string | null
   /** The voices of a provider PCP cannot ask. */
   voices: VoiceOption[]
 }
@@ -114,7 +113,6 @@ export const VOICE_KIND_INFO: Record<VoiceKind, KindInfo> = {
     ],
     closed: true,
     defaultModel: "eleven_flash_v2_5",
-    defaultVoice: null,
     voices: [],
   },
   orq: {
@@ -140,7 +138,6 @@ export const VOICE_KIND_INFO: Record<VoiceKind, KindInfo> = {
     ],
     closed: false,
     defaultModel: "elevenlabs/eleven_flash_v2_5",
-    defaultVoice: "sarah",
     voices: named(
       "aria roger sarah laura charlie george callum river liam charlotte " +
         "alice matilda will jessica eric chris brian daniel lily bill",
@@ -154,7 +151,6 @@ export const VOICE_KIND_INFO: Record<VoiceKind, KindInfo> = {
     models: [],
     closed: false,
     defaultModel: null,
-    defaultVoice: null,
     voices: [],
   },
   endpoint: {
@@ -165,7 +161,6 @@ export const VOICE_KIND_INFO: Record<VoiceKind, KindInfo> = {
     models: [],
     closed: false,
     defaultModel: null,
-    defaultVoice: null,
     voices: [],
   },
   service: {
@@ -176,7 +171,6 @@ export const VOICE_KIND_INFO: Record<VoiceKind, KindInfo> = {
     models: [],
     closed: false,
     defaultModel: null,
-    defaultVoice: null,
     voices: [],
   },
 }
@@ -204,7 +198,13 @@ export const KOKORO_MODEL: VoiceModel = {
   emotion_tags: false,
   languages: [...new Set(Object.values(KOKORO_LANGUAGES))],
 }
-export const KOKORO_VOICE = "af_heart"
+
+/**
+ * What a version of the app that cannot choose a voice itself is told while
+ * the owner has set none (target.ts oldAppVoice). For nothing else: which
+ * voice speaks then is the app's to say.
+ */
+export const OLD_APP_VOICES = { orq: "sarah", kokoro: "af_heart" }
 
 export function kokoroLanguages(voice: string): string[] {
   const language = /^[a-z][fm]_/.test(voice)
@@ -237,18 +237,16 @@ export function voiceFamily(model: string): string {
 }
 
 /**
- * The voices PCP keeps for a kind, and the usual one, for this model: Orq's
- * are ElevenLabs', and no other maker's model speaks with them.
+ * The voices PCP keeps for a kind, for this model: Orq's are ElevenLabs',
+ * and no other maker's model speaks with them.
  */
 export function voicesFor(
   kind: VoiceKind,
   model: string | null,
-): { voices: VoiceOption[]; usual: string | null } {
-  const { voices, defaultVoice } = VOICE_KIND_INFO[kind]
-
+): VoiceOption[] {
   return kind === "orq" && model && voiceFamily(model) !== "elevenlabs"
-    ? { voices: [], usual: null }
-    : { voices, usual: defaultVoice }
+    ? []
+    : VOICE_KIND_INFO[kind].voices
 }
 
 /**

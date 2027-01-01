@@ -246,6 +246,7 @@ describe("the model chosen of Orq's", () => {
     return {
       tags: target.models.find((one) => one.id === defaultModel)!.emotion_tags,
       voice: target.defaultVoice,
+      oldApp: target.oldAppVoice,
       voices: (await listVoices(scope, id)).voices.length,
     }
   }
@@ -265,14 +266,17 @@ describe("the model chosen of Orq's", () => {
 
   it("speaks with ElevenLabs' voices only when it is theirs", async () => {
     expect(await choose("elevenlabs/eleven_v4")).toMatchObject({
-      voice: "sarah",
+      voice: null,
+      oldApp: "sarah",
       voices: 20,
     })
     expect(await choose("mine@elevenlabs/own")).toMatchObject({
-      voice: "sarah",
+      voice: null,
+      oldApp: "sarah",
     })
     expect(await choose("google-ai/gemini-3.8-flash-tts")).toMatchObject({
       voice: null,
+      oldApp: null,
       voices: 0,
     })
     expect(
@@ -316,7 +320,8 @@ describe("an API endpoint at Orq's address", () => {
     const target = await voiceTarget(ctx, provider)
     expect(target).toMatchObject({
       defaultModel: "elevenlabs/eleven_v3",
-      defaultVoice: "sarah",
+      defaultVoice: null,
+      oldAppVoice: "sarah",
       problem: null,
     })
     expect(target.models.at(-1)).toMatchObject({ emotion_tags: true })

@@ -530,6 +530,32 @@ test("auto-review per tool: off at one press while it runs, as it may suggest; o
   await expect(levelOf("Agent")).toBeChecked()
 })
 
+test("the agent suggests always allowing a harmless tool; only your Always allow does it", async ({
+  page,
+  baseURL,
+}) => {
+  const add = (a: number) =>
+    callTool(baseURL!, token, "execute_read", {
+      server: SLUG,
+      tool: "add_numbers",
+      arguments: { a, b: 1 },
+    })
+  const { path } = permissionFrom(toolText(await add(77001)))
+
+  await page.goto(path)
+  const review = page.getByRole("region", { name: "Your AI agent's review" })
+  await expect(review.getByTestId("agent-suggests-always")).toContainText(
+    `Your agent suggests always allowing ${SLUG}/add_numbers`,
+    { timeout: 30_000 },
+  )
+  // It changed nothing: another call still asks.
+  permissionFrom(toolText(await add(77_001)))
+
+  await page.getByRole("button", { name: "Always allow", exact: true }).click()
+  await expect(page.getByTestId("permission-outcome")).toBeVisible()
+  expect(toolText(await add(5))).not.toContain("/permissions/")
+})
+
 test("removing the agent stops the reviews; Agent approves then asks", async ({
   page,
   baseURL,

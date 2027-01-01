@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
+import { DEVICE_GROUPS } from "@/lib/core/voice/device/catalogue"
 import { PROVIDER_ID, SESSION_ID } from "@/lib/core/voice/ids"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { joinSession } from "@/lib/core/voice/session-join"
@@ -19,7 +20,7 @@ const JOIN = z.object({
   show: z.boolean().optional(),
   fills_in: z.boolean().optional(),
   first_line: z.boolean().optional(),
-  device_tools: z.array(z.enum(["time", "location", "calendar", "reminders"])),
+  device_tools: z.array(z.enum(DEVICE_GROUPS)),
   handover: z.boolean().optional(),
 })
 

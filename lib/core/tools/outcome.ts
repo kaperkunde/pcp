@@ -120,7 +120,11 @@ export const ERROR_META_KEY = PCP_META.error
  */
 export const NOTES_META_KEY = PCP_META.notes
 
-/** What PCP answers for a fault of its own; the error stays on the server. */
+/**
+ * What errorOutcome says of a fault of PCP's; the error stays on the server.
+ * A served tool's fault also has its kind and a reference (serve.ts,
+ * internal-fault.ts).
+ */
 export const INTERNAL_MESSAGE = "Something went wrong inside PCP."
 
 /** A server as check_server and a connect link describe it. */
