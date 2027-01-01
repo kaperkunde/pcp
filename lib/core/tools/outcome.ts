@@ -20,6 +20,7 @@ import {
 import {
   isPcpError,
   PassOnlyError,
+  RateLimitedError,
   type PcpError,
   type PcpErrorCode,
 } from "../errors"
@@ -61,7 +62,10 @@ export type ToolErrorCode =
   | PcpErrorCode
   /** The arguments do not fit the tool's input schema; nothing ran. */
   | "invalid_arguments"
-  /** Too many calls of this kind in a short time; nothing ran. */
+  /**
+   * Too many calls of this kind in a short time; nothing ran.
+   * `retryAfterMs` says when to try again (lib/core/call-limit.ts).
+   */
   | "rate_limited"
   /**
    * The place the call goes to takes no more calls just now: its pace, its
@@ -262,7 +266,8 @@ export function expectedPcpError(
 
 /**
  * A PcpError's tool error code: its own, or the narrower one a subclass
- * stands for (a pass-only result, a feature not in this edition).
+ * stands for (a pass-only result, a feature not in this edition, too many
+ * calls).
  */
 export function pcpErrorCode(error: PcpError): ToolErrorCode {
   if (error instanceof PassOnlyError) {
@@ -273,7 +278,31 @@ export function pcpErrorCode(error: PcpError): ToolErrorCode {
     return "not_in_edition"
   }
 
+  if (error instanceof RateLimitedError) {
+    return "rate_limited"
+  }
+
   return error.code
+}
+
+/** A failed result with when to try again, beside its code. */
+export function withRetryAfter(
+  result: CallToolResult,
+  retryAfterMs: number,
+): CallToolResult {
+  const error = result._meta?.[ERROR_META_KEY] as
+    Record<string, unknown> | undefined
+
+  return {
+    ...result,
+    _meta: {
+      ...result._meta,
+      [ERROR_META_KEY]: {
+        ...error,
+        retryAfterMs: Math.max(0, Math.round(retryAfterMs)),
+      },
+    },
+  }
 }
 
 /** What a thrown error comes to: a PcpError's own words, or PCP's fault. */
