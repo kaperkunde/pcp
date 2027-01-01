@@ -385,13 +385,29 @@ async function validateTokenInput(
   }
 }
 
+/**
+ * A new API token's value. A random one may itself start like a longer
+ * prefix (pcp_at_, an app's access token, oauth-server/tokens.ts), and /mcp,
+ * which tells the kinds apart by it, would then always refuse the token:
+ * such a value is drawn again.
+ */
+function newTokenValue(): string {
+  for (;;) {
+    const secret = randomSecret()
+
+    if (!/^[a-z]+_/.test(secret)) {
+      return `${TOKEN_PREFIX}${secret}`
+    }
+  }
+}
+
 export async function createApiToken(
   ctx: VaultContext,
   input: TokenInput,
 ): Promise<{ id: string; token: string }> {
   const { name, serverIds, builtinTools } = await validateTokenInput(ctx, input)
 
-  const token = `${TOKEN_PREFIX}${randomSecret()}`
+  const token = newTokenValue()
   const grant = await createCredentialGrant(
     ctx.vaultId,
     ctx.dek,

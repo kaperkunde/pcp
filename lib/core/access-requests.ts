@@ -9,6 +9,7 @@ import {
 import { requireLiveToken } from "./api-tokens"
 import {
   TOOL_ACCESS_LABELS,
+  TOOL_LEVEL_LABELS,
   TOOL_ACCESS_LEVELS,
   TOOL_TIER_LABELS,
   accessOf,
@@ -29,7 +30,7 @@ import {
   setToolTier,
   type TierInfo,
 } from "./tool-tiers"
-import { tokenIsLive } from "./permission-rules"
+import { tokenIsLive, visible } from "./permission-rules"
 import {
   accessKey,
   listTokenToolAccess,
@@ -1355,6 +1356,110 @@ export async function accessReview(
       servers.map((server) => server.id),
     ),
   }
+}
+
+/**
+ * What the owner's AI agent reads of a proposal (agent/review.ts): each tool
+ * by name with its level and tier now and as proposed, and each proposed
+ * rule whole, as the page shows them. What would run without asking comes
+ * first, so a text too long to give whole loses the least. Names are the
+ * servers' own text, so each is written out on one line.
+ */
+export function describeAccessReview(
+  review: Awaited<ReturnType<typeof accessReview>>,
+): string {
+  const line = (text: string) => visible(text, { oneLine: true })
+  const levels = new Map(
+    review.proposed.map((entry) => [
+      accessKey(entry.serverId, entry.tool),
+      entry.access,
+    ]),
+  )
+  const tiers = new Map(
+    review.proposedTiers.map((entry) => [
+      accessKey(entry.serverId ?? "", entry.tool),
+      entry.tier,
+    ]),
+  )
+  const tierText = (now: ShownTierNow | undefined, to?: TierChoice) =>
+    [
+      `tier ${now ? TOOL_TIER_LABELS[now.tier] : "unknown"}`,
+      ...(to
+        ? [
+            `to ${to === "default" && now ? `its default, ${TOOL_TIER_LABELS[now.derived]}` : tierChoiceLabel(to)}`,
+          ]
+        : []),
+    ].join(" ")
+  const changes = [
+    ...review.servers.flatMap((server) =>
+      server.tools.flatMap((tool) => {
+        const key = accessKey(server.id, tool.name)
+        const level = levels.get(key)
+        const tier = tiers.get(key)
+
+        return level || tier
+          ? [
+              {
+                allowed: level === "allowed",
+                text: `- ${line(`${server.slug}/${tool.name}`)}: level ${TOOL_LEVEL_LABELS[tool.access]}${level ? ` to ${TOOL_ACCESS_LABELS[level]}` : ""}; ${tierText(review.tiers[key], tier)}`,
+              },
+            ]
+          : []
+      }),
+    ),
+    ...review.ownTools.map((tool) => ({
+      allowed: false,
+      text: `- ${OWN_TOOLS_SERVER}/${tool.name}: ${tierText(tool, tiers.get(accessKey("", tool.name)))}`,
+    })),
+  ]
+  const slugs = new Map(
+    review.servers.map((server) => [server.id, server.slug]),
+  )
+  // One change often names many tools: its instructions are given once.
+  const rules = new Map<string, string[]>()
+
+  for (const rule of review.rules) {
+    const change = [
+      `reviews ${rule.now.review ? "on" : "off"}${rule.review === undefined ? "" : ` to ${rule.review ? "on" : "off"}`}`,
+      ...(rule.instructions === undefined
+        ? []
+        : [
+            `instructions now ${JSON.stringify(rule.now.instructions)}, proposed ${JSON.stringify(rule.instructions)}`,
+          ]),
+    ].join("; ")
+
+    rules.set(change, [
+      ...(rules.get(change) ?? []),
+      line(`${slugs.get(rule.serverId)}/${rule.tool}`),
+    ])
+  }
+
+  return [
+    ...(changes.length > 0
+      ? [
+          "Each tool that would change, now and as proposed (a tier says what a tool can do: Read only reads, Write changes things, Destructive can change or delete for good):",
+          ...changes
+            .filter((change) => change.allowed)
+            .map((change) => change.text),
+          ...changes
+            .filter((change) => !change.allowed)
+            .map((change) => change.text),
+        ]
+      : []),
+    ...(rules.size > 0
+      ? [
+          "The AI agent's reviews of these tools' calls, now and as proposed:",
+          ...[...rules].map(
+            ([change, names]) => `- ${names.join(", ")}: ${change}`,
+          ),
+        ]
+      : []),
+    ...(review.gone > 0
+      ? [
+          `${review.gone} of the proposed changes ${review.gone === 1 ? "is" : "are"} for tools the token no longer reaches, and would do nothing.`,
+        ]
+      : []),
+  ].join("\n")
 }
 
 /** A tool's tier now, as the review page shows it. */
