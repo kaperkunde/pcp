@@ -438,6 +438,15 @@ async function factsOf(
           say.rest()
         }
       }
+      if (ask.sender?.email) {
+        const { email, name } = ask.sender
+        say.add(
+          `It goes from ${say.quote(email, MAX_KEY_FACT_VALUE_CHARS)}${name ? `, named ${say.quote(name)}` : ""}.`,
+        )
+      } else if (ask.sender !== undefined) {
+        // No address, or one PCP could not tell: the page says which.
+        say.rest()
+      }
       say.args(ask.args, tier !== "read")
       return
     }

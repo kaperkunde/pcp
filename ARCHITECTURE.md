@@ -1014,6 +1014,23 @@ is null; a call is dispatched by name. An assistant can propose an account
 through `register_server` (below); only the owner changes one, and the
 endpoint tools do not touch them.
 
+**Who an email goes from** (`mail/sender.ts`). The arguments of `send_email`
+and `create_draft` name at most a JMAP identity by its id, and mostly nothing,
+so the request to the owner says the address in a `From:` line. PCP works it
+out when it asks: an IMAP account's is its From address or user name; a JMAP
+account's is the identity named, else the one with the From address the owner
+set, else the first (`mail/identity.ts`, which writing the email uses too),
+read with `list_identities` through the account's own limits, for at most
+`SENDER_LOOKUP_MS`. It is kept with the request (`senders_ciphertext`, sealed)
+and the call is held to it: the identity shown is named in the call, and where
+there is none the address is compared again, so a default changed since sends
+nothing from elsewhere. When the mail server does not tell, the owner is asked
+all the same, with a warning that the address is not known, and a knock cannot
+allow it. A run's request (#226) says it for each email it declares, as the
+account is set then: the program may name another identity where the
+declaration leaves that free, and the line says so. A wrapper's request does
+not, as its program works out its calls when it runs.
+
 **Proposing one** is `register_server` with kind `jmap` or `imap`, a `url` (a
 JMAP server's origin or session URL, or an IMAP host), `smtp_url` and
 `mail_from` for IMAP sending, `read_only`, and an `auth_type`: `basic` (a
