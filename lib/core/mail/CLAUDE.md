@@ -35,3 +35,8 @@ Related rules: [lib/core/gate/CLAUDE.md](../gate/CLAUDE.md).
   `mail/tools.ts`, for both protocols where they allow, with its arguments
   checked before anything connects, and is left out of a read-only account
   and refused there if called anyway.
+- A request to send or draft an email names the address it goes from
+  (`mail/sender.ts`), and the call is held to it once allowed. What chooses
+  the address is `mail/identity.ts` alone, for the request and the email; a
+  new tool that writes an email goes in `hasSender`, with a test
+  (`sender.test.ts`).

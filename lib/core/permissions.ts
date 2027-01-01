@@ -14,6 +14,7 @@ import { openArgs, sealArgs } from "./sealed-args"
 import {
   approvedRunText,
   describeRunAsk,
+  entryName,
   runShown,
   type RunAsk,
   type RunShown,
@@ -162,6 +163,14 @@ import {
 import { callDeadline } from "./pacing"
 import { createCalendarAccount } from "./caldav/accounts"
 import { createMailAccount } from "./mail/accounts"
+import {
+  findSender,
+  hasSender,
+  holdToSender,
+  SENDER_UNKNOWN,
+  senderText,
+  type MailSender,
+} from "./mail/sender"
 import {
   decideMemoryAsk,
   describeMemoryAsk,
@@ -696,6 +705,8 @@ export type PermissionAsk =
        * allow" and "Block" write those folders' levels for the token.
        */
       folder?: FolderAsk
+      /** Who an email it sends or drafts goes from, read back from the request. */
+      sender?: MailSender | null
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -1938,6 +1949,118 @@ function sealFolderAsk(
   )
 }
 
+/**
+ * Who each email a call or a run sends or drafts goes from (mail/sender.ts):
+ * one for a call, one for each call a run asks about. Null when none has a
+ * sender PCP could tell.
+ */
+async function sendersOf(
+  { ctx, publicUrl }: PermissionScope,
+  ask: PermissionAsk,
+): Promise<Array<MailSender | null> | null> {
+  if (ask.kind === "call") {
+    const { server, tool, args } = ask
+
+    if (!hasSender(server, tool.name)) {
+      return null
+    }
+
+    const sender = await findSender(ctx, server, tool.name, args.identity, {
+      publicUrl,
+    })
+
+    return sender && [sender]
+  }
+
+  if (ask.kind !== "run") {
+    return null
+  }
+
+  const senders = await Promise.all(
+    ask.input.asked.map(async (entry) => {
+      const server = await senderServer(ctx, entry)
+
+      return server
+        ? findSender(ctx, server, entry.tool, entry.args?.identity, {
+            publicUrl,
+          })
+        : null
+    }),
+  )
+
+  return senders.some(Boolean) ? senders : null
+}
+
+/** The mail account of a run's declared call that writes an email, or null. */
+async function senderServer(
+  ctx: VaultContext,
+  entry: RunAsk["asked"][number],
+): Promise<OpenServer | null> {
+  if (entry.tool !== "send_email" && entry.tool !== "create_draft") {
+    return null
+  }
+
+  const row = await db().mcpServer.findFirst({
+    where: { id: entry.serverId, vaultId: ctx.vaultId },
+  })
+  const server = row && openServer(ctx, row)
+
+  return hasSender(server, entry.tool) ? server : null
+}
+
+function sealSenders(
+  ctx: VaultContext,
+  id: string,
+  senders: Array<MailSender | null>,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(senders), `${aad(id)}:senders`),
+  )
+}
+
+function readSenders(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "sendersCiphertext">,
+): Array<MailSender | null> {
+  return row.sendersCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.sendersCiphertext),
+          `${aad(row.id)}:senders`,
+        ),
+      ) as Array<MailSender | null>)
+    : []
+}
+
+/** Who the emails of a run's declared calls go from, a line for each. */
+async function runSenderLines(
+  ctx: VaultContext,
+  row: Row,
+  ask: RunAsk,
+): Promise<string[]> {
+  const senders = readSenders(ctx, row)
+  const lines = await Promise.all(
+    ask.asked.map(async (entry, index) => {
+      const server = await senderServer(ctx, entry)
+
+      if (!server) {
+        return []
+      }
+
+      const sender = senders[index]
+      // A JMAP account sends as the identity the program names, if it does.
+      const free = server.kind === "jmap" && entry.args?.identity === undefined
+
+      return [
+        `${entryName({ server: entry.slug, tool: entry.tool })} goes from: ${sender ? senderText(sender) : SENDER_UNKNOWN}${free ? "; the program may name another of the account's identities" : ""}`,
+      ]
+    }),
+  )
+
+  return lines.flat()
+}
+
 function sealWhy(
   ctx: VaultContext,
   id: string,
@@ -2604,7 +2727,14 @@ async function summarizeRow(
   if (row.kind === "run") {
     const asked = describeRunAsk(args as RunAsk)
 
-    return { ...asked, lines: [...asked.lines, asker] }
+    return {
+      ...asked,
+      lines: [
+        ...asked.lines,
+        ...(await runSenderLines(ctx, row, args as RunAsk)),
+        asker,
+      ],
+    }
   }
 
   if (row.kind === "secret_request") {
@@ -2947,6 +3077,11 @@ async function summarizeRow(
           row.status === "pending",
         )
       : null
+  // Who an email goes from: the arguments name an identity's id at most.
+  const sends = hasSender(row.server, row.toolName)
+  const [sender] = readSenders(ctx, row)
+  // One from before PCP noted it, answered by now, says nothing of it.
+  const senderUnknown = sends && !sender && row.status === "pending"
   const groupAsk = readGroupAsk(ctx, row)
   const shownGroups = [
     ...(report?.ownerOnly ?? []),
@@ -2971,6 +3106,11 @@ async function summarizeRow(
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
       ...shownGroups,
       asker,
+      ...(sends && sender
+        ? [`From: ${senderText(sender)}`]
+        : senderUnknown
+          ? [`From: ${SENDER_UNKNOWN}`]
+          : []),
       // The report itself says more than its id and version.
       ...previewArgs(
         report ? { ...args, report: undefined, version: undefined } : args,
@@ -2985,7 +3125,9 @@ async function summarizeRow(
       report?.warning ??
       (destructive
         ? "This is a Destructive tool: it can change or delete things for good."
-        : null),
+        : senderUnknown
+          ? "PCP could not tell which address this email goes from. If you allow it, the account's own choice is used."
+          : null),
     full:
       report?.full ??
       argsInFull(
@@ -3385,6 +3527,9 @@ function askOf(ctx: VaultContext, row: Row): PermissionAsk {
           tool: { name: row.toolName },
           args,
           restoreKept: row.restoreKept,
+          ...(hasSender(row.server, row.toolName)
+            ? { sender: readSenders(ctx, row)[0] ?? null }
+            : {}),
         }
       : { kind: row.kind, input: args }
   ) as PermissionAsk
@@ -3870,6 +4015,9 @@ export async function withPermission(
   }
 
   const key = targetKey(scope.ctx.dek, target)
+  // Before the request is looked for: it may take the mail server a moment,
+  // in which the same call made twice would become two.
+  const senders = await sendersOf(scope, ask)
 
   // The same request asked again finds the row it already has, so the owner
   // is not asked twice for one thing.
@@ -3941,6 +4089,20 @@ export async function withPermission(
         data: { whyCiphertext: sealWhy(scope.ctx, id, why) },
       })
     }
+
+    // So does a sender the owner may have read; one PCP could not tell
+    // before is filled in.
+    if (senders) {
+      await db().permissionRequest.updateMany({
+        where: {
+          id,
+          vaultId: scope.ctx.vaultId,
+          status: "pending",
+          sendersCiphertext: null,
+        },
+        data: { sendersCiphertext: sealSenders(scope.ctx, id, senders) },
+      })
+    }
   } else {
     id = newId()
     const details = await askerDetails(scope, askedBy)
@@ -3998,6 +4160,9 @@ export async function withPermission(
           : {}),
         ...(ask.kind === "call" && ask.folder
           ? { folderCiphertext: sealFolderAsk(scope.ctx, id, ask.folder) }
+          : {}),
+        ...(senders
+          ? { sendersCiphertext: sealSenders(scope.ctx, id, senders) }
           : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
@@ -6132,7 +6297,20 @@ async function executeCall(
       })
     : executor
 
-  const args = readArgs(ctx, row)
+  const asked = readArgs(ctx, row)
+  // An email goes from the address the owner was shown, or not at all.
+  const [sender] = readSenders(ctx, row)
+  const args = sender
+    ? holdToSender(row.server, row.toolName, asked, sender)
+    : asked
+
+  if (!args) {
+    return text(
+      `${row.server.name} no longer sends from the address this was asked with (${sender ? senderText(sender) : ""}), so nothing ran. Make the call again: the owner is then asked with the address it has now.`,
+      true,
+    )
+  }
+
   // Kept values the owner allowed back in (#208): each still kept for the
   // token, or nothing runs.
   const restore = row.restoreKept ? placeholdersIn(args).kept : []
