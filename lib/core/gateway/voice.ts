@@ -1,6 +1,6 @@
-import { checkRateLimit } from "@kaperkunde/security"
 import { z } from "zod"
 
+import { requireUnderLimit } from "../call-limit"
 import { db } from "../db"
 import type { GatewayScope } from "../gateway-servers"
 import { ok, toolError, type Outcome } from "../tools/outcome"
@@ -391,11 +391,7 @@ export function registerVoiceTools(
           )
         }
 
-        if (!checkRateLimit(`voice-speak:${scope.tokenId}`, SPEAKS).allowed) {
-          return toolError("That is a lot of speak calls. Wait a minute.", {
-            code: "rate_limited",
-          })
-        }
+        requireUnderLimit(`voice-speak:${scope.tokenId}`, SPEAKS, "speak calls")
 
         const channel = open(args.voice_id)
         if (args.blocked) {

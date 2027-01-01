@@ -4883,7 +4883,10 @@ retryAfterMs}`, as `timeout` and `browser_busy` carry theirs, for pacing's
 refusals and the gate's alike (`pacing/pace.ts pacedResult`). The
 `structuredContent` `{code, retry_after_ms}` from before is still sent for
 one release (`docs/breaking-changes.md`). A program's `pcp.call` throws an
-Error with `code` and `retryAfterMs` for every kind.
+Error with `code` and `retryAfterMs` for every kind. PCP's own limits on how
+often a token makes one kind of call (memory changes, proposals, web requests,
+browsing, …: `call-limit.ts`) refuse with `rate_limited` in the same shape: the
+text and `retryAfterMs` say how long until the limit takes the next call.
 
 ## Data on disk
 

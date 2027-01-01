@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto"
 
-import { checkRateLimit } from "@kaperkunde/security"
-
 import { db } from "./db"
+import { requireUnderLimit } from "./call-limit"
 import { invalid, PcpError } from "./errors"
 import { hiddenCharacter, withoutPresentation } from "./memories"
 
@@ -90,12 +89,11 @@ function live(): Map<string, Notification> {
 }
 
 function find(scope: NotificationScope, id: string): Notification {
-  if (!checkRateLimit(`notifications:${scope.tokenId}`, USES).allowed) {
-    throw new PcpError(
-      "state",
-      "That is a lot of notification calls in a short time. Wait a minute.",
-    )
-  }
+  requireUnderLimit(
+    `notifications:${scope.tokenId}`,
+    USES,
+    "notification calls",
+  )
 
   const found = live().get(id.trim().toLowerCase())
 

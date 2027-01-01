@@ -6,6 +6,14 @@ release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
 unknown key.
 
+## A limit on calls says when to try again
+
+When a token makes one kind of call too often (memory changes, proposals, web
+requests, programs, …), the refusal names the seconds to wait, and has them as
+`retryAfterMs` beside its code `rate_limited` in `_meta["gg.pcp/error"]`. The
+limits are what they were. The notification tools, `send_report` and the
+browser's tools had the code `state` for it and now have `rate_limited` too.
+
 ## `get_call_log` is `get_session_log`
 
 The tool of the owner's phone that reads the log of a voice call is called

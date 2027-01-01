@@ -1,9 +1,9 @@
-import { checkRateLimit } from "@kaperkunde/security"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { storeTools, type SyncResult } from "../catalogue"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { requireUnderLimit } from "../call-limit"
 import { isPcpError, PcpError } from "../errors"
 import { newId } from "../ids"
 import { linkLastText } from "../owner-link"
@@ -305,15 +305,11 @@ async function send(
     )
   }
 
-  if (
-    !checkRateLimit(`support-send:${tokenId}`, SUPPORT_ASSISTANT_SEND_RATE)
-      .allowed
-  ) {
-    throw new PcpError(
-      "state",
-      "That is a lot of reports in a short time. Wait ten minutes.",
-    )
-  }
+  requireUnderLimit(
+    `support-send:${tokenId}`,
+    SUPPORT_ASSISTANT_SEND_RATE,
+    "reports",
+  )
 
   try {
     const sent = await sendAssistantReport(ctx, report, version, ownerAllowed)

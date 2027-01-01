@@ -65,6 +65,7 @@ import {
   type AnswerShape,
 } from "./answers"
 import { resultKeepers } from "./tool-results"
+import { requireUnderLimit } from "./call-limit"
 import { invalid, isPcpError, passOnlyMessage } from "./errors"
 import { maskKeptResult, maskKeptText } from "./kept-masks"
 import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
@@ -213,7 +214,6 @@ import {
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
 import { ANSWERED_WINDOW_MS, MAX_ANSWERED_NOTED } from "./permission-rules"
 import type { SchemaProblem } from "./openapi/lint"
-import { checkRateLimit } from "@kaperkunde/security"
 import {
   appendRequestLog,
   noteOwnerAsked,
@@ -1376,11 +1376,6 @@ function failure(
   logAs?: string,
 ): Outcome {
   return toolError(value, { code, ...(logAs ? { logAs } : {}) })
-}
-
-/** A refusal for too many calls of one kind in a short time. */
-function tooManyCalls(value: string): Outcome {
-  return toolError(value, { code: "rate_limited" })
 }
 
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
@@ -6835,14 +6830,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: { server: string; limits: LimitsArg; note: string }) {
-      if (
-        !checkRateLimit(`limits-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `limits-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const found = limitedServer(args.server)
 
@@ -7171,14 +7163,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { changes: Record<string, unknown>; note: string }) {
-      if (
-        !checkRateLimit(`settings-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `settings-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await proposeSettingsChange(
         scope.ctx,
@@ -7295,14 +7284,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: SignInChangeArgs) {
-      if (
-        !checkRateLimit(`sign-in-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `sign-in-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const server = bySlug.get(args.server.trim())
 
@@ -7538,14 +7524,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: ServiceSettingsArgs) {
-      if (
-        !checkRateLimit(`service-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `service-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const server = serviceNamed(args.server)
 
@@ -7587,14 +7570,11 @@ export function buildGatewayServer(
       serverId: string,
     ) => ReturnType<typeof prepareServerChange | typeof prepareServerRemoval>,
   ) => {
-    if (
-      !checkRateLimit(`server-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-        .allowed
-    ) {
-      return tooManyCalls(
-        "That is a lot of proposals in a short time. Wait a few minutes.",
-      )
-    }
+    requireUnderLimit(
+      `server-propose:${scope.tokenId}`,
+      ACCESS_PROPOSALS,
+      "proposals",
+    )
 
     const found = await serverToChange(given)
 
@@ -7745,14 +7725,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { tokens?: "own" | "all"; reason: string }) {
-      if (
-        !checkRateLimit(`sites-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `sites-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await prepareMetSitesClear(scope.ctx, scope.tokenId, args)
 
@@ -9227,16 +9204,11 @@ export function buildGatewayServer(
       const proposedLimits = sameLimits(own, {}) ? null : own
 
       if (kind === "service") {
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         // Only an SSH server this token sees: the owner's other machines
         // are not its to name.
@@ -9615,16 +9587,11 @@ export function buildGatewayServer(
       if (isApi) {
         // Reading a large schema is real work, and every call leaves a
         // request row behind until the owner answers.
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of API registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "API registrations",
+        )
 
         const authHeaderNames =
           authType === "basic"
@@ -9700,16 +9667,11 @@ export function buildGatewayServer(
       } else if (isMailRegistrationKind(kind)) {
         // The look at a JMAP address is a request PCP makes for the
         // assistant: it shares the budget of the other registrations.
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         const mailFrom = args.mail_from?.trim()
           ? parseRecipient(args.mail_from, "The mail_from address").email
@@ -9762,16 +9724,11 @@ export function buildGatewayServer(
           },
         }
       } else if (kind === "caldav") {
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         const url = validateCalDavUrl(args.url!)
         // http:// only for a server on the owner's own network.
@@ -9927,14 +9884,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { changes: AccessChange[]; phone?: string }) {
-      if (
-        !checkRateLimit(`access-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `access-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       if (args.phone !== undefined) {
         const { levels, phone } = await resolvePhoneProposal(
@@ -10070,14 +10024,11 @@ export function buildGatewayServer(
       per_value?: boolean
       groups: Array<{ name: string; values: string[] }>
     }) {
-      if (
-        !checkRateLimit(`groups-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `groups-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const target = bySlug.get(args.server.trim())
 
@@ -10182,16 +10133,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: TokenGroupProposal) {
-      if (
-        !checkRateLimit(
-          `token-group-propose:${scope.tokenId}`,
-          ACCESS_PROPOSALS,
-        ).allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `token-group-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await proposeTokenGroupChange(scope.ctx, args)
 
@@ -10208,14 +10154,11 @@ export function buildGatewayServer(
   const proposeForToken = async (
     prepare: () => Promise<TokenChangeAsk | null>,
   ) => {
-    if (
-      !checkRateLimit(`token-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-        .allowed
-    ) {
-      return tooManyCalls(
-        "That is a lot of proposals in a short time. Wait a few minutes.",
-      )
-    }
+    requireUnderLimit(
+      `token-propose:${scope.tokenId}`,
+      ACCESS_PROPOSALS,
+      "proposals",
+    )
 
     const ask = await prepare()
 
@@ -10372,14 +10315,11 @@ export function buildGatewayServer(
       async run(args: { endpoint: string } & Record<string, unknown>) {
         // Reading a large schema and rewriting its tools is real work, so
         // changes are limited per token, apart from the request limit.
-        if (
-          !checkRateLimit(`endpoint-admin:${scope.tokenId}`, ENDPOINT_CHANGES)
-            .allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of endpoint changes in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-admin:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "endpoint changes",
+        )
 
         const {
           endpoint,
@@ -10531,12 +10471,15 @@ export function buildGatewayServer(
       propose: () => Promise<
         Parameters<typeof asked>[0] & { kind: "repo_link" }
       >,
-    ) =>
-      checkRateLimit(`repo-propose:${scope.tokenId}`, ACCESS_PROPOSALS).allowed
-        ? asked(await propose())
-        : tooManyCalls(
-            "That is a lot of proposals in a short time. Wait a few minutes.",
-          )
+    ) => {
+      requireUnderLimit(
+        `repo-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
+
+      return asked(await propose())
+    }
 
     register({
       name: "list_repositories",
@@ -10880,12 +10823,12 @@ export function buildGatewayServer(
       "tools[].inputSchema": "input_schema",
       "tools[].outputSchema": "output_schema",
     }
-    const tooMany = () =>
-      tooManyCalls(
-        "That is a lot of wrapper requests in a short time. Wait a few minutes.",
+    const requireWrapperRequest = () =>
+      requireUnderLimit(
+        `wrapper-admin:${scope.tokenId}`,
+        WRAPPER_CHANGES,
+        "wrapper requests",
       )
-    const allowed = () =>
-      checkRateLimit(`wrapper-admin:${scope.tokenId}`, WRAPPER_CHANGES).allowed
 
     register({
       name: "get_wrapper",
@@ -11047,9 +10990,7 @@ export function buildGatewayServer(
         note?: string
         tool_access?: ToolAccessArg
       }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         const {
           definition,
@@ -11192,9 +11133,7 @@ export function buildGatewayServer(
         detach?: boolean
         tool_access?: ToolAccessArg
       }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         const entry = bySlug.get(args.wrapper)
 
@@ -11308,9 +11247,7 @@ export function buildGatewayServer(
       annotations: PROPOSES,
       log: serverNamed("wrapper"),
       async run(args: { wrapper: string }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         if (!bySlug.has(args.wrapper)) {
           return failure(
@@ -11520,12 +11457,11 @@ export function buildGatewayServer(
       // Paths and text stay out of the request log, refusals included.
       quiet: true,
       async run(args: MemoryCommand) {
-        if (
-          isMemoryWrite(args.command) &&
-          !checkRateLimit(`memory:${scope.tokenId}`, MEMORY_WRITES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of memory changes in a short time. Wait a few minutes.",
+        if (isMemoryWrite(args.command)) {
+          requireUnderLimit(
+            `memory:${scope.tokenId}`,
+            MEMORY_WRITES,
+            "memory changes",
           )
         }
 
@@ -11626,13 +11562,11 @@ export function buildGatewayServer(
       // sites an assistant reads is the owner's to see on the token's page.
       quiet: true,
       async run(args: FetchInput) {
-        if (
-          !checkRateLimit(`web_fetch:${scope.tokenId}`, WEB_FETCHES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of web requests in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `web_fetch:${scope.tokenId}`,
+          WEB_FETCHES,
+          "web requests",
+        )
 
         const input = prepareFetch(args)
 
@@ -11772,13 +11706,11 @@ export function buildGatewayServer(
       // The query stays out of the request log, refusals included.
       quiet: true,
       async run(args: SearchInput, ctx) {
-        if (
-          !checkRateLimit(`web_search:${scope.tokenId}`, WEB_SEARCHES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of searches in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `web_search:${scope.tokenId}`,
+          WEB_SEARCHES,
+          "searches",
+        )
 
         const outcome = await runWebSearch(scope.ctx, args, {
           prepare: webSearchProvider,
@@ -12028,13 +11960,11 @@ export function buildGatewayServer(
             },
             ctx,
           ) {
-            if (
-              !checkRateLimit(`run_code:${scope.tokenId}`, CODE_RUNS).allowed
-            ) {
-              return tooManyCalls(
-                "That is a lot of programs in a short time. Wait a few minutes.",
-              )
-            }
+            requireUnderLimit(
+              `run_code:${scope.tokenId}`,
+              CODE_RUNS,
+              "programs",
+            )
 
             const shell = shells.find((name) => name === args.language) as
               SandboxLanguage | undefined

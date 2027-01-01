@@ -6,6 +6,7 @@ import { checkSecretRequest, originOf } from "../browser-secrets"
 import { prepareSecretScopeChange } from "../secret-changes"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { overLimit } from "../call-limit"
 import { invalid, PcpError } from "../errors"
 import { CHALLENGE_LINE } from "../fetch/challenge"
 import { recordSite, siteCooling } from "../gate"
@@ -46,7 +47,6 @@ import {
   type PacingPolicy,
 } from "../pacing/limits"
 import { PERMISSION_TTL_MS } from "../permission-rules"
-import { checkRateLimit } from "@kaperkunde/security"
 import { loadResourceLimits } from "../resources/state"
 import { missingResultMessage, resolveHandles } from "../result-handles"
 import {
@@ -3580,11 +3580,12 @@ async function runTool(
 ): Promise<CallToolResult> {
   const { ctx, tokenId, publicUrl, signal } = scope
 
-  if (!checkRateLimit(`browser:${tokenId}`, BROWSER_ACTIONS).allowed) {
-    return text(
-      "That is a lot of browsing in a short time. Wait a few minutes.",
-      true,
-    )
+  const over = overLimit(`browser:${tokenId}`, BROWSER_ACTIONS, "browsing")
+
+  if (over) {
+    return familyError(over.message, "rate_limited", {
+      retryAfterMs: over.retryAfterMs,
+    })
   }
 
   const tab = args.tab as string
