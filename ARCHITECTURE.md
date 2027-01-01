@@ -1852,7 +1852,11 @@ modules that open a handle). The check and the copy are two commands: a
 file made between them is replaced, as the engine has no exclusive create.
 **Update** (the owner's) resolves the definition's `source` to its newest
 digest, pins it on the definition and makes this instance's container
-again; other instances show that they run an older image. **Check for a
+again; other instances show that they run an older image. An image that does
+not come up healthy is taken back, whoever asked for it (`upstream.ts
+remakeOrUndo`, as for an automatic update): the image that ran runs again,
+the definition is as it was, and the error and the history say so.
+**Check for a
 newer image** on the page resolves the same digest (a pull and the digest
 the engine names, `updates.ts newerImageOn`) without making anything again,
 on the owner's click only, and shows both digests. **An assistant's
@@ -1862,7 +1866,7 @@ runs) and, when it differs, throws `OwnerNeeded` with a `service_change`
 request (`action: "update"`; the request's server is the service, its tool
 `update`) that shows the image it runs and the one it would run, both by
 digest, the tag it came from, and the other instances that share the
-definition; "Update it" runs `updateServiceOn` with that image and the
+definition; "Update it" runs `updateService` with that image and the
 definition's hash as it was (`basis`): changed since, nothing is updated.
 That request is the only one: at Ask the call itself is not asked about
 first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only

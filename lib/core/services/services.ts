@@ -77,6 +77,8 @@ import {
   checkPlainValues,
   COMMIT,
   generatedEnv,
+  IMAGE_BY_DIGEST,
+  imageRepository,
   LOCAL_IMAGE,
   EXIT_PUBLISH_ADDRESS,
   isLoopback,
@@ -2213,17 +2215,18 @@ export type ServiceUpdateChoice = {
 }
 
 /**
- * Pins a new image on the definition (every instance's) and makes this
- * instance's container again from it: the newest of the definition's
+ * The definition an update pins, its image had on the SSH server and
+ * nothing that runs touched or written yet: the newest of the definition's
  * `source` tag, or the image named (`image`, of the same repository); for
  * one built from a repository, the image built from `commit`. Without
- * either, makes it again from the image pinned.
+ * either, the definition as it is. upstream.ts updateService writes it and
+ * makes the container again.
  */
-export async function updateServiceOn(
+export async function updatedDefinition(
   loaded: LoadedService,
   access: ServiceAccess,
   choice: ServiceUpdateChoice = {},
-): Promise<{ status: ServiceStatus; image: string; changed: boolean }> {
+): Promise<ServiceDefinition> {
   requireFeature("services")
   requireFeature("ssh")
 
@@ -2249,7 +2252,6 @@ export async function updateServiceOn(
     )
   }
 
-  const before = loaded.definition.image
   let definition = loaded.definition
 
   if (definition.build) {
@@ -2301,24 +2303,37 @@ export async function updateServiceOn(
     definition = { ...definition, image }
   }
 
-  const changed =
-    JSON.stringify(definition) !== JSON.stringify(loaded.definition)
-
-  if (changed) {
-    // A new image that cannot have them leaves the definition as it was.
-    await lookAtFolders(loaded, access, definition.image)
-    await writeServiceDefinition(loaded.ctx, loaded.server.id, definition)
+  if (JSON.stringify(definition) === JSON.stringify(loaded.definition)) {
+    return loaded.definition
   }
 
-  const next = { ...loaded, definition }
-  const status = await recreateServiceOn(next, access)
+  // A new image that cannot have them leaves the definition as it was.
+  await lookAtFolders(loaded, access, definition.image)
+  return definition
+}
 
-  // A rebuild of an image that was gone pins a new one too.
-  return {
-    status,
-    image: next.definition.image ?? "",
-    changed: changed || next.definition.image !== before,
+/**
+ * The image the service's container was made from, as a definition pins
+ * one; null without a container of its own. It is another than the pinned
+ * one after an update of another service of the definition.
+ */
+export async function runningImage(
+  loaded: LoadedService,
+  access: ServiceAccess,
+): Promise<string | null> {
+  const status = await serviceStatusOn(loaded, access)
+  const pinned = loaded.definition.image
+
+  if (status.state === "missing" || status.foreign || !pinned) {
+    return null
   }
+
+  // A container of an image built there names it by its id alone.
+  const image = status.image?.startsWith("sha256:")
+    ? `${imageRepository(pinned)}@${status.image}`
+    : status.image
+
+  return image && IMAGE_BY_DIGEST.test(image) ? image : pinned
 }
 
 /**

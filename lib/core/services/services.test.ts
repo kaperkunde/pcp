@@ -95,7 +95,12 @@ import {
   resolveApiToken,
   revokeApiToken,
 } from "../api-tokens"
-import { decidePermission, getPermissionView, runCall } from "../permissions"
+import {
+  decidePermission,
+  defaultExecutor,
+  getPermissionView,
+  runCall,
+} from "../permissions"
 import {
   buildGatewayServer,
   loadGatewayServers,
@@ -4973,9 +4978,7 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
       held: { image: NEWER, detail: expect.stringMatching(/exited/) },
       history: [{ to: NEWER, outcome: "restored" }],
     })
-    expect(await bell()).toEqual([
-      "Docs service could not be updated by itself",
-    ])
+    expect(await bell()).toEqual(["Docs service could not be updated"])
 
     // Not tried again, until there is another.
     expect(await look()).toEqual({ did: "nothing" })
@@ -4987,6 +4990,111 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
     })
     expect(await look()).toEqual({ did: "updated" })
     expect(container()!.image).toBe(next)
+  })
+
+  describe("the owner's own or agreed update to one that does not come up", () => {
+    const ways: Array<[string, "owner" | "request", () => Promise<unknown>]> = [
+      ["their update", "owner", () => updateService(ctx, id, FAST)],
+      ["an image held", "owner", () => runHeldImage(ctx, id, NEWER, FAST)],
+      [
+        "an agreed request",
+        "request",
+        async () => {
+          const loaded = await loadService(ctx, id)
+          const { token } = await createApiToken(ctx, {
+            name: "Claude",
+            allowAllServers: true,
+          })
+          await runCall(
+            ctx,
+            await getServer(ctx, id),
+            "update",
+            {},
+            { ...PUBLIC, tokenId: (await resolveApiToken(token))!.tokenId },
+          )
+          const row = await db().permissionRequest.findFirstOrThrow({
+            where: { kind: "service_change", serverId: loaded.server.id },
+          })
+          const done = await decidePermission(
+            ctx,
+            row.id,
+            "allow_once",
+            PUBLIC,
+            {
+              ...defaultExecutor,
+              updateService: (own, service, _, change) =>
+                updateService(own, service, FAST, change),
+            },
+          )
+          expect(done.isError).toBe(true)
+          throw new Error(JSON.stringify(done.content))
+        },
+      ],
+    ]
+
+    it.each(ways)("puts back what ran: %s", async (_, by, update) => {
+      await setAutoUpdates(ctx, id, TRUST)
+      // Held first, for the owner to run.
+      docker.update((state) => {
+        delete state.provenance[NEWER]
+      })
+      await look()
+      docker.update((state) => {
+        state.provenance[NEWER] = signed(11)
+        state.brokenImages = [NEWER]
+        state.failPull = [OLD]
+        state.images = [OLD]
+      })
+      const { spec } = await loadService(ctx, id)
+
+      await expect(update()).rejects.toThrow(
+        /PCP put back what Docs service had.*running as before.*exited/s,
+      )
+      expect(container()).toMatchObject({ image: OLD, state: "running" })
+      expect((await loadService(ctx, id)).spec.hash).toBe(spec.hash)
+      expect(await view()).toMatchObject({
+        held: { image: NEWER, kind: "failed" },
+        history: [{ from: OLD, to: NEWER, by, outcome: "restored" }],
+      })
+      // Automatic updates do not take it down again with the same image.
+      expect(await look()).toEqual({ did: "nothing" })
+      expect((await view()).history).toHaveLength(1)
+    })
+
+    it("goes back to the image that ran where the definition pinned the new one already", async () => {
+      const { definition: before } = await loadService(ctx, id)
+      await writeServiceDefinition(ctx, id, { ...before, image: NEWER })
+      docker.update((state) => {
+        state.brokenImages = [NEWER]
+      })
+
+      await expect(updateService(ctx, id, FAST)).rejects.toThrow(/put back/)
+      expect(container()).toMatchObject({ image: OLD, state: "running" })
+      expect(await pinned()).toBe(NEWER)
+      expect((await view()).history).toMatchObject([
+        { from: OLD, to: NEWER, outcome: "restored" },
+      ])
+    })
+
+    it("leaves a stopped service stopped, and says when the old one is down too", async () => {
+      await runServiceAction(ctx, id, "stop", FAST)
+      docker.update((state) => {
+        state.brokenImages = [NEWER]
+      })
+      await expect(updateService(ctx, id, FAST)).rejects.toThrow(
+        /stopped as before/,
+      )
+      expect(container()).toMatchObject({ image: OLD, state: "exited" })
+
+      docker.update((state) => {
+        state.brokenImages = [NEWER, OLD]
+      })
+      await expect(updateService(ctx, id, FAST)).rejects.toThrow(
+        /could not make its container again/,
+      )
+      expect(await pinned()).toBe(OLD)
+      expect((await view()).history[0]).toMatchObject({ outcome: "failed" })
+    })
   })
 
   it("stops when paused or turned off, and does not undo the owner's own update", async () => {
