@@ -240,6 +240,7 @@ import {
 import { shownValueFrom, type SecretValueFromShown } from "./secret-from-result"
 import { disconnectOAuth } from "./oauth"
 import { oauthRedirectUrl } from "./oauth-client"
+import { plainHttpSignInWarning } from "./sign-in-failure"
 import {
   applySkillChange,
   describeSkillAsk,
@@ -2384,6 +2385,10 @@ function toolLabel(row: Pick<Row, "server" | "toolName">): string {
 function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
   const oauth = input.endpoint?.preview.oauth
   const scope = input.oauthScope ?? oauth?.scope ?? null
+  const plainHttp = plainHttpSignInWarning({
+    url: input.url,
+    tokenUrl: oauth?.tokenUrl,
+  })
   const client = input.oauthClientId
     ? input.newSecretName
       ? ` with your client "${input.oauthClientId}"; enter its client secret here when you agree (leave it empty for a client without one)`
@@ -2392,6 +2397,7 @@ function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
 
   return [
     `Authentication: OAuth${client}; you sign in when you connect it${scope ? ` (scope ${scope})` : ""}`,
+    ...(plainHttp ? [plainHttp] : []),
     ...(oauth
       ? [
           `Sign-in at: ${oauth.authorizationUrl}`,

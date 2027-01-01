@@ -87,6 +87,7 @@ import {
   type SendInput,
 } from "./types"
 import { type OpenServer, serverCreateData, writeServer } from "../server-meta"
+import { needsSignInMessage } from "../sign-in-failure"
 
 /**
  * Mail accounts: servers of kind "jmap" and "imap". The owner adds one in
@@ -401,7 +402,7 @@ async function fail(
   if (error instanceof MailAuthError) {
     const message =
       server.authType === "oauth"
-        ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
+        ? needsSignInMessage(server)
         : `${server.name} refused the credentials PCP sent: ${scrub.text(error.message)}`
     await setServerStatus(ctx, server.id, "auth_required", message)
     return { status: "auth_required", message }

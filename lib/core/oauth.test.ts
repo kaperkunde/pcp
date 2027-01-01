@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { db } from "./db"
-import { finishOAuth, reconcileIssuer, startOAuth } from "./oauth"
+import { connectResult } from "./connect"
+import {
+  failedSignInPage,
+  finishOAuth,
+  reconcileIssuer,
+  serverForState,
+  startOAuth,
+} from "./oauth"
 import { legacyRedirectUrl, oauthRedirectUrl } from "./oauth-client"
 import { createMailAccount } from "./mail/accounts"
 import { json, startTestApi, type TestApi } from "./openapi/test-api"
@@ -250,6 +257,133 @@ describe("connecting an OAuth server", () => {
     expect(as.requests.some((req) => req.url === "/register")).toBe(false)
     await syncServerTools(ctx, await getServer(ctx, id), HTTP)
     expect((await getServer(ctx, id)).status).toBe("client_required")
+  })
+
+  it("refuses a plain http sign-in before the owner goes there, and keeps why", async () => {
+    // Registration would work, and so would the sign-in page: only the
+    // exchange afterwards would not.
+    metadata = {
+      registration_endpoint: `${as.origin}/register`,
+      token_endpoint: "http://192.168.1.20:8123/auth/token",
+    }
+
+    const clients: Record<string, string>[] = [
+      {},
+      { oauthClientId: "owner-client" },
+    ]
+
+    for (const client of clients) {
+      const id = await oauthServer(client)
+      const failure = await startOAuth(ctx, id, HTTP).catch((error) => error)
+      expect(failure.message).toMatch(/only over https.*access token/)
+      expect(as.requests.some((req) => req.url === "/register")).toBe(false)
+
+      // The page and an assistant read it, also after a later read.
+      expect(failedSignInPage(id, failure)).toBe(`/servers/${id}`)
+      await syncServerTools(ctx, await getServer(ctx, id), HTTP)
+      const server = await getServer(ctx, id)
+      expect(server.status).toBe("auth_required")
+      expect(server.statusMessage).toContain(failure.message)
+      const told = connectResult(server, HTTP.publicUrl)
+      expect(told.content[0]).toMatchObject({
+        text: expect.stringContaining(failure.message),
+      })
+      expect(told.structuredContent).toMatchObject({
+        connect: { lastFailure: failure.message },
+      })
+
+      // Another address starts afresh.
+      await updateServer(ctx, id, {
+        name: "Mail",
+        url: `${as.origin}/mcp?v=2`,
+        authType: "oauth",
+        ...client,
+      })
+      expect((await getServer(ctx, id)).statusMessage).toBe("")
+    }
+  })
+
+  it("says plain http also where it asked for a client before", async () => {
+    const id = await oauthServer()
+    await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(/OAuth client/)
+
+    metadata = { token_endpoint: "http://192.168.1.20/token" }
+    await expect(startOAuth(ctx, id, HTTP)).rejects.toThrow(/plain http/)
+    expect((await getServer(ctx, id)).status).toBe("auth_required")
+  })
+
+  it("keeps why a callback failed on its server, without what PCP sent", async () => {
+    const id = await oauthServer({
+      oauthClientId: "owner-client",
+      oauthClientSecretValue: "owner-client-secret",
+    })
+    const url = signInAddress(await startOAuth(ctx, id, HTTP))
+    const params = new URLSearchParams({
+      code: "one-time-code",
+      state: url.searchParams.get("state")!,
+    })
+    tokenAnswer = {
+      error: "invalid_request",
+      error_description: "owner-client-secret and one-time-code\nare wrong",
+    }
+
+    // The state that names the server is spent by the attempt.
+    expect(await serverForState(ctx, params)).toBe(id)
+    const failure = await finishOAuth(ctx, params, HTTP).catch((e) => e)
+    expect(await serverForState(ctx, params)).toBeNull()
+    expect(failedSignInPage(id, failure)).toBe(`/servers/${id}`)
+    expect(await getServer(ctx, id)).toMatchObject({
+      status: "auth_required",
+      statusMessage:
+        "The last sign-in failed: PCP could not finish signing in ([redacted] and [redacted] are wrong).",
+    })
+
+    // A sign-in that works is the end of it.
+    tokenAnswer = { access_token: "at", token_type: "Bearer", expires_in: 60 }
+    signedIn = (body, res) => {
+      const { id: call, method } = JSON.parse(body) as {
+        id?: number
+        method: string
+      }
+      json(res, 200, {
+        jsonrpc: "2.0",
+        id: call,
+        result:
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "mail", version: "1" },
+              }
+            : { tools: [] },
+      })
+    }
+    const again = signInAddress(await startOAuth(ctx, id, HTTP))
+    await finishOAuth(
+      ctx,
+      new URLSearchParams({
+        code: "c",
+        state: again.searchParams.get("state")!,
+      }),
+      HTTP,
+    )
+    expect(await getServer(ctx, id)).toMatchObject({
+      status: "ok",
+      statusMessage: "",
+    })
+
+    // Giving up on signing in again leaves a connected server as it is.
+    const third = signInAddress(await startOAuth(ctx, id, HTTP))
+    const cancelled = await finishOAuth(
+      ctx,
+      new URLSearchParams({
+        error: "access_denied",
+        state: third.searchParams.get("state")!,
+      }),
+      HTTP,
+    ).catch((e) => e)
+    expect((await getServer(ctx, id)).status).toBe("ok")
+    expect(failedSignInPage(id, cancelled)).toMatch(/\?error=.*access_denied/)
   })
 
   it("takes the client from the status card and keeps the other settings", async () => {

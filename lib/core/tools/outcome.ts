@@ -181,6 +181,8 @@ export const CONNECT_LINKS = z.object({
   startUrl: z.string(),
   /** The server's page in PCP: Connect, or what to set up first. */
   pageUrl: z.string(),
+  /** Why the last sign-in failed, when one did. */
+  lastFailure: z.string().optional(),
 })
 
 export type ConnectLinks = z.infer<typeof CONNECT_LINKS>

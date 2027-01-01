@@ -96,6 +96,7 @@ import {
   type Zone,
 } from "./zones"
 import { type OpenServer, serverCreateData, writeServer } from "../server-meta"
+import { needsSignInMessage } from "../sign-in-failure"
 
 /**
  * Calendar accounts: servers of kind "caldav". The owner adds one in PCP
@@ -287,7 +288,7 @@ async function fail(
   if (error instanceof DavAuthError) {
     const message =
       server.authType === "oauth"
-        ? `${server.name} needs to be connected: open it in PCP and choose Connect.`
+        ? needsSignInMessage(server)
         : `${server.name} refused the credentials PCP sent: ${scrub.text(error.message)}${server.url.includes("icloud.com") ? " iCloud takes an app-specific password (appleid.apple.com, Sign-In and Security), not your Apple ID password." : ""}`
     await setServerStatus(ctx, server.id, "auth_required", message)
     return { status: "auth_required", message }

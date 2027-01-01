@@ -22,6 +22,7 @@ import { newId } from "./ids"
 import { dropMailSession } from "./mail/imap-pool"
 import { closeSshConnections } from "./ssh/client"
 import { normalizeAuthorizeParams } from "./oauth-client"
+import { failedSignIn } from "./sign-in-failure"
 import {
   byServerName,
   AUTH_HEADER,
@@ -1348,11 +1349,16 @@ export async function updateServer(
   // Switching away from OAuth, or to a different client, drops the tokens
   // PCP obtained: they belong to the old configuration.
   const dropTokens = oauthTokensObsolete(existing, data)
+  // Why the last sign-in failed is about the address and way in it had.
+  const failureOver =
+    failedSignIn(existing) !== null &&
+    (data.url !== existing.url || data.authType !== existing.authType)
 
   await withNewSecret(ctx, newSecret, async (secretId) => {
     Object.assign(data, secretColumns(data, secretId))
     await writeServer(ctx, id, {
       ...data,
+      ...(failureOver ? { status: "unknown", statusMessage: "" } : {}),
       authHeaders: extraAuthHeadersWrite(ctx, authExtraHeaders, {
         replace: true,
       }),
