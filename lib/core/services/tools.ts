@@ -19,11 +19,12 @@ import {
 /**
  * The tools a service's own server offers: its status and logs,
  * starting, stopping and restarting it, at the owner's levels like any
- * tool, and proposing a newer image (`update`), which the owner answers on
- * PCP's page. Each is defined on PCP's one tool interface
+ * tool, and a newer image (`update`): deployed at once where the owner
+ * allows the tool and their automatic updates cover the image, else proposed,
+ * which the owner answers on PCP's page. Each is defined on PCP's one tool interface
  * (lib/core/tools/family.ts), its arguments checked by the one validator
  * before anything connects. None takes an engine command or a variable,
- * and `update`'s digest only proposes: what runs is the owner's. A service
+ * and `update`'s digest never widens what the owner's choice covers. A service
  * whose definition names a files folder (`files`) also offers `put_file`
  * and `get_file`, which copy a kept file into that folder and back out
  * with the engine's own `cp` (engine.ts).
@@ -200,13 +201,13 @@ const SPECS: Spec[] = [
   },
   {
     name: "update",
-    title: "Propose an image update",
+    title: "Update to a newer image",
     description: ({ service, host }) =>
-      `Proposes updating the service ${service} on ${host} to a newer image: the newest of the tag it updates from, or a digest you name in its repository. Asks the owner once, unless this tool is blocked: nothing changes until they agree on PCP's page, which shows the image it runs and the one it would run: it answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} Not for a service built from a repository, which only the owner updates.`,
+      `Updates the service ${service} on ${host} to a newer image: the newest of the tag it updates from, or a digest you name in its repository. Where the owner turned on its automatic updates (get_service says) and allows you this tool without asking, PCP looks at once, at most once a minute: an image their choice covers is deployed without a request, its container made again, and the answer says what happened. Anything else asks the owner once, and nothing changes until they agree on PCP's page, which shows the image it runs and the one it would run: it answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} Not for a service built from a repository, which only the owner updates.`,
     args: updateArgs,
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: true,
       openWorldHint: true,
     },

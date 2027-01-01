@@ -2983,7 +2983,7 @@ describe("an image update", { timeout: 30_000 }, () => {
         update: async (args: Record<string, unknown> = {}) =>
           read(
             await client.callTool({
-              name: "execute_write",
+              name: "execute_destructive",
               arguments: {
                 call_handle: await catalogueHandle(
                   scope,
@@ -2997,7 +2997,7 @@ describe("an image update", { timeout: 30_000 }, () => {
         program: async () =>
           read(
             await client.callTool({
-              name: "run_write",
+              name: "run_destructive",
               arguments: {
                 code: `return await pcp.call("${service.slug}", "update", {})`,
               },
@@ -5247,6 +5247,166 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
     expect(
       JSON.stringify(await readExport(file, "export password 123")),
     ).not.toContain("release.yml")
+  })
+
+  describe("looked at at once by an assistant's update", () => {
+    let tokenId: string
+    let scope: GatewayScope
+
+    beforeEach(async () => {
+      const { token } = await createApiToken(ctx, {
+        name: "Claude",
+        allowAllServers: true,
+      })
+      scope = { ...(await resolveApiToken(token))!, ...PUBLIC }
+      tokenId = scope.tokenId
+      await setToolAccess(ctx, tokenId, id, "update", "allowed")
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    const update = async (args: Record<string, unknown> = {}) => {
+      const answer = await runCall(
+        ctx,
+        await getServer(ctx, id),
+        "update",
+        args,
+        { ...PUBLIC, tokenId },
+      )
+      return {
+        isError: answer.isError === true,
+        text: (answer.content as Array<{ text: string }>)[0]!.text,
+      }
+    }
+    /** The one request it made, as the owner reads it. */
+    const asked = async () => {
+      const rows = await db().permissionRequest.findMany()
+      expect(rows.map((row) => row.kind)).toEqual(["service_change"])
+      expect(container()!.image).toBe(OLD)
+      return (await getPermissionView(ctx, rows[0]!.id, PUBLIC))!.lines
+    }
+
+    it("deploys what the choice covers without a request, then looks at nothing for a minute", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+
+      const done = await update()
+      expect(done).toMatchObject({ isError: false })
+      expect(JSON.parse(done.text)).toMatchObject({ from: OLD, image: NEWER })
+      expect(container()!.image).toBe(NEWER)
+      expect((await view()).history).toMatchObject([
+        { to: NEWER, by: "automatic", outcome: "updated" },
+      ])
+
+      const calls = docker.state().calls.length
+      expect((await update()).text).toMatch(/looked at nothing/)
+      expect(docker.state().calls).toHaveLength(calls)
+
+      const later = Date.now() + 61_000
+      vi.spyOn(Date, "now").mockReturnValue(later)
+      expect((await update()).text).toMatch(/Nothing new/)
+      expect(docker.state().calls.length).toBeGreaterThan(calls)
+      expect(await db().permissionRequest.count()).toBe(0)
+    })
+
+    it("deploys a digest it names when that is the tag's newest", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      await update({ digest: NEWER.split("@")[1] })
+      expect(container()!.image).toBe(NEWER)
+      expect(await db().permissionRequest.count()).toBe(0)
+    })
+
+    it.each(["off", "paused"])("only asks while they are %s", async (state) => {
+      if (state === "paused") {
+        await setAutoUpdates(ctx, id, TRUST)
+        await pauseAutoUpdates(ctx, id, true)
+      }
+
+      expect((await update()).text).toMatch(/Not done yet/)
+      expect(await asked()).toContain(`Image after: ${NEWER}`)
+      expect(JSON.stringify(docker.state().calls)).not.toContain(
+        "verify-attestation",
+      )
+    })
+
+    it("asks about an image the choice does not cover, saying why", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      docker.update((state) => {
+        delete state.provenance[NEWER]
+      })
+
+      const { text } = await update()
+      expect(text).toMatch(/Not done yet/)
+      expect(text).toMatch(/no signed provenance/)
+      const lines = await asked()
+      expect(lines).toContain(`Image after: ${NEWER}`)
+      expect(lines.join("\n")).toMatch(
+        /PCP did not deploy it by itself: It has no signed provenance/,
+      )
+    })
+
+    it("asks about a digest that is not the newest of the tag followed", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      const digest = `sha256:${"c".repeat(64)}`
+
+      expect((await update({ digest })).text).toMatch(/Not done yet/)
+      expect(await asked()).toContain(
+        `Image after: ghcr.io/example/docs@${digest}`,
+      )
+    })
+
+    it("asks when the look could not be finished", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      docker.update((state) => {
+        state.failCosign = "could not reach the transparency log"
+      })
+
+      expect((await update()).text).toMatch(/transparency log/)
+      expect((await asked()).join("\n")).not.toMatch(/transparency log/)
+    })
+
+    it("says that one did not come up and was taken back, and asks the next time", async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      docker.update((state) => {
+        state.brokenImages = [NEWER]
+        state.images = [OLD]
+      })
+
+      const answer = await update()
+      expect(answer.isError).toBe(true)
+      expect(answer.text).toMatch(/put the image from before back/)
+      expect(container()).toMatchObject({ image: OLD, state: "running" })
+      expect(await db().permissionRequest.count()).toBe(0)
+
+      const later = Date.now() + 61_000
+      vi.spyOn(Date, "now").mockReturnValue(later)
+      expect((await update()).text).toMatch(/Not done yet/)
+      await asked()
+    })
+
+    it.each(["ask", "agent", "blocked"] as const)(
+      "deploys nothing at %s, whatever lets the call through",
+      async (level) => {
+        await setAutoUpdates(ctx, id, TRUST)
+        await setToolAccess(ctx, tokenId, id, "update", level)
+        const calls = docker.state().calls.length
+        const served = (await loadGatewayServers(scope)).find(
+          (entry) => entry.id === id,
+        )!
+
+        // A blocked one never gets here from an assistant.
+        expect(
+          served.tools.find((tool) => tool.name === "update"),
+        ).toMatchObject({
+          access: level === "blocked" ? "blocked" : "allowed",
+          tier: "destructive",
+        })
+
+        await update()
+        await asked()
+        expect(JSON.stringify(docker.state().calls.slice(calls))).not.toContain(
+          "verify-attestation",
+        )
+      },
+    )
   })
 
   it("is turned on, paused and off by an assistant's proposal, on the owner's yes alone", async () => {
