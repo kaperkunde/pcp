@@ -99,6 +99,7 @@ import {
   type ServicePublishAsk,
   readPublishAsk,
   type ServiceReach,
+  mainName,
 } from "./definition"
 import {
   CONTAINER_NAME,
@@ -170,7 +171,12 @@ import {
   sealedFolders,
   type ServiceFolders,
 } from "./folders"
-import { publicationView, type PublicationView } from "./publication"
+import { forgetMovedPorts, livePort } from "./moved-ports"
+import {
+  publicationView,
+  type IdentityOf,
+  type PublicationView,
+} from "./publication"
 import { updatesView, type UpdatesView } from "./auto-updates"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
@@ -246,7 +252,7 @@ export type ServiceAccess = {
    */
   proxyAuth?: ProxyAuth
   /** Waiting for health; tests shorten it. */
-  timing?: { waitMs: number; intervalMs: number }
+  timing?: { waitMs: number; intervalMs: number; drainMs?: number }
   /**
    * After a remake that came up healthy: reads the tools of the server the
    * service registered again, in the same request (upstream.ts builds it,
@@ -254,6 +260,16 @@ export type ServiceAccess = {
    * when the read failed; the remake worked all the same.
    */
   afterRemake?: (loaded: LoadedService) => Promise<string | null>
+  /**
+   * For an update that starts the new container beside the old one
+   * (beside.ts): reads what the service registered from the new one,
+   * storing nothing; throws when that does not work.
+   */
+  readTrial?: (trial: LoadedService, registered: OpenServer) => Promise<void>
+  /** Channels open to a port on the SSH server, whoever opened them. */
+  channelsTo?: (address: string, port: number) => number
+  /** PCP's key for the SSH server, for the public address to seal. */
+  identityOf?: IdentityOf
 }
 
 /** A channel through the SSH connection, as the SSH server reaches the address. */
@@ -376,6 +392,8 @@ export function serviceDial(
   publish: ServicePublish,
   sshHost: string,
   forward: ServiceForward,
+  /** The service, whose ports may have moved since `publish` was read. */
+  serviceId?: string,
 ): NonNullable<SendOptions["dial"]> {
   const target = tunnelAddress(publish)
   const names = new Set(
@@ -386,7 +404,9 @@ export function serviceDial(
   const ports = new Set(publish.ports.map((entry) => entry.host))
 
   return (host, port, signal) => {
-    if (!names.has(host.toLowerCase()) || !ports.has(port)) {
+    const live = livePort(serviceId, ports, port)
+
+    if (!names.has(host.toLowerCase()) || live === null) {
       return Promise.reject(
         new Error(
           `PCP reaches only the ports the service publishes on its SSH server, not ${host}:${port}.`,
@@ -394,7 +414,7 @@ export function serviceDial(
       )
     }
 
-    return forward(target, port, signal)
+    return forward(target, live, signal)
   }
 }
 
@@ -1200,7 +1220,7 @@ export async function launchServiceOn(
 }
 
 /** Engine failures as PcpErrors the owner's page and the gateway show. */
-async function engineCall<T>(run: () => Promise<T>): Promise<T> {
+export async function engineCall<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run()
   } catch (error) {
@@ -1335,7 +1355,8 @@ async function register(
 
 // ---- Health and status -------------------------------------------------------
 
-type Health = { ok: true } | { ok: false; detail: string }
+/** `checked`: a health check said so, not only that it runs. */
+type Health = { ok: true; checked?: boolean } | { ok: false; detail: string }
 
 /** The way through the SSH connection; upstream.ts always hands one in. */
 function forwardOf(access: Pick<ServiceAccess, "forward">): ServiceForward {
@@ -1540,7 +1561,7 @@ async function healthOf(
  * Waits, bounded, for a container just started to be running and healthy;
  * gives up at once on one that exited.
  */
-async function waitHealthy(
+export async function waitHealthy(
   host: ServiceHost,
   engine: ServiceEngine,
   containerName: string,
@@ -1578,7 +1599,7 @@ async function waitHealthy(
       const { health, detail } = await healthOf(state, service, sshHost, access)
 
       if (health === "healthy" || health === "unchecked") {
-        return { ok: true }
+        return { ok: true, checked: health === "healthy" }
       }
 
       last = detail ?? `the engine says it is ${health}`
@@ -1600,7 +1621,7 @@ async function waitHealthy(
  * and last lines (scrubbed), or nothing when it wrote none or cannot be
  * read. A container that was made and never started has none.
  */
-async function logExcerpt(
+export async function logExcerpt(
   host: ServiceHost,
   engine: ServiceEngine,
   containerName: string,
@@ -1671,6 +1692,44 @@ export type ServiceStatus = {
   note?: string
 }
 
+/**
+ * The service's container. At the end of an update (beside.ts) the new one
+ * takes the old one's name: when none has the name this was read with, the
+ * service's other name is looked at, and kept when its own one has that.
+ */
+async function findContainer(
+  loaded: LoadedService,
+  access: Pick<ServiceAccess, "host" | "env">,
+): Promise<ContainerState> {
+  const look = (name: string) =>
+    inspectContainer(access.host, loaded.engine, name, access.env.redact)
+  const name = loaded.spec.containerName
+  const state = await look(name)
+
+  if (state.state !== "missing") {
+    return state
+  }
+
+  const row = await db().serviceSpec.findUnique({
+    where: { serverId: loaded.server.id },
+    select: SERVICE_OWN_SELECT,
+  })
+  const now = row ? readServiceOwn(loaded.ctx, row).containerName : name
+
+  for (const other of new Set([now, mainName(now)])) {
+    if (other !== name) {
+      const found = await look(other)
+
+      if (found.serviceLabel === loaded.server.id) {
+        loaded.spec.containerName = other
+        return found
+      }
+    }
+  }
+
+  return state
+}
+
 /** The service's state on its SSH server now, read through the engine. */
 export async function serviceStatusOn(
   loaded: LoadedService,
@@ -1679,14 +1738,7 @@ export async function serviceStatusOn(
   requireFeature("services")
   requireFeature("ssh")
 
-  const state = await engineCall(() =>
-    inspectContainer(
-      access.host,
-      loaded.engine,
-      loaded.spec.containerName,
-      access.env.redact,
-    ),
-  )
+  const state = await engineCall(() => findContainer(loaded, access))
   const foreign =
     state.state !== "missing" && state.serviceLabel !== loaded.server.id
   const { health, detail } = foreign
@@ -1902,8 +1954,34 @@ async function followPublishedPort(
     return
   }
 
-  const now = serviceOrigin(loaded.publish, "", registers.port, "tunnel")
   const registered = await findServer(loaded.ctx, { id })
+
+  if (registered) {
+    await writeServer(
+      loaded.ctx,
+      id,
+      movedAddresses(loaded, before, registered),
+    )
+  }
+}
+
+/** The addresses of what the service registered, at the ports it has now. */
+export function movedAddresses(
+  loaded: LoadedService,
+  before: ServicePublish,
+  registered: Pick<OpenServer, "url" | "specUrl">,
+): { url: string; specUrl?: string | null } {
+  const registers = loaded.definition.registers
+  const as = {
+    url: registered.url,
+    ...(registered.specUrl ? { specUrl: registered.specUrl } : {}),
+  }
+
+  if (registers.kind !== "mcp" && registers.kind !== "openapi") {
+    return as
+  }
+
+  const now = serviceOrigin(loaded.publish, "", registers.port, "tunnel")
   // One launched before tunnels names the address it was reached at directly.
   const were = [
     serviceOrigin(before, "", registers.port, "tunnel"),
@@ -1912,8 +1990,8 @@ async function followPublishedPort(
       : null,
   ].filter((was): was is string => was !== null && was !== now)
 
-  if (!now || were.length === 0 || !registered) {
-    return
+  if (!now || were.length === 0) {
+    return as
   }
 
   const swap = (address: string | null) => {
@@ -1924,10 +2002,10 @@ async function followPublishedPort(
     return address && was ? `${now}${address.slice(was.length)}` : address
   }
 
-  await writeServer(loaded.ctx, id, {
+  return {
     url: swap(registered.url) ?? registered.url,
     ...(registered.specUrl ? { specUrl: swap(registered.specUrl) } : {}),
-  })
+  }
 }
 
 /** Writes the ports as published to the service's own part. */
@@ -2029,6 +2107,7 @@ export async function recreateServiceOn(
     if (JSON.stringify(ran) !== JSON.stringify(published)) {
       loaded.publish = ran
       loaded.ask = ran
+      forgetMovedPorts(loaded.server.id)
       await saveOwnPublish(loaded)
       await followPublishedPort(loaded, published)
     }
@@ -2202,6 +2281,28 @@ export async function ensureImage(
   return image
 }
 
+/** Whether an update may run the new container beside the old one (beside.ts). */
+export function runsBeside(
+  loaded: Pick<
+    LoadedService,
+    "reach" | "failure" | "intent" | "ask" | "folders" | "definition"
+  >,
+  definition: ServiceDefinition = loaded.definition,
+): boolean {
+  const volumes = [...loaded.definition.volumes, ...definition.volumes]
+
+  return (
+    loaded.reach === "tunnel" &&
+    !loaded.failure &&
+    loaded.intent === "running" &&
+    definition.registers.kind !== "exit" &&
+    loaded.ask.ports.length > 0 &&
+    loaded.ask.ports.every((port) => port.auto && port.host !== undefined) &&
+    volumes.length === 0 &&
+    loaded.folders.folders.every((folder) => folder.access === "read")
+  )
+}
+
 /** What an update is asked for: by the owner, or as an assistant proposed it. */
 export type ServiceUpdateChoice = {
   /** A digest of the same repository (an assistant's proposal, approved). */
@@ -2213,17 +2314,17 @@ export type ServiceUpdateChoice = {
 }
 
 /**
- * Pins a new image on the definition (every instance's) and makes this
- * instance's container again from it: the newest of the definition's
- * `source` tag, or the image named (`image`, of the same repository); for
- * one built from a repository, the image built from `commit`. Without
- * either, makes it again from the image pinned.
+ * The definition an update is to run, its image had on the SSH server and
+ * nothing changed yet: the newest of the definition's `source` tag, or the
+ * image named (`image`, of the same repository); for one built from a
+ * repository, the image built from `commit`. Without either, the definition
+ * as it is, which the container is made again from.
  */
-export async function updateServiceOn(
+export async function nextDefinitionOn(
   loaded: LoadedService,
-  access: ServiceAccess,
+  access: Pick<ServiceAccess, "host">,
   choice: ServiceUpdateChoice = {},
-): Promise<{ status: ServiceStatus; image: string; changed: boolean }> {
+): Promise<ServiceDefinition> {
   requireFeature("services")
   requireFeature("ssh")
 
@@ -2249,7 +2350,6 @@ export async function updateServiceOn(
     )
   }
 
-  const before = loaded.definition.image
   let definition = loaded.definition
 
   if (definition.build) {
@@ -2301,24 +2401,12 @@ export async function updateServiceOn(
     definition = { ...definition, image }
   }
 
-  const changed =
-    JSON.stringify(definition) !== JSON.stringify(loaded.definition)
-
-  if (changed) {
+  if (canonicalJson(definition) !== canonicalJson(loaded.definition)) {
     // A new image that cannot have them leaves the definition as it was.
     await lookAtFolders(loaded, access, definition.image)
-    await writeServiceDefinition(loaded.ctx, loaded.server.id, definition)
   }
 
-  const next = { ...loaded, definition }
-  const status = await recreateServiceOn(next, access)
-
-  // A rebuild of an image that was gone pins a new one too.
-  return {
-    status,
-    image: next.definition.image ?? "",
-    changed: changed || next.definition.image !== before,
-  }
+  return definition
 }
 
 /**
@@ -2330,15 +2418,17 @@ export async function writeServiceDefinition(
   ctx: VaultContext,
   id: string,
   definition: ServiceDefinition,
+  /** Writes the service's own row, with what else changes at that moment. */
+  save: (
+    data: ReturnType<typeof sealedServiceDefinition>,
+  ) => Promise<unknown> = (data) =>
+    db().serviceSpec.update({ where: { serverId: id }, data }),
 ): Promise<void> {
   const checked = parseServiceDefinition(definition)
   const json = JSON.stringify(checked)
   const canonical = canonicalJson(checked)
 
-  await db().serviceSpec.update({
-    where: { serverId: id },
-    data: sealedServiceDefinition(ctx, id, json, canonical),
-  })
+  await save(sealedServiceDefinition(ctx, id, json, canonical))
 
   const instances = [id]
   const hash = contentHash(ctx, "service", canonical)
@@ -3308,6 +3398,8 @@ export type ServiceView = {
   folders: ServiceFolders
   /** Updates PCP makes by itself, and the ones made so far. */
   updates: UpdatesView
+  /** It serves on while an update starts the new container beside it. */
+  updatesBeside: boolean
   /** Its public address, for anyone who has it; null: it has none. */
   publication: PublicationView | null
   /** The exit it added, for an exit's service. */
@@ -3351,6 +3443,7 @@ export async function serviceView(
     pcp: await pcpAccessState(loaded),
     folders: loaded.folders,
     updates: await updatesView(loaded),
+    updatesBeside: runsBeside(loaded),
     publication: await publicationView(loaded),
     definitionId: loaded.server.definitionId,
     name: loaded.server.name,

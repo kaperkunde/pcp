@@ -7442,7 +7442,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, the folders of that server it is given, whether what runs in it can use PCP, whether it has a public address, and whether PCP updates its image by itself, with the image it held for the owner and the updates made. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, the folders of that server it is given, whether what runs in it can use PCP, whether it has a public address, whether it serves on while it is updated, and whether PCP updates its image by itself, with the image it held for the owner and the updates made. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()

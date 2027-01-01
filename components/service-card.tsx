@@ -445,7 +445,7 @@ function ImageRow({
             onClick={() =>
               act(
                 view.definition.source
-                  ? `Update ${view.name}? PCP pulls the newest ${view.definition.source}, pins its digest and makes the container again. Its data stays.`
+                  ? `Update ${view.name}? PCP pulls the newest ${view.definition.source}, pins its digest and ${view.updatesBeside ? "starts a new container beside this one, which serves on until the new one works." : "makes the container again: it is away until that one is up. Its data stays."}`
                   : `Make ${view.name}'s container again from its image? Its data stays.`,
                 async () => {
                   const done = await updateServiceAction(view.id)

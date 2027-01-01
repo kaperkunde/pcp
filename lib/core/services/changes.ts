@@ -50,6 +50,7 @@ import {
   loadService,
   ownPart,
   publishedWords,
+  runsBeside,
   statusWords,
   writeServiceDefinition,
   type LoadedService,
@@ -1106,6 +1107,8 @@ export async function serviceForAssistant(
     pcp_access: (await pcpAccessState(loaded)).token?.live === true,
     // Whether it has one; the address itself is a way past the levels.
     public_address: await isPublished(id),
+    // Whether it serves on while it is updated (beside.ts).
+    serves_during_update: runsBeside(loaded),
     // What PCP updates by itself, and what it did.
     ...(await updatesForAssistant(loaded)),
     bound: definition.env.map((entry) => ({

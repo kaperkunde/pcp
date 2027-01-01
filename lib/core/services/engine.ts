@@ -1097,17 +1097,18 @@ export async function containerAction(
   engine: ServiceEngine,
   containerName: string,
   action: ContainerAction,
+  graceSeconds = STOP_GRACE_SECONDS,
 ): Promise<void> {
   const exe = program(engine)
   const name = checkName(containerName)
   const words =
     action === "stop"
-      ? [exe, "stop", "--time", String(STOP_GRACE_SECONDS), name]
+      ? [exe, "stop", "--time", String(graceSeconds), name]
       : action === "restart"
-        ? [exe, "restart", "--time", String(STOP_GRACE_SECONDS), name]
+        ? [exe, "restart", "--time", String(graceSeconds), name]
         : [exe, "start", name]
   const result = await run(host, `${commandLine(words)} >/dev/null`, {
-    timeoutMs: ENGINE_COMMAND_TIMEOUT_MS + STOP_GRACE_SECONDS * 1000,
+    timeoutMs: ENGINE_COMMAND_TIMEOUT_MS + graceSeconds * 1000,
   })
 
   if (failed(result)) {
@@ -1115,6 +1116,76 @@ export async function containerAction(
       `${host.name} did not ${action} ${name}: ${said(result, [])}`,
     )
   }
+}
+
+/** Gives a container another name; it runs on. */
+export async function renameContainer(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  from: string,
+  to: string,
+): Promise<void> {
+  const result = await run(
+    host,
+    `${commandLine([program(engine), "rename", checkName(from), checkName(to)])} >/dev/null`,
+  )
+
+  if (failed(result)) {
+    throw new EngineError(
+      `${host.name} did not rename ${from} to ${to}: ${said(result, [])}`,
+    )
+  }
+}
+
+const UNITS: Record<string, number> = {
+  "": 1,
+  k: 1000,
+  m: 1000 ** 2,
+  g: 1000 ** 3,
+  t: 1000 ** 4,
+  ki: 1024,
+  mi: 1024 ** 2,
+  gi: 1024 ** 3,
+  ti: 1024 ** 4,
+}
+
+/**
+ * The memory a running container uses and what the SSH server has left, in
+ * bytes: null when either cannot be read there.
+ */
+export async function memoryRoom(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  containerName: string,
+): Promise<{ used: number; free: number } | null> {
+  const result = await run(
+    host,
+    [
+      commandLine([
+        program(engine),
+        "stats",
+        "--no-stream",
+        "--format",
+        "{{.MemUsage}}",
+        checkName(containerName),
+      ]),
+      "cat /proc/meminfo",
+    ].join(" && "),
+  )
+
+  if (failed(result)) {
+    return null
+  }
+
+  // "1.2GiB / 15.5GiB" (Docker) or "1.3GB / 16.6GB" (Podman).
+  const output = text(result.stdout)
+  const usage = /^\s*([\d.]+)\s*([kmgt]?i?)b\s*\//i.exec(output)
+  const free = /^MemAvailable:\s+(\d+) kB/m.exec(output)
+  const unit = usage ? UNITS[usage[2]!.toLowerCase()] : undefined
+
+  return usage && free && unit
+    ? { used: Number(usage[1]) * unit, free: Number(free[1]) * 1024 }
+    : null
 }
 
 // ---- Reading it -------------------------------------------------------------

@@ -1851,9 +1851,42 @@ results itself, before anything connects (`services.ts` is among the
 modules that open a handle). The check and the copy are two commands: a
 file made between them is replaced, as the engine has no exclusive create.
 **Update** (the owner's) resolves the definition's `source` to its newest
-digest, pins it on the definition and makes this instance's container
-again; other instances show that they run an older image. **Check for a
-newer image** on the page resolves the same digest (a pull and the digest
+digest and moves this instance to it (`upstream.ts updateTo`); other
+instances show that they run an older image. It goes one of two ways,
+whoever asked for it:
+
+- **Beside the container that runs** (`services/beside.ts`), where two at
+  once cannot be in each other's way (`runsBeside`): reached through the
+  tunnel, no volume, no folder it may write in, every host port one PCP
+  picked, at least one port, no exit. The new container starts as
+  `<name>--next` on free ports of its own. It has to be healthy, and what
+  the service registered is read from it (`readTrial`: an MCP server's tools
+  or the API schema, stored nowhere) when the last read from the old one
+  worked; one with neither a health check nor anything to read has to stay
+  up for five seconds. Then one transaction moves the definition's image,
+  the container's name, its ports, the registered address and the sealed
+  public address (`publicationFollower`), unless the service was stopped or
+  changed meanwhile. A call that read the old port just before is led to the
+  new one (`moved-ports.ts`). Once no channel to the old ports has been open
+  for a second, or after a minute, the old container is stopped and removed
+  and the new one takes its name. What fails before the transaction takes
+  the new container out again; the old one never stopped. A PCP that stops
+  in between leaves one container serving and at most one more, which the
+  reconcile pass, the owner's next action or the next update takes away
+  (`settleBeside`, by the name and the `pcp.service` label). An SSH server
+  with less free memory than the old container uses gets the other way, and
+  the answer says so. What a service holds only in memory (a session, a
+  sign-in) is lost at the switch, as in any remake.
+- **In its place** (`changeAndRemake`): the old container is removed first,
+  and the image from before is put back when the new one does not come up.
+  A host port the owner named can be held by one container only and is never
+  moved, so such a service goes this way.
+
+Only an update (and the page's Recreate, which is one to the same image)
+goes beside. A changed secret or setting replaces what the old container
+should no longer run with, so it is made in its place.
+
+**Check for a newer image** on the page resolves the same digest (a pull and the digest
 the engine names, `updates.ts newerImageOn`) without making anything again,
 on the owner's click only, and shows both digests. **An assistant's
 `update`** (`services/updates.ts`) resolves the newest digest of the source
@@ -1862,7 +1895,7 @@ runs) and, when it differs, throws `OwnerNeeded` with a `service_change`
 request (`action: "update"`; the request's server is the service, its tool
 `update`) that shows the image it runs and the one it would run, both by
 digest, the tag it came from, and the other instances that share the
-definition; "Update it" runs `updateServiceOn` with that image and the
+definition; "Update it" runs `updateService` with that image and the
 definition's hash as it was (`basis`): changed since, nothing is updated.
 That request is the only one: at Ask the call itself is not asked about
 first (`proposal-tools.ts`, read by `gateway-servers.ts`), as it only
@@ -1897,9 +1930,9 @@ nobody uses deploys nothing until it is used. For each service it:
    outside its volumes, or root where it was not is refused (`addedNeeds`);
 4. in the service's turn (`serviceTurn`: one remake at a time, the owner's
    included) reads the service and the choice again, and only while both are
-   as they were pins the digest and makes the container again
-   (`changeAndRemake`), which puts the image from before back when the new
-   one does not come up healthy. `ensureImage` uses a digest the SSH server
+   as they were updates it as the owner's own update does (`updateTo`), which
+   leaves or puts back the image from before when the new one does not come
+   up healthy. `ensureImage` uses a digest the SSH server
    has when the registry does not answer, so going back needs none. Data the
    new image already changed in a volume stays changed.
 

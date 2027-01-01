@@ -78,6 +78,10 @@ export type FakeDockerState = {
   busyPorts: number[]
   /** `rm` of a container that is there fails with this error. */
   failRm: string | null
+  /** `rename` fails with this error. */
+  failRename: string | null
+  /** What `stats` says a container uses; the free memory is the machine's. */
+  memoryUsed: string
   /** `volume rm` fails with this error. */
   failVolumeRm: string | null
   /** The tarball `curl` and `wget` hand over: a test's repository. */
@@ -327,6 +331,24 @@ function engineCall(
       c.exitCode = 0
       return ""
     }
+
+    case "rename": {
+      const c = container(state, second ?? "")
+      if (state.failRename) {
+        fail(`${state.failRename}\n`)
+      }
+      if (state.containers[last]) {
+        fail(`Error: Conflict. The container name "/${last}" is in use\n`)
+      }
+      delete state.containers[c.name]
+      c.name = last
+      state.containers[last] = c
+      return ""
+    }
+
+    case "stats":
+      container(state, last)
+      return `${state.memoryUsed} / 1024TiB\n`
 
     case "rm":
       container(state, last)
@@ -822,6 +844,8 @@ export function startFakeDocker({
     runFailsAfterCreate: null,
     busyPorts: [],
     failRm: null,
+    failRename: null,
+    memoryUsed: "1MiB",
     failVolumeRm: null,
     tarball: null,
     downloads: [],
