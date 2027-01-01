@@ -32,5 +32,10 @@ supportEndpoint`), without which nothing goes by itself. With that key a
   that was read (`basis`), never a text or an address; the request's page
   shows the whole text and where it goes; a report is claimed before it is
   sent, so once, and at most `SUPPORT_ASSISTANT_SENDS_PER_DAY` a day. The
-  owner's email address is never in an answer or on a request. A new field or
-  way in gets a test in `support/support.test.ts` or `support/server.test.ts`.
+  owner's email address is never in an answer or on a request. One the owner
+  wrote, read and sent in the voice app (`voice/problems.ts`, a route and never
+  a tool) goes on at once by the same setting, as vouched for, and is kept
+  nowhere: its text through `scrub.ts`, its log files (`logs`) as the phone
+  showed them, which no other report has. A new field or
+  way in gets a test in `support/support.test.ts`, `support/server.test.ts` or
+  `voice/problems.test.ts`.

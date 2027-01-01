@@ -34,6 +34,7 @@ import { scrubReport } from "./scrub"
 import {
   pageEndpoint,
   pageReportsUrl,
+  type ReportLog,
   requestPageReport,
   requestReport,
   SupportError,
@@ -45,7 +46,9 @@ import {
  * (a trouble in a review). Each is scrubbed (scrub.ts), kept sealed, and
  * shown to the owner exactly as it would leave; it leaves only on their
  * press: sent by PCP, to the support page's app or with their own key, or
- * carried by them to that page. Two exceptions, each the owner's choice: an
+ * carried by them to that page. What they wrote and sent in the voice app
+ * goes straight on and is not kept (voice/problems.ts). Two exceptions, each
+ * the owner's choice: an
  * assistant sends one it may handle at the level they gave it (server.ts),
  * and the agent's go by themselves where they turned that on, without
  * anything the model wrote (`agentTrouble`).
@@ -592,32 +595,34 @@ export function sendsBy(config: SupportConfig): "key" | "page" | null {
 }
 
 /**
- * Hands a report over. The key it is sent under is the same for the same
- * words and address, so a second try is not a second report.
+ * Posts a text to where reports go: with the owner's key, else to the support
+ * page's app (`sendsBy` says that there is one). The same `sendKey` again is
+ * the same report there.
  */
-async function handOver(
+export async function handOver(
   ctx: VaultContext,
   config: SupportConfig,
-  report: Report,
-  { email, vouched }: { email: string; vouched: boolean },
+  {
+    text,
+    logs,
+    email,
+    vouched,
+  }: { text: string; logs?: ReportLog[]; email: string; vouched: boolean },
+  sendKey: string,
+  timeoutMs: number,
 ): Promise<{
   issue: number | null
   host: string
   merged: boolean
   confirm: Confirm["for"] | null
 }> {
-  const signal = AbortSignal.timeout(SUPPORT_SEND_TIMEOUT_MS)
-  const sendKey = keyedHash(
-    ctx.dek,
-    "pcp support send",
-    JSON.stringify([report.id, report.outgoing, email]),
-  )
+  const signal = AbortSignal.timeout(timeoutMs)
 
   if (config.direct && config.reporter) {
     const endpoint = await supportEndpoint(ctx, config.direct)
     const { issue, merged } = await requestReport(
       endpoint,
-      { reporter: config.reporter, text: report.outgoing, vouched },
+      { reporter: config.reporter, text, vouched, logs },
       sendKey,
       signal,
     )
@@ -627,7 +632,7 @@ async function handOver(
   const endpoint = pageEndpoint(pageReportsUrl(config.page)!)
   const { issue, confirm } = await requestPageReport(
     endpoint,
-    { text: report.outgoing, ...(email ? { email } : {}) },
+    { text, logs, ...(email ? { email } : {}) },
     sendKey,
     signal,
   )
@@ -803,8 +808,14 @@ async function deliver(
     const { issue, host, merged, confirm } = await handOver(
       ctx,
       config,
-      report,
-      { email, vouched },
+      { text: report.outgoing, email, vouched },
+      // The same words and address again are not a second report.
+      keyedHash(
+        ctx.dek,
+        "pcp support send",
+        JSON.stringify([report.id, report.outgoing, email]),
+      ),
+      SUPPORT_SEND_TIMEOUT_MS,
     )
     const joined =
       merged || (issue !== null && (await hasIssue(ctx, id, host, issue)))

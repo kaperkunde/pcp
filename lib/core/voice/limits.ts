@@ -189,12 +189,27 @@ export const VOICE_KEY_HANDOFFS_PER_HOUR = 10
 /** A request's body, unless a route says otherwise. */
 export const MAX_VOICE_BODY_BYTES = 64 * 1024
 
+/**
+ * POST /problems: what a report and its log files may hold, as the support
+ * system takes them. In JSON a quote or a line end takes two bytes.
+ */
+export const MIN_PROBLEM_CHARS = 10
+export const MAX_PROBLEM_CHARS = 10_000
+export const MAX_PROBLEM_LOGS = 5
+export const MAX_PROBLEM_LOG_NAME_CHARS = 100
+export const MAX_PROBLEM_LOG_BYTES = 1024 * 1024
+export const MAX_PROBLEM_BODY_BYTES = 3 * 1024 * 1024
+/** Longer than a report without files has: a home's upload can be slow. */
+export const PROBLEM_SEND_TIMEOUT_MS = 30 * SECOND
+
 /** Every request of one phone, whatever the route. */
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 /** POST /conversations/delete. */
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /permissions/{request_id}/decline. */
 export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** POST /problems. */
+export const PROBLEM_RATE: RateLimit = { max: 10, windowMs: 10 * MINUTE }
 /** PUT /conversations/{voice_id}/files/{file_id}. */
 export const FILE_RATE: RateLimit = { max: 60, windowMs: MINUTE }
 /** PUT /device. */
