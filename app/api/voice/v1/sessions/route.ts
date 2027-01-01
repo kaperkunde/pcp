@@ -29,7 +29,7 @@ export const dynamic = "force-dynamic"
 
 const START = z.object({
   voice_id: z.string().regex(VOICE_ID),
-  // A plain chat has none.
+  // Null: a session without a repository, or a plain chat, which has none.
   repo: REPO.nullable(),
   branch: line(200).nullable(),
   title: line(200).nullable(),
@@ -106,20 +106,10 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
     }
   }
 
-  const { repo } = body
-
-  if (repo === null) {
-    throw new VoiceError(
-      "validation",
-      "A session needs a repository: name one as owner/name.",
-      { field: "repo" },
-    )
-  }
-
   const start = leaving(scope.ctx, channel, () =>
     startSession(scope, {
       voiceId,
-      repo,
+      repo: body.repo,
       branch: body.branch,
       title: body.title,
       lang: body.lang,

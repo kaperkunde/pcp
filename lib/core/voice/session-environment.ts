@@ -48,7 +48,8 @@ export type EnvironmentFit =
     }
 
 export type EnvironmentAsk = {
-  repo: string
+  /** Null: a session without one. */
+  repo: string | null
   /** Null: the service's default, which nobody said. */
   branch: string | null
   /** The one the phone chose, or null. */
@@ -94,7 +95,7 @@ export function environmentFit(
     (each) =>
       (environmentId === null || each.id === environmentId) &&
       // GitHub's names are the same in any case; a branch's are not.
-      (each.repo === null || each.repo.toLowerCase() === repo.toLowerCase()),
+      (each.repo === null || each.repo.toLowerCase() === repo?.toLowerCase()),
   )
   const fitting = ofRepo.filter(
     (each) => each.branch === null || each.branch === branch,

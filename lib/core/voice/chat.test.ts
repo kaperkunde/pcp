@@ -634,14 +634,16 @@ describe("between chats and sessions", () => {
   let sessions: FakeSessions
   let service: string
 
-  beforeEach(async () => {
-    sessions = await startFakeSessions()
+  /** A sessions service the phone may use. */
+  async function serve(
+    options?: Parameters<typeof startFakeSessions>[0],
+  ): Promise<string> {
+    sessions = await startFakeSessions(options)
     const { id } = await createServer(ctx, {
-      name: "Sessions",
+      name: options ? "Other sessions" : "Sessions",
       url: sessions.url,
       authType: "none",
     })
-    service = id
     // The first look reads the server's tools.
     await (route.providers.GET as Route)(
       new Request(`${API}/x`, { headers: phone.headers }),
@@ -650,6 +652,11 @@ describe("between chats and sessions", () => {
     for (const tool of ["start_session", "send_message", "session_status"]) {
       await setToolAccess(ctx, phone.tokenId, id, tool, "allowed")
     }
+    return id
+  }
+
+  beforeEach(async () => {
+    service = await serve()
   })
   afterEach(() => sessions.close())
 
@@ -695,11 +702,34 @@ describe("between chats and sessions", () => {
     expect(await db().voiceChat.findMany()).toMatchObject([{ current: true }])
   })
 
-  it("still asks for a repository for a session", async () => {
-    expect((await start({ provider: service })).body.error).toMatchObject({
+  it("stays at the chat where a service starts no session without a repository", async () => {
+    await sessions.close()
+    service = await serve({ choices: true })
+    await start()
+    const chat = channel().sessionId
+    const refused = await start({ provider: service, switch_id: "s1" })
+    expect(refused.body.error).toMatchObject({
       code: "validation",
       field: "repo",
     })
+    expect(sessions.calls.map(({ tool }) => tool)).not.toContain(
+      "start_session",
+    )
+    await turn("Still here?", { session_id: chat })
+    await answered()
+    expect(says().map(({ text }) => text)).toEqual(["Fine."])
+  })
+
+  it("goes from a chat to a session without a repository where it can", async () => {
+    await sessions.close()
+    service = await serve({ choices: true, repoOptional: true })
+    await start()
+    const moved = await start({ provider: service, switch_id: "s1" })
+    expect(moved.status).toBe(201)
+    expect(channel().chat).toBeNull()
+    const started = sessions.calls.find(({ tool }) => tool === "start_session")
+    expect(started?.args).not.toHaveProperty("repo")
+    expect(fake.asked).toEqual([])
   })
 
   it("takes the last words of a chat to another chat, and back", async () => {

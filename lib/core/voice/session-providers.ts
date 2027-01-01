@@ -23,7 +23,9 @@ import {
   look,
   providersAmong,
   reached,
+  repoRefusal,
   requireProvider,
+  requireRepoOfBranch,
   setupFor,
   startTakes,
   text,
@@ -317,7 +319,10 @@ export async function sessionChoices(scope: VoiceScope, provider: string) {
 export type StartBlocker = {
   code: string
   message: string
-  /** Null: nothing to open (needs_access is asked for with setup/access). */
+  /**
+   * Null: nothing to open (needs_access is asked for with setup/access,
+   * needs_repo is mended by choosing one in the app).
+   */
   url: string | null
   label: string | null
   /** What to choose from, sent back as `environment_id`. */
@@ -325,8 +330,8 @@ export type StartBlocker = {
 }
 
 /**
- * Whether a session on this repository and branch can start at a service,
- * before it is started. "ready" is that nothing the service or PCP knows
+ * Whether a session on this repository and branch, or on none, can start at
+ * a service, before it is started. "ready" is that nothing the service or PCP knows
  * stands in the way, "unknown" that the service does not say, which is no
  * reason not to start. It only looks: nothing is started, made or asked.
  */
@@ -336,7 +341,7 @@ export async function sessionReadiness(
   ask: EnvironmentAsk,
 ): Promise<{
   provider: string
-  repo: string
+  repo: string | null
   /** The one a start takes, the service's default where none was named. */
   branch: string | null
   state: "ready" | "blocked" | "unknown"
@@ -355,7 +360,8 @@ export async function sessionReadiness(
     )
   }
 
-  const branch = ask.branch ?? takes.defaultBranch
+  requireRepoOfBranch(ask)
+  const branch = ask.branch ?? (ask.repo === null ? null : takes.defaultBranch)
   const answer = {
     provider: server.id,
     repo: ask.repo,
@@ -369,6 +375,18 @@ export async function sessionReadiness(
     state: "blocked" as const,
     blocker: { environments: [], ...blocker },
   })
+  const noRepo = repoRefusal(server, ask.repo, takes)
+
+  // First: nothing the owner sets up would mend it.
+  if (noRepo) {
+    return blocked({
+      code: "needs_repo",
+      message: noRepo,
+      url: null,
+      label: null,
+    })
+  }
+
   const { state, steps } = await setupFor(scope, server)
 
   if (state !== "ready") {

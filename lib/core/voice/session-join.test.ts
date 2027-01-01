@@ -34,6 +34,7 @@ import { FAKE_PUBLIC_URL, type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
+import { rulesAgain } from "./session-task"
 import type { TurnBody } from "./turns"
 
 vi.mock("server-only", () => ({}))
@@ -521,11 +522,142 @@ describe("whether a repository can start at a service", () => {
     expect(sent(two, "list_environments")).toEqual([])
 
     expect((await readiness("gone")).status).toBe(404)
-    expect((await readiness(twoId, "")).status).toBe(400)
+    expect((await readiness(twoId, "repo=")).status).toBe(400)
     expect((await readiness(twoId, "repo=nope")).status).toBe(400)
     expect(
       (await readiness(oneId, "repo=ada/new&environment_id=env_1")).status,
     ).toBe(400)
+  })
+})
+
+describe("a session without a repository", () => {
+  let three: FakeSessions
+  let threeId: string
+  const readiness = (id: string, query = "") =>
+    call(
+      "readiness",
+      "GET",
+      `/sessions/providers/${id}/readiness?${query}`,
+      undefined,
+      { provider_id: id },
+    )
+  const starts = (fake: FakeSessions) => sent(fake, "start_session")
+
+  beforeEach(async () => {
+    three = await startFakeSessions({ choices: true, repoOptional: true })
+    threeId = (
+      await createServer(ctx, {
+        name: "Three",
+        url: three.url,
+        authType: "none",
+      })
+    ).id
+    await call("providers", "GET", "/sessions/providers")
+    for (const id of [twoId, threeId]) {
+      for (const tool of [
+        ...USED,
+        "get_session",
+        "answer_question",
+        "list_environments",
+      ]) {
+        await level(id, tool, "allowed")
+      }
+    }
+  })
+
+  afterEach(() => three.close())
+
+  it("starts with repo left out, looks for no environment and tells the session", async () => {
+    three.environments = { bound_to_repos: true, environments: [] }
+    expect((await readiness(threeId)).body).toEqual({
+      provider: threeId,
+      repo: null,
+      branch: null,
+      state: "ready",
+      environment: null,
+      blocker: null,
+      left: [],
+    })
+
+    const { status, body } = await start({ provider: threeId, repo: null })
+    expect(status).toBe(201)
+    expect(body.session_id).toBe("session_1")
+    expect(sent(three, "list_environments")).toEqual([])
+    expect(starts(three)).toHaveLength(1)
+    expect(Object.keys(starts(three)[0]!)).toEqual(["task"])
+    expect(starts(three)[0]!.task).toContain("started without a repository")
+    // The reminder after a compaction has it too.
+    expect(rulesAgain(channel().task!)).toContain(
+      "started without a repository",
+    )
+  })
+
+  it("says nothing of it to a session that has one, or was joined", async () => {
+    await start({ provider: threeId })
+    expect(starts(three)).toMatchObject([{ repo: "ada/new" }])
+    expect(starts(three)[0]!.task).not.toContain("without a repository")
+
+    await join("session_old", threeId)
+    expect(sent(three)[0]!.message).not.toContain("without a repository")
+  })
+
+  it("is refused before anything is sent where the service needs one", async () => {
+    await level(twoId, "send_message", "ask")
+    expect((await readiness(twoId)).body).toMatchObject({
+      repo: null,
+      state: "blocked",
+      blocker: { code: "needs_repo", url: null },
+    })
+    await level(twoId, "send_message", "allowed")
+
+    const refused = await start({ provider: twoId, repo: null })
+    expect(refused.status).toBe(400)
+    expect(refused.body.error).toMatchObject({
+      code: "validation",
+      field: "repo",
+      message: expect.stringContaining("Two"),
+    })
+    expect(starts(two)).toEqual([])
+    expect((await start({ provider: twoId })).status).toBe(201)
+  })
+
+  it("never starts a second session after a restart and that refusal", async () => {
+    await start({ provider: twoId })
+    forgetChannels()
+    expect((await start({ provider: twoId, repo: null })).status).toBe(400)
+    expect((await start({ provider: twoId })).status).toBe(409)
+    expect(starts(two)).toHaveLength(1)
+  })
+
+  it("takes no branch, and only an environment that is there and tied to no repository", async () => {
+    expect((await readiness(threeId, "branch=main")).status).toBe(400)
+    expect(
+      (await start({ provider: threeId, repo: null, branch: "main" })).status,
+    ).toBe(400)
+
+    const named = { name: "Cloud", kind: "cloud", branch: null }
+    three.environments = {
+      bound_to_repos: true,
+      environments: [
+        { ...named, id: "env_any", repo: null },
+        { ...named, id: "env_old", repo: "ada/old" },
+      ],
+    }
+    const code = async (id: string) =>
+      (await readiness(threeId, `environment_id=${id}`)).body.blocker?.code
+    expect(await code("env_gone")).toBe("environment_gone")
+    expect(await code("env_old")).toBe("environment_mismatch")
+    expect(await code("env_any")).toBeUndefined()
+
+    const chosen = { provider: threeId, repo: null }
+    expect((await start({ ...chosen, environment_id: "env_old" })).status).toBe(
+      403,
+    )
+    expect(starts(three)).toEqual([])
+    expect((await start({ ...chosen, environment_id: "env_any" })).status).toBe(
+      201,
+    )
+    expect(starts(three)).toMatchObject([{ environment_id: "env_any" }])
   })
 })
 
