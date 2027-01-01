@@ -37,8 +37,10 @@ import { loadService, type LoadedService } from "./services"
  * workflow and branch must have built it (provenance.ts). Off until then.
  *
  * A new image is looked for after a request that brought the vault's key
- * (upstream.ts autoUpdateServices), never on a timer. It is deployed only
- * while every one of these holds, looked at again for each image:
+ * (upstream.ts autoUpdateServices), when the owner says so on its page, or
+ * when an assistant the owner allows its `update` tool calls it
+ * (upstream.ts updateServiceNow), never on a timer. It is deployed only while
+ * every one of these holds, looked at again for each image:
  *
  * - its digest has a signed provenance the owner's choice matches;
  * - it is no older build than the one that runs (a tag can be moved back);
@@ -320,8 +322,25 @@ export function addedNeeds(
   ]
 }
 
+/** What a look came to, and why nothing was deployed when nothing was. */
+export type UpdateLook =
+  | { did: "updated"; from: string; to: string; tag: string }
+  /** The newest of the tag runs already. */
+  | { did: "current"; running: string; tag: string }
+  /** `now`: held by this look; else by an earlier one, and still the newest. */
+  | { did: "held"; held: HeldImage; now: boolean; tag: string }
+  | { did: "failed"; message: string }
+  /** Nothing to look at: off, paused, not running, or not the image named. */
+  | { did: "skipped" }
+  /** Another look at this service is under way. */
+  | { did: "busy" }
+  /** An assistant had it looked at a moment ago. */
+  | { did: "too_soon"; waitMs: number }
+
 export type Look =
   | { found: "current" }
+  /** The tag's newest is another image than the one named. */
+  | { found: "other" }
   /** Held before for good, and still the newest. */
   | { found: "held" }
   | {
@@ -336,8 +355,8 @@ export type Look =
 /**
  * Looks at the newest image of the tag the owner chose, changing nothing
  * that runs: resolved, its provenance checked, pulled by its digest and
- * compared with the image that runs. Throws EngineError when that could
- * not be done.
+ * compared with the image that runs. With `named`, only while that is the
+ * tag's newest. Throws EngineError when that could not be done.
  */
 export async function lookForImage(
   loaded: LoadedService,
@@ -345,6 +364,7 @@ export async function lookForImage(
   running: string,
   choice: AutoUpdateChoice,
   log: UpdateLog,
+  named?: string,
 ): Promise<Look> {
   const { engine, definition } = loaded
 
@@ -355,6 +375,10 @@ export async function lookForImage(
   }
 
   const candidates = await resolveDigests(host, engine, choice.image)
+
+  if (named !== undefined && !candidates.includes(named)) {
+    return { found: "other" }
+  }
 
   if (candidates.includes(running)) {
     return { found: "current" }
@@ -639,7 +663,7 @@ export async function prepareServiceAuto(
       ? [
           ...choiceLines(set),
           ...(before ? ["In place of:", ...choiceLines(before)] : []),
-          `Each new image of it that this workflow signed is then deployed without asking you. PCP looks when it is used, at most every 15 minutes, and checks the signature with cosign's own image on ${loaded.host!.name}`,
+          `Each new image of it that this workflow signed is then deployed without asking you. PCP looks when it is used, at most every 15 minutes, or at once when an assistant you allow the service's update tool asks, and checks the signature with cosign's own image on ${loaded.host!.name}`,
           "One that is not signed so, is older, or asks for another port, volume or root is not deployed: PCP tells you in the bell",
           "One that does not come up healthy is taken back to the image from before; its volumes stay as the new one left them",
           ...(loaded.folders.folders.length > 0

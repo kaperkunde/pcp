@@ -8,6 +8,11 @@
  * its own request (gateway-servers.ts). Blocked still blocks it, and a
  * level of a group of its arguments still counts.
  *
+ * A service's `update` may do more at Allowed: deploy an image the owner's
+ * automatic updates cover. At Ask it never does, whatever calls it: where
+ * the call is made, upstream.ts reads the token's own level again and hands
+ * that in only at Allowed.
+ *
  * Only a tool that changes nothing before that answer belongs here: not
  * the browser's hand_over, which takes the tab from the assistants as it
  * asks, nor one that asks for some of its calls only.
