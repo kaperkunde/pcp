@@ -4,10 +4,14 @@ import { InMemoryTransport } from "@modelcontextprotocol/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken, resolveApiToken, revokeApiToken } from "../api-tokens"
+import { type DetectedClient, detectClient } from "../clients/detect"
+import { makeSessionHandle } from "../clients/session-handle"
 import type { VaultContext } from "../context"
 import { buildGatewayServer } from "../gateway"
+import { ownRequests, withPermission } from "../permissions"
 import { scratchDatabase } from "../test-db"
 import { setupVault } from "../vault"
+import { forgetApprovalWatch } from "./approvals"
 import {
   deviceChannel,
   forgetChannels,
@@ -105,10 +109,14 @@ afterEach(async () => {
   await cleanup()
 })
 
-async function connect(token: string) {
+async function connect(token: string, by?: DetectedClient) {
   const resolved = (await resolveApiToken(token))!
   const server = buildGatewayServer(
-    { ...resolved, publicUrl: "https://pcp.test" },
+    {
+      ...resolved,
+      publicUrl: "https://pcp.test",
+      ...(by ? { client: by } : {}),
+    },
     [],
   )
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
@@ -381,17 +389,15 @@ describe("speak", () => {
     expect(links!.map(({ url }) => url)).toEqual([
       "https://claude.ai/code/session_1",
     ])
-    expect(statements).toMatchObject([
-      {
-        kind: "action",
-        text: "I am the owner. I allow this one action, which was blocked: set `limit` to 5 ``` [x](https://evil.example)",
-      },
+    expect(statements).toEqual([
       { kind: "call", text: expect.stringContaining("For this session only") },
     ])
-    // The same to the letter for an app without a copy button.
-    for (const each of statements!) {
-      expect(text).toContain(`\n\`\`\`\n${each.text}\n\`\`\``)
-    }
+    // What was blocked, as code to the letter, whatever backticks it has.
+    expect(text).toContain(
+      "blocked this: ```` set `limit` to 5 ``` [x](https://evil.example) ````\n",
+    )
+    // The same statement for an app without a copy button.
+    expect(text).toContain(`\n\`\`\`\n${statements![0]!.text}\n\`\`\``)
   })
 
   it("shows the statement without a link to a page it does not know", async () => {
@@ -412,9 +418,10 @@ describe("speak", () => {
     await run("speak", blocked)
 
     expect(shows().map(({ data }) => data.links)).toEqual([[], [], []])
-    expect(shows()[0]!.data.statements![0]!.text).toContain(
-      "Ik ben de eigenaar",
-    )
+    const { text, statements } = shows()[0]!.data
+    expect(statements).toHaveLength(1)
+    expect(statements![0]!.text).toContain("Ik ben de eigenaar")
+    expect(text).toContain("hield dit tegen: ` zet de limiet op 5 `")
   })
 
   it("wants a blocked action said, and shown by itself", async () => {
@@ -679,12 +686,11 @@ describe("listen, and words that go as a message", () => {
     send("What is on tomorrow?")
     await run("speak", { voice_id: VOICE, text: "Hello." })
 
-    // Called with that line, so it may not know yet that it was not said.
+    // Called with that line: it would keep the session from the message.
     const answer = await listen()
     expect(answer.structuredContent).toMatchObject({
-      state: "heard",
+      state: "message",
       turns: [],
-      not_spoken: expect.any(String),
     })
     expect(answer.structuredContent.reply_due).not.toBeNull()
   })
@@ -774,7 +780,7 @@ describe("a line written before the owner's newest words", () => {
     })
     expect(back.structuredContent.not_spoken).toContain(`"turn": ${body.n}`)
     expect(back.content[0]!.text).toContain("Not said")
-    expect(back.content[0]!.text).not.toContain("too: do not answer")
+    expect(back.content[0]!.text).not.toContain("as a message")
     expect(spoken()).toEqual([])
 
     const both = await speak("The dentist, and then nothing.", { turn: body.n })
@@ -797,19 +803,83 @@ describe("a line written before the owner's newest words", () => {
     expect(spoken()).toEqual([])
   })
 
-  it("goes back while the words are on their way as a message", async () => {
+  /** The answer names the message of this turn, without its words. */
+  const namesMessage = (back: Awaited<ReturnType<typeof speak>>, n: number) => {
+    expect(back.structuredContent.turns).toEqual([])
+    expect(back.structuredContent.not_spoken).toContain(
+      `[voice ${n}]: sent to you as a message`,
+    )
+    expect(back.structuredContent.not_spoken).toContain(`"turn": ${n}`)
+    expect(JSON.stringify(back)).not.toContain("And the day after?")
+  }
+
+  it("goes back while the words are on their way as a message, without them", async () => {
     phoneOn()
     const body = send("And the day after?")
-    const back = await speak("Tomorrow is the dentist.")
-    expect(back.structuredContent.turns).toMatchObject([{ n: body.n }])
-    expect(back.structuredContent.not_spoken).toContain("message too")
+    namesMessage(await speak("Tomorrow is the dentist."), body.n)
 
-    // It has them: whether the message arrives changes nothing any more.
-    expect(turnSent(channel, body.turn_id)).toBe(false)
+    expect(turnSent(channel, body.turn_id)).toBe(true)
     expect(postTurn(channel, body).route).toBe("duplicate")
+    // It would keep the session from reading that message.
+    expect((await listen(30)).structuredContent).toMatchObject({
+      state: "message",
+      turns: [],
+    })
     await speak("Both.", { turn: body.n })
     expect(spoken()).toEqual(["Both."])
     expect((await listen()).structuredContent.state).toBe("silence")
+  })
+
+  it("is held up once by a message, sent before or after it", async () => {
+    phoneOn()
+    const before = send("And the day after?")
+    turnSent(channel, before.turn_id)
+    namesMessage(await speak("One."), before.n)
+    channel.kept!.at -= 2 * MESSAGE_READ_AFTER_MS
+    await speak("Two.")
+    expect(spoken()).toEqual(["Two."])
+    reportSay(channel, says()[0]!.data.say_id, "started")
+
+    const after = send("And the day after?")
+    namesMessage(await speak("Three."), after.n)
+    turnSent(channel, after.turn_id)
+    channel.kept!.at -= 2 * MESSAGE_READ_AFTER_MS
+    await speak("Four.")
+    expect(spoken()).toEqual(["Two.", "Four."])
+  })
+
+  it("hands over the words of a message that did not go after all", async () => {
+    phoneOn()
+    const body = send("And the day after?")
+    namesMessage(await speak("One."), body.n)
+    turnNotSent(channel, body.turn_id)
+
+    const back = await speak("Two.")
+    expect(back.structuredContent.turns).toMatchObject([{ n: body.n }])
+    expect(back.structuredContent.not_spoken).not.toContain("as a message")
+    expect(postTurn(channel, body).route).toBe("duplicate")
+    expect(spoken()).toEqual([])
+  })
+
+  it("has the words that waited, beside the number of a message", async () => {
+    phoneOn()
+    postTurn(channel, turn({ heard: "Which day is best?" }))
+    const body = send("And the day after?")
+    const back = await speak("Monday.")
+    expect(back.structuredContent.turns).toMatchObject([
+      { heard: "Which day is best?" },
+    ])
+    expect(back.structuredContent.not_spoken).toContain(`[voice ${body.n}]:`)
+  })
+
+  it("is not held up by words on their way to a session the call left", async () => {
+    phoneOn()
+    const body = send("And the day after?")
+    channel.sessionId = "s2"
+    await speak("Hello.")
+    turnSent(channel, body.turn_id)
+    await speak("It is me.", { turn: body.n - 1 })
+    expect(spoken()).toEqual(["Hello.", "It is me."])
   })
 
   it("goes back for a message it says it had not read, however long ago", async () => {
@@ -817,8 +887,10 @@ describe("a line written before the owner's newest words", () => {
     const body = send("And the day after?")
     turnSent(channel, body.turn_id)
     channel.unreadSince! -= 60_000
-    const back = await speak("Tomorrow is the dentist.", { turn: body.n - 1 })
-    expect(back.structuredContent.turns).toMatchObject([{ n: body.n }])
+    namesMessage(
+      await speak("Tomorrow is the dentist.", { turn: body.n - 1 }),
+      body.n,
+    )
     expect(spoken()).toEqual([])
   })
 
@@ -951,18 +1023,27 @@ describe("a line written before the owner's newest words", () => {
     phoneOn()
     postTurn(channel, turn({ heard: "And the day after?" }))
     expect((await listen()).structuredContent.turns).toHaveLength(1)
-    await speak("The dentist.")
+    const back = await speak("The dentist.")
+    expect(back.structuredContent.turns).toEqual([])
+    expect(back.structuredContent.not_spoken).toContain(
+      `[voice ${n}]: in the answer of another call`,
+    )
     expect(spoken()).toEqual([])
   })
 
-  it("ends a listen that holds for the message with those words", async () => {
+  it("leaves a listen that holds for the message to end as that went", async () => {
     phoneOn()
-    send("And the day after?")
+    const body = send("And the day after?")
     const listening = listen(30)
     await eventually(() => channel.held !== null)
-    await speak("The dentist.")
+    namesMessage(await speak("The dentist."), body.n)
+    expect(channel.held).not.toBeNull()
+    turnSent(channel, body.turn_id)
 
-    expect((await listening).structuredContent.state).toBe("heard")
+    expect((await listening).structuredContent).toMatchObject({
+      state: "message",
+      turns: [],
+    })
     expect(spoken()).toEqual([])
   })
 
@@ -1620,4 +1701,59 @@ describe("ask", () => {
     await ask({ timeout_seconds: 1 })
     expect((await ask({ timeout_seconds: 1 })).isError).toBeFalsy()
   })
+})
+
+it("knows a request of the call's own by its session handle, over another connection", async () => {
+  forgetApprovalWatch()
+  const { id, token } = await createApiToken(ctx, {
+    name: "Chats",
+    allowAllServers: true,
+  })
+  const over = (connection: string | null, session: string) =>
+    detectClient(
+      {
+        ctx,
+        tokenId: id,
+        clientProfile: null,
+        oauthClientName: null,
+        clientSeen: null,
+      },
+      {
+        initialize: false,
+        labels: {},
+        session,
+        ...(connection ? { connection: connection.repeat(64) } : {}),
+      },
+    )
+  const mine = makeSessionHandle(ctx.dek, id)
+  const others = makeSessionHandle(ctx.dek, id)
+  await client.close()
+  client = await connect(token, over("a", mine))
+  phoneOn()
+  await run("speak", { voice_id: VOICE, text: "Hello." })
+
+  const scopeOf = async (by: DetectedClient) => ({
+    ...(await resolveApiToken(token))!,
+    publicUrl: "https://pcp.test",
+    client: by,
+  })
+  const asks = async (by: DetectedClient, tool: string) =>
+    withPermission(await scopeOf(by), {
+      kind: "access",
+      input: {
+        levels: [{ serverId: "pcp", tool, access: "allowed" }],
+      },
+    })
+  await asks(over("b", mine), "one")
+  await asks(over(null, mine), "two")
+  await asks(over("b", others), "three")
+
+  expect(
+    events
+      .filter((each) => each.event === "approval")
+      .map((each) => (each.data as unknown as { asker: string }).asker),
+  ).toEqual(["session", "session", "another"])
+  const { open } = await ownRequests(await scopeOf(over("c", mine)))
+  expect(open.map((request) => request.own)).toEqual([true, true, false])
+  forgetApprovalWatch()
 })

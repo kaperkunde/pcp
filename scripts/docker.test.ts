@@ -214,8 +214,8 @@ describe("the build's commit and date", () => {
     expect(builder.indexOf("ARG PCP_COMMIT")).toBeLessThan(
       builder.indexOf("pnpm build"),
     )
-    expect(images).toContain("PCP_COMMIT=${{ steps.stamp.outputs.commit }}")
-    expect(images).toContain("PCP_BUILT_AT=${{ steps.stamp.outputs.built-at }}")
+    expect(images).toContain("PCP_COMMIT=${{ needs.stamp.outputs.commit }}")
+    expect(images).toContain("PCP_BUILT_AT=${{ needs.stamp.outputs.built-at }}")
   })
 
   it("are set for the desktop app's build, and written in by next.config.ts", () => {
@@ -331,7 +331,8 @@ describe("the hosted image", () => {
     expect(runner).not.toContain("PCP_EDITION")
   })
 
-  it("is built by the pull request's check, and published as <version>-hosted", () => {
+  // The tags it is published under: scripts/version.test.ts.
+  it("is built by the pull request's check, and by the one that publishes", () => {
     const check = readFileSync(
       path.join(root, ".github/workflows/docker-build.yml"),
       "utf8",
@@ -343,12 +344,6 @@ describe("the hosted image", () => {
 
     expect(check).toContain("--target runner-hosted")
     expect(images).toContain("target: runner-hosted")
-    expect(images).toContain(
-      "ghcr.io/${{ github.repository }}:${{ inputs.version }}-hosted",
-    )
-    expect(images).toContain(
-      "ghcr.io/${{ github.repository }}:${{ inputs.channel-tag }}-hosted",
-    )
   })
 })
 
@@ -368,6 +363,9 @@ describe("the images' signatures", () => {
     jobs: Record<
       string,
       {
+        "runs-on"?: string
+        needs?: string | string[]
+        env?: Record<string, string>
         permissions?: Record<string, string>
         outputs?: Record<string, string>
         steps?: Step[]
@@ -391,19 +389,31 @@ describe("the images' signatures", () => {
     expect(sign?.run).toContain("cosign sign --yes --recursive")
     const env = (sign as { env?: Record<string, string> }).env
     expect(env).toMatchObject({
-      DIGEST: "${{ steps.pcp.outputs.digest }}",
-      SANDBOX_DIGEST: "${{ steps.sandbox.outputs.digest }}",
-      HOSTED_DIGEST: "${{ steps.hosted.outputs.digest }}",
+      DIGEST: "${{ steps.lists.outputs.pcp }}",
+      SANDBOX_DIGEST: "${{ steps.lists.outputs.sandbox }}",
+      HOSTED_DIGEST: "${{ steps.lists.outputs.hosted }}",
     })
-    expect(steps.find((s) => s.id === "hosted")?.uses).toMatch(
-      /^docker\/build-push-action@[0-9a-f]{40}$/,
-    )
-    expect(steps.find((s) => s.id === "pcp")?.uses).toMatch(
-      /^docker\/build-push-action@[0-9a-f]{40}$/,
-    )
-    expect(steps.find((s) => s.id === "sandbox")?.uses).toMatch(
-      /^docker\/build-push-action@[0-9a-f]{40}$/,
-    )
+  })
+
+  it("cover images built for each platform on its own kind of runner", () => {
+    const { amd64, arm64, image } = images.jobs
+    expect(amd64!["runs-on"]).toBe("ubuntu-latest")
+    expect(arm64!["runs-on"]).toMatch(/-arm$/)
+    expect(image!.needs).toEqual(["stamp", "amd64", "arm64"])
+    for (const [arch, job] of Object.entries({ amd64, arm64 })) {
+      expect(job!.env?.ARCH).toBe(arch)
+      // Only the job that signs gets the token to sign with.
+      expect(job!.permissions).toEqual({ contents: "read", packages: "write" })
+      for (const id of ["pcp", "hosted", "sandbox"]) {
+        const build = job!.steps!.find((s) => s.id === id)
+        expect(build?.uses).toMatch(/^docker\/build-push-action@/)
+        expect(build?.with?.platforms).toBe("linux/${{ env.ARCH }}")
+        // By digest alone: the tags move once both platforms are there.
+        expect(build?.with?.outputs).toContain("push-by-digest=true")
+        expect(build?.with?.tags).toBeUndefined()
+      }
+    }
+    expect(JSON.stringify(images.jobs)).not.toContain("setup-qemu")
   })
 
   it("come with GitHub's provenance attestations, pushed to the registry", () => {
@@ -411,9 +421,9 @@ describe("the images' signatures", () => {
       s.uses?.startsWith("actions/attest-build-provenance@"),
     )
     expect(attest.map((s) => s.with?.["subject-digest"])).toEqual([
-      "${{ steps.pcp.outputs.digest }}",
-      "${{ steps.sandbox.outputs.digest }}",
-      "${{ steps.hosted.outputs.digest }}",
+      "${{ steps.lists.outputs.pcp }}",
+      "${{ steps.lists.outputs.sandbox }}",
+      "${{ steps.lists.outputs.hosted }}",
     ])
     for (const step of attest) {
       expect(step.with?.["push-to-registry"]).toBe(true)
@@ -421,7 +431,7 @@ describe("the images' signatures", () => {
   })
 
   it("use actions pinned by their full commit", () => {
-    for (const step of steps) {
+    for (const step of Object.values(images.jobs).flatMap((j) => j.steps!)) {
       if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/)
     }
   })

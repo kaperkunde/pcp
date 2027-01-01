@@ -52,14 +52,28 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   and `needsFull` in `voice/channel.ts` says when it repeats that) and
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page. The
-  one answer from the phone is a no, by a tap and never from speech
-  (`voice/decline.ts`, a route and never a tool): only to a request that phone
+  phone itself answers two ways, never from speech, each a route and never a
+  tool. A no, by a tap (`voice/decline.ts`): only to a request that phone
   was sent as an `approval` or its own token made, as Not now on the page.
-  No route allows one or writes a level.
+  A yes, by a knock (`voice/knock.ts`): once, as Allow once, never a level,
+  and only signed with the key the owner trusts for that phone, the access
+  token alone approving nothing. They trust it in a request of the phone's own
+  (`knock_trust`, `voice/knock-trust.ts`) that only PCP's page answers; a no is
+  remembered, and it ends with the token, on the token's page, and with a
+  restore. A knock approves anything, a deletion too, but only what was read
+  out in full before it: `voice/knock-rules.ts` refuses a request whose facts
+  are cut, left for the page or say a thing only by a code (`plain` in
+  `approval-facts.ts`: also a browser action on a ref or a point, and a key or a
+  dialog's answer; a wrapper's facts name what its program may call), and one where the owner types, ticks or chooses
+  something on the page (`needsPage`: a new part of the page that does goes
+  there, with a test). Its `revision` covers all the phone was told, is worked
+  out again at the knock, and one that comes sooner than the facts can be said
+  is refused. No other route allows a request or writes a level.
   What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
   from closed lists and the vault's names, never the assistant's words, an
   argument, a site, a secret's name or an `ownerOnly` line; a new request
-  kind goes there, with a test. The assistant's own sentence goes beside it as
+  kind goes there, with a test, and in `voice/approval-facts.ts`, where what it
+  does not say that the page does sets `rest()`. The assistant's own sentence goes beside it as
   `why` (`lib/core/ask-why.ts`), never in the label or `details`, for the app to
   give as the assistant's words.
   A photo or file the owner sends along (`voice/files.ts`,
@@ -79,7 +93,8 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   typed by them, and it answers no request of PCP's.
   A line the session wrote before it read the owner's newest words is not said
   (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
-  per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
+  per turn (words that went as a message, or in another answer, only by their
+  number: a turn's words reach the session once), and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
   nothing takes its place, but for one the phone held and would still say
   (`turn-text.ts stillSays`), which only the session says again; a nod holds
   nothing back (`turn-text.ts changesAnswer`), and a new way to speak goes through it, with a test.
@@ -103,6 +118,9 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/session-join.ts`). Each session it goes to after its first gets a
   voice id of its own (`channel.ts moveCall`), so the one it left can say
   nothing more; that one is never stopped, and its requests stay on the phone.
+  A message of the owner's or of a join goes through `sessions.ts telling`, which
+  says when the session takes none (`takes_no_messages`); the service's refusal
+  decides that, never its state alone.
   Nothing said moves along unless the phone asks (`handover`), and a list
   never makes a request to the owner. A session that was only joined is never
   deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
@@ -118,7 +136,10 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that
   asks the owner, sealed in its request; the duplicate guard's short
-  answer). Turns are marked delivered only once a live token's call that
+  answer). As PCP stops, both ends of a call are told (`voice/restart.ts`),
+  and what would be lost with the process is refused (`refuseWhileStopping`): a
+  new held call ends there too, and a new route that takes the owner's words
+  asks it. Turns are marked delivered only once a live token's call that
   still has its client takes them; a phone's token that is revoked or
   deleted takes its conversations with it (`channel.ts endTokenChannels`),
   and its stream ends with the sign-in that opened it. Only a phone of

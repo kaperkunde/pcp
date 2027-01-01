@@ -12,15 +12,18 @@ import type {
   ServerContext,
 } from "@modelcontextprotocol/server"
 
+import { RateLimitedError } from "../errors"
 import { internalFault, type InternalFault } from "../internal-fault"
 import { whyOf, withWhy } from "../ask-why"
 import { withLogNote, type LogNote } from "../request-log"
 import { publishedSchema, type Tool } from "./define"
+import { withoutDropped, type DroppedArguments } from "./dropped"
 import {
   expectedPcpError,
   NOTES_META_KEY,
   PCP_META,
   toCallToolResult,
+  withRetryAfter,
   toolError,
   type NeedsOwner,
 } from "./outcome"
@@ -138,7 +141,10 @@ function report(event: ServeEvent, fault: InternalFault): void {
 }
 
 /** The package's options for PCP's hooks, for one call. */
-function serveOptions(hooks: ServeHooks): ServeOptions<unknown, LogNote> {
+function serveOptions(
+  hooks: ServeHooks,
+  onRateLimited: (retryAfterMs: number) => void,
+): ServeOptions<unknown, LogNote> {
   // The package words a fault itself only for an answer outside its schema.
   const mismatch = internalFault(null, "answer_shape")
   let thrown = mismatch
@@ -147,6 +153,10 @@ function serveOptions(hooks: ServeHooks): ServeOptions<unknown, LogNote> {
     meta: PCP_META,
     expectedError: (error) => {
       const expected = expectedPcpError(error)
+
+      if (error instanceof RateLimitedError) {
+        onRateLimited(error.retryAfterMs)
+      }
 
       if (expected) {
         return expected
@@ -196,12 +206,29 @@ export function withLeadText(
 
 /** One call of a tool, start to end. */
 export async function serveTool(
-  tool: Tool,
+  tool: Tool & { dropped?: DroppedArguments },
   sent: unknown,
   request: ServerContext,
   hooks: ServeHooks,
 ): Promise<CallToolResult> {
-  const result = await kitServeTool(tool, sent, request, serveOptions(hooks))
+  const kept =
+    tool.dropped && sent !== null && typeof sent === "object"
+      ? withoutDropped(sent as Record<string, unknown>, tool.dropped)
+      : { args: sent, notes: [] }
+  // The package's outcome of a thrown refusal has its words and code only.
+  let retryAfterMs: number | undefined
+  const served = await kitServeTool(
+    tool,
+    kept.args,
+    request,
+    serveOptions(hooks, (wait) => {
+      retryAfterMs = wait
+    }),
+  )
+  const answer =
+    retryAfterMs === undefined ? served : withRetryAfter(served, retryAfterMs)
+  const result =
+    kept.notes.length > 0 ? withLeadText(answer, kept.notes.join("\n")) : answer
 
   if (!hooks.lead) {
     return result

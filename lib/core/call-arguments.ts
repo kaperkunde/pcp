@@ -23,6 +23,7 @@ import { serviceTool } from "./services/tools"
 import { runCommandTool, RUN_COMMAND } from "./ssh/tools"
 import { storageTool } from "./storage/tools"
 import { applyAliases } from "./tools/define"
+import { withoutDropped } from "./tools/dropped"
 import type { InnerTool, Rename } from "./tools/family"
 import { answerHint } from "./tools/answer-hint"
 import { handlesAtPaths, PATH_HINT, pathProblem } from "./tools/path-arguments"
@@ -118,6 +119,8 @@ export type CallArgumentCheck =
       /** "x was renamed to y; use y." for each old name used. */
       notes: string[]
       renames: Rename[]
+      /** Arguments the tool no longer takes, left out (tools/dropped.ts). */
+      dropped?: string[]
       /**
        * The kept results whose [kept: <id>] placeholders the arguments
        * hold, for the owner to allow putting back (#208): the call asks
@@ -285,9 +288,13 @@ async function checkShape(
       return {
         fits: true,
         // As sent, renamed: a handle stays a handle until upstream.ts.
-        args: renamedArgs(sent, checked.renames),
+        args: renamedArgs(
+          withoutDropped(sent, tool.dropped).args,
+          checked.renames,
+        ),
         notes: checked.notes,
         renames: checked.renames,
+        ...(checked.dropped ? { dropped: checked.dropped } : {}),
       }
     }
 

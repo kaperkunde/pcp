@@ -12,7 +12,6 @@ import { db } from "./db"
 import {
   downloadByLink,
   FILE_LINK_TTL_MS,
-  MAX_LINK_DOWNLOADS,
   MAX_LIVE_LINKS_PER_TOKEN,
   receiveFile,
   shareResult,
@@ -88,7 +87,7 @@ async function* body(...parts: Buffer[]): AsyncIterable<Uint8Array> {
 const NO_HEADERS = { contentType: null, contentLength: null }
 
 describe("a download link", () => {
-  it("serves the kept file a few times, under a key of its own, and logs each", async () => {
+  it("serves the kept file as often as it is fetched, under a key of its own, and logs each", async () => {
     const kept = await keptPdf()
     const link = await shareResult(ctx, {
       tokenId,
@@ -99,7 +98,6 @@ describe("a download link", () => {
       name: "statement.pdf",
       mediaType: "application/pdf",
       size: PDF.length,
-      maxUses: MAX_LINK_DOWNLOADS,
     })
     const secret = secretOf(link.url)
 
@@ -108,7 +106,7 @@ describe("a download link", () => {
     expect(row.secretHash).not.toContain(secret)
     expect(Buffer.from(row.ciphertext!).includes(PDF)).toBe(false)
 
-    for (let use = 0; use < MAX_LINK_DOWNLOADS; use++) {
+    for (let use = 0; use < 8; use++) {
       const file = await downloadByLink(secret)
       expect(file).toMatchObject({
         ok: true,
@@ -118,15 +116,10 @@ describe("a download link", () => {
       expect(file.ok && file.bytes.equals(PDF)).toBe(true)
     }
 
-    expect(await downloadByLink(secret)).toMatchObject({
-      ok: false,
-      status: 410,
-    })
-
     const { entries } = await readRequestLog(ctx)
     expect(
       entries.filter((entry) => entry.tool === "file_link/download"),
-    ).toHaveLength(MAX_LINK_DOWNLOADS + 1)
+    ).toHaveLength(8)
   })
 
   it("shares a kept text as UTF-8, and ends with its hour or its result", async () => {
@@ -443,8 +436,8 @@ describe("through the gateway", () => {
       name: "my scan.pdf",
       type: "application/pdf",
       size: PDF.length,
-      downloads: MAX_LINK_DOWNLOADS,
     })
+    expect(shared).not.toHaveProperty("downloads")
     expect(shared.curl).toBe(`curl -fsSL -o 'my scan.pdf' ${shared.url}`)
 
     const file = await downloadByLink(secretOf(shared.url as string))

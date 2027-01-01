@@ -1014,6 +1014,23 @@ is null; a call is dispatched by name. An assistant can propose an account
 through `register_server` (below); only the owner changes one, and the
 endpoint tools do not touch them.
 
+**Who an email goes from** (`mail/sender.ts`). The arguments of `send_email`
+and `create_draft` name at most a JMAP identity by its id, and mostly nothing,
+so the request to the owner says the address in a `From:` line. PCP works it
+out when it asks: an IMAP account's is its From address or user name; a JMAP
+account's is the identity named, else the one with the From address the owner
+set, else the first (`mail/identity.ts`, which writing the email uses too),
+read with `list_identities` through the account's own limits, for at most
+`SENDER_LOOKUP_MS`. It is kept with the request (`senders_ciphertext`, sealed)
+and the call is held to it: the identity shown is named in the call, and where
+there is none the address is compared again, so a default changed since sends
+nothing from elsewhere. When the mail server does not tell, the owner is asked
+all the same, with a warning that the address is not known, and a knock cannot
+allow it. A run's request (#226) says it for each email it declares, as the
+account is set then: the program may name another identity where the
+declaration leaves that free, and the line says so. A wrapper's request does
+not, as its program works out its calls when it runs.
+
 **Proposing one** is `register_server` with kind `jmap` or `imap`, a `url` (a
 JMAP server's origin or session URL, or an IMAP host), `smtp_url` and
 `mail_from` for IMAP sending, `read_only`, and an `auth_type`: `basic` (a
@@ -4883,7 +4900,10 @@ retryAfterMs}`, as `timeout` and `browser_busy` carry theirs, for pacing's
 refusals and the gate's alike (`pacing/pace.ts pacedResult`). The
 `structuredContent` `{code, retry_after_ms}` from before is still sent for
 one release (`docs/breaking-changes.md`). A program's `pcp.call` throws an
-Error with `code` and `retryAfterMs` for every kind.
+Error with `code` and `retryAfterMs` for every kind. PCP's own limits on how
+often a token makes one kind of call (memory changes, proposals, web requests,
+browsing, …: `call-limit.ts`) refuse with `rate_limited` in the same shape: the
+text and `retryAfterMs` say how long until the limit takes the next call.
 
 ## Data on disk
 
@@ -5881,6 +5901,26 @@ for the ones that switch voices partway (`[voice:ID]`). Only then does the
 session's first message explain them (`voice/session-task.ts`); the
 description of `speak`, which every client reads, says nothing of voice tags.
 
+**A restart during a call** (an update, mostly; `voice/restart.ts`). Calls are
+in memory, so as PCP is asked to stop (`SIGTERM`, `SIGINT`; `instrumentation.ts`)
+it tells both ends, which hold what the call goes on from. The phone's stream
+gets `bye` with `shutdown` and ends half a second later; a held `listen` or
+`ask` answers with an error that says the call is not over and to call again,
+and takes no turn. Until the process is gone, the voice tools, a new stream and
+a turn are refused as `paced`: what they bring would be lost with it. PCP does
+not know whether it is stopped for good or what for, so it says neither, and a
+process that is killed says nothing: the phone then sees only a lost connection.
+On Windows the desktop app's server is ended that way.
+
+Afterwards the phone opens its stream with an event id of the old epoch and posts
+again what was not delivered. A session that calls first, within two minutes of
+the start, waits up to twenty seconds for it (`phoneReturns`). The requests that
+wait for the owner are in the database, but whose they are on the phone is known
+only once the session speaks or listens: the phone that came back is then shown
+them again (`permissions.ts tellPhoneOfWaiting`), and can decline or knock on them
+as before. A session the call had moved to has lost its own voice id; the next
+turn's message tells it the phone's.
+
 What a session shows and does not say goes beside the line, as an event of
 its own (`voice/show.ts`): `show` in `speak` takes markdown, and a markdown
 link may stand in a spoken line or question too, where only its label is said.
@@ -5908,15 +5948,18 @@ posts to a cloud session as the signed-in owner exists
 and its documentation does not say what auto mode makes of it. So the owner
 writes in the session themselves: `speak` takes `blocked`, the one action that was
 refused, and the phone shows PCP's own words around it
-(`voice/show.ts blockedContent`), with a link to the session where its service
-named one (`channel.ts pageOf`, in memory). They go out as a `show` whose `text`
-has both statements as code, for any app that can show, and whose `statements:
-[{kind: "action" | "call", text}]` has the same for one with a copy button, which
-shows those in place of `text`. `action` allows that action alone; `call` says that
-what comes in through this call is the owner's, for this session only. That one is
-wide: a session tells such words only by their form, `[voice N]` or an answer of
-`listen` or `ask`, so another session that writes to it in that form would be
-believed too. PCP sends neither, and neither answers a permission request of PCP's.
+(`voice/show.ts blockedContent`), with a link to the session first in `links`
+where its service named one (`channel.ts pageOf`, in memory: from the start, the
+phone's later look for the session, or its status). They go out as a `show` whose
+`text` names the action and has one statement as code, for any app that can show,
+and whose `statements: [{kind: "call", text}]` has that statement for one with a
+copy button, which shows it in place of `text`; so the session also says aloud what
+was blocked. The statement says that what comes in through this call is the
+owner's, for this session only. It is wide: a session tells such words only by
+their form, `[voice N]` or an answer of `listen` or `ask`, so another session that
+writes to it in that form would be believed too. PCP never sends it, and it
+answers no permission request of PCP's. An owner who wants to allow the one action
+only writes that there in their own words.
 The call's rules tell the session to say plainly that it was blocked, go on with
 other work, and try again only once the owner wrote there. Auto mode may still
 refuse; whether a statement helps has not been tried in a real call.
@@ -5949,8 +5992,11 @@ when asked to.
 
 The owner may say more while the session writes. A line written before it read
 their newest words is not said (`channel.ts holdBack`, for `speak` and `ask`):
-the answer has those words and `not_spoken`, and the session makes one answer of
-both. PCP can tell in three ways. The words still wait in the inbox or are on
+the answer has `not_spoken`, and the session makes one answer of both. Words that
+still waited are in its `turns`. Ones that went, or are going, as a message, or
+that another call's answer took, are only named there by their number, since each
+turn's words reach the session once and a message cannot be taken back; one that
+then fails to go waits as any other, and the next answer has it. PCP can tell in three ways. The words still wait in the inbox or are on
 their way in or out: a line waits for a turn that is being taken in
 (`noteComing`). They went as a message, and the session says with `turn`, the
 newest turn it has read, that it had not read them. Or it says nothing of that,
@@ -6067,8 +6113,9 @@ What the phone sends as the owner's words reaches the session as recognised
 speech from their phone, said to be so, and it never answers a permission
 request. When a call needs the owner, the phone is told of the request
 (`permissions.ts` says so through `voice/link.ts`) and shows a button that
-opens PCP's page, where they answer signed in. No route of the voice API
-allows one.
+opens PCP's page, where they answer signed in. The phone itself answers in two
+ways only: a no by a tap, and a yes by a knock, where the owner trusts that
+phone's knocks.
 
 Declining can do no harm, so the phone does that itself, on a tap and never from
 speech: `POST /api/voice/v1/permissions/<request_id>/decline`, without a body
@@ -6083,6 +6130,51 @@ for a request that is over already, and the stream sends `approval_done` with
 outcome `declined` for one that waited. Over `DECLINE_RATE` it is a 429 `paced`
 with `retry_after_ms`.
 
+**Approving with a knock** (`voice/knock.ts`). The owner can let two knocks on
+their phone approve the request it just read out, whatever it asks, a deletion
+included.
+
+- _Trust_ (`voice/knock-trust.ts`): `PUT /api/voice/v1/device/knock` with
+  `{"public_key"}` (P-256, X9.63, 65 bytes, base64) makes a request of the
+  phone's own, kind `knock_trust`, and answers `{"knock": "ask", "url"}`, or
+  `{"knock": "on", "url": null}` for a key that is trusted already. Only PCP's
+  page answers it, and it is never an `approval`. Asked again while it waits, it
+  is the same request for the newest key. The yes keeps the key in
+  `api_token.knock_key`, sealed with the token's id, and approves nothing else;
+  the no is remembered (`knock_off`). `hello` has it as `device.knock`: `ask`,
+  `on` or `off`, and a change is a `config_changed` with `what` `"token"`. `DELETE`
+  on the same path, or Turn off on the token's page, takes it away together with a
+  request for it that waits; so does revoking the token, and a restore never
+  brings it back.
+- _The knock_: `POST /api/voice/v1/permissions/<request_id>/knock` with
+  `{"revision", "signature"}`, the signature ECDSA with SHA-256 (DER, base64) over
+  `pcp-knock-1`, the request's id and the revision, a newline between each. It is
+  Allow once, never a level or a standing rule. The answer is 204 once what it
+  allows has begun, and the stream sends `approval_done` `allowed`. 409
+  `conflict`: another revision by now. 403 `forbidden`: not trusted, a wrong
+  signature, or a request for the page (then with its `url`). 404 `not_found`: not
+  sent to this phone as an `approval` since PCP started, or over. Over
+  `KNOCK_RATE` it is a 429.
+- _Only what was read out_: the app signs a knock only when it has read `facts` to
+  the end, uncut, just before it. That is what the signature states, and PCP
+  cannot see it; it refuses what it can tell. `knock` on `approval` says whether a
+  request may be answered so (`voice/knock-rules.ts`), whether or not the phone is
+  trusted. It is false where the facts are missing, were cut or leave something to
+  the page (`more`); where they name what is changed only by an id or a code,
+  which nobody can judge by ear; for a browser action
+  on a ref or a point, a key or a dialog's answer, which say nothing of what is
+  acted on; for a wrapper that may call more than can be named (a wrapper's
+  `facts` name what its program may call); for a secret at a site it was never typed at; and
+  where the owner types, ticks or chooses something on the page (a new secret,
+  levels, limits or settings to look over). `revision` is a keyed hash over the
+  request, its title, `facts`, `why` and `knock`. PCP works it out again at the
+  knock, so a change folded in, a server renamed or a tool whose tier rose since
+  is a 409, and the decision itself takes only the version checked. A knock sooner
+  than `facts` can be said (`MAX_SPOKEN_CHARS_PER_SECOND`) is refused.
+
+The request keeps which phone it was (`permission_request.knocked_by`), its page
+says so, and the log has a line `knock` of that phone with the request.
+
 The `approval` event, and each of the snapshot's `approvals`, has a short
 English `label`, the `url`, and optionally `details`
 (`voice/approval-details.ts`): what is asked, for the app to say aloud in the
@@ -6091,8 +6183,9 @@ field but `kind` and `action` may be null (PCP does not know, or does not say),
 and a value it does not know is one it falls back to the label for.
 
 `asker`, on `approval` and `approval_done`, says whose the request is:
-`session` (the one on the call), `another` (one the call left, or another
-connection of the same token) or `unknown` (nothing to tell by). Only
+`session` (the one on the call, by its session handle, connection or
+conversation), `another` (one the call left, or another handle's or
+connection's of the same token) or `unknown` (nothing to tell by). Only
 `session` may be told to the session as its own. The label of the other two
 starts with "Another session:" or "Maybe another session:", and `another` has
 no `details`, so that an app that does not know the field says the label. A
@@ -6152,7 +6245,7 @@ under `/api/voice/v1`:
 | `GET /sessions/providers/<id>/readiness?repo=&branch=&environment_id=` | Before a start or a switch to a new session, on `repo` or without one: `{provider, repo, branch, state, environment, blocker, left}`, see below                                                                                                                                                                                                                                                          |
 | `GET /sessions?provider=&limit=`                                       | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
 | `POST /sessions`                                                       | As before, with `repo` null for a session without a repository, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                 |
-| `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state}`                                                                                                                                                      |
+| `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state, note}`                                                                                                                                                |
 | `PUT /conversations/<voice_id>/files/<file_id>?name=`                  | Stores a file for the turn that names it next, see below                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /conversations/<voice_id>/turns`                                 | Optionally `provider`, the service of `session_id`, and `files`, what the owner sent along                                                                                                                                                                                                                                                                                                               |
 | `POST /conversations/delete`                                           | Optionally `provider` beside `session_id`, or `sessions: [{session_id, provider, joined}]` for every session the call was at; the answer has `sessions: [{session_id, result}]`, and `result` may be `kept`                                                                                                                                                                                              |
@@ -6215,6 +6308,18 @@ id of the session that was left is refused from then on, and its waiting
 `listen` or `ask` answers that the call went to another session. Where nothing
 of its waits, a joined session is told in a message, as it is when the call
 ends; only where the phone may send one without asking.
+
+_A session that takes no messages_ may still speak and listen. When its service
+refuses the message of a turn or a join (the protocol's codes `refused` and
+`unsupported`), or fails to send it while `session_status` says `unknown`,
+`stalled` or `done`, the phone gets 409 `takes_no_messages` (`sessions.ts
+telling`) in place of `upstream`: `{session_id, url, state, note}`. `url` is the
+session's page or null, `note` the service's `pending_note`, else the words it
+refused with: untrusted text. The state alone refuses nothing, since a service
+that cannot tell it may well take a message. Finding out asks the owner nothing.
+The turn stays in the inbox and goes with the session's next voice answer, or as
+a message once the phone posts it again; a refused join leaves the call where it
+is. A join that went through has the `pending_note` as `note` too.
 
 _Switching_ is a join, or a start with a new `switch_id`, during a call. The same
 one posted again is the same switch, also after the owner's yes to it. The
@@ -6969,12 +7074,13 @@ key until the token, which holds the vault's key, first uses its handle
 (`openResult`, `describeResults`), and is then written to `tool_result`
 under the id the handle has named from the start, in a transaction that
 deletes the link. A link works for an hour (never past the result a download
-serves), a download for five fetches and an upload for one file within the
-largest-file limit; an upload that arrived waits a day, as a kept result
+serves), a download however often it is fetched and an upload for one file
+within the largest-file limit; an upload that arrived waits a day, as a kept result
 would. It works only while its token is live and still has the switch.
 Each use is a request-log line (`file_link/download`, `file_link/upload`),
-the route is rate-limited per address, and a download is served as an
-attachment with `nosniff` and a `sandbox` CSP, so nothing in it runs under
+the route is rate-limited per address (what a link served does not count),
+and a download is served as an attachment with `nosniff` and a `sandbox` CSP
+(but for a sound or a video, below), so nothing in it runs under
 PCP's address. Links are not exported, are wiped with the vault, go with
 their token, and the cleanup removes them with the kept results.
 
@@ -7039,7 +7145,10 @@ token with **Move files by link**, refused for any other before anything
 connects). The link is for whoever the assistant gives it to, not only its
 own computer: anyone holding it downloads that one file, whole or one
 `Range` (206, `Accept-Ranges: bytes`), streamed and decrypted as it is
-read, as an attachment with `nosniff` and a `sandbox` CSP. Its secret
+read, as an attachment with `nosniff` and a `sandbox` CSP. A sound or a video
+goes without the `sandbox`: its type only opens the browser's own player,
+which runs nothing of the file, and WebKit does not start a video in a
+sandboxed document. Its secret
 derives a key (HKDF of the secret and the row's id, as a file link's) that
 wraps that one file's key (`file_link_file_key:<id>`); the row keeps the
 secret's hash, never the store key, and serving it needs no vault key:
@@ -7059,12 +7168,13 @@ secret's hash, never the store key, and serving it needs no vault key:
   Later changes to the file do not reach the copy.
 
 A link works for an hour by default and at most a week
-(`expires_in_minutes`, `storage/limits.ts`), for `max_downloads` whole
-files (5 by default, at most 100), counted in bytes so ranges cost what
-they read (`served_bytes`, at least one per request). It counts against the
+(`expires_in_minutes`, `storage/limits.ts`), however often and however much
+of it is read: a player asks for range after range and drops most of them
+early, so a count ended links that were barely used. It counts against the
 token's live file links, works only while its token is live and has the
 switch, and each use is a request-log line (`file_link/store_download`),
-under the files route's per-address rate limit. Not exported, wiped with
+under the files route's per-address rate limit, which gives back every
+download a link served (it is there for guesses). Not exported, wiped with
 the vault (the rows; the copies with them by the cleanup), gone with its
 token; the cleanup's results part removes expired rows and then every copy
 no row names (`pruneLinkCopies`, by names and dates, older than ten
@@ -7464,8 +7574,8 @@ vault key over both and the token's id, so PCP keeps no list and a restart
 changes nothing. `detect.ts` checks it with the request; one that does not
 fit counts as none. It goes to no tool, log or page, and only its hash is
 stored. The things said once keep to the connection, but the answers told
-(`answersKey`) go by the handle; the owner's phone knows sessions by
-conversation or connection only.
+(`answersKey`) go by the handle, and a voice call knows its session by the
+handle it last passed as well as by its conversation or connection.
 
 **Whose request it is** (`clients/askers.ts`). A request keeps which session
 asked it (`permission_request.asked_by`: the kind of id and a hash of it), or

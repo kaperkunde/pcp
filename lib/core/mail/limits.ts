@@ -3,6 +3,11 @@
 export const MAIL_CONNECT_TIMEOUT_MS = 20_000
 export const MAIL_CALL_TIMEOUT_MS = 60_000
 /**
+ * How long a request to send or draft waits to learn its sender from the
+ * mail server before the owner is asked without it (sender.ts).
+ */
+export const SENDER_LOOKUP_MS = 10_000
+/**
  * How long a LOGOUT may take before the socket is closed instead. The call
  * has what it needs by then; a server that stalls on LOGOUT never holds
  * the answer.

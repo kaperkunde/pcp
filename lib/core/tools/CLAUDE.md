@@ -25,12 +25,16 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   (`tools/outcome.ts`: `ok`, `toolError` with its code in
   `_meta["gg.pcp/error"]`, `needsOwner`, passed on): a family throws only
   for a failure on the way (`upstream`) or a sign-in (`unauthorized`), never
-  for arguments, an unknown tool or read-only. A fault of PCP's own is told
+  for arguments, an unknown tool or read-only. A limit on how often a token
+  makes one kind of call goes through `lib/core/call-limit.ts`, whose refusal
+  (`rate_limited`) says when to try again. A fault of PCP's own is told
   with `internalFault` (`internal-fault.ts`: a kind from its closed list and
   a reference), logged with the same reference, never the error's words. Arguments are snake_case; a
   renamed one is an alias for one release with a note (and a wrapper's
   answer says how to change its program), then `retired`, refused with the
-  name to use. Each rename goes in `docs/breaking-changes.md`.
+  name to use; one that was removed is `dropped` (`tools/dropped.ts`: taken
+  without effect for one release, with a note), then unknown. Each goes in
+  `docs/breaking-changes.md`.
 - A PCP tool's description opens with a verb, its object and what sets it
   apart, in a search's words, within its first 25 characters: Claude's apps
   show the model little more of a deferred tool (`gateway-tools.test.ts`

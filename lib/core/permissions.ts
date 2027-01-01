@@ -14,6 +14,7 @@ import { openArgs, sealArgs } from "./sealed-args"
 import {
   approvedRunText,
   describeRunAsk,
+  entryName,
   runShown,
   type RunAsk,
   type RunShown,
@@ -162,6 +163,14 @@ import {
 import { callDeadline } from "./pacing"
 import { createCalendarAccount } from "./caldav/accounts"
 import { createMailAccount } from "./mail/accounts"
+import {
+  findSender,
+  hasSender,
+  holdToSender,
+  SENDER_UNKNOWN,
+  senderText,
+  type MailSender,
+} from "./mail/sender"
 import {
   decideMemoryAsk,
   describeMemoryAsk,
@@ -458,7 +467,14 @@ import {
 } from "./web-fetch"
 import { currentWhy } from "./ask-why"
 import { approvalDetails } from "./voice/approval-details"
-import { approvalFacts } from "./voice/approval-facts"
+import { spokenRequest, type SpokenRequest } from "./voice/knock-rules"
+import {
+  describeKnockTrust,
+  type KnockTrustAsk,
+  refuseKnocks,
+  trustKnocks,
+} from "./voice/knock-trust"
+import { MAX_RESTORED_REQUESTS } from "./voice/limits"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -690,6 +706,8 @@ export type PermissionAsk =
        * allow" and "Block" write those folders' levels for the token.
        */
       folder?: FolderAsk
+      /** Who an email it sends or drafts goes from, read back from the request. */
+      sender?: MailSender | null
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -729,6 +747,8 @@ export type PermissionAsk =
   | { kind: "token_change"; input: TokenChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
   | { kind: "met_sites_clear"; input: MetSitesAsk }
+  /** PCP's own, for the owner's phone: may its knocks answer requests? */
+  | { kind: "knock_trust"; input: KnockTrustAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
    * names calls that would ask: the owner answers once for all of them,
@@ -966,6 +986,8 @@ export type PermissionView = {
    * approves it recommended approving. Null while it waits.
    */
   decidedBy: "owner" | "agent" | null
+  /** The phone they approved it on with a knock, by its name where it is kept. */
+  knockedOn: { name: string | null } | null
   outcome: string | null
   outcomeIsError: boolean
   /** Its run ended with nothing recorded: it may have run. */
@@ -1722,6 +1744,8 @@ function describeAsk(ask: PermissionAsk): {
         target: `met_sites_clear:${ask.input.tokens}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "knock_trust":
+      return { target: "knock_trust", args: ask.input }
     case "run":
       // The whole run is its identity: the program, its language and entry,
       // the declaration and what of it asks.
@@ -1804,6 +1828,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "update_pcp"
     case "met_sites_clear":
       return "clear_sites"
+    case "knock_trust":
+      return "knock"
     case "run":
       return ask.input.entry
     // A skill is changed through the memory tool, as a memory is.
@@ -1922,6 +1948,118 @@ function sealFolderAsk(
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
   )
+}
+
+/**
+ * Who each email a call or a run sends or drafts goes from (mail/sender.ts):
+ * one for a call, one for each call a run asks about. Null when none has a
+ * sender PCP could tell.
+ */
+async function sendersOf(
+  { ctx, publicUrl }: PermissionScope,
+  ask: PermissionAsk,
+): Promise<Array<MailSender | null> | null> {
+  if (ask.kind === "call") {
+    const { server, tool, args } = ask
+
+    if (!hasSender(server, tool.name)) {
+      return null
+    }
+
+    const sender = await findSender(ctx, server, tool.name, args.identity, {
+      publicUrl,
+    })
+
+    return sender && [sender]
+  }
+
+  if (ask.kind !== "run") {
+    return null
+  }
+
+  const senders = await Promise.all(
+    ask.input.asked.map(async (entry) => {
+      const server = await senderServer(ctx, entry)
+
+      return server
+        ? findSender(ctx, server, entry.tool, entry.args?.identity, {
+            publicUrl,
+          })
+        : null
+    }),
+  )
+
+  return senders.some(Boolean) ? senders : null
+}
+
+/** The mail account of a run's declared call that writes an email, or null. */
+async function senderServer(
+  ctx: VaultContext,
+  entry: RunAsk["asked"][number],
+): Promise<OpenServer | null> {
+  if (entry.tool !== "send_email" && entry.tool !== "create_draft") {
+    return null
+  }
+
+  const row = await db().mcpServer.findFirst({
+    where: { id: entry.serverId, vaultId: ctx.vaultId },
+  })
+  const server = row && openServer(ctx, row)
+
+  return hasSender(server, entry.tool) ? server : null
+}
+
+function sealSenders(
+  ctx: VaultContext,
+  id: string,
+  senders: Array<MailSender | null>,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(senders), `${aad(id)}:senders`),
+  )
+}
+
+function readSenders(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "sendersCiphertext">,
+): Array<MailSender | null> {
+  return row.sendersCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.sendersCiphertext),
+          `${aad(row.id)}:senders`,
+        ),
+      ) as Array<MailSender | null>)
+    : []
+}
+
+/** Who the emails of a run's declared calls go from, a line for each. */
+async function runSenderLines(
+  ctx: VaultContext,
+  row: Row,
+  ask: RunAsk,
+): Promise<string[]> {
+  const senders = readSenders(ctx, row)
+  const lines = await Promise.all(
+    ask.asked.map(async (entry, index) => {
+      const server = await senderServer(ctx, entry)
+
+      if (!server) {
+        return []
+      }
+
+      const sender = senders[index]
+      // A JMAP account sends as the identity the program names, if it does.
+      const free = server.kind === "jmap" && entry.args?.identity === undefined
+
+      return [
+        `${entryName({ server: entry.slug, tool: entry.tool })} goes from: ${sender ? senderText(sender) : SENDER_UNKNOWN}${free ? "; the program may name another of the account's identities" : ""}`,
+      ]
+    }),
+  )
+
+  return lines.flat()
 }
 
 function sealWhy(
@@ -2576,6 +2714,11 @@ async function summarizeRow(
     return { ...asked, lines: [...asked.lines, asker] }
   }
 
+  if (row.kind === "knock_trust") {
+    // Nobody asks but the phone it names.
+    return describeKnockTrust(row.token.name)
+  }
+
   if (row.kind === "pcp_update") {
     const asked = describePcpUpdateAsk(args as PcpUpdateAsk)
 
@@ -2585,7 +2728,14 @@ async function summarizeRow(
   if (row.kind === "run") {
     const asked = describeRunAsk(args as RunAsk)
 
-    return { ...asked, lines: [...asked.lines, asker] }
+    return {
+      ...asked,
+      lines: [
+        ...asked.lines,
+        ...(await runSenderLines(ctx, row, args as RunAsk)),
+        asker,
+      ],
+    }
   }
 
   if (row.kind === "secret_request") {
@@ -2928,6 +3078,11 @@ async function summarizeRow(
           row.status === "pending",
         )
       : null
+  // Who an email goes from: the arguments name an identity's id at most.
+  const sends = hasSender(row.server, row.toolName)
+  const [sender] = readSenders(ctx, row)
+  // One from before PCP noted it, answered by now, says nothing of it.
+  const senderUnknown = sends && !sender && row.status === "pending"
   const groupAsk = readGroupAsk(ctx, row)
   const shownGroups = [
     ...(report?.ownerOnly ?? []),
@@ -2952,6 +3107,11 @@ async function summarizeRow(
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
       ...shownGroups,
       asker,
+      ...(sends && sender
+        ? [`From: ${senderText(sender)}`]
+        : senderUnknown
+          ? [`From: ${SENDER_UNKNOWN}`]
+          : []),
       // The report itself says more than its id and version.
       ...previewArgs(
         report ? { ...args, report: undefined, version: undefined } : args,
@@ -2966,7 +3126,9 @@ async function summarizeRow(
       report?.warning ??
       (destructive
         ? "This is a Destructive tool: it can change or delete things for good."
-        : null),
+        : senderUnknown
+          ? "PCP could not tell which address this email goes from. If you allow it, the account's own choice is used."
+          : null),
     full:
       report?.full ??
       argsInFull(
@@ -3198,6 +3360,9 @@ async function toView(
     expiresAt: row.expiresAt,
     decidedAt: row.decidedAt,
     decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
+    knockedOn: row.knockedBy
+      ? { name: await tokenNameOf(ctx, row.knockedBy) }
+      : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     interrupted: isInterrupted(row),
@@ -3335,6 +3500,111 @@ async function toView(
           )
         : null,
     pcpAccess: status === "pending" ? pcpAccessOfferOf(ctx, row) : null,
+  }
+}
+
+/** A token's name, revoked or not; null once its row is gone. */
+async function tokenNameOf(
+  ctx: VaultContext,
+  id: string,
+): Promise<string | null> {
+  const token = await db().apiToken.findFirst({
+    where: { id, vaultId: ctx.vaultId },
+    select: TOKEN_NAME_SELECT,
+  })
+
+  return token && tokenName(ctx, token)
+}
+
+/** A stored request as it was asked. */
+function askOf(ctx: VaultContext, row: Row): PermissionAsk {
+  const args = readArgs(ctx, row)
+
+  return (
+    row.kind === "call"
+      ? {
+          kind: "call",
+          server: row.server,
+          tool: { name: row.toolName },
+          args,
+          restoreKept: row.restoreKept,
+          ...(hasSender(row.server, row.toolName)
+            ? { sender: readSenders(ctx, row)[0] ?? null }
+            : {}),
+        }
+      : { kind: row.kind, input: args }
+  ) as PermissionAsk
+}
+
+/**
+ * A waiting request as the owner's phone would be told of it now, for a
+ * knock on it (voice/knock.ts); null for one that is over, or whose token is.
+ */
+export async function readSpokenRequest(
+  ctx: VaultContext,
+  id: string,
+  publicUrl: string,
+): Promise<(SpokenRequest & { view: PermissionView }) | null> {
+  const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+
+  if (!row || !isOpen(row) || !tokenIsLive(row.token)) {
+    return null
+  }
+
+  const view = await toView(ctx, row, publicUrl)
+
+  return { view, ...(await spokenRequest(ctx, askOf(ctx, row), view)) }
+}
+
+/**
+ * The token's requests that wait for the owner, told to their phone as when
+ * they were asked: PCP restarted during a call, and the phone's list of them
+ * went with it. Which session asked is what the request itself keeps.
+ */
+export async function tellPhoneOfWaiting(
+  ctx: VaultContext,
+  tokenId: string,
+  publicUrl: string,
+): Promise<void> {
+  const waiting = await db().permissionRequest.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      status: "pending",
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: "desc" },
+    take: MAX_RESTORED_REQUESTS,
+    select: { id: true },
+  })
+
+  for (const { id } of waiting.reverse()) {
+    const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+    if (!row || !isOpen(row) || !tokenIsLive(row.token)) continue
+
+    const view = await toView(ctx, row, publicUrl)
+    const ask = askOf(ctx, row)
+    const details = await approvalDetails(ctx, ask, view)
+    const spoken = await spokenRequest(ctx, ask, view)
+    const now = await db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId },
+      select: { status: true, expiresAt: true, argsHash: true },
+    })
+    // Answered or changed meanwhile: that was told by itself.
+    if (!now || !isOpen(now) || now.argsHash !== row.argsHash) continue
+
+    noteOwnerAskedFor({
+      vaultId: ctx.vaultId,
+      tokenId,
+      requestId: id,
+      label: view.title,
+      details,
+      ...spoken,
+      why: view.why,
+      url: view.url,
+      expiresAt: view.expiresAt.getTime(),
+      asker: view.askedBy,
+    })
   }
 }
 
@@ -3798,6 +4068,9 @@ export async function withPermission(
   }
 
   const key = targetKey(scope.ctx.dek, target)
+  // Before the request is looked for: it may take the mail server a moment,
+  // in which the same call made twice would become two.
+  const senders = await sendersOf(scope, ask)
 
   // The same request asked again finds the row it already has, so the owner
   // is not asked twice for one thing.
@@ -3869,6 +4142,20 @@ export async function withPermission(
         data: { whyCiphertext: sealWhy(scope.ctx, id, why) },
       })
     }
+
+    // So does a sender the owner may have read; one PCP could not tell
+    // before is filled in.
+    if (senders) {
+      await db().permissionRequest.updateMany({
+        where: {
+          id,
+          vaultId: scope.ctx.vaultId,
+          status: "pending",
+          sendersCiphertext: null,
+        },
+        data: { sendersCiphertext: sealSenders(scope.ctx, id, senders) },
+      })
+    }
   } else {
     id = newId()
     const details = await askerDetails(scope, askedBy)
@@ -3926,6 +4213,9 @@ export async function withPermission(
           : {}),
         ...(ask.kind === "call" && ask.folder
           ? { folderCiphertext: sealFolderAsk(scope.ctx, id, ask.folder) }
+          : {}),
+        ...(senders
+          ? { sendersCiphertext: sealSenders(scope.ctx, id, senders) }
           : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
@@ -4007,16 +4297,16 @@ export async function withPermission(
       requestId: id,
       label: view.title,
       details: await approvalDetails(scope.ctx, ask, view),
-      facts: await approvalFacts(scope.ctx, ask, view),
+      // From the request as stored, so that a knock on it is held to the same.
+      ...(await spokenRequest(scope.ctx, askOf(scope.ctx, row!), view)),
       why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
-      // The phone knows its sessions by connection or conversation, never by
-      // a handle (voice/channel.ts), so this session's own is told as that.
-      asker:
-        view.askedBy === askedBy
-          ? askerOf(scope.client?.sessionKey)
-          : view.askedBy,
+      asker: view.askedBy,
+      // A session on a call may have spoken without its handle: its
+      // connection then tells (voice/channel.ts). Nobody's alone has neither.
+      connection:
+        view.askedBy === askedBy ? askerOf(scope.client?.sessionKey) : null,
     })
   }
 
@@ -4454,7 +4744,8 @@ function noting(
  * The waiting request an ask replaces, if it replaces one: the one a skill
  * or memory change was made on top of, or the token's note proposal still
  * waiting for the same item (a note is proposed whole, so the newer one is
- * what the assistant wants).
+ * what the assistant wants), or the phone's own about its knocks, for the
+ * key it has now.
  */
 async function foldTarget(
   scope: PermissionScope,
@@ -4466,7 +4757,7 @@ async function foldTarget(
     return ask.fold
   }
 
-  if (ask.kind !== "note_change") {
+  if (ask.kind !== "note_change" && ask.kind !== "knock_trust") {
     return undefined
   }
 
@@ -4474,7 +4765,7 @@ async function foldTarget(
     where: {
       vaultId: scope.ctx.vaultId,
       tokenId: scope.tokenId,
-      kind: "note_change",
+      kind: ask.kind,
       targetKey: key,
       status: "pending",
       expiresAt: { gt: now },
@@ -4515,9 +4806,15 @@ export async function decidePermission(
     pcpAccess,
     settled,
     onClaimed,
+    knockedBy,
   }: {
     publicUrl: string
     tokenId?: string
+    /**
+     * The phone whose trusted knock this answer is (its token), checked by
+     * voice/knock.ts; left out for the owner's own on PCP's page.
+     */
+    knockedBy?: string
     /**
      * A proposed server at a private address: the owner ticked "Allow
      * private addresses" on PCP's page. Taken only where the page offered it
@@ -4714,6 +5011,7 @@ export async function decidePermission(
   if (isMemoryKind(kind)) {
     return decideMemory(ctx, row, choice as MemoryDecision, publicUrl, {
       always: always === true,
+      knockedBy,
     })
   }
 
@@ -4791,6 +5089,11 @@ export async function decidePermission(
   }
 
   if (choice === "block" || choice === "decline") {
+    // Remembered before the request ends: no key stays on a no.
+    if (kind === "knock_trust") {
+      await refuseKnocks(ctx, row.tokenId)
+    }
+
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
     } else if (choice === "block" && folderAsk) {
@@ -5107,7 +5410,7 @@ export async function decidePermission(
   }
 
   // One winner, however many answers race for it.
-  const claimed = await claim(row)
+  const claimed = await claim(row, { knockedBy })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
@@ -5449,17 +5752,29 @@ export async function decidePermission(
                                                                     row,
                                                                   ),
                                                                 )
-                                                              : await executeRegister(
-                                                                  ctx,
-                                                                  row,
-                                                                  publicUrl,
-                                                                  executor,
-                                                                  typedValue,
-                                                                  allowPrivate ===
-                                                                    true,
-                                                                  chosenAccess,
-                                                                  chosenLimits,
-                                                                )
+                                                              : kind ===
+                                                                  "knock_trust"
+                                                                ? text(
+                                                                    await trustKnocks(
+                                                                      ctx,
+                                                                      row.tokenId,
+                                                                      readArgs(
+                                                                        ctx,
+                                                                        row,
+                                                                      ) as KnockTrustAsk,
+                                                                    ),
+                                                                  )
+                                                                : await executeRegister(
+                                                                    ctx,
+                                                                    row,
+                                                                    publicUrl,
+                                                                    executor,
+                                                                    typedValue,
+                                                                    allowPrivate ===
+                                                                      true,
+                                                                    chosenAccess,
+                                                                    chosenLimits,
+                                                                  )
   } catch (error) {
     result = text(
       failureText("running an allowed request failed", row.id, error),
@@ -5791,7 +6106,7 @@ export async function approveByAgent(
     return false
   }
 
-  if ((await claim(row, "agent")).count !== 1) {
+  if ((await claim(row, { via: "agent" })).count !== 1) {
     return false
   }
 
@@ -6035,7 +6350,20 @@ async function executeCall(
       })
     : executor
 
-  const args = readArgs(ctx, row)
+  const asked = readArgs(ctx, row)
+  // An email goes from the address the owner was shown, or not at all.
+  const [sender] = readSenders(ctx, row)
+  const args = sender
+    ? holdToSender(row.server, row.toolName, asked, sender)
+    : asked
+
+  if (!args) {
+    return text(
+      `${row.server.name} no longer sends from the address this was asked with (${sender ? senderText(sender) : ""}), so nothing ran. Make the call again: the owner is then asked with the address it has now.`,
+      true,
+    )
+  }
+
   // Kept values the owner allowed back in (#208): each still kept for the
   // token, or nothing runs.
   const restore = row.restoreKept ? placeholdersIn(args).kept : []
@@ -6831,13 +7159,12 @@ async function decideMemory(
   row: Row,
   decision: MemoryDecision,
   publicUrl: string,
-  choice: MemoryChoice,
+  { knockedBy, ...choice }: MemoryChoice & { knockedBy?: string },
 ): Promise<CallToolResult> {
-  const claimed = await claim(
-    row,
-    "web",
-    decision === "allow_once" ? "allowed" : "declined",
-  )
+  const claimed = await claim(row, {
+    outcome: decision === "allow_once" ? "allowed" : "declined",
+    knockedBy,
+  })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
@@ -6889,12 +7216,25 @@ async function decideMemory(
  */
 async function claim(
   { id, argsHash }: Pick<Row, "id" | "argsHash">,
-  via: "web" | "agent" = "web",
-  outcome: "allowed" | "declined" = "allowed",
+  {
+    via = "web",
+    outcome = "allowed",
+    knockedBy,
+  }: {
+    via?: "web" | "agent"
+    outcome?: "allowed" | "declined"
+    /** The phone they knocked on, for an answer that came so. */
+    knockedBy?: string
+  } = {},
 ) {
   const claimed = await db().permissionRequest.updateMany({
     where: { id, argsHash, status: "pending", expiresAt: { gt: new Date() } },
-    data: { status: "running", via, decidedAt: new Date() },
+    data: {
+      status: "running",
+      via: knockedBy ? "knock" : via,
+      knockedBy: knockedBy ?? null,
+      decidedAt: new Date(),
+    },
   })
 
   if (claimed.count === 1) {

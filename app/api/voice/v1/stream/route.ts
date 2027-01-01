@@ -9,9 +9,15 @@ import {
   type StreamSink,
 } from "@/lib/core/voice/channel"
 import {
+  KNOCK_COLUMNS,
+  knockStateOf,
+  readKnock,
+} from "@/lib/core/voice/knock-trust"
+import {
   STREAM_HEARTBEAT_MS,
   STREAM_TOKEN_MARGIN_MS,
 } from "@/lib/core/voice/limits"
+import { refuseWhileStopping } from "@/lib/core/voice/restart"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { sessionsAccessMark } from "@/lib/core/voice/sessions"
 import { voiceRoute } from "@/lib/server/voice-route"
@@ -19,7 +25,7 @@ import { voiceRoute } from "@/lib/server/voice-route"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-/** How often the token, its "share keys" box and its levels are looked up. */
+/** How often the token, what the owner lets it do and its levels are read. */
 const LIVENESS_MS = 5_000
 
 /**
@@ -41,7 +47,9 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
   let timers: Array<ReturnType<typeof setTimeout>> = []
   let done = false
   let shareKeys = scope.shareKeys
+  let knock = (await readKnock(scope.ctx, scope.tokenId))?.state
   let access = await sessionsAccessMark(scope)
+  refuseWhileStopping()
 
   const write = (chunk: string) => {
     if (!done) controller?.enqueue(encoder.encode(chunk))
@@ -79,7 +87,7 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
         revokedAt: null,
         voiceDevice: true,
       },
-      select: { expiresAt: true, voiceKeys: true },
+      select: { expiresAt: true, voiceKeys: true, ...KNOCK_COLUMNS },
     })
 
     if (!row || (row.expiresAt && row.expiresAt <= new Date())) {
@@ -95,8 +103,9 @@ export const GET = voiceRoute({}, async (scope, _body, request) => {
       return
     }
 
-    if (row.voiceKeys !== shareKeys) {
+    if (row.voiceKeys !== shareKeys || knockStateOf(row) !== knock) {
       shareKeys = row.voiceKeys
+      knock = knockStateOf(row)
       emit(channel, "config_changed", { what: "token" })
     }
 

@@ -205,6 +205,13 @@ model ApiToken {
   /// the owner's confirmed approval of the sign-in or the switch on the
   /// token's page.
   voiceKeys            Boolean   @default(false) @map("voice_keys")
+  /// The public key whose signed knocks the owner lets answer a request
+  /// (lib/core/voice/knock-trust.ts): AES-256-GCM under the vault's data key
+  /// with "api_token:<id>:knock" as associated data, so nobody without the
+  /// vault's key can put another in its place. Null while none is trusted.
+  knockKey             Bytes?    @map("knock_key")
+  /// The owner refused this phone's knocks, or took them away.
+  knockOff             Boolean   @default(false) @map("knock_off")
   /// The server (mcp_server, kind `device`) with this phone's own tools; null
   /// until it announced itself. A plain id: a relation would rebuild the table.
   deviceServerId       String?   @map("device_server_id")
@@ -620,8 +627,11 @@ model PermissionRequest {
   /// assistant took it back) | closed (a hand-over's tab closed first)
   status               String            @default("pending")
   /// Where the owner answered: app | form | url | web; agent when the
-  /// owner's AI agent allowed a call at Agent approves (#237)
+  /// owner's AI agent allowed a call at Agent approves (#237); knock when
+  /// they knocked on a phone they trust (lib/core/voice/knock.ts)
   via                  String?
+  /// knock: that phone's token. A plain id: a relation would rebuild the table.
+  knockedBy            String?           @map("knocked_by")
   /// The result text, clipped, encrypted with "permission_request:<id>:result".
   resultCiphertext     Bytes?            @map("result_ciphertext")
   resultIsError        Boolean           @default(false) @map("result_is_error")
@@ -651,6 +661,12 @@ model PermissionRequest {
   /// data key with "permission_request:<id>:folder" as associated data.
   /// Null for a call no folder's level asks about.
   folderCiphertext     Bytes?            @map("folder_ciphertext")
+  /// call and run: who each email it sends or drafts goes from
+  /// (mail/sender.ts), as a JSON list (a call's one, or one per call a run
+  /// declares), AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:senders" as associated data. Null when it has
+  /// no sender, or PCP could not tell.
+  sendersCiphertext    Bytes?            @map("senders_ciphertext")
   /// Which session of the token asked (clients/askers.ts), as "conversation:"
   /// or "connection:" and a hash of the id its client sent, or "session:" and
   /// a hash of the handle PCP gave it. Null when the client gives nothing to
@@ -1920,9 +1936,6 @@ model FileLink {
   /// The file, AES-256-GCM under the link's key with "file_link:<id>"; null
   /// for an upload that has not arrived.
   ciphertext   Bytes?
-  /// Downloads served, or 1 once an upload arrived.
-  uses         Int       @default(0)
-  maxUses      Int       @map("max_uses")
   createdAt    DateTime  @default(now()) @map("created_at")
   /// The link works until then; an upload that arrived waits until then to
   /// become a kept result.
@@ -1952,9 +1965,6 @@ model FileLink {
   /// A "store" link: that object's file key, AES-256-GCM under the link's
   /// key with "file_link_file_key:<id>", so only the link opens it.
   fileKey      Bytes?    @map("file_key")
-  /// A "store" link: bytes served so far, ranges counted; it serves
-  /// maxUses times the file's size.
-  servedBytes  Float     @default(0) @map("served_bytes")
 
   @@index([tokenId, resultId])
   @@index([expiresAt])

@@ -31,6 +31,10 @@ export type FakeSessions = {
   sendDelayMs: number
   /** send_message fails after the message arrived. */
   failSend: boolean
+  /** send_message refuses with these words: the session takes none. */
+  refuseSend: string | null
+  /** The session's page, as get_session alone says it. */
+  page: string | null
   /** background_work: whether it has it, fails, and what it answers. */
   canBackground: boolean
   failBackground: boolean
@@ -77,6 +81,8 @@ export async function startFakeSessions({
     statusDelayMs: 0,
     sendDelayMs: 0,
     failSend: false,
+    refuseSend: null,
+    page: null,
     canBackground: false,
     failBackground: false,
     moved: true,
@@ -130,6 +136,13 @@ export async function startFakeSessions({
               setTimeout(resolve, delay).unref()
             })
           }
+          if (name === "send_message" && fake.refuseSend !== null) {
+            return {
+              isError: true,
+              content: [{ type: "text" as const, text: fake.refuseSend }],
+              _meta: { "gg.pcp/error": { code: "refused" } },
+            }
+          }
           return answer(run(args))
         },
       )
@@ -156,7 +169,9 @@ export async function startFakeSessions({
       session: { id: "session_1", title: "Call" },
       ...fake.status,
     }))
-    tool("get_session", true, () => ({ session: { id: "session_1" } }))
+    tool("get_session", true, () => ({
+      session: { id: "session_1", url: fake.page },
+    }))
     tool("start_session", false, () => {
       if (fake.failStart) throw new Error("The routine could not start.")
       started++

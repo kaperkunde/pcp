@@ -60,6 +60,19 @@ export const STREAM_SILENCE_MS = 40 * SECOND
 /** The stream says goodbye this long before its access token runs out. */
 export const STREAM_TOKEN_MARGIN_MS = 30 * SECOND
 
+/** Between the `bye` of a PCP that stops and the end of the stream. */
+export const BYE_FLUSH_MS = 0.5 * SECOND
+/** When a phone may open its stream again that asked a PCP that is stopping. */
+export const RESTART_RETRY_MS = 2 * SECOND
+/**
+ * How long after a start of PCP a session's call may come before its phone is
+ * back, and how long it then waits for it (the phone tries every 8 s or so).
+ */
+export const PHONE_RETURN_MS = 2 * MINUTE
+export const PHONE_RETURN_WAIT_MS = 20 * SECOND
+/** Requests shown again on a phone that came back to a call, newest kept. */
+export const MAX_RESTORED_REQUESTS = 20
+
 /** What a phone that reconnects is sent again. */
 export const MAX_REPLAY_EVENTS = 256
 export const REPLAY_WINDOW_MS = 10 * MINUTE
@@ -195,6 +208,15 @@ export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /permissions/{request_id}/decline. */
 export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** POST /permissions/{request_id}/knock. */
+export const KNOCK_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** PUT and DELETE /device/knock. */
+export const KNOCK_TRUST_RATE: RateLimit = { max: 10, windowMs: MINUTE }
+/**
+ * No voice says more than this many characters of the facts in a second: a
+ * knock that comes sooner was not felt after they were read out.
+ */
+export const MAX_SPOKEN_CHARS_PER_SECOND = 50
 /** PUT /conversations/{voice_id}/files/{file_id}. */
 export const FILE_RATE: RateLimit = { max: 60, windowMs: MINUTE }
 /** PUT /device. */
@@ -218,6 +240,8 @@ export const MAX_CALL_SKILLS = 5
  */
 export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
 export const COMPACTION_CHECK_WAIT_MS = 1_500
+/** How long each look at a session that refused a message may take. */
+export const REFUSED_LOOK_WAIT_MS = 3 * SECOND
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60

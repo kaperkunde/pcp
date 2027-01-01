@@ -41,6 +41,26 @@ export function passOnlyMessage(id: string): string {
   return `This result holds a part keep named; PCP puts it in a tool's arguments as {"$result": "${id}"} and never reads it out.`
 }
 
+/**
+ * Too many calls of one kind in a short time (call-limit.ts); nothing ran.
+ * The tool error carries the code "rate_limited" and `retryAfterMs`
+ * (tools/outcome.ts).
+ */
+export class RateLimitedError extends PcpError {
+  /** How long until the limit takes the next call. */
+  readonly retryAfterMs: number
+
+  constructor(what: string, retryAfterMs: number) {
+    const seconds = Math.max(1, Math.ceil(retryAfterMs / 1000))
+    super(
+      "state",
+      `That is a lot of ${what} in a short time. Nothing was done; try again in ${seconds} s.`,
+    )
+    this.name = "RateLimitedError"
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
 export function isPcpError(error: unknown): error is PcpError {
   return error instanceof PcpError
 }

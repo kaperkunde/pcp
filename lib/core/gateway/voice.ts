@@ -1,8 +1,10 @@
-import { checkRateLimit } from "@kaperkunde/security"
 import { z } from "zod"
 
+import { requireUnderLimit } from "../call-limit"
+import { handleAsker } from "../clients/askers"
 import { db } from "../db"
 import type { GatewayScope } from "../gateway-servers"
+import { tellPhoneOfWaiting } from "../permissions"
 import { ok, toolError, type Outcome } from "../tools/outcome"
 import { watchApprovals } from "../voice/approvals"
 import {
@@ -40,6 +42,7 @@ import {
   MAX_SAY_CHARS,
   MAX_SHOW_CHARS,
 } from "../voice/limits"
+import { phoneReturns, refuseWhileStopping, restarting } from "../voice/restart"
 import { blockedContent, shownContent, spokenLine } from "../voice/show"
 import {
   cleanSpoken,
@@ -147,7 +150,7 @@ const shared = {
     .string()
     .optional()
     .describe(
-      "Only when your line was not said, since they had said more than you had read: answer both in one line, now.",
+      "Only when your line was not said, since they had said more than you had read: answer both in one line, now. Their words are in turns, or where this says.",
     ),
   rules: z
     .string()
@@ -159,19 +162,41 @@ const shared = {
 
 export function registerVoiceTools(
   register: RegisterOwnTool,
-  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client">,
+  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client" | "publicUrl">,
 ): void {
   const { vaultId } = scope.ctx
 
   /** The channel a call names; a refusal as this tool's answer. */
   const open = (id: string): Channel => {
     watchApprovals()
-    return speakerChannel(
+    refuseWhileStopping()
+    const channel = speakerChannel(
       vaultId,
       scope.tokenId,
       id,
       scope.client?.sessionKey ?? null,
+      handleAsker(scope.client),
     )
+
+    // Only now is it known whose requests the phone showed before PCP
+    // restarted.
+    if (channel.cameBack) {
+      channel.cameBack = false
+      void tellPhoneOfWaiting(scope.ctx, scope.tokenId, scope.publicUrl).catch(
+        (error: unknown) =>
+          console.error("[voice] could not show what waits for the owner", {
+            error: error instanceof Error ? error.name : "unknown",
+          }),
+      )
+    }
+
+    return channel
+  }
+
+  /** Just after a restart of PCP, the phone may not be back yet. */
+  const phoneBack = async (id: string, signal: AbortSignal | undefined) => {
+    const returns = phoneReturns(vaultId, id, signal)
+    if (returns) await returns
   }
 
   const refused = (error: unknown): Outcome => {
@@ -193,7 +218,8 @@ export function registerVoiceTools(
 
   /**
    * Whether the owner said more than the session had read as it wrote this
-   * line: it is then not said, and the answer has those words.
+   * line: it is then not said, and the answer has those words, or says which
+   * message or other answer does.
    */
   const heldBack = async (
     channel: Channel,
@@ -217,7 +243,8 @@ export function registerVoiceTools(
         turns: held.turns,
         note: heldBackNote({
           through: held.through,
-          asMessage: held.asMessage,
+          messages: held.messages,
+          answered: held.answered,
           keptMs: line.input.working ? null : KEPT_LINE_AFTER_MS,
         }),
       }
@@ -310,7 +337,7 @@ export function registerVoiceTools(
           .regex(/\S/)
           .optional()
           .describe(
-            "Only when your own app's safety check (auto mode, say) refused what they asked for, never for a permission request of PCP's: that one action, exact and complete, in their language, to follow \"I allow this one action:\". Their phone then shows a statement they can send in this session themselves, and a link to it. Say in text that it was blocked; leave show out.",
+            "Only when your own app's safety check (auto mode, say) refused what they asked for, never for a permission request of PCP's: that one action, exact and complete, in their language. Their phone then shows it with one statement for the whole call, which they can send in this session themselves, and a link to it. Say in text what was blocked; leave show out.",
           ),
         lang,
         turn: seenTurn,
@@ -391,12 +418,9 @@ export function registerVoiceTools(
           )
         }
 
-        if (!checkRateLimit(`voice-speak:${scope.tokenId}`, SPEAKS).allowed) {
-          return toolError("That is a lot of speak calls. Wait a minute.", {
-            code: "rate_limited",
-          })
-        }
+        requireUnderLimit(`voice-speak:${scope.tokenId}`, SPEAKS, "speak calls")
 
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         if (args.blocked) {
           content = blockedContent(
@@ -516,13 +540,17 @@ export function registerVoiceTools(
       : undefined
 
     try {
-      return await hold(channel, {
+      refuseWhileStopping()
+      const waited = await hold(channel, {
         kind,
         askId: askId ?? null,
         ms: seconds * 1_000,
         signal,
         live: stillLive,
       })
+      if (waited.by === "restarting") throw restarting()
+
+      return waited
     } finally {
       clearInterval(ticker)
     }
@@ -558,6 +586,7 @@ export function registerVoiceTools(
       ctx,
     ) {
       try {
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         const status = args.status ? cleanSpoken(args.status) : ""
 
@@ -725,6 +754,7 @@ export function registerVoiceTools(
           })
         }
 
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         const line = {
           kind: "ask" as const,

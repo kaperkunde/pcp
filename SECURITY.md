@@ -427,8 +427,17 @@ Not defended against:
   you hang up. Keep it at Ask you first if that is too much.
 - **A voice anyone can use.** In a call, whoever speaks near your phone
   speaks as you: an assistant takes the words as yours. They approve nothing
-  in PCP, which you do on its page, signed in; but a tool you set to Allowed
-  runs on them.
+  in PCP, which you do on its page, signed in, or with a knock if you turned
+  that on; but a tool you set to Allowed runs on them.
+- **A phone whose knocks you trust.** With "Approve with a knock" on, two
+  knocks on your phone approve the request it just read out, once: any
+  request, also one that deletes. Whoever holds the phone during a call can
+  knock, and what is read out can be heard by others. PCP checks that the
+  phone's own key signed the knock for exactly what it was sent to read out,
+  and refuses it where that could not be said in full and plainly. That the
+  phone did read it to the end, and that what it felt was a knock, is the
+  word of the app. It is off until you say yes on PCP's page. Turn it off on
+  the phone's page under Assistants, and revoke the token of a lost phone.
 - **What is in your mail.** An email is someone else's text: one an
   assistant reads can carry instructions meant for it (prompt injection),
   and could ask it to send or forward mail. Keep sending (and the automatic

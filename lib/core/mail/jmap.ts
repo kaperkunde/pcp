@@ -22,6 +22,7 @@ import {
   mailboxByRole,
 } from "./mailboxes"
 import { htmlToText } from "./html"
+import { pickIdentity } from "./identity"
 import { jmapLimitThrottle, jmapMethodThrottle } from "./throttle"
 import {
   MAIL_CALL_TIMEOUT_MS,
@@ -982,14 +983,7 @@ export function openJmapBackend(
         .map(mailboxSummary),
     )
     const identities = withIdentities ? list(answerOf(first, "i").list) : []
-    const wantedFrom = config.from?.toLowerCase()
-    const identity = input.identity
-      ? identities.find((candidate) => candidate.id === input.identity)
-      : (identities.find(
-          (candidate) =>
-            typeof candidate.email === "string" &&
-            candidate.email.toLowerCase() === wantedFrom,
-        ) ?? identities[0])
+    const identity = pickIdentity(identities, input.identity, config.from)
 
     if (input.identity && !identity) {
       throw new MailRequestError(

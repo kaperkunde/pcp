@@ -145,6 +145,9 @@ export default async function PermissionPage({
   }
 
   const pending = view.status === "pending"
+  const knocked = view.knockedOn
+    ? `You approved it with a knock on ${view.knockedOn.name ?? "a phone since removed"}.`
+    : null
 
   // A hand-over is answered on its tab while the tab is open. Only whether
   // it is open is asked: nothing here waits for its page to answer.
@@ -441,19 +444,20 @@ export default async function PermissionPage({
           <PermissionOutcome
             status={
               memory && showOutcome
-                ? null
+                ? knocked
                 : view.interrupted
                   ? "You allowed this, but how it ended was not recorded."
                   : ((access
                       ? ACCESS_STATUS
                       : view.kind === "run"
                         ? RUN_STATUS
-                        : STATUS)[view.status] ?? view.status)
+                        : STATUS)[view.status] ?? view.status) +
+                    (knocked ? ` ${knocked}` : "")
             }
             tone={STATUS_TONE[view.status] ?? "off"}
             outcome={showOutcome ? view.outcome : null}
             outcomeIsError={view.outcomeIsError}
-            tell={!UNANSWERED.has(view.status)}
+            tell={!UNANSWERED.has(view.status) && view.kind !== "knock_trust"}
           />
         )}
         {view.status === "running" ? <RefreshWhileRunning /> : null}
@@ -821,6 +825,17 @@ function PendingNote({ view }: { view: PermissionView }) {
               </Link>
             </>
           )}
+          .
+        </p>
+      )
+    case "knock_trust":
+      return (
+        <p className={note}>
+          No is remembered: the phone asks again only when you turn it on in the
+          app. Either way you can change it on{" "}
+          <Link href={`/tokens/${view.tokenId}`} className="underline">
+            the phone&apos;s page
+          </Link>
           .
         </p>
       )

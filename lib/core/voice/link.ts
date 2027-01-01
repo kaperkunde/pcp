@@ -64,11 +64,16 @@ export type OwnerAsked = {
   facts?: ApprovalFacts | null
   /** What it is for, in the words of the assistant that asks (ask-why.ts). */
   why?: string | null
+  /** Whether a knock may answer it, and its version (knock-rules.ts). */
+  knock?: boolean
+  revision?: string
   url: string
   /** Until when it waits. */
   expiresAt: number
   /** Which session of the token asked, where known (clients/askers.ts). */
   asker?: Asker
+  /** The connection it was asked over, where `asker` is that session's. */
+  connection?: Asker
 }
 
 export type RequestOutcome = "allowed" | "declined" | "withdrawn" | "expired"

@@ -1,10 +1,11 @@
-import { type Asker, askerOf, whose } from "../clients/askers"
+import { type Asker, askerOf, whoseOfAny } from "../clients/askers"
 import { linkLabel } from "../owner-link"
 import type { ApprovalDetails } from "./approval-details"
 import type { ApprovalFacts } from "./approval-facts"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
+  BYE_FLUSH_MS,
   CALLED_TOGETHER_MS,
   CHANNEL_IDLE_MS,
   CROSSED_LINE_MS,
@@ -127,6 +128,14 @@ export type Approval = {
    * the phone to give as such. Left out when it said nothing.
    */
   why?: string
+  /**
+   * Whether a knock on a trusted phone may answer it, once the phone read
+   * `facts` out to the end (knock-rules.ts). Says nothing of whether this
+   * phone is trusted: `hello` does.
+   */
+  knock: boolean
+  /** The version of all this; what a knock signs. */
+  revision: string
   url: string
   at: string
   asker: ApprovalAsker
@@ -140,6 +149,8 @@ export type ApprovalAsker = "session" | "another" | "unknown"
 
 type ApprovalEntry = {
   approval: Approval
+  /** When PCP first had this revision for the phone. */
+  revisedAt: number
   expiresAt: number
   /** The phone's own: it is told only that it ended. */
   own: boolean
@@ -154,6 +165,8 @@ type TurnEntry = {
   arrived: number
   /** The message it was sent as: the same words again when it is retried. */
   message?: { text: string; full: boolean; sessionId: string }
+  /** A line was held back for it, whose answer named the message (holdBack). */
+  named?: true
 }
 
 /** A line of the phone's own, and whether the session heard of it. */
@@ -263,6 +276,8 @@ type ReleasedBy =
   | "aborted"
   /** The session's token no longer works. */
   | "revoked"
+  /** PCP stops, to be started again: what was said waits with the phone. */
+  | "restarting"
 
 export type Channel = {
   vaultId: string
@@ -274,6 +289,8 @@ export type Channel = {
   speakerTokenId: string | null
   /** The client conversation it last came from, where PCP can tell. */
   speakerSession: string | null
+  /** The session handle it last passed, as an asker: holds over a reconnect. */
+  speakerHandle: Asker
   attached: boolean
   seq: number
   ring: Array<{ seq: number; at: number; event: string; data: unknown }>
@@ -358,6 +375,11 @@ export type Channel = {
   held: Held | null
   call: CallState
   stream: StreamSink | null
+  /**
+   * The phone had this call open before PCP knew of it (it restarted): what
+   * its session still waits on the owner for is yet to be shown there.
+   */
+  cameBack: boolean
   approvals: Map<string, ApprovalEntry>
   /** What the sessions facade keeps of each start (sessions.ts). */
   starts: Map<string, unknown>
@@ -467,6 +489,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     speakerId: voiceId,
     speakerTokenId: null,
     speakerSession: null,
+    speakerHandle: null,
     attached: false,
     seq: 0,
     ring: [],
@@ -514,6 +537,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     held: null,
     call: "live",
     stream: null,
+    cameBack: false,
     approvals: new Map(),
     lastUsed: Date.now(),
     arrivals: 0,
@@ -577,6 +601,7 @@ export function speakerChannel(
   tokenId: string,
   voiceId: string,
   session: string | null = null,
+  handle: Asker = null,
 ): Channel {
   sweep()
   const all = channelsOf(vaultId)
@@ -589,7 +614,7 @@ export function speakerChannel(
 
     throw new VoiceError(
       "not_found",
-      "No call with that voice id is open on the owner's phone (the call may be over, or PCP restarted).",
+      "No call with that voice id is open on the owner's phone (the call may be over, or PCP restarted). If it is still on, their next words reach you as a message that says how to answer.",
     )
   }
 
@@ -602,6 +627,8 @@ export function speakerChannel(
 
   channel.speakerTokenId = tokenId
   channel.speakerSession = session
+  // Left out once, it is still the same session's: the voice id says so.
+  channel.speakerHandle = handle ?? channel.speakerHandle
   channel.attached = true
   channel.settled = false
   channel.lastUsed = Date.now()
@@ -654,12 +681,14 @@ export function moveCall(channel: Channel, leg: Leg): void {
     left.ids.delete(leg.speakerId)
     if (channel.sessionId) left.sessions.add(channel.sessionId)
     if (channel.speakerTokenId) left.tokens.add(channel.speakerTokenId)
-    const asker = askerOf(channel.speakerSession)
-    if (asker) left.askers.add(asker)
+    for (const asker of speakerAskers(channel)) {
+      if (asker) left.askers.add(asker)
+    }
 
     channel.speakerId = leg.speakerId
     channel.speakerTokenId = null
     channel.speakerSession = null
+    channel.speakerHandle = null
     // A session that is there takes messages; a new one says when it is.
     channel.attached = leg.guest
     channel.sessionId = null
@@ -767,6 +796,10 @@ export function openStream(
       old.send("bye", { reason: "replaced" })
       old.close()
     }
+  }
+
+  if (lastEventId && !lastEventId.startsWith(`${channel.epoch}:`)) {
+    channel.cameBack = true
   }
 
   const replay = replayFrom(channel, lastEventId)
@@ -1224,10 +1257,14 @@ export async function turnsArrived(channel: Channel): Promise<void> {
  * one that only just went, as a message (MESSAGE_READ_AFTER_MS) or in the
  * answer of a call made together with this one (CALLED_TOGETHER_MS).
  */
-function unreadTurns(channel: Channel, seen: number | null): KeptTurn[] {
+function unreadTurns(channel: Channel, seen: number | null): Unread[] {
   const inbox = [...channel.inbox.values()].filter(
-    ({ turn, message }) =>
-      changesAnswer(turn) && !(message && seen !== null && seen >= turn.n),
+    ({ turn, message, sending, named }) =>
+      changesAnswer(turn) &&
+      !named &&
+      // On its way to a session the call has left: none of this one's.
+      !(sending && message?.sessionId !== channel.sessionId) &&
+      !(message && seen !== null && seen >= turn.n),
   )
   const now = Date.now()
   const justSent =
@@ -1241,21 +1278,36 @@ function unreadTurns(channel: Channel, seen: number | null): KeptTurn[] {
         : now - at < CALLED_TOGETHER_MS,
   )
 
-  return [...inbox, ...fresh].map(({ turn }) => turn)
+  return [
+    ...inbox.map(({ turn, sending }) => ({
+      n: turn.n,
+      by: sending ? ("message" as const) : null,
+    })),
+    ...fresh.map(({ turn, asMessage }) => ({
+      n: turn.n,
+      by: asMessage ? ("message" as const) : ("answer" as const),
+    })),
+  ]
 }
 
+/** How an unread turn went to the session; null for one that still waits. */
+type Unread = { n: number; by: "message" | "answer" | null }
+
 export type HeldBack = {
-  /** What the owner said that the session had not read, now handed to it. */
+  /** What the owner said that still waited, now handed to the session. */
   turns: KeptTurn[]
   through: number
-  /** Some of it went, or is going, to the session as a message as well. */
-  asMessage: boolean
+  /** The turns it has, or gets, as a message: their number only. */
+  messages: number[]
+  /** Those the answer of another call handed it: their number only. */
+  answered: number[]
 }
 
 /**
  * Whether a line is not to be said, since the owner said more than the
- * session had read when it wrote it. It then gets those words, and the line
- * is kept for when it says nothing. Null: the line may go, and takes the
+ * session had read when it wrote it. It then gets those words, or hears which
+ * message or other answer has them, so that each turn's words reach it once.
+ * The line is kept for when it says nothing. Null: the line may go, and takes the
  * place of one that was kept. Each turn holds back only what was written
  * before the session got it, so a session is never held up twice by one.
  */
@@ -1292,24 +1344,39 @@ export function holdBack(
     return null
   }
 
-  const asMessage =
-    [...channel.inbox.values()].some((entry) => entry.sending) ||
-    [...channel.fresh.values()].some((each) => each.asMessage)
-  const taken = takeTurns(channel, { sending: true }).map((each) => each.turn)
-  const turns = [
-    ...taken,
-    ...unread.filter((turn) => !taken.includes(turn)),
-  ].sort((a, b) => a.n - b.n)
-  const through = Math.max(kept?.through ?? 0, ...turns.map((turn) => turn.n))
+  const went = (by: Unread["by"]) =>
+    unread
+      .filter((each) => each.by === by)
+      .map(({ n }) => n)
+      .sort((a, b) => a - b)
+  const messages = went("message")
+  const answered = went("answer")
+  const turns = takeTurns(channel).map((each) => each.turn)
+  const through = Math.max(
+    kept?.through ?? 0,
+    ...turns.map(({ n }) => n),
+    ...messages,
+    ...answered,
+  )
+  const sending = [...channel.inbox.values()].filter((each) => each.sending)
 
+  for (const entry of sending) {
+    if (messages.includes(entry.turn.n)) entry.named = true
+  }
   channel.fresh.clear()
-  channel.unreadSince = null
-  channel.unheard = null
+  // A message it has yet to read keeps a listen from holding (takeUnread).
+  if (unread.length > 0 && messages.length === 0) {
+    channel.unreadSince = null
+    channel.unheard = null
+  }
   keep(channel, [line], { through, together })
   // Called together with this one: its answer would keep the session from it.
-  if (channel.held?.kind === "listen") channel.held.release("turn")
+  // While a message is on its way, that it went (or did not) ends the listen.
+  if (channel.held?.kind === "listen" && sending.length === 0) {
+    channel.held.release("turn")
+  }
 
-  return { turns, through, asMessage }
+  return { turns, through, messages, answered }
 }
 
 /** Keeps lines for when the session says nothing (sayKept). */
@@ -1607,15 +1674,12 @@ function markDelivered(
 }
 
 /**
- * The turns that wait, oldest first, now the session's. With `sending` also
- * the ones on their way to it as a message, which it then has twice.
+ * The turns that wait, oldest first, now the session's: never one on its way
+ * to it as a message, which it would then have twice.
  */
-export function takeTurns(
-  channel: Channel,
-  { sending = false }: { sending?: boolean } = {},
-): TurnEntry[] {
+export function takeTurns(channel: Channel): TurnEntry[] {
   const taken = [...channel.inbox.entries()]
-    .filter(([, entry]) => sending || !entry.sending)
+    .filter(([, entry]) => !entry.sending)
     .sort(([, a], [, b]) => a.turn.n - b.turn.n)
 
   for (const [id, entry] of taken) {
@@ -1800,8 +1864,8 @@ export function postTurn(
 
 /**
  * The message with the turn went to the session, which reads it once it is
- * in no call: a listen that opened meanwhile answers now. False when it got
- * the turn already, with a line of its own that was held back.
+ * in no call: a listen that opened meanwhile answers now. False when the turn
+ * is not waiting any more.
  */
 export function turnSent(channel: Channel, turnId: string): boolean {
   const entry = channel.inbox.get(turnId)
@@ -1814,6 +1878,8 @@ export function turnSent(channel: Channel, turnId: string): boolean {
     const here = entry.message?.sessionId === channel.sessionId
     if (here) channel.joined = true
     markDelivered(channel, turnId, entry.turn, true)
+    // It holds no line back: it did already, or went to another session.
+    if (entry.named || !here) channel.fresh.delete(turnId)
     noteThrough(channel)
 
     if (here) {
@@ -1845,6 +1911,7 @@ export function turnNotSent(channel: Channel, turnId: string): void {
 
   if (entry) {
     entry.sending = false
+    delete entry.named
     channel.held?.release("turn")
   }
 }
@@ -1903,7 +1970,8 @@ export function hold(
           by === "superseded" ||
           by === "moved" ||
           by === "aborted" ||
-          by === "revoked"
+          by === "revoked" ||
+          by === "restarting"
         ) {
           settle(by, false)
         } else if (!live) {
@@ -2000,6 +2068,39 @@ export function endVaultChannels(vaultId: string): void {
 }
 
 /**
+ * PCP stops (restart.ts): each session's held call answers, and each phone is
+ * told before its stream ends, so that it can say so and wait. Nothing here
+ * ends a call: the phone opens it again once PCP is back.
+ */
+export function endForRestart(): void {
+  for (const channel of state().channels.values()) {
+    channel.held?.release("restarting")
+
+    for (const { waiters } of channel.says.values()) {
+      for (const wake of [...waiters]) wake()
+    }
+
+    const { stream } = channel
+    channel.stream = null
+
+    if (stream) {
+      stream.send("bye", { reason: "shutdown" })
+      // PCP exits once nothing is open, so the word gets a moment to leave.
+      setTimeout(() => stream.close(), BYE_FLUSH_MS)
+    }
+  }
+}
+
+/** Whether PCP knows that voice id of a session's, also as one it left. */
+export const knowsSpeaker = (vaultId: string, voiceId: string): boolean =>
+  channelsOf(vaultId).some(
+    ({ speakerId, next, left }) =>
+      speakerId === voiceId ||
+      next?.speakerId === voiceId ||
+      left.ids.has(voiceId),
+  )
+
+/**
  * The owner deleted the conversation, from any of their phones: a call that
  * is on ends, all the channel holds goes, and its id opens nothing again (a
  * late request of the phone's would else make it anew). Returns the channel
@@ -2090,7 +2191,8 @@ export function noteApproval(
   tokenId: string,
   asked: Omit<Approval, "asker">,
   expiresAt: number,
-  askedBy: Asker = null,
+  /** All PCP knows the session that asked by: its handle, its connection. */
+  askedBy: Asker[] = [],
 ): void {
   for (const channel of channelsOf(vaultId)) {
     const asker = approvalAsker(channel, tokenId, askedBy)
@@ -2116,6 +2218,9 @@ export function noteApproval(
       // A change folded into it may ask something else (a deletion, say):
       // the phone never goes on saying what was asked before.
       if (!sameAsked(known.approval, approval)) {
+        if (known.approval.revision !== approval.revision) {
+          known.revisedAt = Date.now()
+        }
         known.approval = { ...approval, at: known.approval.at }
         if (!known.own) emit(channel, "approval", known.approval)
       }
@@ -2125,6 +2230,7 @@ export function noteApproval(
 
     channel.approvals.set(approval.request_id, {
       approval,
+      revisedAt: Date.now(),
       expiresAt,
       own: !speaker,
       tokenId,
@@ -2146,15 +2252,46 @@ export const sentToPhone = (
   requestId: string,
 ): boolean => state().sent.has(sentKey(vaultId, deviceTokenId, requestId))
 
+/**
+ * A waiting request as this phone was last sent it, and when; null for one
+ * it was not sent, one of its own, or one that is over (knock.ts).
+ */
+export function approvalOnPhone(
+  vaultId: string,
+  deviceTokenId: string,
+  requestId: string,
+): { approval: Approval; revisedAt: number } | null {
+  for (const channel of channelsOf(vaultId)) {
+    const entry = channel.approvals.get(requestId)
+
+    if (
+      entry &&
+      !entry.own &&
+      channel.deviceTokenId === deviceTokenId &&
+      entry.expiresAt > Date.now()
+    ) {
+      return entry
+    }
+  }
+
+  return null
+}
+
+/** What PCP knows the session on the call by. */
+const speakerAskers = ({ speakerHandle, speakerSession }: Channel): Asker[] => [
+  speakerHandle,
+  askerOf(speakerSession),
+]
+
 /** Who asked, as this call sees it; null when it is none of its sessions. */
 function approvalAsker(
   channel: Channel,
   tokenId: string,
-  askedBy: Asker,
+  askedBy: Asker[],
 ): ApprovalAsker | null {
-  const { speakerTokenId, speakerSession, left } = channel
+  const { speakerTokenId, left } = channel
 
-  const wasLeft = askedBy !== null && left.askers.has(askedBy)
+  const wasLeft = askedBy.some((by) => by !== null && left.askers.has(by))
 
   if (speakerTokenId !== tokenId) {
     if (!left.tokens.has(tokenId)) return null
@@ -2162,7 +2299,7 @@ function approvalAsker(
     return speakerTokenId || wasLeft ? "another" : "unknown"
   }
 
-  switch (whose(askerOf(speakerSession), askedBy)) {
+  switch (whoseOfAny(speakerAskers(channel), askedBy)) {
     case "own":
       return "session"
     case "apart":
@@ -2200,6 +2337,8 @@ const sameAsked = (a: Approval, b: Approval): boolean =>
   a.asker === b.asker &&
   a.label === b.label &&
   a.why === b.why &&
+  a.knock === b.knock &&
+  a.revision === b.revision &&
   JSON.stringify(a.facts) === JSON.stringify(b.facts) &&
   JSON.stringify(a.details) === JSON.stringify(b.details)
 

@@ -133,9 +133,12 @@ export function AppSidebar({
         >
           <PcpMark />
           <span className="text-[15px] font-semibold">PCP</span>
-          <span className="text-xs text-muted-foreground">v{version}</span>
+          <span className="text-xs text-muted-foreground max-md:truncate">
+            v{version}
+          </span>
         </Link>
-        <div className="ml-auto flex items-center gap-1">
+        {/* Far enough apart that a slightly missed tap on the bell does not lock. */}
+        <div className="ml-auto flex shrink-0 items-center gap-6">
           <PendingRequests state={state} refresh={refresh} />
           <form action={logoutAction} className="md:hidden">
             <button
