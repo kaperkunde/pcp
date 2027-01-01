@@ -39,6 +39,12 @@ export default appVitestConfig({
       // out goes on under the next tests and fails them too. How fast code
       // must be is for a test to assert, never for this limit.
       testTimeout: 20_000,
+      // A hook has a limit of its own, ten seconds, which a describe's
+      // longer `timeout` does not reach, and one that runs out fails the test
+      // it prepares. Most set up a vault, and the first in a file compiles
+      // and warms up what that needs: seconds on a crowded processor. As
+      // above, it only ends what hangs.
+      hookTimeout: 60_000,
       // Tests act far faster than a person: pacing (lib/core/pacing/) is
       // off except in the tests that turn it on to check it.
       env: { PCP_PACING: "off" },

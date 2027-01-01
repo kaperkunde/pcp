@@ -66,7 +66,8 @@ export type RequestLogEntry = {
   /**
    * A secret the browser typed for the call (lib/core/browser-secrets.ts):
    * its name and the site (an origin) it was typed at, never its value. Or
-   * the voice key a phone was handed (VOICE_KEY_LOG_TOOL), by name too.
+   * the voice key a phone was handed (VOICE_KEY_LOG_TOOL), or the key a chat
+   * was asked with (VOICE_CHAT_LOG_TOOL), by name too.
    */
   secret?: string
   origin?: string
@@ -82,6 +83,9 @@ export type RequestLogEntry = {
 
 /** A voice provider's key handed to the owner's phone, by its secret's name. */
 export const VOICE_KEY_LOG_TOOL = "voice_key"
+
+/** A plain chat's answer, which PCP asked a gateway for with this secret. */
+export const VOICE_CHAT_LOG_TOOL = "voice_chat"
 
 /** A request the owner approved with a knock, on the phone the line is of. */
 export const KNOCK_LOG_TOOL = "knock"

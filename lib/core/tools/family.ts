@@ -10,13 +10,14 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { z } from "zod"
 
 import { notInEditionMessage, type Feature } from "../edition"
-import { isPcpError } from "../errors"
+import { isPcpError, RateLimitedError } from "../errors"
 import {
-  ERROR_META_KEY,
   PCP_META,
   pcpErrorCode,
+  withRetryAfter,
   type ToolErrorCode,
 } from "./outcome"
+import { withoutDropped, type DroppedArguments } from "./dropped"
 import { placeholdersFor, type ValidateOptions } from "./validate"
 
 /**
@@ -26,7 +27,8 @@ import { placeholdersFor, type ValidateOptions } from "./validate"
  * tools at /mcp (define.ts), and checked by the same validator:
  *
  *   defineInnerTool({ name, title, description, input, output?,
- *                     annotations, aliases?, retired?, synonyms?, rules? })
+ *                     annotations, aliases?, retired?, dropped?, synonyms?,
+ *                     rules? })
  *
  * They are not served at /mcp: the gateway reaches them through execute
  * and run_code, a wrapper's program through its calls, and each family runs
@@ -39,7 +41,7 @@ import { placeholdersFor, type ValidateOptions } from "./validate"
  * What is PCP's here: `check` takes PCP's placeholders (a kept result's
  * handle anywhere a string goes unless `handles` is false, a secret where
  * `secretAt` lets one in), a refusal carries its code under "gg.pcp" with,
- * for browser_busy, when to try again (`retryAfterMs`), and a PcpError a
+ * for browser_busy and rate_limited, when to try again (`retryAfterMs`), and a PcpError a
  * run threw is a refusal (`refusalOf`).
  */
 
@@ -71,18 +73,43 @@ export type InnerTool<I extends AnyObject = AnyObject> = Omit<
    * then zod's refinements. The arguments as the tool reads them, or every
    * problem in PCP's words.
    */
-  check(args: unknown, options?: CheckOptions): ArgumentCheck<z.output<I>>
+  check(
+    args: unknown,
+    options?: CheckOptions,
+  ): ArgumentCheck<z.output<I>> & {
+    /** The arguments given that the tool no longer takes (dropped.ts). */
+    dropped?: string[]
+  }
+  dropped?: DroppedArguments
 }
 
 export function defineInnerTool<I extends AnyObject>(
-  spec: InnerToolSpec<I>,
+  spec: InnerToolSpec<I> & { dropped?: DroppedArguments },
 ): InnerTool<I> {
   const tool = kitDefineInnerTool(spec)
 
   return {
     ...tool,
-    check: (args, options = {}) =>
-      tool.check(args, { placeholders: placeholdersFor(options) }),
+    ...(spec.dropped ? { dropped: spec.dropped } : {}),
+    check: (args, options = {}) => {
+      const kept = withoutDropped(
+        args !== null && typeof args === "object" && !Array.isArray(args)
+          ? (args as Record<string, unknown>)
+          : {},
+        spec.dropped,
+      )
+      const checked = tool.check(kept.args, {
+        placeholders: placeholdersFor(options),
+      })
+
+      return kept.names.length === 0
+        ? checked
+        : {
+            ...checked,
+            notes: [...kept.notes, ...checked.notes],
+            dropped: kept.names,
+          }
+    },
   }
 }
 
@@ -98,23 +125,9 @@ export function familyError(
 ): CallToolResult {
   const result = kitFamilyError(message, code, { hint, notes, meta: PCP_META })
 
-  if (retryAfterMs === undefined) {
-    return result
-  }
-
-  const error = result._meta?.[ERROR_META_KEY] as
-    Record<string, unknown> | undefined
-
-  return {
-    ...result,
-    _meta: {
-      ...result._meta,
-      [ERROR_META_KEY]: {
-        ...error,
-        retryAfterMs: Math.max(0, Math.round(retryAfterMs)),
-      },
-    },
-  }
+  return retryAfterMs === undefined
+    ? result
+    : withRetryAfter(result, retryAfterMs)
 }
 
 /** Arguments that do not fit: every problem, and that nothing was done. */
@@ -149,7 +162,12 @@ export function refusalOf(
 
   return error.code === "validation"
     ? argumentsResult(label, [error.message], { notes })
-    : familyError(error.message, pcpErrorCode(error), { notes })
+    : familyError(error.message, pcpErrorCode(error), {
+        notes,
+        ...(error instanceof RateLimitedError
+          ? { retryAfterMs: error.retryAfterMs }
+          : {}),
+      })
 }
 
 /**

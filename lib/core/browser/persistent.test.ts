@@ -217,8 +217,11 @@ describe.skipIf(!executable)(
       expect(tab.page.context()).toBe(vault().persistent!.context)
 
       // A link the page follows to another site stays where the tab is.
-      await tab.page.click("#out")
-      await tab.page.waitForURL(`${api.origin}/linked`)
+      // The test's own limit is the one that counts, not the page's for an
+      // action (ACTION_TIMEOUT_MS): a click waits for Chromium to draw, which
+      // takes it seconds on a busy machine.
+      await tab.page.click("#out", { timeout: 0 })
+      await tab.page.waitForURL(`${api.origin}/linked`, { timeout: 0 })
       expect(tab.persistent).toBe(true)
 
       await ownerNavigate(ctx, tab.id, {

@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { deviceChannel, reportSay } from "@/lib/core/voice/channel"
+import { chatReport } from "@/lib/core/voice/chat"
 import { sayIdOf, voiceIdOf } from "@/lib/core/voice/route-params"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -23,6 +24,17 @@ export const POST = voiceRoute(
       voiceIdOf(params.voice_id),
       { create: false },
     )
-    reportSay(channel, sayIdOf(params.say_id), body.state)
+    const sayId = sayIdOf(params.say_id)
+    const ofChat = chatReport(
+      scope.ctx,
+      channel,
+      sayId,
+      body.state,
+      body.spoken_chars,
+    )
+    // A chat's line from before PCP restarted is only in the chat.
+    if (!ofChat || channel.says.has(sayId)) {
+      reportSay(channel, sayId, body.state)
+    }
   },
 )

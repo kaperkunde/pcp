@@ -2,6 +2,8 @@ import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
 import { deviceChannel } from "@/lib/core/voice/channel"
+import { cleanPrompt, leaving, startChat } from "@/lib/core/voice/chat"
+import { isChatGateway } from "@/lib/core/voice/chat-kinds"
 import { DEVICE_GROUPS } from "@/lib/core/voice/device/catalogue"
 import { VoiceError } from "@/lib/core/voice/errors"
 import {
@@ -13,6 +15,7 @@ import {
 } from "@/lib/core/voice/ids"
 import {
   DEFAULT_LISTED_SESSIONS,
+  MAX_CHAT_PROMPT_CHARS,
   MAX_LISTED_SESSIONS,
 } from "@/lib/core/voice/limits"
 import { providerIn } from "@/lib/core/voice/route-params"
@@ -26,7 +29,8 @@ export const dynamic = "force-dynamic"
 
 const START = z.object({
   voice_id: z.string().regex(VOICE_ID),
-  repo: REPO,
+  // Null: a session without a repository, or a plain chat, which has none.
+  repo: REPO.nullable(),
   branch: line(200).nullable(),
   title: line(200).nullable(),
   lang: z.enum(["en", "nl"]),
@@ -47,6 +51,8 @@ const START = z.object({
   // The app's id for this switch to a new session, on a call that has one.
   switch_id: SWITCH_ID.nullish(),
   handover: z.boolean().optional(),
+  // The owner's own instructions, for a plain chat only.
+  system_prompt: z.string().max(MAX_CHAT_PROMPT_CHARS).nullish(),
 })
 
 /** The open sessions, at `?provider=` or at every sessions service. */
@@ -76,24 +82,50 @@ export const POST = voiceRoute({ body: START }, async (scope, body) => {
   watchApprovals()
   const { voice_id: voiceId } = body
   const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
-  const start = startSession(scope, {
-    voiceId,
-    repo: body.repo,
-    branch: body.branch,
-    title: body.title,
-    lang: body.lang,
-    expressive: body.expressive,
-    voiceTags: body.voice_tags,
-    canShow: body.show,
-    fillsIn: body.fills_in,
-    firstLine: body.first_line,
-    deviceTools: body.device_tools,
-    provider: body.provider,
-    model: body.model,
-    environmentId: body.environment_id,
-    switchId: body.switch_id,
-    wantsHandover: body.handover,
-  })
+
+  if (isChatGateway(body.provider)) {
+    const { provider } = body
+    const chat = leaving(scope.ctx, channel, () =>
+      startChat(scope, {
+        voiceId,
+        provider,
+        model: body.model ?? null,
+        prompt: cleanPrompt(body.system_prompt),
+        lang: body.lang,
+        canShow: body.show,
+        firstLine: body.first_line,
+        switchId: body.switch_id ?? null,
+        wantsHandover: body.handover,
+      }),
+    )
+
+    try {
+      return Response.json(await chat, { status: 201 })
+    } finally {
+      await tellGuests(scope, channel)
+    }
+  }
+
+  const start = leaving(scope.ctx, channel, () =>
+    startSession(scope, {
+      voiceId,
+      repo: body.repo,
+      branch: body.branch,
+      title: body.title,
+      lang: body.lang,
+      expressive: body.expressive,
+      voiceTags: body.voice_tags,
+      canShow: body.show,
+      fillsIn: body.fills_in,
+      firstLine: body.first_line,
+      deviceTools: body.device_tools,
+      provider: body.provider,
+      model: body.model,
+      environmentId: body.environment_id,
+      switchId: body.switch_id,
+      wantsHandover: body.handover,
+    }),
+  )
 
   try {
     return Response.json(await start, { status: 201 })

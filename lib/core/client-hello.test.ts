@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 
-import { clientHello, clientSeen, requestClient } from "./client-hello"
+import {
+  clientHello,
+  clientSeen,
+  mayAskInstructions,
+  requestClient,
+} from "./client-hello"
 
 const initialize = {
   jsonrpc: "2.0",
@@ -284,5 +289,25 @@ describe("requestClient", () => {
       labels: { "x-anthropic-client": "claude-ai" },
     })
     expect(JSON.stringify(seen)).not.toContain("pcp_secret")
+  })
+})
+
+describe("mayAskInstructions", () => {
+  const body = (method: string) => JSON.stringify({ jsonrpc: "2.0", method })
+
+  it("rules out only the messages whose answer never carries them", () => {
+    for (const method of ["initialize", "server/discover", "something/new"]) {
+      expect(mayAskInstructions(body(method))).toBe(true)
+    }
+    expect(mayAskInstructions("not json")).toBe(true)
+
+    for (const method of [
+      "tools/call",
+      "tools/list",
+      "ping",
+      "notifications/initialized",
+    ]) {
+      expect(mayAskInstructions(body(method))).toBe(false)
+    }
   })
 })

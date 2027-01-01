@@ -2,7 +2,10 @@ import type { VaultContext } from "../context"
 import { createEndpoint } from "../endpoints"
 import { createSecret } from "../secrets"
 
-/** For the tests: an API endpoint of the owner's with a speech operation. */
+/**
+ * For the tests: an API endpoint of the owner's with a speech operation, or
+ * another one (`path`).
+ */
 export async function speechEndpointFixture(
   ctx: VaultContext,
   over: Partial<Parameters<typeof createEndpoint>[1]> & {

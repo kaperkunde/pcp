@@ -81,6 +81,14 @@ import {
   runSkillCommand,
   setTokenSkills,
 } from "./skills"
+import { addChatGateway, readChatGateways } from "./voice/chat-config"
+import {
+  addChat,
+  chatIdOf,
+  type ChatRecord,
+  readChat,
+} from "./voice/chat-store"
+import { newVoiceId } from "./voice/ids"
 import { saveWrapperByOwner } from "./wrappers/admin"
 import { createSshExit, writeExitAccess } from "./exits/exits"
 import { createSshServer } from "./ssh/hosts"
@@ -1245,6 +1253,53 @@ describe("restoring", { timeout: 60_000 }, () => {
     )
     expect(await db().agentToolRule.count()).toBe(0)
     expect(await readToolInstructions(ctx, serverId, "alpha")).toBeNull()
+  })
+
+  it("carries plain voice chats and their gateways, and restores a file from before them as none", async () => {
+    const { ctx } = await populate()
+    const { id: secretId } = await createSecret(ctx, {
+      name: "Chat key",
+      value: "sk-chat-0123456789",
+    })
+    const gateway = await addChatGateway(ctx, { kind: "orq", secretId })
+    const voiceId = newVoiceId()
+    const record: ChatRecord = {
+      gateway: gateway.id,
+      model: "small-1",
+      prompt: "You are Bo.",
+      firstLine: false,
+      lang: "en",
+      taken: [["t1", 1]],
+      due: null,
+      entries: [{ by: "owner", id: "t1", n: 1, text: "My cat is Mia." }],
+    }
+    const chatId = chatIdOf(ctx, voiceId, null)
+    await addChat(ctx, voiceId, chatId, record)
+    const before = await db().voiceChat.findMany()
+
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    const { payload: read } = await readExport(file, EXPORT_PASSWORD)
+    await restoreExport(
+      read,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await db().voiceChat.findMany()).toEqual(before)
+    expect(await readChatGateways(ctx)).toEqual([gateway])
+    expect((await readChat(ctx, voiceId, chatId))?.record).toEqual(record)
+
+    const older = structuredClone(await openRaw(file, EXPORT_PASSWORD))
+    delete (older.tables as Record<string, unknown>).voiceChats
+    const { payload: old } = await readExport(
+      await encodeExport(older, EXPORT_PASSWORD),
+      EXPORT_PASSWORD,
+    )
+    await restoreExport(
+      old,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await db().voiceChat.count()).toBe(0)
   })
 
   it("carries a store's key and index but never its files, and restores a file from before stores", async () => {

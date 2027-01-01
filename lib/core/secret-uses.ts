@@ -11,6 +11,7 @@ import { readDefinition } from "./wrappers/definition"
 import { readRepoState } from "./repos/store"
 import { readEmbeddingsConfig } from "./embeddings/config"
 import { readSupportConfig } from "./support/config"
+import { readChatGateways } from "./voice/chat-config"
 import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig } from "./websearch/config"
 import {
@@ -96,6 +97,11 @@ export const SETTING_USES = {
   },
   support: { id: "setting:support", name: "Support", slug: "support" },
   voice: { id: "setting:voice", name: "Voice", slug: "settings/voice" },
+  voiceChats: {
+    id: "setting:voiceChats",
+    name: "Voice chats",
+    slug: "settings/voice",
+  },
 } as const
 
 export type SettingWithSecret = keyof typeof SETTING_USES
@@ -108,23 +114,24 @@ function settingUse(setting: SettingWithSecret): SecretUse {
 
 /**
  * The secrets each of the owner's settings sends now, by setting (voice has
- * one for each provider, the only ones a phone may be handed): read
+ * one for each provider, the only ones a phone may be handed, and its chats
+ * one for each gateway, which PCP alone sends): read
  * through each area's own reader, so a value that does not read sends
  * nothing.
  */
 async function settingSecrets(
   ctx: VaultContext,
 ): Promise<Array<[SettingWithSecret, string]>> {
-  const [agent, vision, search, embeddings, support, voice] = await Promise.all(
-    [
+  const [agent, vision, search, embeddings, support, voice, chats] =
+    await Promise.all([
       readAgentConfig(ctx),
       readVisionConfig(ctx),
       readWebSearchConfig(ctx),
       readEmbeddingsConfig(ctx),
       readSupportConfig(ctx),
       readVoiceProviders(ctx),
-    ],
-  )
+      readChatGateways(ctx),
+    ])
   const found: Array<[SettingWithSecret, string | null | undefined]> = [
     ["aiAgent", agent?.secretId],
     ["imageVision", vision?.secretId],
@@ -136,6 +143,10 @@ async function settingSecrets(
     ["support", support.direct?.secretId],
     ...voice.map((one): [SettingWithSecret, string | undefined] => [
       "voice",
+      one.secretId,
+    ]),
+    ...chats.map((one): [SettingWithSecret, string] => [
+      "voiceChats",
       one.secretId,
     ]),
   ]

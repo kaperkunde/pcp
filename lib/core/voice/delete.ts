@@ -3,6 +3,8 @@ import { db } from "../db"
 import { openRequestTool } from "../level-names"
 import { closePendingRequests } from "../permission-close"
 import { readArgsOf, withdrawPermission } from "../permissions"
+import { isChat } from "./chat-kinds"
+import { deleteChats } from "./chat-store"
 import { deleteChannel, type SessionRef, shownElsewhere } from "./channel"
 import type { VoiceScope } from "./device-token"
 import { VoiceError } from "./errors"
@@ -22,9 +24,9 @@ import {
  * Deleting voice conversations for good, for the owner's phone alone
  * (POST /conversations/delete; no tool does it). First what PCP keeps: the
  * channel with its turns, lines, status and waiting words (channel.ts), the
- * files the owner sent along (files.ts), and the phone's requests that carry
+ * plain chats (chat-store.ts), the files the owner sent along (files.ts), and the phone's requests that carry
  * them. Then the sessions it started, which
- * their service deletes or, where it cannot, archives; what does not go is
+ * their service deletes or, where it or the host cannot, archives; what does not go is
  * named in `left` and never keeps the rest from going. A session that was
  * there before the call and was only joined stays as it is (`kept`). Any
  * phone of the owner's may delete a conversation of another one. All of it
@@ -96,6 +98,7 @@ async function finish(
 ): Promise<Deleted> {
   const { voice_id: voiceId } = input
   await deleteVoiceFiles(scope.ctx, voiceId)
+  const chats = await deleteChats(scope.ctx, voiceId)
   const started = open ? await startedSessions(scope, open.channel) : []
   const sessions = new Map<string, SessionRef & { keep: boolean }>()
   const add = (sessionId: string, provider: string | null, keep: boolean) => {
@@ -114,6 +117,7 @@ async function finish(
   for (const each of started) {
     if (!(each instanceof VoiceError)) add(each.sessionId, each.provider, false)
   }
+  for (const id of chats) add(id, null, false)
   for (const id of open?.channel.guests ?? []) add(id, null, true)
   for (const each of sessions.values()) {
     each.keep ||= await wasJoined(scope.ctx, voiceId, each.sessionId)
@@ -161,9 +165,12 @@ async function finish(
 
   const removals = await Promise.all([
     ...[...sessions.values()].map((each): Removal | Promise<Removal> =>
-      each.keep
-        ? { result: "kept", session_id: each.sessionId }
-        : removeSession(scope, each),
+      // A plain chat is PCP's own, and gone by now (chat-store.ts).
+      isChat(each.sessionId)
+        ? { result: "deleted", session_id: each.sessionId }
+        : each.keep
+          ? { result: "kept", session_id: each.sessionId }
+          : removeSession(scope, each),
     ),
     ...started.flatMap((each) =>
       each instanceof VoiceError ? [asLeft(each, null)] : [],

@@ -14,7 +14,10 @@ import { conversationId } from "./sessions"
  * weaker both ways: a client that connects again gets a new one in the same
  * conversation, and one app may use one for several. So a request of another
  * connection is never hidden, only told as perhaps another session's. A
- * subagent uses its parent's connection, and counts as its parent.
+ * subagent uses its parent's connection, and counts as its parent; one that
+ * has a connection or handle of its own counts as its parent once it passes
+ * the helper handle that one made for it (session-handle.ts), and its requests
+ * keep which helper asked.
  *
  * It decides what is told to whom. It decides what a token may do in one
  * place only, "Allow for this session" (allowances.ts), which lifts an ask
@@ -59,13 +62,38 @@ export type AskingClient = {
 }
 
 /**
+ * The session a request's handle stands for, a helper's the one it helps;
+ * null where it passed none.
+ */
+export function handleAsker(client: AskingClient | undefined): Asker {
+  const session = client?.session
+
+  return session
+    ? (session.helper?.of ?? `${SESSION}${session.hash.slice(0, HASH_CHARS)}`)
+    : null
+}
+
+/** Which helper of its session a request comes from; undefined for none. */
+export function helperOf(
+  client: AskingClient | undefined,
+): AskingHelper | undefined {
+  const session = client?.session
+
+  return session?.helper
+    ? { id: session.hash.slice(0, HASH_CHARS), name: session.helper.name }
+    : undefined
+}
+
+/** A helper as a request keeps it: its handle's hash, and its name. */
+export type AskingHelper = { id: string; name: string }
+
+/**
  * The asker of a request, by the surest thing it shows: the conversation its
- * client names (detect.ts then reads no handle), its handle, its connection.
+ * client names (detect.ts then reads no handle but a helper's, which goes
+ * first), its handle, its connection.
  */
 export function askerOfClient(client: AskingClient | undefined): Asker {
-  return client?.session
-    ? `${SESSION}${client.session.hash.slice(0, HASH_CHARS)}`
-    : askerOf(client?.sessionKey)
+  return handleAsker(client) ?? askerOf(client?.sessionKey)
 }
 
 /** Whether an asker is one session and no other: what a grant may be given to. */
@@ -76,12 +104,39 @@ export function isOneSession(asker: Asker | undefined): asker is string {
 /**
  * How a request stands to the client a call comes from: its own by the
  * handle or by the connection, as a session may have asked before it had
- * its handle, or left it out.
+ * its handle, or left it out. To a session all its helpers ask is its own;
+ * to a helper only what it asked itself is, and the rest is another's.
  */
-export function whoseOfClient(client: AskingClient, asker: Asker): Whose {
+export function whoseOfClient(
+  client: AskingClient,
+  asker: Asker,
+  /** The helper that asked, where one did. */
+  by?: AskingHelper | null,
+): Whose {
+  const helper = helperOf(client)
+
+  if (helper) {
+    const found = whose(askerOfClient(client), asker)
+    return found === "own" && by?.id !== helper.id ? "apart" : found
+  }
+
   return whose(askerOf(client.sessionKey), asker) === "own"
     ? "own"
     : whose(askerOfClient(client), asker)
+}
+
+/**
+ * The same where each side may be known by more than one thing (its handle
+ * and its connection): one that fits makes it its own, then what tells them
+ * apart counts, the surest first.
+ */
+export function whoseOfAny(session: Asker[], askers: Asker[]): Whose {
+  const found = session.flatMap((one) => askers.map((by) => whose(one, by)))
+
+  return (
+    (["own", "other", "apart"] as const).find((each) => found.includes(each)) ??
+    "unknown"
+  )
 }
 
 export function whose(session: Asker, asker: Asker): Whose {

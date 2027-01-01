@@ -5,9 +5,7 @@ import { MAX_PAGE_DAYS, MAX_PAGE_TITLE_CHARS } from "../pages/limits"
 import { defineInnerTool, exactlyOne, type InnerTool } from "../tools/family"
 import {
   DEFAULT_FIND_RESULTS,
-  DEFAULT_STORE_LINK_DOWNLOADS,
   DEFAULT_STORE_LINK_MINUTES,
-  MAX_STORE_LINK_DOWNLOADS,
   MAX_STORE_LINK_MINUTES,
   MIN_STORE_LINK_MINUTES,
   MAX_FIND_RESULTS,
@@ -150,16 +148,12 @@ const shareFile = defineInnerTool({
       .describe(
         `How long the link works, in minutes; ${DEFAULT_STORE_LINK_MINUTES} by default, at most ${MAX_STORE_LINK_MINUTES} (a week).`,
       ),
-    max_downloads: z
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_STORE_LINK_DOWNLOADS)
-      .optional()
-      .describe(
-        `How many times it serves the whole file (a range counts what it reads); ${DEFAULT_STORE_LINK_DOWNLOADS} by default.`,
-      ),
   }),
+  // For one release (docs/breaking-changes.md).
+  dropped: {
+    max_downloads:
+      "a link has no download limit, only its time (expires_in_minutes)",
+  },
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -358,7 +352,7 @@ export function storageTools({
     list_folder: `Lists the files and folders in ${where}, or a folder inside it: each one's name, path, type, size and when it changed, folders first. Paths are relative to the top of the folder; nothing outside it is reached.${kept}`,
     find_files: `Finds files and folders by name in ${where} (or a folder inside it) and every folder under it, with * and ? in the name. Answers with each match's path, size and when it changed. Symbolic links are not followed.`,
     get_file: `Gets one file from ${where} as a kept result's handle, {"$result": "<id>"}, to pass on whole to another tool (send_email's attachments, save_file on another folder, an API's file field) without reading it yourself; a text file's start comes back as text too. A file larger than PCP keeps is refused.`,
-    share_file: `Shares one file of ${where}, by a public download link anyone holding it can use, for as long and as many downloads as asked (an hour and ${DEFAULT_STORE_LINK_DOWNLOADS} by default, at most a week): to send a file to someone, or open it on another device. The link holds the key to that one file and nothing else; a file of PCP's own store is read in place and the link ends when it is changed or deleted, one elsewhere is copied when shared. Only for a token the owner lets move files by link.`,
+    share_file: `Shares one file of ${where}, by a public download link anyone holding it can use, for as long as asked (an hour by default, at most a week): to send a file to someone, or open it on another device. The link holds the key to that one file and nothing else; a file of PCP's own store is read in place and the link ends when it is changed or deleted, one elsewhere is copied when shared. Only for a token the owner lets move files by link.`,
     publish_page: `Publishes a web page from ${where} at a public link anyone holding it can open: an .html file, a folder with an index.html, or a .zip of one, copied as it is now. Only for a token the owner lets move files by link.`,
     save_file: `Saves a file in ${where}: a kept result's handle (file, {"$result": "<id>"}: a mail attachment\'s "result" handle, a scan, a converted document) or text. It is written whole before it takes its name, so a file is never half there. A file already there is replaced only with overwrite: true.${kept}`,
     make_folder: `Makes a folder in ${where}, with parents: true also the folders above it. A folder already there is left as it is.`,

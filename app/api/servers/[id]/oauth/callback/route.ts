@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation"
 
-import { isPcpError } from "@/lib/core/errors"
-import { finishOAuth } from "@/lib/core/oauth"
+import { failedSignInPage, finishOAuth } from "@/lib/core/oauth"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireSession } from "@/lib/server/session"
 
@@ -26,11 +25,8 @@ export async function GET(
       serverId: id,
     })
   } catch (error) {
-    const message = isPcpError(error)
-      ? error.message
-      : `Could not finish the connection: ${error instanceof Error ? error.message : String(error)}`
     console.error("[oauth] callback failed", { id, error })
-    destination = `/servers/${id}?error=${encodeURIComponent(message.slice(0, 300))}`
+    destination = failedSignInPage(id, error)
   }
 
   redirect(destination)

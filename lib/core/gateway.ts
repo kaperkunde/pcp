@@ -65,6 +65,7 @@ import {
   type AnswerShape,
 } from "./answers"
 import { resultKeepers } from "./tool-results"
+import { requireUnderLimit } from "./call-limit"
 import { invalid, isPcpError, passOnlyMessage } from "./errors"
 import { maskKeptResult, maskKeptText } from "./kept-masks"
 import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
@@ -213,7 +214,6 @@ import {
 import { MAX_PATCH_OPERATIONS } from "./openapi/limits"
 import { ANSWERED_WINDOW_MS, MAX_ANSWERED_NOTED } from "./permission-rules"
 import type { SchemaProblem } from "./openapi/lint"
-import { checkRateLimit } from "@kaperkunde/security"
 import {
   appendRequestLog,
   noteOwnerAsked,
@@ -618,10 +618,18 @@ import {
   noteMemoryRead,
   noteMirrored,
   noteSeen,
+  sessionStartedAt,
   takeMemoryReminder,
   takeMirror,
 } from "./clients/sessions"
-import { makeSessionHandle, MAX_SESSION_CHARS } from "./clients/session-handle"
+import {
+  helperName,
+  makeHelperHandle,
+  makeSessionHandle,
+  MAX_HELPER_NAME_CHARS,
+  MAX_SESSION_CHARS,
+} from "./clients/session-handle"
+import { askerOfClient, isOneSession } from "./clients/askers"
 import {
   defineTool,
   type LogNames,
@@ -659,6 +667,7 @@ import {
   type ServeHooks,
 } from "./tools/serve"
 import { answerHint } from "./tools/answer-hint"
+import type { DroppedArguments } from "./tools/dropped"
 import {
   GUARD_NEVER,
   GUARD_READS,
@@ -1127,7 +1136,7 @@ export function buildInstructions(
   return [
     ...lead,
     `PCP is a gateway to the owner's MCP servers, APIs, mail and calendar accounts. Tool names are not listed here: ${discovery(hasSkills, memories !== null)} For the owner's tools execute_* take no server or tool name, only the call_handle, and check the arguments before anything runs. Refer to tools as server/tool.`,
-    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")} withdraw_request takes back a request you no longer need. A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${blockedFetchRule()}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
+    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")} withdraw_request takes back a request you no longer need. ${HELPER_RULE} A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${blockedFetchRule()}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
     'An answer too long to pass on whole ends with a result id: read_result reads all of it, a slice at a time. Files and long values in an answer come back as handles, {"$result": "<id>", …}: pass one as it is in any later call\'s arguments, or as a send_email or create_draft attachment, and PCP puts the value there, so it never has to pass through you.',
     "Servers:",
     ...lines,
@@ -1154,7 +1163,11 @@ export const MEMORY_REMINDER = `Owner's rules: call search with no arguments fir
 /** What search says a session handle (clients/session-handle.ts) stands after. */
 export const SESSION_HANDLE_LEAD = "Session handle of this conversation:"
 /** And what to do with it. */
-const SESSION_HANDLE_RULE = `Pass it as session with every later search, execute_* and run_* call, so the owner can allow a tool for this conversation alone; keep the first you got. Never show, save or share it. If you lose it, a search without session gives a new one.`
+const SESSION_HANDLE_RULE = `Pass it as session with every later search, execute_* and run_* call, so the owner can allow a tool for this conversation alone; keep the first you got. Never show, save or share it; a helper (subagent) gets its own from make_helper_handle. If you lose it, a search without session gives a new one.`
+
+/** How a session hands work to a helper so that PCP knows it as its own. */
+const HELPER_RULE =
+  "Before you hand work that uses PCP to a helper (a subagent), make it a handle with make_helper_handle and have it pass that as session with every call: its requests then count as yours, and what the owner allows for this session covers it."
 
 /** What the instructions' key rules stand under where they are repeated. */
 export const MIRRORED_LEAD =
@@ -1184,6 +1197,7 @@ export function keyRules({
     `- To use the owner's tools, ${discovery(skills, memories)}`,
     `- The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")}`,
     "- An answer too long to pass on whole ends with a result id: read_result reads the rest, a slice at a time.",
+    `- ${HELPER_RULE}`,
     `- ${SET_UP_RULE}`,
     `- ${SERVICE_RULE}`,
     ...(fetch ? [`- ${blockedFetchRule()}`] : []),
@@ -1378,11 +1392,6 @@ function failure(
   return toolError(value, { code, ...(logAs ? { logAs } : {}) })
 }
 
-/** A refusal for too many calls of one kind in a short time. */
-function tooManyCalls(value: string): Outcome {
-  return toolError(value, { code: "rate_limited" })
-}
-
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
 
 /** Pictures by their first bytes: what view_image shows as it is. */
@@ -1524,7 +1533,14 @@ export function buildGatewayServer(
     runTiming = {},
     exitNames = [],
     ownTiers = {},
+    instructions = true,
   }: {
+    /**
+     * Whether the request may answer with the instructions
+     * (client-hello.ts mayAskInstructions). They count every server's tools,
+     * which opens them all, so a request that never shows them leaves them out.
+     */
+    instructions?: boolean
     /**
      * The owner's tiers for PCP's own tools (tool-tiers.ts
      * readOwnToolTiers), which the annotations each one advertises follow.
@@ -1564,9 +1580,9 @@ export function buildGatewayServer(
       version: PCP_VERSION,
       icons: gatewayIcons(scope.publicUrl),
     },
-    {
-      instructions: tokenInstructions(scope, servers, memories, skills),
-    },
+    instructions
+      ? { instructions: tokenInstructions(scope, servers, memories, skills) }
+      : {},
   )
 
   const slugs = servers.map((entry) => entry.slug)
@@ -1815,9 +1831,12 @@ export function buildGatewayServer(
     // A call may answer before it is done, when the owner speaks to its
     // session on a voice call (calls/early.ts). speak, listen and ask are
     // that conversation itself, and search is short and may hand out a session
-    // handle, which is never stored: an early answer's result is.
+    // handle, which is never stored: an early answer's result is. So may
+    // make_helper_handle.
     release: ({ entry, routed, args, signal }, run) =>
-      entry.name === "search" || VOICE_TOOLS.has(routed?.name ?? "")
+      entry.name === "search" ||
+      routed?.name === "make_helper_handle" ||
+      VOICE_TOOLS.has(routed?.name ?? "")
         ? run(signal)
         : serveReleasable(
             scope,
@@ -1989,7 +2008,7 @@ export function buildGatewayServer(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     I extends z.ZodObject<any>,
   >(
-    spec: ToolSpec<I> & { guard?: OwnGuard },
+    spec: ToolSpec<I> & { guard?: OwnGuard; dropped?: DroppedArguments },
     { entry = false, dispatch }: { entry?: boolean; dispatch?: Dispatch } = {},
   ) => {
     // The owner's tier for it, when they chose one, is what it advertises.
@@ -2182,7 +2201,7 @@ export function buildGatewayServer(
     .string()
     .max(MAX_SESSION_CHARS)
     .optional()
-    .describe('This conversation\'s session handle ("ps_…"), from search.')
+    .describe('Your session handle ("ps_…"), from search or handed to you.')
 
   /** What one search takes. */
   const searchItem = {
@@ -6104,7 +6123,7 @@ export function buildGatewayServer(
     get_file:
       'Get a file as a handle: one file of a store as a kept result\'s handle, {"$result": "<id>"}, to pass on whole to another tool (send_email\'s attachments, save_file, an API\'s file field) without reading it yourself; a text file\'s start comes back as text too. To see a picture yourself, pass the handle to view_image (a PDF\'s page: convert_document to "png" first).',
     share_file:
-      "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour and a few downloads by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
+      "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
     publish_page:
       "Publish a web page to share: host an HTML file, a folder with an index.html or a .zip of one from a store at a public link (a random address on the owner's PCP) that anyone holding it can open with no sign-in, until the owner removes it or it expires. Put the files in a store first (save_file, or receive_file with a store). Links between its files must be relative (app.js, not /app.js). Its scripts run, and can ask for the visitor's location; it has no cookies or localStorage, and sends no Referer, which some map tile servers require.",
     save_file:
@@ -6147,6 +6166,7 @@ export function buildGatewayServer(
           ),
       }),
       annotations: inner.annotations,
+      ...(inner.dropped ? { dropped: inner.dropped } : {}),
       guard: GUARD_NEVER.store,
       // save_file given a whole get_attachment answer: the handle inside it.
       invalidHint: answerHint,
@@ -6170,7 +6190,7 @@ export function buildGatewayServer(
   register({
     name: "check_permission",
     title: "Check a permission request",
-    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour; another session using the same access may have asked some, said apart.`,
+    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour; those a helper of yours asked are named as its, and ones another session using the same access may have asked are said apart.`,
     input: z
       .object({
         id: z
@@ -6244,6 +6264,8 @@ export function buildGatewayServer(
             asked: z.string(),
             /** Asked in this session; false when another may have. */
             own: z.boolean(),
+            /** The helper of this session that asked, by its name. */
+            helper: z.string().optional(),
           }),
         ),
         /** Those the owner answered in the last hour, newest first. */
@@ -6257,6 +6279,8 @@ export function buildGatewayServer(
             outcome: z.string(),
             /** Asked in this session; false when another may have. */
             own: z.boolean(),
+            /** The helper of this session that asked, by its name. */
+            helper: z.string().optional(),
           }),
         ),
       }),
@@ -6312,6 +6336,7 @@ export function buildGatewayServer(
               url: view.url,
               asked: view.createdAt.toISOString(),
               own: view.own,
+              ...(view.helper ? { helper: view.helper } : {}),
             })),
             answered: answered.map((request) => ({
               id: request.id,
@@ -6321,6 +6346,7 @@ export function buildGatewayServer(
               answered: request.decidedAt.toISOString(),
               outcome: request.outcome,
               own: request.own,
+              ...(request.helper ? { helper: request.helper } : {}),
             })),
           },
           { text: said },
@@ -6334,7 +6360,7 @@ export function buildGatewayServer(
         publicUrl: scope.publicUrl,
         tokenId: scope.tokenId,
       })
-      const another = view && anotherSessionNote(scope, view.askedBy)
+      const another = view && anotherSessionNote(scope, view)
       const result = another ? withLeadNote(checked, another) : checked
 
       const structured = result.structuredContent as
@@ -6377,6 +6403,53 @@ export function buildGatewayServer(
             : {}),
         },
         { text: textOf(result) },
+      )
+    },
+  })
+
+  register({
+    name: "make_helper_handle",
+    title: "Make a helper's handle",
+    description: `Make a helper handle: a session handle for a helper (a subagent) you hand work to, tied to this conversation. Pass your own session handle as session beside tool, unless your app names the conversation itself. Give the helper the handle with its task and have it pass it as session with every search, execute_* and run_* call. Its permission requests then count as this conversation's, told to the owner with the helper's name; "Allow for this session" covers you both; and check_permission with no id lists them for you. It gives no other access. Make one for each helper.`,
+    input: z.object({
+      name: z
+        .string()
+        .min(1)
+        .max(MAX_HELPER_NAME_CHARS)
+        .describe(
+          'What the owner hears it called, in their language: a word or a few for its work, letters and digits only, like "light switches".',
+        ),
+    }),
+    annotations: READS,
+    run: async (args: { name: string }) => {
+      const of = askerOfClient(client)
+
+      if (!client || !isOneSession(of)) {
+        return failure(
+          "PCP cannot tell which conversation this is. Call it again with your own session handle as session, beside tool; a search without session gives you one.",
+          "invalid_arguments",
+        )
+      }
+
+      const name = helperName(args.name)
+
+      if (!name) {
+        return failure(
+          `Give the helper a name of words with letters and digits only, at most ${MAX_HELPER_NAME_CHARS} characters.`,
+          "invalid_arguments",
+        )
+      }
+
+      const handle = makeHelperHandle(scope.ctx.dek, scope.tokenId, {
+        of,
+        name,
+        since:
+          client.session?.since ??
+          new Date(sessionStartedAt(client.sessionKey)),
+      })
+
+      return text(
+        `Handle of your helper "${name}": ${handle}\nGive it to that helper alone, with its task, to pass whole as session with every search, execute_* and run_* call. Keep using your own session handle yourself, and never show or save either.`,
       )
     },
   })
@@ -6835,14 +6908,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: { server: string; limits: LimitsArg; note: string }) {
-      if (
-        !checkRateLimit(`limits-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `limits-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const found = limitedServer(args.server)
 
@@ -7171,14 +7241,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { changes: Record<string, unknown>; note: string }) {
-      if (
-        !checkRateLimit(`settings-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `settings-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await proposeSettingsChange(
         scope.ctx,
@@ -7295,14 +7362,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: SignInChangeArgs) {
-      if (
-        !checkRateLimit(`sign-in-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `sign-in-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const server = bySlug.get(args.server.trim())
 
@@ -7538,14 +7602,11 @@ export function buildGatewayServer(
     annotations: PROPOSES,
     log: serverNamed("server"),
     async run(args: ServiceSettingsArgs) {
-      if (
-        !checkRateLimit(`service-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `service-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const server = serviceNamed(args.server)
 
@@ -7587,14 +7648,11 @@ export function buildGatewayServer(
       serverId: string,
     ) => ReturnType<typeof prepareServerChange | typeof prepareServerRemoval>,
   ) => {
-    if (
-      !checkRateLimit(`server-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-        .allowed
-    ) {
-      return tooManyCalls(
-        "That is a lot of proposals in a short time. Wait a few minutes.",
-      )
-    }
+    requireUnderLimit(
+      `server-propose:${scope.tokenId}`,
+      ACCESS_PROPOSALS,
+      "proposals",
+    )
 
     const found = await serverToChange(given)
 
@@ -7745,14 +7803,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { tokens?: "own" | "all"; reason: string }) {
-      if (
-        !checkRateLimit(`sites-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `sites-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await prepareMetSitesClear(scope.ctx, scope.tokenId, args)
 
@@ -8350,7 +8405,7 @@ export function buildGatewayServer(
       name: "share_result",
       title: "Download a kept file by link",
       description:
-        'Share a kept file to your computer, to store, move or download a file there: a download link your own computer (a sandbox or terminal you run commands in) fetches a file or text PCP keeps for you from, so its bytes never pass through you: a handle\'s {"$result": id} from any answer (a browser download, a mail attachment, a long answer). Answers with the link and a curl command to run. The link works for an hour, for a few downloads; anyone holding it can use it, so run it rather than passing it on.',
+        'Share a kept file to your computer, to store, move or download a file there: a download link your own computer (a sandbox or terminal you run commands in) fetches a file or text PCP keeps for you from, so its bytes never pass through you: a handle\'s {"$result": id} from any answer (a browser download, a mail attachment, a long answer). Answers with the link and a curl command to run. The link works for an hour; anyone holding it can use it, so run it rather than passing it on.',
       input: z.object({
         id: z
           .string()
@@ -8364,7 +8419,6 @@ export function buildGatewayServer(
         type: z.string(),
         size: z.number(),
         expiresAt: z.string(),
-        downloads: z.number(),
         curl: z.string(),
       }),
       annotations: {
@@ -8400,7 +8454,6 @@ export function buildGatewayServer(
           type: link.mediaType,
           size: link.size,
           expiresAt: link.expiresAt.toISOString(),
-          downloads: link.maxUses,
           curl: `curl -fsSL -o ${shellWord(link.name ?? "file")} ${shellWord(link.url)}`,
         })
       },
@@ -9227,16 +9280,11 @@ export function buildGatewayServer(
       const proposedLimits = sameLimits(own, {}) ? null : own
 
       if (kind === "service") {
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         // Only an SSH server this token sees: the owner's other machines
         // are not its to name.
@@ -9615,16 +9663,11 @@ export function buildGatewayServer(
       if (isApi) {
         // Reading a large schema is real work, and every call leaves a
         // request row behind until the owner answers.
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of API registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "API registrations",
+        )
 
         const authHeaderNames =
           authType === "basic"
@@ -9700,16 +9743,11 @@ export function buildGatewayServer(
       } else if (isMailRegistrationKind(kind)) {
         // The look at a JMAP address is a request PCP makes for the
         // assistant: it shares the budget of the other registrations.
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         const mailFrom = args.mail_from?.trim()
           ? parseRecipient(args.mail_from, "The mail_from address").email
@@ -9762,16 +9800,11 @@ export function buildGatewayServer(
           },
         }
       } else if (kind === "caldav") {
-        if (
-          !checkRateLimit(
-            `endpoint-register:${scope.tokenId}`,
-            ENDPOINT_CHANGES,
-          ).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of registrations in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-register:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "registrations",
+        )
 
         const url = validateCalDavUrl(args.url!)
         // http:// only for a server on the owner's own network.
@@ -9927,14 +9960,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: { changes: AccessChange[]; phone?: string }) {
-      if (
-        !checkRateLimit(`access-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `access-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       if (args.phone !== undefined) {
         const { levels, phone } = await resolvePhoneProposal(
@@ -10070,14 +10100,11 @@ export function buildGatewayServer(
       per_value?: boolean
       groups: Array<{ name: string; values: string[] }>
     }) {
-      if (
-        !checkRateLimit(`groups-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-          .allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `groups-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const target = bySlug.get(args.server.trim())
 
@@ -10182,16 +10209,11 @@ export function buildGatewayServer(
     ]),
     annotations: PROPOSES,
     async run(args: TokenGroupProposal) {
-      if (
-        !checkRateLimit(
-          `token-group-propose:${scope.tokenId}`,
-          ACCESS_PROPOSALS,
-        ).allowed
-      ) {
-        return tooManyCalls(
-          "That is a lot of proposals in a short time. Wait a few minutes.",
-        )
-      }
+      requireUnderLimit(
+        `token-group-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
 
       const ask = await proposeTokenGroupChange(scope.ctx, args)
 
@@ -10208,14 +10230,11 @@ export function buildGatewayServer(
   const proposeForToken = async (
     prepare: () => Promise<TokenChangeAsk | null>,
   ) => {
-    if (
-      !checkRateLimit(`token-propose:${scope.tokenId}`, ACCESS_PROPOSALS)
-        .allowed
-    ) {
-      return tooManyCalls(
-        "That is a lot of proposals in a short time. Wait a few minutes.",
-      )
-    }
+    requireUnderLimit(
+      `token-propose:${scope.tokenId}`,
+      ACCESS_PROPOSALS,
+      "proposals",
+    )
 
     const ask = await prepare()
 
@@ -10372,14 +10391,11 @@ export function buildGatewayServer(
       async run(args: { endpoint: string } & Record<string, unknown>) {
         // Reading a large schema and rewriting its tools is real work, so
         // changes are limited per token, apart from the request limit.
-        if (
-          !checkRateLimit(`endpoint-admin:${scope.tokenId}`, ENDPOINT_CHANGES)
-            .allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of endpoint changes in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `endpoint-admin:${scope.tokenId}`,
+          ENDPOINT_CHANGES,
+          "endpoint changes",
+        )
 
         const {
           endpoint,
@@ -10531,12 +10547,15 @@ export function buildGatewayServer(
       propose: () => Promise<
         Parameters<typeof asked>[0] & { kind: "repo_link" }
       >,
-    ) =>
-      checkRateLimit(`repo-propose:${scope.tokenId}`, ACCESS_PROPOSALS).allowed
-        ? asked(await propose())
-        : tooManyCalls(
-            "That is a lot of proposals in a short time. Wait a few minutes.",
-          )
+    ) => {
+      requireUnderLimit(
+        `repo-propose:${scope.tokenId}`,
+        ACCESS_PROPOSALS,
+        "proposals",
+      )
+
+      return asked(await propose())
+    }
 
     register({
       name: "list_repositories",
@@ -10880,12 +10899,12 @@ export function buildGatewayServer(
       "tools[].inputSchema": "input_schema",
       "tools[].outputSchema": "output_schema",
     }
-    const tooMany = () =>
-      tooManyCalls(
-        "That is a lot of wrapper requests in a short time. Wait a few minutes.",
+    const requireWrapperRequest = () =>
+      requireUnderLimit(
+        `wrapper-admin:${scope.tokenId}`,
+        WRAPPER_CHANGES,
+        "wrapper requests",
       )
-    const allowed = () =>
-      checkRateLimit(`wrapper-admin:${scope.tokenId}`, WRAPPER_CHANGES).allowed
 
     register({
       name: "get_wrapper",
@@ -11047,9 +11066,7 @@ export function buildGatewayServer(
         note?: string
         tool_access?: ToolAccessArg
       }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         const {
           definition,
@@ -11192,9 +11209,7 @@ export function buildGatewayServer(
         detach?: boolean
         tool_access?: ToolAccessArg
       }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         const entry = bySlug.get(args.wrapper)
 
@@ -11308,9 +11323,7 @@ export function buildGatewayServer(
       annotations: PROPOSES,
       log: serverNamed("wrapper"),
       async run(args: { wrapper: string }) {
-        if (!allowed()) {
-          return tooMany()
-        }
+        requireWrapperRequest()
 
         if (!bySlug.has(args.wrapper)) {
           return failure(
@@ -11520,12 +11533,11 @@ export function buildGatewayServer(
       // Paths and text stay out of the request log, refusals included.
       quiet: true,
       async run(args: MemoryCommand) {
-        if (
-          isMemoryWrite(args.command) &&
-          !checkRateLimit(`memory:${scope.tokenId}`, MEMORY_WRITES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of memory changes in a short time. Wait a few minutes.",
+        if (isMemoryWrite(args.command)) {
+          requireUnderLimit(
+            `memory:${scope.tokenId}`,
+            MEMORY_WRITES,
+            "memory changes",
           )
         }
 
@@ -11626,13 +11638,11 @@ export function buildGatewayServer(
       // sites an assistant reads is the owner's to see on the token's page.
       quiet: true,
       async run(args: FetchInput) {
-        if (
-          !checkRateLimit(`web_fetch:${scope.tokenId}`, WEB_FETCHES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of web requests in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `web_fetch:${scope.tokenId}`,
+          WEB_FETCHES,
+          "web requests",
+        )
 
         const input = prepareFetch(args)
 
@@ -11772,13 +11782,11 @@ export function buildGatewayServer(
       // The query stays out of the request log, refusals included.
       quiet: true,
       async run(args: SearchInput, ctx) {
-        if (
-          !checkRateLimit(`web_search:${scope.tokenId}`, WEB_SEARCHES).allowed
-        ) {
-          return tooManyCalls(
-            "That is a lot of searches in a short time. Wait a few minutes.",
-          )
-        }
+        requireUnderLimit(
+          `web_search:${scope.tokenId}`,
+          WEB_SEARCHES,
+          "searches",
+        )
 
         const outcome = await runWebSearch(scope.ctx, args, {
           prepare: webSearchProvider,
@@ -12028,13 +12036,11 @@ export function buildGatewayServer(
             },
             ctx,
           ) {
-            if (
-              !checkRateLimit(`run_code:${scope.tokenId}`, CODE_RUNS).allowed
-            ) {
-              return tooManyCalls(
-                "That is a lot of programs in a short time. Wait a few minutes.",
-              )
-            }
+            requireUnderLimit(
+              `run_code:${scope.tokenId}`,
+              CODE_RUNS,
+              "programs",
+            )
 
             const shell = shells.find((name) => name === args.language) as
               SandboxLanguage | undefined
@@ -12595,7 +12601,8 @@ export async function ensureCatalogue(
   let refreshed = false
 
   for (const server of servers) {
-    if (server.tools.length === 0 && server.status === "unknown") {
+    // The status first: reading the tools opens them.
+    if (server.status === "unknown" && server.tools.length === 0) {
       const result = await reread(scope, server)
       refreshed ||= result.status === "ok"
     } else if (

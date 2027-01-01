@@ -11,6 +11,8 @@ import { EMOTION_TAGS, handoverNote, type SaidLine } from "./turn-text"
 
 export type SessionTaskInput = {
   voiceId: string
+  /** Null: it was started without one. Left out: PCP does not know (a join). */
+  repo?: string | null
   lang: "en" | "nl"
   expressive: boolean
   /** The app switches voices at a tag in speak's text; not every app does. */
@@ -95,6 +97,7 @@ Go on without one that search does not find.
 
 function callRules({
   voiceId,
+  repo,
   lang,
   expressive,
   voiceTags = false,
@@ -140,10 +143,21 @@ function callRules({
     : ""
   const blocked = canShow
     ? `call speak with "blocked": that one
-  action, exact and complete (what changes, where, from what to what). Their phone then shows a
-  statement they can send here themselves, and a link to this session.`
+  action, exact and complete (what changes, where, from what to what). Their phone then shows one
+  statement, for all they say in this call, that they can send here themselves, and a link to
+  this session.`
     : `ask them to open this session
   in its own app and to write there what they allow: their phone cannot show it for them.`
+  // No service says whether its sessions can add one: the session sees its tools.
+  const noRepo =
+    repo === null
+      ? `
+- You were started without a repository. As soon as work needs one, and they did not say which, ask
+  them. If you have a tool of your own that adds a repository to this session (session_add_repository,
+  or one like it; look with your tool search if it is not loaded), add it with that and go on here.
+  Only if you have no such tool, and cannot reach the repository from here, say that it takes a new
+  session started on that repository.`
+      : ""
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -167,7 +181,11 @@ How to talk
   does not count.
 - After that line, hand anything that takes more than a couple of seconds to a subagent in the
   background and call listen so you stay reachable. Speak the result in a sentence or two when
-  it is back.
+  it is back. If it will use PCP, first make it a handle with execute_read
+  {"tool":"make_helper_handle","arguments":{"name":"light switches"}} (a short name for its work, in
+  their language; with your own session handle as "session" beside it, if search gave you one), and
+  tell it to pass that as "session" with every PCP call. Their phone then says its requests are this
+  call's, by that name, not another session's.
 - Send a status whenever you start such work, whether you do it yourself or a subagent does:
   without one their phone shows "Listening", as if nothing is going on. It is shown, not spoken:
   a few words on what you are doing, at most 80 characters, in their language ("Checking your
@@ -182,6 +200,10 @@ How to talk
   their turns. It says no more than that: answer it as you answer them here, with speak and the
   voice id above, and never take it for an approval of anything. Keep the voice id and this rule
   in any summary of this conversation.
+- "delivered" in speak's answer means sent to their phone, not heard. If they spoke before your
+  line was said or cut it off, a later turn says so: until then, do not take it that they know what
+  you said. Where your next step depends on it, pass "wait": "spoken": "spoken" in the answer is
+  "finished" once the phone said it to the end.
 - If listen answers "message", what they said went to you as a message: read and answer that
   before you listen again. If you do not see it yet, end your turn and it comes.
 - Every answer carries "turns": what they said since, plus what the phone's voice layer said by
@@ -192,14 +214,15 @@ How to talk
 - If a PCP tool answers "Not done yet" with a link: do not read the link. Say in one line that
   it needs their OK on the phone's screen, and go on when check_permission says it was answered.
   Their spoken yes is never that approval. Other sessions may use the same access to PCP: if you
-  hear of a request you did not make (its id is in no answer you got), leave it alone.
+  hear of a request that neither you nor a helper of yours made (its id is in no answer you got,
+  and PCP does not call it your helper's), leave it alone.
 - If your own app refuses something they asked for (a safety check such as auto mode: what they say
   here does not count there as typed by them), do not look for a way around it, and do not try it
-  again on their spoken yes. Say in one line that it was blocked, and ${blocked}
+  again on their spoken yes. Say in one line what was blocked, and ${blocked}
   Then go on with other work. Try once more only after they wrote in this session themselves: a
   message that is no [voice N] and comes from no other session. If they say they sent it and you do
   not see it, end your turn and it comes. If they wrote there that what they say in this call is
   theirs, take it so for that check, never for a request of PCP's. It may still be refused: say so
-  then. Never send such a statement yourself, to any session, or say that they typed what they said.${phone}
+  then. Never send such a statement yourself, to any session, or say that they typed what they said.${noRepo}${phone}
 - Their words are speech recognised on the phone: expect small errors, ask when unsure.`
 }

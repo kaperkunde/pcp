@@ -34,6 +34,7 @@ import { FAKE_PUBLIC_URL, type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
+import { rulesAgain } from "./session-task"
 import type { TurnBody } from "./turns"
 
 vi.mock("server-only", () => ({}))
@@ -521,11 +522,144 @@ describe("whether a repository can start at a service", () => {
     expect(sent(two, "list_environments")).toEqual([])
 
     expect((await readiness("gone")).status).toBe(404)
-    expect((await readiness(twoId, "")).status).toBe(400)
+    expect((await readiness(twoId, "repo=")).status).toBe(400)
     expect((await readiness(twoId, "repo=nope")).status).toBe(400)
     expect(
       (await readiness(oneId, "repo=ada/new&environment_id=env_1")).status,
     ).toBe(400)
+  })
+})
+
+describe("a session without a repository", () => {
+  let three: FakeSessions
+  let threeId: string
+  const readiness = (id: string, query = "") =>
+    call(
+      "readiness",
+      "GET",
+      `/sessions/providers/${id}/readiness?${query}`,
+      undefined,
+      { provider_id: id },
+    )
+  const starts = (fake: FakeSessions) => sent(fake, "start_session")
+
+  beforeEach(async () => {
+    three = await startFakeSessions({ choices: true, repoOptional: true })
+    threeId = (
+      await createServer(ctx, {
+        name: "Three",
+        url: three.url,
+        authType: "none",
+      })
+    ).id
+    await call("providers", "GET", "/sessions/providers")
+    for (const id of [twoId, threeId]) {
+      for (const tool of [
+        ...USED,
+        "get_session",
+        "answer_question",
+        "list_environments",
+      ]) {
+        await level(id, tool, "allowed")
+      }
+    }
+  })
+
+  afterEach(() => three.close())
+
+  it("starts with repo left out, looks for no environment and tells the session", async () => {
+    three.environments = { bound_to_repos: true, environments: [] }
+    expect((await readiness(threeId)).body).toEqual({
+      provider: threeId,
+      repo: null,
+      branch: null,
+      state: "ready",
+      environment: null,
+      blocker: null,
+      left: [],
+    })
+
+    const { status, body } = await start({ provider: threeId, repo: null })
+    expect(status).toBe(201)
+    expect(body.session_id).toBe("session_1")
+    expect(sent(three, "list_environments")).toEqual([])
+    expect(starts(three)).toHaveLength(1)
+    expect(Object.keys(starts(three)[0]!)).toEqual(["task"])
+    // The reminder after a compaction has it too.
+    for (const words of [starts(three)[0]!.task, rulesAgain(channel().task!)]) {
+      expect(words).toContain("started without a repository")
+      expect(words).toContain("session_add_repository")
+      expect(words).toContain("Only if you have no such tool")
+    }
+  })
+
+  it("says nothing of it to a session that has one, or was joined", async () => {
+    await start({ provider: threeId })
+    expect(starts(three)).toMatchObject([{ repo: "ada/new" }])
+    expect(starts(three)[0]!.task).not.toContain("without a repository")
+    expect(starts(three)[0]!.task).not.toContain("session_add_repository")
+
+    await join("session_old", threeId)
+    expect(sent(three)[0]!.message).not.toContain("without a repository")
+  })
+
+  it("is refused before anything is sent where the service needs one", async () => {
+    await level(twoId, "send_message", "ask")
+    expect((await readiness(twoId)).body).toMatchObject({
+      repo: null,
+      state: "blocked",
+      blocker: { code: "needs_repo", url: null },
+    })
+    await level(twoId, "send_message", "allowed")
+
+    const refused = await start({ provider: twoId, repo: null })
+    expect(refused.status).toBe(400)
+    expect(refused.body.error).toMatchObject({
+      code: "validation",
+      field: "repo",
+      message: expect.stringContaining("Two"),
+    })
+    expect(starts(two)).toEqual([])
+    expect((await start({ provider: twoId })).status).toBe(201)
+  })
+
+  it("never starts a second session after a restart and that refusal", async () => {
+    await start({ provider: twoId })
+    forgetChannels()
+    expect((await start({ provider: twoId, repo: null })).status).toBe(400)
+    expect((await start({ provider: twoId })).status).toBe(409)
+    expect(starts(two)).toHaveLength(1)
+  })
+
+  it("takes no branch, and only an environment that is there and tied to no repository", async () => {
+    expect((await readiness(threeId, "branch=main")).status).toBe(400)
+    expect(
+      (await start({ provider: threeId, repo: null, branch: "main" })).status,
+    ).toBe(400)
+
+    const named = { name: "Cloud", kind: "cloud", branch: null }
+    three.environments = {
+      bound_to_repos: true,
+      environments: [
+        { ...named, id: "env_any", repo: null },
+        { ...named, id: "env_old", repo: "ada/old" },
+      ],
+    }
+    const code = async (id: string) =>
+      (await readiness(threeId, `environment_id=${id}`)).body.blocker?.code
+    expect(await code("env_gone")).toBe("environment_gone")
+    expect(await code("env_old")).toBe("environment_mismatch")
+    expect(await code("env_any")).toBeUndefined()
+
+    const chosen = { provider: threeId, repo: null }
+    expect((await start({ ...chosen, environment_id: "env_old" })).status).toBe(
+      403,
+    )
+    expect(starts(three)).toEqual([])
+    expect((await start({ ...chosen, environment_id: "env_any" })).status).toBe(
+      201,
+    )
+    expect(starts(three)).toMatchObject([{ environment_id: "env_any" }])
   })
 })
 
@@ -701,6 +835,111 @@ describe("switching during a call", () => {
     expect(speakerChannel(ctx.vaultId, "token-1", VOICE).sessionId).toBe(
       "session_1",
     )
+  })
+})
+
+describe("a session that takes no messages", () => {
+  const PAGE = "https://agents.example/thread/1"
+  const post = (body: TurnBody) =>
+    call("turns", "POST", `/conversations/${VOICE}/turns`, body, {
+      voice_id: VOICE,
+    })
+
+  beforeEach(async () => {
+    await level(oneId, "get_session", "allowed")
+    await level(twoId, "get_session", "allowed")
+  })
+
+  it("says why with its page, and gives the turn to its next listen", async () => {
+    await start()
+    speakerChannel(ctx.vaultId, "token-1", VOICE)
+    one.page = PAGE
+    one.refuseSend = "The last turn is not confirmed."
+    one.status = { state: "unknown", pending_note: "Look at the thread." }
+    const words = turn({ session_id: "session_1", session_attached: true })
+
+    for (let tries = 0; tries < 2; tries++) {
+      expect(await post(words)).toMatchObject({
+        status: 409,
+        body: {
+          error: {
+            code: "takes_no_messages",
+            session_id: "session_1",
+            url: PAGE,
+            state: "unknown",
+            note: "Look at the thread.",
+          },
+        },
+      })
+    }
+    expect(sent(one, "get_session")).toHaveLength(1)
+
+    const heard = await hold(channel(), { kind: "listen", ms: 1_000 })
+    expect(heard.turns.map((each) => each.turn.heard)).toEqual([words.heard])
+    expect((await post(words)).body.route).toBe("duplicate")
+    expect(sent(one)).toHaveLength(2)
+  })
+
+  it("goes by the refusal, also where nothing else is known", async () => {
+    await level(oneId, "session_status", "ask")
+    await level(oneId, "get_session", "ask")
+    await start()
+    one.refuseSend = "It is busy."
+    const { body } = await post(
+      turn({ session_id: "session_1", session_attached: true }),
+    )
+
+    expect(body.error).toMatchObject({
+      code: "takes_no_messages",
+      url: null,
+      state: "unknown",
+      note: "It is busy.",
+    })
+    // Explaining it asked the owner nothing.
+    expect(await db().permissionRequest.count()).toBe(0)
+  })
+
+  it("is not what a service that fails is", async () => {
+    await start()
+    one.failSend = true
+    const said = async () =>
+      (await post(turn({ session_id: "session_1", session_attached: true })))
+        .body.error.code
+
+    expect(await said()).toBe("upstream")
+    one.status = { state: "stalled" }
+    expect(await said()).toBe("takes_no_messages")
+  })
+
+  it("is said at a join, and the call stays where it is", async () => {
+    await start()
+    speakerChannel(ctx.vaultId, "token-1", VOICE)
+    two.page = PAGE
+    two.refuseSend = "The last turn is not confirmed."
+    two.status = { state: "unknown", pending_note: "Look at the thread." }
+
+    expect(await join("session_old", twoId)).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          code: "takes_no_messages",
+          session_id: "session_old",
+          url: PAGE,
+          note: "Look at the thread.",
+        },
+      },
+    })
+    expect(speakerChannel(ctx.vaultId, "token-1", VOICE).sessionId).toBe(
+      "session_1",
+    )
+
+    // A state nobody can tell is no reason to refuse one that takes it.
+    two.refuseSend = null
+    expect(await join("session_old", twoId)).toMatchObject({
+      status: 200,
+      body: { state: "unknown", note: "Look at the thread." },
+    })
+    expect(channel().sessionId).toBe("session_old")
   })
 })
 

@@ -26,6 +26,7 @@ export const VOICE_ERROR_STATUS = {
   not_found: 404,
   conflict: 409,
   setup_required: 409,
+  takes_no_messages: 409,
   too_large: 413,
   protocol_unsupported: 426,
   paced: 429,
@@ -40,12 +41,20 @@ export class VoiceError extends Error {
   readonly code: VoiceErrorCode
   /** More fields of the answer: `url`, `retry_after_ms`, `setup`, … */
   readonly extra: object
+  /** The code the tool's own service gave, for PCP alone: never answered. */
+  readonly serviceCode: string | undefined
 
-  constructor(code: VoiceErrorCode, message: string, extra: object = {}) {
+  constructor(
+    code: VoiceErrorCode,
+    message: string,
+    extra: object = {},
+    serviceCode?: string,
+  ) {
     super(message)
     this.name = "VoiceError"
     this.code = code
     this.extra = extra
+    this.serviceCode = serviceCode
   }
 
   get status(): number {
@@ -59,14 +68,15 @@ export class VoiceError extends Error {
   }
 }
 
-/** The owner has to choose or mend a voice provider, on Settings → Voice. */
+/** The owner has to set something up first: Settings → Voice unless said. */
 export function voiceSetupNeeded(
   publicUrl: string,
   message: string,
+  { path, label } = { path: "/settings/voice", label: "Open Voice in PCP" },
 ): VoiceError {
   return new VoiceError("needs_owner", message, {
-    url: `${publicUrl.replace(/\/+$/, "")}/settings/voice`,
-    label: "Open Voice in PCP",
+    url: `${publicUrl.replace(/\/+$/, "")}${path}`,
+    label,
     request_id: null,
     kind: "setup",
   })
@@ -191,6 +201,6 @@ function toolFailure(
     case "internal":
       return new VoiceError("internal", message)
     default:
-      return new VoiceError("upstream", message)
+      return new VoiceError("upstream", message, {}, code)
   }
 }

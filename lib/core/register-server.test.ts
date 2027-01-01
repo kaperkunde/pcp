@@ -329,6 +329,8 @@ describe("proposing a mail account", () => {
     // The owner's to read, not the assistant's: for a name it would say
     // what the owner's DNS holds.
     expect(asked.text).not.toMatch(/private or local/)
+    // Both are told before anyone signs in for nothing.
+    expect(asked.text).toMatch(/OAuth probably cannot be finished here/)
 
     const view = await shown()
     expect(view.lines).toEqual(

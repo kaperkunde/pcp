@@ -18,8 +18,21 @@ export type SupportEndpoint = {
   sendOptions: SendOptions
 }
 
-/** A failed send, in PCP's words. */
-export class SupportError extends Error {}
+/**
+ * A failed send, in PCP's words. `setup`: it goes only once the owner changed
+ * something on the Support page; `timeout`: no answer came in time.
+ */
+export class SupportError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "setup" | "timeout" | "failed" = "failed",
+  ) {
+    super(message)
+  }
+}
+
+/** A log file that goes along with a report. */
+export type ReportLog = { name: string; text: string }
 
 export function reportsUrl(base: string): string {
   return `${base.replace(/\/+$/, "")}/api/v1/reports`
@@ -83,7 +96,7 @@ function pageRefusal(status: number, field: unknown): string {
 /** Posts a report; the same `sendKey` again is the same report to Kaido. */
 async function post(
   endpoint: SupportEndpoint,
-  body: Record<string, string | boolean>,
+  body: Record<string, string | boolean | ReportLog[]>,
   sendKey: string,
   signal: AbortSignal,
 ): Promise<Response> {
@@ -110,6 +123,7 @@ async function post(
       signal.aborted
         ? "The support system did not answer in time, so the report may not have arrived."
         : "The support system could not be reached.",
+      signal.aborted ? "timeout" : "failed",
     )
   }
 }
@@ -136,22 +150,32 @@ function issueNumber(issue: unknown): number | null {
 /**
  * With the owner's key. `vouched`: the owner read this report and let it go,
  * so it says `reporterTrusted`, which counts only where an admin of that
- * Kaido allowed the key to say so.
+ * Kaido allowed the key to say so. A Kaido from before a field refuses a
+ * report that has it, so after a 400 the newest field is left out first.
  */
 export async function requestReport(
   endpoint: SupportEndpoint,
-  { vouched, ...report }: { reporter: string; text: string; vouched: boolean },
+  {
+    vouched,
+    logs,
+    ...report
+  }: { reporter: string; text: string; vouched: boolean; logs?: ReportLog[] },
   sendKey: string,
   signal: AbortSignal,
 ): Promise<{ issue: number | null; merged: boolean }> {
+  const trusted = vouched ? { ...report, reporterTrusted: true } : report
   let response = await post(
     endpoint,
-    vouched ? { ...report, reporterTrusted: true } : report,
+    logs?.length ? { ...trusted, logs } : trusted,
     sendKey,
     signal,
   )
 
-  // A Kaido from before that field refuses a report that has it.
+  if (logs?.length && response.status === 400) {
+    await discard(response)
+    response = await post(endpoint, trusted, sendKey, signal)
+  }
+
   if (vouched && response.status === 400) {
     await discard(response)
     response = await post(endpoint, report, sendKey, signal)
@@ -159,7 +183,10 @@ export async function requestReport(
 
   if (response.status < 200 || response.status >= 300) {
     await discard(response)
-    throw new SupportError(refusal(response.status))
+    throw new SupportError(
+      refusal(response.status),
+      response.status === 401 ? "setup" : "failed",
+    )
   }
 
   // It arrived; its number is a nicety.
@@ -176,15 +203,29 @@ export async function requestReport(
  */
 export async function requestPageReport(
   endpoint: SupportEndpoint,
-  report: { text: string; email?: string },
+  { logs, ...report }: { text: string; email?: string; logs?: ReportLog[] },
   sendKey: string,
   signal: AbortSignal,
 ): Promise<{ issue: number | null; confirm: "arrives" | "updates" | null }> {
-  const response = await post(endpoint, report, sendKey, signal)
-  const answer = await readAnswer(response)
+  let response = await post(
+    endpoint,
+    logs?.length ? { ...report, logs } : report,
+    sendKey,
+    signal,
+  )
+  let answer = await readAnswer(response)
+
+  // A Kaido from before log files; a missing address is another matter.
+  if (logs?.length && response.status === 400 && answer.field !== "email") {
+    response = await post(endpoint, report, sendKey, signal)
+    answer = await readAnswer(response)
+  }
 
   if (response.status !== 201) {
-    throw new SupportError(pageRefusal(response.status, answer.field))
+    throw new SupportError(
+      pageRefusal(response.status, answer.field),
+      response.status === 400 && answer.field === "email" ? "setup" : "failed",
+    )
   }
 
   const issue = issueNumber(answer.issue)

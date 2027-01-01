@@ -52,7 +52,7 @@ import {
  *   the vault's key, uses the handle;
  * - a link works for the token that asked, while it is live and still has
  *   `shareFiles`, for FILE_LINK_TTL_MS (never past the result it serves); a
- *   download for MAX_LINK_DOWNLOADS fetches, an upload once. An upload that
+ *   download as often as it is fetched, an upload once. An upload that
  *   arrived waits a day, as a kept result would, to be used.
  *
  * Every use is in the request log, by name, as a call is. Links are not
@@ -66,8 +66,6 @@ import {
 
 /** How long a link works: time to run curl, not to keep a file. */
 export const FILE_LINK_TTL_MS = 60 * 60_000
-/** Fetches of one download link: room for a retry or two. */
-export const MAX_LINK_DOWNLOADS = 5
 /** Links of one token that have not expired, used or not. */
 export const MAX_LIVE_LINKS_PER_TOKEN = 20
 
@@ -142,7 +140,6 @@ export async function roomForLink(
 export type SharedLink = {
   url: string
   expiresAt: Date
-  maxUses: number
   name: string | null
   mediaType: string
   size: number
@@ -196,7 +193,6 @@ export async function shareResult(
       mediaType,
       length: bytes.length,
       ciphertext: asBytes(encrypt(linkKey(secret, id), bytes, fileAad(id))),
-      maxUses: MAX_LINK_DOWNLOADS,
       createdAt: now,
       expiresAt,
     },
@@ -205,7 +201,6 @@ export async function shareResult(
   return {
     url: fileLinkUrl(input.publicUrl, secret),
     expiresAt,
-    maxUses: MAX_LINK_DOWNLOADS,
     name: opened.name,
     mediaType,
     size: bytes.length,
@@ -253,7 +248,6 @@ export async function receiveFile(
       sealedName: sealLinkName(linkKey(secret, id), id, input.name ?? null),
       mediaType: input.type ?? "",
       wrappedKey: asBytes(encrypt(ctx.dek, linkKey(secret, id), keyAad(id))),
-      maxUses: 1,
       createdAt: now,
       expiresAt,
       ...(input.destination
@@ -353,7 +347,7 @@ export type LinkedFile = {
   bytes: Buffer
 }
 
-/** The file a download link serves, counted as one of its fetches. */
+/** The file a download link serves. */
 export async function downloadByLink(
   secret: string,
   now = new Date(),
@@ -363,20 +357,6 @@ export async function downloadByLink(
 
   if (!link?.ciphertext) {
     return GONE
-  }
-
-  const { count } = await db().fileLink.updateMany({
-    where: { id: link.id, uses: { lt: link.maxUses } },
-    data: { uses: { increment: 1 } },
-  })
-
-  if (count === 0) {
-    await logUse(link, "file_link/download", false, started)
-    return {
-      ok: false,
-      status: 410,
-      message: `This link has been used ${link.maxUses} times, as often as it works. Ask PCP for a new one.`,
-    }
   }
 
   const key = linkKey(secret, link.id)
@@ -547,7 +527,6 @@ export async function uploadByLink(
     where: { id: link.id, receivedAt: null },
     data: {
       receivedAt: now,
-      uses: 1,
       length: bytes.length,
       mediaType,
       ciphertext: asBytes(

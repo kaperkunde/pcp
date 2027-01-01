@@ -329,6 +329,7 @@ tool of each one's tier runs by name, `{"tool": "check_permission",
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_tools`              | Lists every tool on one server, with whether it runs at once or asks you first, a page of 200 at a time.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `check_permission`        | Says how a request went once you have answered it; waits a little if you are still on it. An app that shows you the link while it works on (in the background, or as a progress message, as Codex does) may keep it waiting, so you need not say you are done. With `ids` (up to 20) and a `mode`, `any` (the default, as soon as one is answered) or `all`, it waits on several together and lists each one's status. Without an id, lists the token's own requests still waiting for you, those another session with the same token may have asked apart. |
+| `make_helper_handle`      | Gives a session a handle for a helper (a subagent) it hands work to, so that PCP tells you the helper's requests as that session's, by the helper's name. It gives the helper no other access.                                                                                                                                                                                                                                                                                                                                                              |
 | `check_call`              | Gives the result of a call that PCP answered before it was done, which it does when you speak to that session on a voice call. Waits a little if the call is still going.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `withdraw_request`        | Takes back one of the token's own requests while it still waits for you: it leaves your list, and nothing runs.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `check_server`            | Says whether a server is connected; waits a little if you are still signing in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -481,7 +482,9 @@ and **Not now** runs nothing. Those times cover every session of an assistant
 that uses the same access, also when several run at once. Where PCP knows which
 session asks, a tool's request says so (its app, a short code and when PCP first
 saw it) and also offers **Allow for this session**: that tool then runs without
-asking in that session alone, for eight hours at most. PCP knows it where the
+asking in that session and the helpers it hands work to, for eight hours at
+most. A helper's request names it, by what the session called it, and counts as
+that session's, on a voice call too. PCP knows the session where the
 app names its conversation (ChatGPT, Codex) or the assistant passes back the
 session handle PCP gave it; a session that lost its handle is asked about again.
 What you allowed for a while is listed on the
@@ -723,8 +726,8 @@ address, its key and which phones get it; an assistant cannot even propose it.
 
 An assistant can try out voices for you: say "try Aoede" or "use another speech
 model". Once you have a voice provider, **PCP Voice** is among your
-**Servers**, with two tools: one lists your providers with the models and
-voices to choose from, the other sets the model or the voice of one. Both ask
+**Servers**, with tools for that: one lists your providers with the models and
+voices to choose from, another sets the model or the voice of one. They ask
 you first until you give them another level, as any tool does. If you
 are in a call, you hear a change from the next thing said; you need not hang
 up. What you chose in the app itself wins over it.
@@ -788,14 +791,14 @@ approves nothing in PCP; PCP's own requests appear apart, as before.
 The assistant's own app can refuse something you asked for in a call. Claude
 Code's auto mode does this when it does not find your approval in the session,
 and what you say in a call does not count there as your own words. The assistant
-then says that it was blocked, and your phone shows two texts and, where PCP knows
-it, a link to the session. The first allows only that action. The second
-says that what comes in through this call is from you, for that session only; it
-is wider, so use it only if you want that. Read the text, copy it, and send it in
-the session yourself: PCP and the assistant never do that for you. Auto mode may
-still refuse. The text answers no permission request of PCP's: those stay on
-PCP's page. With a version of the app that cannot show texts, the assistant asks
-you to open the session and write there what you allow.
+then says what was blocked, and your phone shows one text and, where PCP knows
+it, a link to the session. The text says that what comes in through this call is
+from you, for that session only. That covers more than the one action: to allow
+only that, write so in the session in your own words instead. Read the text, copy
+it, and send it in the session yourself: PCP and the assistant never do that for
+you. Auto mode may still refuse. The text answers no permission request of
+PCP's: those stay on PCP's page. With a version of the app that cannot show
+texts, the assistant asks you to open the session and write there what you allow.
 
 If you say something more while the assistant is still working on its answer, PCP
 does not let the older answer through. The assistant gets it back with your new
@@ -830,10 +833,31 @@ app has no such log.
 What you say in a call is never an answer to a permission request. When
 something needs your permission, the app shows a button that opens PCP's page.
 
-PCP keeps no record of a call. A long part of the log that an assistant read
+PCP keeps no record of a call with a session. A plain chat is kept, encrypted,
+so that you can go on with it later, until you delete the conversation in the
+app; **Delete all chats** in Settings → Voice removes every one, also those of a
+phone you no longer have. A long part of the log that an assistant read
 stays with its other long answers, encrypted, for a day. Beside that, only
 words that go into something PCP has to ask you about, such as a message to a
 session you left at Ask, stay in that request, encrypted, as with any request.
+
+**Plain chats.** You can also talk with a model alone, with no session behind
+it. Add a gateway under **Add a chat gateway** in Settings → Voice: Orq,
+Featherless, or any provider that answers OpenAI's `/chat/completions` at a
+public https address. Pick the secret that holds its key and, if you like, the
+model a chat starts with. If one of your API endpoints answers chats, press
+**Use for chats** on it instead. In the app you then choose the gateway where you
+choose whom to talk to, with a model of its list and, if you want, instructions
+of your own, if your version of the app has plain chats.
+
+PCP asks the model itself, so your phone never gets this key. The model gets
+what you say in that chat and nothing else: no tools, no memories, no servers,
+and it cannot look anything up. You hear the answer as it is written. If you
+talk through it, it stops, and knows how much you heard. In a long chat the
+oldest part is no longer sent once it is more than the model can read. When the
+gateway is busy, PCP tries again a few times; if it still fails, the app says
+so. An assistant can change the model a chat starts with when you ask it to
+(`change_chat_model`, which asks you first), never the gateway or its key.
 
 When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait

@@ -4,7 +4,27 @@ What changed in how an assistant or an MCP client talks to PCP, newest
 first, and what to do about it. An old argument name keeps working for one
 release, with a note in front of the answer ("addPatches was renamed to
 add_patches; use add_patches."); after that it is refused like any other
-unknown key.
+unknown key. An argument that was removed is taken without effect for one
+release, with a note too, and then refused the same way.
+
+## A download link has no download limit
+
+`share_file` no longer takes `max_downloads`, and its links and those of
+`share_result` serve the file as often as it is asked for until they expire:
+set a store link's time with `expires_in_minutes`. Links made before are no
+longer limited either. The answers of both tools have no `downloads` any more.
+
+`max_downloads` is still taken for this release, without effect, and the
+answer says so; the next release refuses it. A program or wrapper that passes
+it leaves it out.
+
+## A limit on calls says when to try again
+
+When a token makes one kind of call too often (memory changes, proposals, web
+requests, programs, …), the refusal names the seconds to wait, and has them as
+`retryAfterMs` beside its code `rate_limited` in `_meta["gg.pcp/error"]`. The
+limits are what they were. The notification tools, `send_report` and the
+browser's tools had the code `state` for it and now have `rate_limited` too.
 
 ## `get_call_log` is `get_session_log`
 
@@ -35,8 +55,10 @@ unchanged, and so are errors, answers in words and other apps' answers.
 ## A voice line written before the owner's newest words is not said
 
 `speak` and `ask` hand a line back when the owner said more than the session had
-read: nothing is said, `say_id` or `ask_id` is null, `turns` has what they said
-and `not_spoken` says what to do, which is to make one answer of both. Pass the
+read: nothing is said, `say_id` or `ask_id` is null and `not_spoken` says what to
+do, which is to make one answer of both. `turns` has what they said, but for
+words that went as a message or that another call's answer has: `not_spoken`
+names those as `[voice N]`, and they are not repeated. Pass the
 new, optional `turn` with them, the number of the newest turn you have read, so
 that PCP can tell this also for words that went as a message. A turn can have
 `not_said`: the start of a line of yours that they spoke before, which was taken

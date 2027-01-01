@@ -93,7 +93,8 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   typed by them, and it answers no request of PCP's.
   A line the session wrote before it read the owner's newest words is not said
   (`channel.ts holdBack`, `takeBackCrossed`): it goes back with those words, once
-  per turn, and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
+  per turn (words that went as a message, or in another answer, only by their
+  number: a turn's words reach the session once), and is kept in memory to be said after `KEPT_LINE_AFTER_MS` if
   nothing takes its place, but for one the phone held and would still say
   (`turn-text.ts stillSays`), which only the session says again; a nod holds
   nothing back (`turn-text.ts changesAnswer`), and a new way to speak goes through it, with a test.
@@ -117,6 +118,9 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/session-join.ts`). Each session it goes to after its first gets a
   voice id of its own (`channel.ts moveCall`), so the one it left can say
   nothing more; that one is never stopped, and its requests stay on the phone.
+  A message of the owner's or of a join goes through `sessions.ts telling`, which
+  says when the session takes none (`takes_no_messages`); the service's refusal
+  decides that, never its state alone.
   Nothing said moves along unless the phone asks (`handover`), and a list
   never makes a request to the owner. A session that was only joined is never
   deleted or archived with the conversation: `voice/joined.ts` keeps a keyed
@@ -128,11 +132,30 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   answer or turn message (`phone_said`), never by a message or a released call
   of its own; `activity` tells the phone the session's status and its tools by
   name only, never an argument.
+  A plain chat (`voice/chat.ts`) is a call whose session is PCP itself: it asks
+  a model of a gateway the owner set up, by the rules of a voice provider
+  (`voice/chat-config.ts`, the vault's `voiceChats` setting: an address never
+  changed, an endpoint only by the owner's press, the key a use of its secret),
+  but that key is never a phone's: `voiceKeyForDevice` does not know it, and
+  `upstream.ts chatGatewayAccess` alone reads it. The model is sent the chat and
+  nothing else: no tools in the request, and no memory, skill, file, server or
+  name of the vault in its words; a chat never gets a way to call a tool. What
+  it writes is untrusted: reasoning and markdown are never said
+  (`voice/chat-text.ts`), links and code go through `show.ts`. Each turn ends in
+  something said or a `chat_error`, never silence, and an error carries a code,
+  never the gateway's words. A chat is the one conversation PCP stores
+  (`voice_chat`, sealed, `voice/chat-store.ts`): it goes with its conversation
+  (`voice/delete.ts`), with "Delete all chats" and with the vault, and no tool
+  reads one. An assistant may change a gateway's default model only
+  (`change_chat_model`).
   Channels, inboxes and waiting calls are memory only, bounded in
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that
   asks the owner, sealed in its request; the duplicate guard's short
-  answer). Turns are marked delivered only once a live token's call that
+  answer). As PCP stops, both ends of a call are told (`voice/restart.ts`),
+  and what would be lost with the process is refused (`refuseWhileStopping`): a
+  new held call ends there too, and a new route that takes the owner's words
+  asks it. Turns are marked delivered only once a live token's call that
   still has its client takes them; a phone's token that is revoked or
   deleted takes its conversations with it (`channel.ts endTokenChannels`),
   and its stream ends with the sign-in that opened it. Only a phone of
@@ -143,7 +166,10 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   ran for the phone is never run again by its retry
   (`permissions.ts answeredCall`), and an identical call made while that
   run is under way waits for it, whoever makes it, never asking again
-  (`stillRunning`). A device's tools are
+  (`stillRunning`). A problem the owner reports in the app
+  (`voice/problems.ts`, a route and never a tool) goes on by the Support
+  setting, its text and log files never stored or logged
+  ([support](../support/CLAUDE.md)). A device's tools are
   PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
   which groups it offers and never a name, description or schema; they are
   an ordinary server's tools (kind `device`, levels start at ask, but

@@ -2,7 +2,8 @@ import { Readable } from "node:stream"
 
 import { asBytes } from "@/lib/core/crypto"
 import { downloadByLink, uploadByLink } from "@/lib/core/file-links"
-import { checkRateLimit } from "@kaperkunde/security"
+import { bareType } from "@/lib/core/media-types"
+import { checkRateLimit, refundRateLimit } from "@kaperkunde/security"
 import {
   openStoreLink,
   type StoreLinkFile,
@@ -31,7 +32,11 @@ export const dynamic = "force-dynamic"
  * larger than an action takes, and are read as they come.
  */
 
-/** Guesses at secrets, per address; a real client makes a few calls. */
+/**
+ * Guesses at secrets, per address. A download a real link serves is given
+ * back (servedByLink): a player asks for a file range after range, and a
+ * link ends by its time alone.
+ */
 const RATE_LIMIT = { max: 60, windowMs: 60_000 }
 
 type Params = { params: Promise<{ secret: string }> }
@@ -39,10 +44,31 @@ type Params = { params: Promise<{ secret: string }> }
 const FILE_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
-  // A file is the assistant's, not PCP's page: opened in a browser,
-  // nothing in it runs under PCP's address.
-  "Content-Security-Policy": "sandbox",
   "Referrer-Policy": "no-referrer",
+}
+
+/** A sound's or a video's own type; no "+xml", which opens as a document. */
+const MEDIA_TYPE = /^(?:audio|video)\/[a-z0-9.-]+$/
+
+/**
+ * A file's type, and the policy it opens under. A file is the assistant's,
+ * not PCP's page: opened in a browser, nothing in it may run under PCP's
+ * address, so it is sandboxed. Not a sound or a video: with nosniff its type
+ * only ever opens the browser's own player, which runs nothing of the file,
+ * and the sandbox gets in that player's way: WebKit never starts a video by
+ * itself in a sandboxed document, which leaves an iPhone with a small player
+ * that waits, and leaves players out of its own sandbox for attachments. Its
+ * type goes out bare, so that no parameter can make it another.
+ */
+function typeHeaders(mediaType: string): Record<string, string> {
+  const bare = bareType(mediaType)
+
+  return MEDIA_TYPE.test(bare)
+    ? { "Content-Type": bare }
+    : {
+        "Content-Type": mediaType || "application/octet-stream",
+        "Content-Security-Policy": "sandbox",
+      }
 }
 
 export async function GET(request: Request, { params }: Params) {
@@ -57,6 +83,7 @@ export async function GET(request: Request, { params }: Params) {
     const stored = await openStoreLink(secret, request.headers.get("range"))
 
     if (stored) {
+      if (stored.ok) await servedByLink()
       return stored.ok ? storeFile(stored) : problem(stored)
     }
 
@@ -66,13 +93,14 @@ export async function GET(request: Request, { params }: Params) {
       return problem(file)
     }
 
+    await servedByLink()
     return new Response(asBytes(file.bytes), {
       status: 200,
       headers: {
-        "Content-Type": file.mediaType || "application/octet-stream",
+        ...FILE_HEADERS,
+        ...typeHeaders(file.mediaType),
         "Content-Disposition": disposition(file.name),
         "Content-Length": String(file.bytes.length),
-        ...FILE_HEADERS,
       },
     })
   } catch (error) {
@@ -89,7 +117,7 @@ function storeFile(file: StoreLinkFile): Response {
     status: file.partial ? 206 : 200,
     headers: {
       ...FILE_HEADERS,
-      "Content-Type": file.mediaType || "application/octet-stream",
+      ...typeHeaders(file.mediaType),
       "Content-Disposition": disposition(file.name),
       "Content-Length": String(file.length),
       "Accept-Ranges": "bytes",
@@ -191,8 +219,17 @@ export async function DELETE(_request: Request, { params }: Params) {
   }
 }
 
+async function rateLimitKey(): Promise<string> {
+  return `file-link:${await clientIp()}`
+}
+
+/** A download that was no guess: it does not count. */
+async function servedByLink(): Promise<void> {
+  refundRateLimit(await rateLimitKey())
+}
+
 async function rateLimited(): Promise<Response | null> {
-  return checkRateLimit(`file-link:${await clientIp()}`, RATE_LIMIT).allowed
+  return checkRateLimit(await rateLimitKey(), RATE_LIMIT).allowed
     ? null
     : problem({
         ok: false,

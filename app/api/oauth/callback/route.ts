@@ -2,7 +2,7 @@ import { redirect } from "next/navigation"
 
 import { isPcpError } from "@/lib/core/errors"
 import { finishGoogleConnect, googleStateFor } from "@/lib/core/google/account"
-import { finishOAuth, serverForState } from "@/lib/core/oauth"
+import { failedSignInPage, finishOAuth, serverForState } from "@/lib/core/oauth"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireSession } from "@/lib/server/session"
 
@@ -38,18 +38,16 @@ export async function GET(request: Request) {
     redirect(destination)
   }
 
+  const serverId = await serverForState(ctx, params).catch(() => null)
+
   try {
-    const { serverId } = await finishOAuth(ctx, params, {
+    const connected = await finishOAuth(ctx, params, {
       publicUrl: await publicUrlFor(ctx, request),
     })
-    destination = `/servers/${serverId}?connected=1`
+    destination = `/servers/${connected.serverId}?connected=1`
   } catch (error) {
-    const message = isPcpError(error)
-      ? error.message
-      : `Could not finish the connection: ${error instanceof Error ? error.message : String(error)}`
-    const serverId = await serverForState(ctx, params).catch(() => null)
     console.error("[oauth] callback failed", { serverId, error })
-    destination = `${serverId ? `/servers/${serverId}` : "/servers"}?error=${encodeURIComponent(message.slice(0, 300))}`
+    destination = failedSignInPage(serverId, error)
   }
 
   redirect(destination)

@@ -60,6 +60,19 @@ export const STREAM_SILENCE_MS = 40 * SECOND
 /** The stream says goodbye this long before its access token runs out. */
 export const STREAM_TOKEN_MARGIN_MS = 30 * SECOND
 
+/** Between the `bye` of a PCP that stops and the end of the stream. */
+export const BYE_FLUSH_MS = 0.5 * SECOND
+/** When a phone may open its stream again that asked a PCP that is stopping. */
+export const RESTART_RETRY_MS = 2 * SECOND
+/**
+ * How long after a start of PCP a session's call may come before its phone is
+ * back, and how long it then waits for it (the phone tries every 8 s or so).
+ */
+export const PHONE_RETURN_MS = 2 * MINUTE
+export const PHONE_RETURN_WAIT_MS = 20 * SECOND
+/** Requests shown again on a phone that came back to a call, newest kept. */
+export const MAX_RESTORED_REQUESTS = 20
+
 /** What a phone that reconnects is sent again. */
 export const MAX_REPLAY_EVENTS = 256
 export const REPLAY_WINDOW_MS = 10 * MINUTE
@@ -186,8 +199,66 @@ export const MAX_REMEMBERED_HANDOFFS = 200
 /** How often one phone may ask for the key of a voice provider. */
 export const VOICE_KEY_HANDOFFS_PER_HOUR = 10
 
+// ---- Plain chats (chat.ts) -------------------------------------------------------
+
+/** The vault's chat gateways (Settings → Voice → Chats). */
+export const MAX_CHAT_GATEWAYS = 20
+export const MAX_CHAT_MODEL_CHARS = 200
+/** The models of one the phone is offered; the owner may type another. */
+export const MAX_CHAT_MODELS = 500
+/** An assistant asks for a gateway's models. */
+export const CHAT_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
+export const CHAT_MODELS_KEEP_MS = 5 * MINUTE
+export const CHAT_MODELS_TIMEOUT_MS = 15 * SECOND
+/** How long an answer waits to learn how much the model reads. */
+export const CHAT_CONTEXT_WAIT_MS = 2 * SECOND
+/** The owner's own instructions to a chat. */
+export const MAX_CHAT_PROMPT_CHARS = 8_000
+/** POST /sessions for a chat: it starts nothing anywhere else. */
+export const CHAT_STARTS: RateLimit = { max: 60, windowMs: HOUR }
+/** How long a model may be silent, to begin with and while it answers. */
+export const CHAT_SILENCE_MS = 60 * SECOND
+/** And how long it may take in all: some think for a while first. */
+export const CHAT_ANSWER_TIMEOUT_MS = 5 * MINUTE
+/** One answer read aloud: some ten minutes, and then PCP stops the model. */
+export const MAX_CHAT_ANSWER_CHARS = 12_000
+/** What a gateway may send for one answer, its reasoning included. */
+export const MAX_CHAT_STREAM_BYTES = 8 * 1024 * 1024
+export const MAX_CHAT_LINE_BYTES = 1024 * 1024
+/** Between the tries of one answer, where the gateway names no time itself. */
+export const CHAT_RETRY_MS: readonly number[] = [
+  1 * SECOND,
+  3 * SECOND,
+  8 * SECOND,
+]
+/** A gateway that asks for more than this is not waited for. */
+export const MAX_CHAT_RETRY_AFTER_MS = 30 * SECOND
+/**
+ * What a model is sent at most, in tokens as PCP counts them (chat-context.ts):
+ * of a model whose context PCP does not know, and of any.
+ */
+export const UNKNOWN_CHAT_CONTEXT = 16_000
+export const MAX_CHAT_CONTEXT = 64_000
+/** What PCP keeps of one chat: past what any model is sent, the oldest goes. */
+export const MAX_KEPT_CHAT_CHARS = 400_000
+/** An unanswered turn this old is not asked again as the phone comes back. */
+export const CHAT_RESUME_MS = 2 * MINUTE
+
 /** A request's body, unless a route says otherwise. */
 export const MAX_VOICE_BODY_BYTES = 64 * 1024
+
+/**
+ * POST /problems: what a report and its log files may hold, as the support
+ * system takes them. In JSON a quote or a line end takes two bytes.
+ */
+export const MIN_PROBLEM_CHARS = 10
+export const MAX_PROBLEM_CHARS = 10_000
+export const MAX_PROBLEM_LOGS = 5
+export const MAX_PROBLEM_LOG_NAME_CHARS = 100
+export const MAX_PROBLEM_LOG_BYTES = 1024 * 1024
+export const MAX_PROBLEM_BODY_BYTES = 3 * 1024 * 1024
+/** Longer than a report without files has: a home's upload can be slow. */
+export const PROBLEM_SEND_TIMEOUT_MS = 30 * SECOND
 
 /** Every request of one phone, whatever the route. */
 export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
@@ -204,6 +275,8 @@ export const KNOCK_TRUST_RATE: RateLimit = { max: 10, windowMs: MINUTE }
  * knock that comes sooner was not felt after they were read out.
  */
 export const MAX_SPOKEN_CHARS_PER_SECOND = 50
+/** POST /problems. */
+export const PROBLEM_RATE: RateLimit = { max: 10, windowMs: 10 * MINUTE }
 /** PUT /conversations/{voice_id}/files/{file_id}. */
 export const FILE_RATE: RateLimit = { max: 60, windowMs: MINUTE }
 /** PUT /device. */
@@ -227,6 +300,8 @@ export const MAX_CALL_SKILLS = 5
  */
 export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
 export const COMPACTION_CHECK_WAIT_MS = 1_500
+/** How long each look at a session that refused a message may take. */
+export const REFUSED_LOOK_WAIT_MS = 3 * SECOND
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60

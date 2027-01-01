@@ -255,27 +255,35 @@ export function changesAnswer(turn: KeptTurn): boolean {
   )
 }
 
+const marks = (turns: number[]) => turns.map((n) => `[voice ${n}]`).join(", ")
+
 /** What a session is told of its line that was not said (channel.ts holdBack). */
 export function heldBackNote({
   through,
-  asMessage,
+  messages,
+  answered,
   keptMs,
 }: {
   /** The newest turn it had not read. */
   through: number
-  /** Those turns may also reach it as a message. */
-  asMessage: boolean
+  /** The turns that reach it as a message, whose words are not repeated. */
+  messages: number[]
+  /** Those that the answer of another call has. */
+  answered: number[]
   /** When it is said after all; null for a line that is not kept. */
   keptMs: number | null
 }): string {
   return [
     "Not said: the owner said more before they could hear this, and you had not read that yet.",
-    `Answer all of it in one line now, with "turn": ${through}, and put in it what still matters of this one.`,
-    ...(asMessage
+    ...(answered.length > 0
+      ? [`${marks(answered)}: in the answer of another call of yours.`]
+      : []),
+    ...(messages.length > 0
       ? [
-          "The same words may reach you as a [voice N] message too: do not answer them twice.",
+          `${marks(messages)}: sent to you as a message, so not repeated here. Read that first; if you do not see it yet, end your turn and it comes.`,
         ]
       : []),
+    `${messages.length > 0 ? "Then answer all of it in one line" : "Answer all of it in one line now"}, with "turn": ${through}, and put in it what still matters of this one.`,
     ...(keptMs === null
       ? []
       : [

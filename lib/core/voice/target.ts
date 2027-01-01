@@ -9,7 +9,7 @@ import { SECRET_PLACEHOLDER } from "../constants"
 import { readServiceDefinition } from "../services/definition"
 import { openServiceSpec, SERVICE_SPEC_SELECT } from "../spec-rows"
 import { openTool, TOOL_SCHEMA_SELECT } from "../tool-rows"
-import { checkVoiceUrl, type VoiceProvider } from "./config"
+import { checkKeyUrl, type VoiceProvider } from "./config"
 import {
   isKeyedKind,
   KOKORO_IMAGE,
@@ -54,7 +54,7 @@ export type VoiceTarget = {
 const VERSION_LABEL = "voice-key-version"
 
 /** A text secret of the vault, with the version of its value. */
-async function keyOf(
+export async function keyOf(
   ctx: VaultContext,
   id: string | undefined,
 ): Promise<{ id: string; name: string; version: string } | null> {
@@ -184,8 +184,16 @@ export type SpeechEndpoint = {
  * (only PCP reaches it), one with an address a phone cannot reach from
  * anywhere, or one that signs in another way: a phone holds one key.
  */
-export async function speechEndpoints(
+export const speechEndpoints = (
   ctx: VaultContext,
+  id?: string,
+): Promise<SpeechEndpoint[]> =>
+  endpointsWith(ctx, { path: SPEECH_PATH, sender: "your phone" }, id)
+
+/** The same for an operation that ends in `path` (chat-target.ts too). */
+export async function endpointsWith(
+  ctx: VaultContext,
+  operation: Parameters<typeof checkKeyUrl>[1],
   id?: string,
 ): Promise<SpeechEndpoint[]> {
   const rows = await db().mcpServer.findMany({
@@ -239,7 +247,7 @@ export async function speechEndpoints(
       .find(
         (plan) =>
           plan?.method === "POST" &&
-          plan.path.endsWith(SPEECH_PATH) &&
+          plan.path.endsWith(operation.path) &&
           !plan.path.includes("{"),
       )?.path
 
@@ -250,7 +258,10 @@ export async function speechEndpoints(
         {
           id: row.id,
           name: server.name,
-          baseUrl: checkVoiceUrl(`${server.url.replace(/\/+$/, "")}${path}`),
+          baseUrl: checkKeyUrl(
+            `${server.url.replace(/\/+$/, "")}${path}`,
+            operation,
+          ),
           auth: { header: server.authHeaderName ?? "Authorization", prefix },
           secretId: row.authSecretId!,
         },

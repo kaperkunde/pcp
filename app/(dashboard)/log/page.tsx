@@ -20,6 +20,7 @@ import { MAX_LOG_SEARCH_CHARS } from "@/lib/core/log-limits"
 import {
   KNOCK_LOG_TOOL,
   type LogQuery,
+  VOICE_CHAT_LOG_TOOL,
   VOICE_KEY_LOG_TOOL,
 } from "@/lib/core/request-log"
 import { requireContext } from "@/lib/server/session"
@@ -201,7 +202,9 @@ function LogLine({ entry }: { entry: ActivityEntry }) {
             <span className="mt-0.5 block">
               {entry.tool === VOICE_KEY_LOG_TOOL
                 ? "Gave this phone the voice key"
-                : "Typed the secret"}{" "}
+                : entry.tool === VOICE_CHAT_LOG_TOOL
+                  ? "Asked the model with the key"
+                  : "Typed the secret"}{" "}
               &ldquo;{entry.secret}&rdquo;
               {entry.origin ? ` at ${entry.origin}` : ""}
             </span>

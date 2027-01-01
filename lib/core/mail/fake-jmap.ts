@@ -88,6 +88,8 @@ export type FakeJmap = {
   /** The mailboxes, as Mailbox/set leaves them. */
   mailboxes: FakeMailbox[]
   vacation: FakeVacation
+  /** The identities Identity/get lists; a test may change them. */
+  identities: Array<{ id: string; name: string; email: string }>
   sent: Array<{ emailId: string; identityId: string }>
   /** Blobs uploaded, in order: what an email to send attaches. */
   uploads: Array<{ blobId: string; type: string; content: Buffer }>
@@ -361,6 +363,7 @@ export function createFakeJmap(options: FakeJmapOptions): FakeJmap {
   const vacationOffered = options.vacation ?? true
   const emails = fakeEmails()
   const mailboxes: FakeMailbox[] = FAKE_MAILBOXES.map((box) => ({ ...box }))
+  const identities = FAKE_IDENTITIES.map((each) => ({ ...each }))
   const vacation: FakeVacation = {
     isEnabled: false,
     fromDate: null,
@@ -510,7 +513,7 @@ export function createFakeJmap(options: FakeJmapOptions): FakeJmap {
         return [name, { accountId, updated: patch ? { singleton: null } : {} }]
       }
       case "Identity/get":
-        return [name, { accountId, list: FAKE_IDENTITIES, notFound: [] }]
+        return [name, { accountId, list: identities, notFound: [] }]
       case "Email/query": {
         const found = emails
           .filter((email) => matches(email, args.filter as Json | undefined))
@@ -688,6 +691,7 @@ export function createFakeJmap(options: FakeJmapOptions): FakeJmap {
     emails,
     mailboxes,
     vacation,
+    identities,
     sent,
     uploads,
     requests,

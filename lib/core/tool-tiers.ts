@@ -224,16 +224,37 @@ type OverrideRow = {
   tier: string
   seenTier: string | null
 }
-type ToolFacts = { annotations: string | null; operation: string | null }
+type ToolFacts = { annotations: string | null; operation?: string | null }
+
+/** A server and what its tools' tiers come from, opened when first asked. */
+type KnownPlace = Place & { tools: () => ReadonlyMap<string, ToolFacts> }
+
+/**
+ * A server whose tools' rows the caller has read already (gateway-servers.ts),
+ * so they are neither read nor opened twice. Never a wrapper, whose tiers
+ * come from the calls in its tools' sealed plans.
+ */
+export type ReadServer = KnownPlace & { id: string }
+
+/** The value of `make`, worked out the first time it is asked for. */
+export function lazily<T>(make: () => T): () => T {
+  let made: { value: T } | undefined
+
+  return () => (made ??= { value: make() }).value
+}
 
 /**
  * Works out tiers for one vault, reading each server and tool once and the
- * owner's choices once: for a request's whole catalogue, or one call.
+ * owner's choices once: for a request's whole catalogue, or one call. `load`
+ * reads the servers' rows, with those their wrappers call; `tierOf` then
+ * opens a server's tools only when one of them is asked about, and a tool's
+ * schemas never (only a wrapper's, whose calls are kept with them).
  */
 function tierResolver(
   ctx: VaultContext,
   overrides: OverrideRow[],
   client: Client = db(),
+  read: readonly ReadServer[] = [],
 ) {
   const byDefinition = new Map<string, OverrideRow>()
   const byServer = new Map<string, OverrideRow>()
@@ -246,43 +267,86 @@ function tierResolver(
     }
   }
 
-  const places = new Map<string, Place | null>()
-  const tools = new Map<string, ToolFacts | null>()
+  const places = new Map<string, KnownPlace | null>(
+    read.map((server) => [server.id, server]),
+  )
+  let ownTiers: Record<string, ToolTier> | null = null
 
-  /** Reads the servers and tools not read yet. */
-  async function load(serverIds: string[]) {
-    const fresh = [...new Set(serverIds)].filter((id) => !places.has(id))
+  /** Reads the servers not read yet, and those their wrappers call. */
+  async function load(serverIds: string[]): Promise<void> {
+    if (serverIds.includes(OWN_SERVER_ID)) {
+      ownTiers ??= await readOwnToolTiers(ctx, client)
+    }
+
+    const fresh = [...new Set(serverIds)].filter(
+      (id) => id !== OWN_SERVER_ID && !places.has(id),
+    )
 
     if (fresh.length === 0) {
       return
     }
 
-    const [servers, rows] = await Promise.all([
-      client.mcpServer.findMany({
-        where: { id: { in: fresh } },
-        select: { id: true, kind: true, definitionId: true },
-      }),
-      client.mcpTool.findMany({
-        where: { serverId: { in: fresh } },
-        select: {
-          ...TOOL_SCHEMA_SELECT,
-          ...TOOL_NAME_SELECT,
-          annotations: true,
-        },
-      }),
-    ])
-
     for (const id of fresh) {
       places.set(id, null)
     }
 
+    const servers = await client.mcpServer.findMany({
+      where: { id: { in: fresh } },
+      select: { id: true, kind: true, definitionId: true },
+    })
+    const idsOf = (wrapper: boolean) =>
+      servers
+        .filter((server) => (server.kind === "wrapper") === wrapper)
+        .map((server) => server.id)
+    const plain = idsOf(false)
+    const wrappers = idsOf(true)
+    const [rows, wrapperRows] = await Promise.all([
+      plain.length > 0
+        ? client.mcpTool.findMany({
+            where: { serverId: { in: plain } },
+            select: { ...TOOL_NAME_SELECT, annotations: true },
+          })
+        : [],
+      wrappers.length > 0
+        ? client.mcpTool.findMany({
+            where: { serverId: { in: wrappers } },
+            select: {
+              ...TOOL_SCHEMA_SELECT,
+              ...TOOL_NAME_SELECT,
+              annotations: true,
+            },
+          })
+        : [],
+    ])
+    const rowsOf = Map.groupBy<
+      string,
+      (typeof rows | typeof wrapperRows)[number]
+    >([...rows, ...wrapperRows], (row) => row.serverId)
+
     for (const server of servers) {
-      places.set(server.id, server)
+      places.set(server.id, {
+        ...server,
+        tools: lazily(
+          () =>
+            new Map<string, ToolFacts>(
+              openTools(ctx, rowsOf.get(server.id) ?? []).map((tool) => [
+                tool.name,
+                tool,
+              ]),
+            ),
+        ),
+      })
     }
 
-    for (const row of openTools(ctx, rows)) {
-      tools.set(accessKey(row.serverId, row.name), row)
-    }
+    await load(
+      wrappers.flatMap((id) =>
+        [...places.get(id)!.tools().values()].flatMap((facts) =>
+          readWrapperOperation(facts.operation ?? null).calls.map(
+            (call) => call.serverId,
+          ),
+        ),
+      ),
+    )
   }
 
   function overrideOf(serverId: string, name: string): OverrideRow | null {
@@ -295,15 +359,16 @@ function tierResolver(
     return row && isToolTier(row.tier) ? row : null
   }
 
-  async function tierOf(
+  /** A tool's tier, on a server `load` was given. */
+  function tierOf(
     serverId: string,
     called: string,
     seen: Set<string> = new Set(),
-  ): Promise<TierInfo> {
+  ): TierInfo {
     // One of PCP's own tools a wrapper calls (pcp/<tool>): the owner's
     // choice in Settings → PCP's own tools, else the tool's own tier.
     if (serverId === OWN_SERVER_ID) {
-      const chosen = (await readOwnToolTiers(ctx, client))[called] ?? null
+      const chosen = ownTiers?.[called] ?? null
       const own = programTool(called)?.tier ?? "destructive"
 
       return {
@@ -314,12 +379,15 @@ function tierResolver(
       }
     }
 
-    await load([serverId])
-
     const place = places.get(serverId)
+
+    if (place === undefined) {
+      throw new Error("A tool's tier was asked for before its server was read.")
+    }
+
     // A wrapper may still name a renamed tool as it was.
     const name = currentToolName(place?.kind ?? "", called)
-    const facts = tools.get(accessKey(serverId, name))
+    const facts = place?.tools().get(name)
     const chosen = overrideOf(serverId, name)
     const override = chosen ? (chosen.tier as ToolTier) : null
     let derived: ToolTier
@@ -328,7 +396,7 @@ function tierResolver(
       // A tool PCP does not know: nothing says it is harmless.
       derived = "destructive"
     } else if (place.kind === "wrapper") {
-      derived = await wrapperDerived(serverId, name, facts, seen)
+      derived = wrapperDerived(serverId, name, facts, seen)
     } else {
       derived = tierFromAnnotations(parseAnnotations(facts.annotations))
     }
@@ -342,28 +410,25 @@ function tierResolver(
   }
 
   /** A wrapper's tool: the highest tier among the tools it calls. */
-  async function wrapperDerived(
+  function wrapperDerived(
     serverId: string,
     name: string,
     facts: ToolFacts,
     seen: Set<string>,
-  ): Promise<ToolTier> {
+  ): ToolTier {
     const key = accessKey(serverId, name)
 
     if (seen.has(key)) {
       return "destructive"
     }
 
-    const { calls } = readWrapperOperation(facts.operation)
-    await load(calls.map((call) => call.serverId))
     const inner = new Set(seen).add(key)
-    const tiers: ToolTier[] = []
 
-    for (const call of calls) {
-      tiers.push((await tierOf(call.serverId, call.tool, inner)).tier)
-    }
-
-    return highestTier(tiers)
+    return highestTier(
+      readWrapperOperation(facts.operation ?? null).calls.map(
+        (call) => tierOf(call.serverId, call.tool, inner).tier,
+      ),
+    )
   }
 
   return { load, tierOf }
@@ -420,10 +485,10 @@ export async function toolTierInfo(
     }
   }
 
-  return tierResolver(ctx, await overridesOf(ctx, client), client).tierOf(
-    serverId,
-    toolName,
-  )
+  const resolver = tierResolver(ctx, await overridesOf(ctx, client), client)
+  await resolver.load([serverId])
+
+  return resolver.tierOf(serverId, toolName)
 }
 
 /** One tool's effective tier. */
@@ -436,8 +501,25 @@ export async function toolTier(
 }
 
 /**
- * Every tool's tier on these servers, keyed by accessKey(serverId, name):
- * for a request's catalogue (gateway-servers.ts) and the owner's pages.
+ * The tiers of these servers' tools, each worked out when it is asked for:
+ * for a request's catalogue (gateway-servers.ts), which opens a server's
+ * tools only when the request uses them. `read` are the ones among them
+ * whose rows the caller holds.
+ */
+export async function tierReader(
+  ctx: VaultContext,
+  serverIds: string[],
+  read: readonly ReadServer[],
+): Promise<(serverId: string, toolName: string) => TierInfo> {
+  const resolver = tierResolver(ctx, await overridesOf(ctx), db(), read)
+  await resolver.load(serverIds)
+
+  return resolver.tierOf
+}
+
+/**
+ * Every tool's tier on these servers, keyed by accessKey(serverId, name),
+ * for the owner's pages.
  */
 export async function loadToolTiers(
   ctx: VaultContext,
@@ -451,7 +533,7 @@ export async function loadToolTiers(
     for (const tool of server.tools) {
       found.set(
         accessKey(server.id, tool.name),
-        await resolver.tierOf(server.id, tool.name),
+        resolver.tierOf(server.id, tool.name),
       )
     }
   }
@@ -472,7 +554,7 @@ export async function tierOfCalls(
   const tiers: ToolTier[] = []
 
   for (const call of calls) {
-    tiers.push((await resolver.tierOf(call.serverId, call.tool)).tier)
+    tiers.push(resolver.tierOf(call.serverId, call.tool).tier)
   }
 
   return highestTier(tiers)
@@ -787,13 +869,14 @@ export async function wrapperTiersBelowCalls(
     }),
   ).sort(byServerSlug)
   const resolver = tierResolver(ctx, overrides)
+  await resolver.load(wrappers.map((wrapper) => wrapper.id))
   const found: TierBelowCalls[] = []
 
   for (const wrapper of wrappers) {
     for (const tool of wrapper.tools
       .map((row) => ({ name: toolName(ctx, row) }))
       .sort(byToolName)) {
-      const info = await resolver.tierOf(wrapper.id, tool.name)
+      const info = resolver.tierOf(wrapper.id, tool.name)
 
       if (tierBelowCalls(info)) {
         found.push({

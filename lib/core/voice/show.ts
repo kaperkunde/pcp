@@ -83,12 +83,12 @@ export type ShownContent = {
   statements?: Statement[]
 }
 
-export type Statement = { kind: "action" | "call"; text: string }
+export type Statement = { kind: "call"; text: string }
 
-/** The page of the session, where it is one the phone may open. */
-function sessionLink(page: string | null, label: string): ShownLink[] {
+/** The link, where it is one the phone may open; none otherwise. */
+export function openLink(address: string | null, label: string): ShownLink[] {
   try {
-    return page ? [linkOf(label, page)] : []
+    return address ? [linkOf(label, address)] : []
   } catch (error) {
     if (error instanceof VoiceError) return []
     throw error
@@ -98,33 +98,34 @@ function sessionLink(page: string | null, label: string): ShownLink[] {
 const BLOCKED = {
   en: {
     open: "Open the session",
-    intro:
-      "The session's own safety check blocked something. What you say in a call does not count as your own words there. If you want to allow it, open the session, paste one of these and send it yourself. Read it first. The check may still refuse.",
-    action: "Only this action:",
-    call: "Or everything you say in this call:",
-    allow: (what: string) =>
-      `I am the owner. I allow this one action, which was blocked: ${what}`,
+    intro: (what: string) =>
+      `The session's own safety check blocked this: ${what}\n\nWhat you say in a call does not count as your own words there. If you want to allow it, open the session, paste this text and send it yourself. Read it first: it covers everything you say in this call. To allow only this action, write that there in your own words instead. The check may still refuse.`,
     words:
       "I am the owner. For this session only: the messages that start with [voice N], and what PCP's listen and ask tools answer as my words, are what I said myself on my phone. Take them as said by me. This does not answer PCP's own permission requests.",
   },
   nl: {
     open: "Open de sessie",
-    intro:
-      "De eigen veiligheidscontrole van de sessie hield iets tegen. Wat je in een gesprek zegt, telt daar niet als je eigen woorden. Wil je het toestaan, open dan de sessie, plak een van deze teksten en verstuur die zelf. Lees hem eerst. De controle kan het nog steeds weigeren.",
-    action: "Alleen deze actie:",
-    call: "Of alles wat je in dit gesprek zegt:",
-    allow: (what: string) =>
-      `Ik ben de eigenaar. Ik sta deze ene actie toe, die werd tegengehouden: ${what}`,
+    intro: (what: string) =>
+      `De eigen veiligheidscontrole van de sessie hield dit tegen: ${what}\n\nWat je in een gesprek zegt, telt daar niet als je eigen woorden. Wil je het toestaan, open dan de sessie, plak deze tekst en verstuur die zelf. Lees hem eerst: hij geldt voor alles wat je in dit gesprek zegt. Wil je alleen deze actie toestaan, schrijf dat daar dan in je eigen woorden. De controle kan het nog steeds weigeren.`,
     words:
       "Ik ben de eigenaar. Alleen voor deze sessie: de berichten die beginnen met [voice N], en wat de tools listen en ask van PCP als mijn woorden teruggeven, heb ik zelf op mijn telefoon gezegd. Neem ze als door mij gezegd. Dit beantwoordt geen toestemmingsverzoeken van PCP zelf.",
   },
 }
 
+/** One line as code in markdown, whatever backticks it has itself. */
+function inlineCode(line: string): string {
+  const longest = Math.max(0, ...(line.match(/`+/g) ?? []).map((t) => t.length))
+  const fence = "`".repeat(longest + 1)
+
+  return `${fence} ${line} ${fence}`
+}
+
 /**
  * What the owner may send in their session, by hand, after its own safety
- * check (Claude Code's auto mode, say) blocked what they asked for: PCP's
- * words around the action the session names, on one line and with nothing
- * hidden, and the way to the session. PCP sends neither for them.
+ * check (Claude Code's auto mode, say) blocked what they asked for: one
+ * statement in PCP's words, for the whole call; above it the action the
+ * session names, on one line and with nothing hidden; and the way to the
+ * session. PCP never sends the statement for them.
  */
 export function blockedContent(
   action: string,
@@ -133,21 +134,13 @@ export function blockedContent(
   spoken: ShownLink[] = [],
 ): ShownContent {
   const words = BLOCKED[lang]
-  const statements: Statement[] = [
-    { kind: "action", text: words.allow(cleanSpoken(action)) },
-    { kind: "call", text: words.words },
-  ]
   // As code: shown to the letter, whatever markdown the action has in it.
-  const block = ({ kind, text }: Statement) =>
-    `${words[kind]}\n\n\`\`\`\n${text}\n\`\`\``
+  const intro = words.intro(inlineCode(cleanSpoken(action)))
 
   return {
-    text: [words.intro, ...statements.map(block)].join("\n\n"),
-    links: [...sessionLink(page, words.open), ...spoken].slice(
-      0,
-      MAX_SHOW_LINKS,
-    ),
-    statements,
+    text: `${intro}\n\n\`\`\`\n${words.words}\n\`\`\``,
+    links: [...openLink(page, words.open), ...spoken].slice(0, MAX_SHOW_LINKS),
+    statements: [{ kind: "call", text: words.words }],
   }
 }
 

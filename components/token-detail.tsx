@@ -251,7 +251,7 @@ export function TokenAllowances({
                   {allowance.kind === "site"
                     ? "Site"
                     : allowance.session
-                      ? `Tool, in session ${allowance.sessionCode} only`
+                      ? `Tool, only in session ${allowance.sessionCode} and its helpers`
                       : "Tool"}
                   , until <LocalDate value={allowance.until} />
                 </>

@@ -22,6 +22,14 @@ export type FakeSessions = {
   failStart: boolean
   /** Whether it can delete a session, and whether archiving one fails. */
   canDelete: boolean
+  /**
+   * What delete_session and archive_session answer: an object as the Agent
+   * Sessions protocol has it (or not, for a service that breaks it), a string
+   * as text alone.
+   */
+  deletion: Record<string, unknown> | string
+  archival: Record<string, unknown> | string
+  canArchive: boolean
   failArchive: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
@@ -31,6 +39,10 @@ export type FakeSessions = {
   sendDelayMs: number
   /** send_message fails after the message arrived. */
   failSend: boolean
+  /** send_message refuses with these words: the session takes none. */
+  refuseSend: string | null
+  /** The session's page, as get_session alone says it. */
+  page: string | null
   /** background_work: whether it has it, fails, and what it answers. */
   canBackground: boolean
   failBackground: boolean
@@ -54,9 +66,16 @@ const chosen = z.strictObject({
   connectors: z.literal(false).optional(),
 })
 
+/** The same where a session can start without a repository. */
+const chosenFreely = chosen.extend({
+  repo: z.string().optional(),
+  branch: z.string().optional(),
+})
+
 export async function startFakeSessions({
   choices = false,
-}: { choices?: boolean } = {}): Promise<FakeSessions> {
+  repoOptional = false,
+}: { choices?: boolean; repoOptional?: boolean } = {}): Promise<FakeSessions> {
   const fake: FakeSessions = {
     url: "",
     calls: [],
@@ -64,12 +83,17 @@ export async function startFakeSessions({
     seesId: true,
     failStart: false,
     canDelete: false,
+    deletion: { deleted: true, already: false },
+    archival: { archived: true, already: false },
+    canArchive: true,
     failArchive: false,
     onStart: null,
     listDelayMs: 0,
     statusDelayMs: 0,
     sendDelayMs: 0,
     failSend: false,
+    refuseSend: null,
+    page: null,
     canBackground: false,
     failBackground: false,
     moved: true,
@@ -81,24 +105,29 @@ export async function startFakeSessions({
   }
   let started = 0
 
-  const answer = (value: Record<string, unknown>) => ({
-    content: [{ type: "text" as const, text: JSON.stringify(value) }],
-    structuredContent: value,
-  })
+  const answer = (value: Record<string, unknown> | string) =>
+    typeof value === "string"
+      ? { content: [{ type: "text" as const, text: value }] }
+      : {
+          content: [{ type: "text" as const, text: JSON.stringify(value) }],
+          structuredContent: value,
+        }
 
   const build = () => {
     const server = new McpServer({ name: "fake-sessions", version: "1.0.0" })
     const tool = (
       name: string,
       readOnly: boolean,
-      run: (args: Record<string, unknown>) => Record<string, unknown>,
+      run: (args: Record<string, unknown>) => Record<string, unknown> | string,
     ) =>
       server.registerTool(
         name,
         {
           description: `${name} of the fake sessions service.`,
           inputSchema: (choices && name === "start_session"
-            ? chosen
+            ? repoOptional
+              ? chosenFreely
+              : chosen
             : choices && name === "list_environments"
               ? z.strictObject({
                   limit: z.number().int().min(1).max(100).default(50),
@@ -120,6 +149,13 @@ export async function startFakeSessions({
             await new Promise((resolve) => {
               setTimeout(resolve, delay).unref()
             })
+          }
+          if (name === "send_message" && fake.refuseSend !== null) {
+            return {
+              isError: true,
+              content: [{ type: "text" as const, text: fake.refuseSend }],
+              _meta: { "gg.pcp/error": { code: "refused" } },
+            }
           }
           return answer(run(args))
         },
@@ -147,7 +183,9 @@ export async function startFakeSessions({
       session: { id: "session_1", title: "Call" },
       ...fake.status,
     }))
-    tool("get_session", true, () => ({ session: { id: "session_1" } }))
+    tool("get_session", true, () => ({
+      session: { id: "session_1", url: fake.page },
+    }))
     tool("start_session", false, () => {
       if (fake.failStart) throw new Error("The routine could not start.")
       started++
@@ -179,10 +217,12 @@ export async function startFakeSessions({
     }
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))
-    tool("archive_session", false, () => {
-      if (fake.failArchive) throw new Error("Claude did not answer.")
-      return { archived: true, already: false }
-    })
+    if (fake.canArchive) {
+      tool("archive_session", false, () => {
+        if (fake.failArchive) throw new Error("Claude did not answer.")
+        return fake.archival
+      })
+    }
     if (fake.canBackground) {
       tool("background_work", false, () => {
         if (fake.failBackground) throw new Error("Claude did not answer.")
@@ -190,7 +230,7 @@ export async function startFakeSessions({
       })
     }
     if (fake.canDelete) {
-      tool("delete_session", false, () => ({ deleted: true }))
+      tool("delete_session", false, () => fake.deletion)
     }
 
     return server

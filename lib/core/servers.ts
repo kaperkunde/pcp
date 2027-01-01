@@ -22,6 +22,7 @@ import { newId } from "./ids"
 import { dropMailSession } from "./mail/imap-pool"
 import { closeSshConnections } from "./ssh/client"
 import { normalizeAuthorizeParams } from "./oauth-client"
+import { failedSignIn } from "./sign-in-failure"
 import {
   byServerName,
   AUTH_HEADER,
@@ -66,6 +67,7 @@ import {
   validateSecretValue,
 } from "./secrets"
 import { readSupportConfig } from "./support/config"
+import { readChatGateways } from "./voice/chat-config"
 import { readVoiceProviders } from "./voice/config"
 
 /**
@@ -1347,11 +1349,16 @@ export async function updateServer(
   // Switching away from OAuth, or to a different client, drops the tokens
   // PCP obtained: they belong to the old configuration.
   const dropTokens = oauthTokensObsolete(existing, data)
+  // Why the last sign-in failed is about the address and way in it had.
+  const failureOver =
+    failedSignIn(existing) !== null &&
+    (data.url !== existing.url || data.authType !== existing.authType)
 
   await withNewSecret(ctx, newSecret, async (secretId) => {
     Object.assign(data, secretColumns(data, secretId))
     await writeServer(ctx, id, {
       ...data,
+      ...(failureOver ? { status: "unknown", statusMessage: "" } : {}),
       authHeaders: extraAuthHeadersWrite(ctx, authExtraHeaders, {
         replace: true,
       }),
@@ -1665,11 +1672,12 @@ export async function deleteServer(ctx: VaultContext, id: string) {
   // It would be made again with the next request, its levels forgotten.
   if (
     isVoiceKind(existing.kind) &&
-    (await readVoiceProviders(ctx)).length > 0
+    ((await readVoiceProviders(ctx)).length > 0 ||
+      (await readChatGateways(ctx)).length > 0)
   ) {
     throw new PcpError(
       "state",
-      "This stays while PCP Voice has a provider: turn it off or block its tools instead, or remove the providers on Settings → Voice first.",
+      "This stays while PCP Voice has a provider or chat gateway: turn it off or block its tools instead, or remove those on Settings → Voice first.",
     )
   }
 

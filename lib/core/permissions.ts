@@ -14,6 +14,7 @@ import { openArgs, sealArgs } from "./sealed-args"
 import {
   approvedRunText,
   describeRunAsk,
+  entryName,
   runShown,
   type RunAsk,
   type RunShown,
@@ -163,6 +164,14 @@ import { callDeadline } from "./pacing"
 import { createCalendarAccount } from "./caldav/accounts"
 import { createMailAccount } from "./mail/accounts"
 import {
+  findSender,
+  hasSender,
+  holdToSender,
+  SENDER_UNKNOWN,
+  senderText,
+  type MailSender,
+} from "./mail/sender"
+import {
   decideMemoryAsk,
   describeMemoryAsk,
   type MemoryAsk,
@@ -231,6 +240,7 @@ import {
 import { shownValueFrom, type SecretValueFromShown } from "./secret-from-result"
 import { disconnectOAuth } from "./oauth"
 import { oauthRedirectUrl } from "./oauth-client"
+import { plainHttpSignInWarning } from "./sign-in-failure"
 import {
   applySkillChange,
   describeSkillAsk,
@@ -261,10 +271,12 @@ import { toolTier } from "./tool-tiers"
 import { noteOwnerAsked } from "./request-log"
 import {
   type Asker,
+  type AskingHelper,
   askerCode,
   askerOf,
   askerOfClient,
   type AskingClient,
+  helperOf,
   isOneSession,
   maybeAskedBy,
   type Whose,
@@ -465,6 +477,7 @@ import {
   refuseKnocks,
   trustKnocks,
 } from "./voice/knock-trust"
+import { MAX_RESTORED_REQUESTS } from "./voice/limits"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -579,8 +592,11 @@ export type PermissionScope = {
 type SessionClient = AskingClient & { name?: string }
 
 /** How a request stands to the session it is told to (clients/askers.ts). */
-const whoseRequest = (scope: PermissionScope, askedBy: Asker): Whose =>
-  scope.client ? whoseOfClient(scope.client, askedBy) : "own"
+const whoseRequest = (
+  scope: PermissionScope,
+  { askedBy, asker }: Pick<PermissionView, "askedBy" | "asker">,
+): Whose =>
+  scope.client ? whoseOfClient(scope.client, askedBy, asker?.helper) : "own"
 
 /**
  * A new server as an assistant asked for it; never a secret's value. With
@@ -696,6 +712,8 @@ export type PermissionAsk =
        * allow" and "Block" write those folders' levels for the token.
        */
       folder?: FolderAsk
+      /** Who an email it sends or drafts goes from, read back from the request. */
+      sender?: MailSender | null
     } & AnswerShape)
   | { kind: "register"; input: RegisterArgs }
   | { kind: "endpoint_change"; input: EndpointChangeAsk }
@@ -879,6 +897,8 @@ export type AskerShown = {
   app: string | null
   /** When PCP first saw it, as far as it knows. */
   since: Date | null
+  /** The helper of that session that asked; null for the session itself. */
+  helper: AskingHelper | null
 }
 
 export type PermissionView = {
@@ -1838,7 +1858,7 @@ function sealGroupAsk(
 }
 
 /** What a request keeps of the session that asked it, beside its asker. */
-type AskerDetails = { app?: string; since?: string }
+type AskerDetails = { app?: string; since?: string; helper?: AskingHelper }
 
 /**
  * The app and the first sight of the session asking: a handle says when it
@@ -1872,8 +1892,11 @@ async function askerDetails(
     )
   }
 
+  const helper = helperOf(client)
+
   return {
     ...(client.name ? { app: client.name } : {}),
+    ...(helper ? { helper } : {}),
     ...(since ? { since: since.toISOString() } : {}),
   }
 }
@@ -1902,6 +1925,7 @@ function readAsker(
     code,
     app: details.app ? visible(details.app, { oneLine: true }) : null,
     since: details.since ? new Date(details.since) : null,
+    helper: details.helper ?? null,
   }
 }
 
@@ -1936,6 +1960,118 @@ function sealFolderAsk(
   return asBytes(
     encryptString(ctx.dek, JSON.stringify(folder), `${aad(id)}:folder`),
   )
+}
+
+/**
+ * Who each email a call or a run sends or drafts goes from (mail/sender.ts):
+ * one for a call, one for each call a run asks about. Null when none has a
+ * sender PCP could tell.
+ */
+async function sendersOf(
+  { ctx, publicUrl }: PermissionScope,
+  ask: PermissionAsk,
+): Promise<Array<MailSender | null> | null> {
+  if (ask.kind === "call") {
+    const { server, tool, args } = ask
+
+    if (!hasSender(server, tool.name)) {
+      return null
+    }
+
+    const sender = await findSender(ctx, server, tool.name, args.identity, {
+      publicUrl,
+    })
+
+    return sender && [sender]
+  }
+
+  if (ask.kind !== "run") {
+    return null
+  }
+
+  const senders = await Promise.all(
+    ask.input.asked.map(async (entry) => {
+      const server = await senderServer(ctx, entry)
+
+      return server
+        ? findSender(ctx, server, entry.tool, entry.args?.identity, {
+            publicUrl,
+          })
+        : null
+    }),
+  )
+
+  return senders.some(Boolean) ? senders : null
+}
+
+/** The mail account of a run's declared call that writes an email, or null. */
+async function senderServer(
+  ctx: VaultContext,
+  entry: RunAsk["asked"][number],
+): Promise<OpenServer | null> {
+  if (entry.tool !== "send_email" && entry.tool !== "create_draft") {
+    return null
+  }
+
+  const row = await db().mcpServer.findFirst({
+    where: { id: entry.serverId, vaultId: ctx.vaultId },
+  })
+  const server = row && openServer(ctx, row)
+
+  return hasSender(server, entry.tool) ? server : null
+}
+
+function sealSenders(
+  ctx: VaultContext,
+  id: string,
+  senders: Array<MailSender | null>,
+): Uint8Array<ArrayBuffer> {
+  return asBytes(
+    encryptString(ctx.dek, JSON.stringify(senders), `${aad(id)}:senders`),
+  )
+}
+
+function readSenders(
+  ctx: VaultContext,
+  row: Pick<PermissionRequest, "id" | "sendersCiphertext">,
+): Array<MailSender | null> {
+  return row.sendersCiphertext
+    ? (JSON.parse(
+        decryptString(
+          ctx.dek,
+          Buffer.from(row.sendersCiphertext),
+          `${aad(row.id)}:senders`,
+        ),
+      ) as Array<MailSender | null>)
+    : []
+}
+
+/** Who the emails of a run's declared calls go from, a line for each. */
+async function runSenderLines(
+  ctx: VaultContext,
+  row: Row,
+  ask: RunAsk,
+): Promise<string[]> {
+  const senders = readSenders(ctx, row)
+  const lines = await Promise.all(
+    ask.asked.map(async (entry, index) => {
+      const server = await senderServer(ctx, entry)
+
+      if (!server) {
+        return []
+      }
+
+      const sender = senders[index]
+      // A JMAP account sends as the identity the program names, if it does.
+      const free = server.kind === "jmap" && entry.args?.identity === undefined
+
+      return [
+        `${entryName({ server: entry.slug, tool: entry.tool })} goes from: ${sender ? senderText(sender) : SENDER_UNKNOWN}${free ? "; the program may name another of the account's identities" : ""}`,
+      ]
+    }),
+  )
+
+  return lines.flat()
 }
 
 function sealWhy(
@@ -2249,6 +2385,10 @@ function toolLabel(row: Pick<Row, "server" | "toolName">): string {
 function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
   const oauth = input.endpoint?.preview.oauth
   const scope = input.oauthScope ?? oauth?.scope ?? null
+  const plainHttp = plainHttpSignInWarning({
+    url: input.url,
+    tokenUrl: oauth?.tokenUrl,
+  })
   const client = input.oauthClientId
     ? input.newSecretName
       ? ` with your client "${input.oauthClientId}"; enter its client secret here when you agree (leave it empty for a client without one)`
@@ -2257,6 +2397,7 @@ function registerOAuthLines(input: RegisterArgs, publicUrl: string): string[] {
 
   return [
     `Authentication: OAuth${client}; you sign in when you connect it${scope ? ` (scope ${scope})` : ""}`,
+    ...(plainHttp ? [plainHttp] : []),
     ...(oauth
       ? [
           `Sign-in at: ${oauth.authorizationUrl}`,
@@ -2604,7 +2745,14 @@ async function summarizeRow(
   if (row.kind === "run") {
     const asked = describeRunAsk(args as RunAsk)
 
-    return { ...asked, lines: [...asked.lines, asker] }
+    return {
+      ...asked,
+      lines: [
+        ...asked.lines,
+        ...(await runSenderLines(ctx, row, args as RunAsk)),
+        asker,
+      ],
+    }
   }
 
   if (row.kind === "secret_request") {
@@ -2947,6 +3095,11 @@ async function summarizeRow(
           row.status === "pending",
         )
       : null
+  // Who an email goes from: the arguments name an identity's id at most.
+  const sends = hasSender(row.server, row.toolName)
+  const [sender] = readSenders(ctx, row)
+  // One from before PCP noted it, answered by now, says nothing of it.
+  const senderUnknown = sends && !sender && row.status === "pending"
   const groupAsk = readGroupAsk(ctx, row)
   const shownGroups = [
     ...(report?.ownerOnly ?? []),
@@ -2971,6 +3124,11 @@ async function summarizeRow(
       ...(row.restoreKept ? restoreKeptLines(kept) : []),
       ...shownGroups,
       asker,
+      ...(sends && sender
+        ? [`From: ${senderText(sender)}`]
+        : senderUnknown
+          ? [`From: ${SENDER_UNKNOWN}`]
+          : []),
       // The report itself says more than its id and version.
       ...previewArgs(
         report ? { ...args, report: undefined, version: undefined } : args,
@@ -2985,7 +3143,9 @@ async function summarizeRow(
       report?.warning ??
       (destructive
         ? "This is a Destructive tool: it can change or delete things for good."
-        : null),
+        : senderUnknown
+          ? "PCP could not tell which address this email goes from. If you allow it, the account's own choice is used."
+          : null),
     full:
       report?.full ??
       argsInFull(
@@ -3385,6 +3545,9 @@ function askOf(ctx: VaultContext, row: Row): PermissionAsk {
           tool: { name: row.toolName },
           args,
           restoreKept: row.restoreKept,
+          ...(hasSender(row.server, row.toolName)
+            ? { sender: readSenders(ctx, row)[0] ?? null }
+            : {}),
         }
       : { kind: row.kind, input: args }
   ) as PermissionAsk
@@ -3408,6 +3571,59 @@ export async function readSpokenRequest(
   const view = await toView(ctx, row, publicUrl)
 
   return { view, ...(await spokenRequest(ctx, askOf(ctx, row), view)) }
+}
+
+/**
+ * The token's requests that wait for the owner, told to their phone as when
+ * they were asked: PCP restarted during a call, and the phone's list of them
+ * went with it. Which session asked is what the request itself keeps.
+ */
+export async function tellPhoneOfWaiting(
+  ctx: VaultContext,
+  tokenId: string,
+  publicUrl: string,
+): Promise<void> {
+  const waiting = await db().permissionRequest.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      status: "pending",
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: "desc" },
+    take: MAX_RESTORED_REQUESTS,
+    select: { id: true },
+  })
+
+  for (const { id } of waiting.reverse()) {
+    const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+    if (!row || !isOpen(row) || !tokenIsLive(row.token)) continue
+
+    const view = await toView(ctx, row, publicUrl)
+    const ask = askOf(ctx, row)
+    const details = await approvalDetails(ctx, ask, view)
+    const spoken = await spokenRequest(ctx, ask, view)
+    const now = await db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId },
+      select: { status: true, expiresAt: true, argsHash: true },
+    })
+    // Answered or changed meanwhile: that was told by itself.
+    if (!now || !isOpen(now) || now.argsHash !== row.argsHash) continue
+
+    noteOwnerAskedFor({
+      vaultId: ctx.vaultId,
+      tokenId,
+      requestId: id,
+      label: view.title,
+      details,
+      ...spoken,
+      why: view.why,
+      url: view.url,
+      expiresAt: view.expiresAt.getTime(),
+      asker: view.askedBy,
+      helper: view.asker?.helper?.name ?? null,
+    })
+  }
 }
 
 /** A server the owner just turned on, its tools read again as their switch does. */
@@ -3870,6 +4086,9 @@ export async function withPermission(
   }
 
   const key = targetKey(scope.ctx.dek, target)
+  // Before the request is looked for: it may take the mail server a moment,
+  // in which the same call made twice would become two.
+  const senders = await sendersOf(scope, ask)
 
   // The same request asked again finds the row it already has, so the owner
   // is not asked twice for one thing.
@@ -3941,6 +4160,20 @@ export async function withPermission(
         data: { whyCiphertext: sealWhy(scope.ctx, id, why) },
       })
     }
+
+    // So does a sender the owner may have read; one PCP could not tell
+    // before is filled in.
+    if (senders) {
+      await db().permissionRequest.updateMany({
+        where: {
+          id,
+          vaultId: scope.ctx.vaultId,
+          status: "pending",
+          sendersCiphertext: null,
+        },
+        data: { sendersCiphertext: sealSenders(scope.ctx, id, senders) },
+      })
+    }
   } else {
     id = newId()
     const details = await askerDetails(scope, askedBy)
@@ -3998,6 +4231,9 @@ export async function withPermission(
           : {}),
         ...(ask.kind === "call" && ask.folder
           ? { folderCiphertext: sealFolderAsk(scope.ctx, id, ask.folder) }
+          : {}),
+        ...(senders
+          ? { sendersCiphertext: sealSenders(scope.ctx, id, senders) }
           : {}),
         argsCiphertext: asBytes(sealArgs(scope.ctx.dek, args, aad(id))),
         argsHash,
@@ -4084,12 +4320,12 @@ export async function withPermission(
       why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
-      // The phone knows its sessions by connection or conversation, never by
-      // a handle (voice/channel.ts), so this session's own is told as that.
-      asker:
-        view.askedBy === askedBy
-          ? askerOf(scope.client?.sessionKey)
-          : view.askedBy,
+      asker: view.askedBy,
+      helper: view.asker?.helper?.name ?? null,
+      // A session on a call may have spoken without its handle: its
+      // connection then tells (voice/channel.ts). Nobody's alone has neither.
+      connection:
+        view.askedBy === askedBy ? askerOf(scope.client?.sessionKey) : null,
     })
   }
 
@@ -6133,7 +6369,20 @@ async function executeCall(
       })
     : executor
 
-  const args = readArgs(ctx, row)
+  const asked = readArgs(ctx, row)
+  // An email goes from the address the owner was shown, or not at all.
+  const [sender] = readSenders(ctx, row)
+  const args = sender
+    ? holdToSender(row.server, row.toolName, asked, sender)
+    : asked
+
+  if (!args) {
+    return text(
+      `${row.server.name} no longer sends from the address this was asked with (${sender ? senderText(sender) : ""}), so nothing ran. Make the call again: the owner is then asked with the address it has now.`,
+      true,
+    )
+  }
+
   // Kept values the owner allowed back in (#208): each still kept for the
   // token, or nothing runs.
   const restore = row.restoreKept ? placeholdersIn(args).kept : []
@@ -7241,9 +7490,9 @@ export async function listPendingRequests(
  */
 export function anotherSessionNote(
   scope: PermissionScope,
-  askedBy: Asker,
+  request: Pick<PermissionView, "askedBy" | "asker">,
 ): string | null {
-  switch (whoseRequest(scope, askedBy)) {
+  switch (whoseRequest(scope, request)) {
     case "other":
       return "Another conversation using this access asked this, not yours: leave it to that one."
     case "apart":
@@ -7415,7 +7664,7 @@ export async function checkPermissions(
       continue
     }
 
-    const note = anotherSessionNote(scope, view.askedBy)
+    const note = anotherSessionNote(scope, view)
     if (note) lines.push(`Request ${id}: ${note}`)
 
     if (open(view)) {
@@ -7522,6 +7771,8 @@ export type AnsweredRequest = {
   outcome: string
   /** This session asked it; false when another one may have. */
   own: boolean
+  /** The helper of this session that asked it, by its name. */
+  helper?: string
 }
 
 /** The most characters of an answered request's outcome line. */
@@ -7561,7 +7812,7 @@ export async function listAnsweredRequests(
       status: { in: [...ANSWERED_STATUSES] },
       decidedAt: { gte: since },
       // Another conversation's answers are told to that one.
-      ...maybeAskedBy(askerOf(scope.client?.sessionKey)),
+      ...maybeAskedBy(askerOfClient(scope.client)),
     },
     select: { id: true, decidedAt: true, status: true },
     orderBy: { decidedAt: "desc" },
@@ -7630,12 +7881,29 @@ export async function listAnsweredRequests(
       status: view.status,
       decidedAt,
       outcome: kept ? `${clipped} ${kept}` : clipped,
-      own: whoseRequest(scope, view.askedBy) === "own",
+      own: whoseRequest(scope, view) === "own",
+      ...helperNamed(scope, view),
     })
   }
 
   return { seen, answered, more: fresh.length - picked.length }
 }
+
+/** The helper of this session that asked, for an answer to name it by. */
+function helperNamed(
+  scope: PermissionScope,
+  view: Pick<PermissionView, "askedBy" | "asker">,
+): { helper?: string } {
+  const name = view.asker?.helper?.name
+
+  return name && !helperOf(scope.client) && whoseRequest(scope, view) === "own"
+    ? { helper: name }
+    : {}
+}
+
+/** Said of a request one of the session's helpers asked. */
+const byHelper = (helper: string | undefined) =>
+  helper ? `, asked by your helper "${helper}"` : ""
 
 /** The handles a call made, as a short sentence for its answered line. */
 function keptLine(handles: Array<{ path: string; id: string }>): string {
@@ -7656,7 +7924,7 @@ export function answeredLine(
   request: AnsweredRequest,
   now = new Date(),
 ): string {
-  return `- ${request.id} (${request.kind}, answered ${ageText(now.getTime() - request.decidedAt.getTime())}): ${request.title} ${request.outcome}`
+  return `- ${request.id} (${request.kind}, answered ${ageText(now.getTime() - request.decidedAt.getTime())}${byHelper(request.helper)}): ${request.title} ${request.outcome}`
 }
 
 /**
@@ -7710,7 +7978,7 @@ export async function ownRequests(
   now = new Date(),
 ): Promise<{
   /** `own`: this session asked it; false when another one may have. */
-  open: Array<PermissionView & { own: boolean }>
+  open: Array<PermissionView & { own: boolean; helper?: string }>
   answered: AnsweredRequest[]
   text: string
 }> {
@@ -7722,13 +7990,17 @@ export async function ownRequests(
   ])
 
   const open = all
-    .map((view) => ({ ...view, whose: whoseRequest(scope, view.askedBy) }))
+    .map((view) => ({ ...view, whose: whoseRequest(scope, view) }))
     .filter((view) => view.whose !== "other")
-    .map((view) => ({ ...view, own: view.whose === "own" }))
+    .map((view) => ({
+      ...view,
+      own: view.whose === "own",
+      ...helperNamed(scope, view),
+    }))
   const mine = open.filter((view) => view.own)
   const perhaps = open.filter((view) => !view.own)
-  const openLine = (view: PermissionView) =>
-    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
+  const openLine = (view: PermissionView & { helper?: string }) =>
+    `- ${view.id} (${view.kind}, asked ${ageText(now.getTime() - view.createdAt.getTime())}${byHelper(view.helper)}): ${view.title}\n  ${markdownLink(view.title, view.url)}`
   const counted =
     mine.length === 0
       ? perhaps.length === 0

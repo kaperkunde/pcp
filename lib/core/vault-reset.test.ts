@@ -314,6 +314,10 @@ async function populate() {
       sealed: new Uint8Array([1]),
     },
   })
+  // A plain chat from the voice app.
+  await db().voiceChat.create({
+    data: { id: "chat1", vaultId, voiceKey: "k", sealed: new Uint8Array([1]) },
+  })
   // A search vector cached for the owner's embeddings provider.
   await db().embeddingVector.create({
     data: {

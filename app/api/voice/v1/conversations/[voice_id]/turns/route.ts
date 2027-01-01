@@ -8,7 +8,9 @@ import {
   turnNotSent,
   turnSent,
 } from "@/lib/core/voice/channel"
+import { chatTurn } from "@/lib/core/voice/chat"
 import { turnFiles } from "@/lib/core/voice/files"
+import { refuseWhileStopping } from "@/lib/core/voice/restart"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { checkCompaction, sendTurn } from "@/lib/core/voice/sessions"
 import { TURN_BODY } from "@/lib/core/voice/turns"
@@ -22,8 +24,13 @@ export const POST = voiceRoute(
   { body: TURN_BODY },
   async (scope, body, _request, params) => {
     const voiceId = voiceIdOf(params.voice_id)
+    // The phone would not hear that it arrived, and send it once more.
+    refuseWhileStopping()
     watchApprovals()
     const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
+    const chat = await chatTurn(scope, channel, body)
+    if (chat) return { turn_id: body.turn_id, n: body.n, route: chat.route }
+
     const arrived = noteComing(channel, body)
     let posted: PostedTurn
 

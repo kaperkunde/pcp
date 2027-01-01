@@ -324,6 +324,43 @@ test("an API endpoint at Orq's address has the same lists", async ({
   }
 })
 
+test("a gateway for plain chats is added, changed and removed", async ({
+  page,
+}) => {
+  const NAME = `Chats ${RUN}`
+  const ADDRESS = `https://chat-${RUN}.example.com/v1`
+  await page.goto("/settings/voice")
+  const form = page.getByRole("form", { name: "Add a chat gateway" })
+  await clickHydrated(form.getByRole("radio", { name: "Another" }))
+  await form.getByLabel("Name", { exact: true }).fill(NAME)
+  await form.getByLabel("Address").fill("http://192.168.1.4/v1")
+  await form.getByLabel("API key", { exact: true }).selectOption({
+    label: SECRET,
+  })
+  await form.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(form.getByText(/must start with https/)).toBeVisible()
+  await expect(form.getByRole("radio", { name: "Another" })).toBeChecked()
+  await form.getByLabel("Address").fill(`${ADDRESS}/chat/completions`)
+  await form.getByRole("button", { name: "Add", exact: true }).click()
+
+  const card = page.getByTestId("chat-gateway").filter({ hasText: NAME })
+  await expect(card.getByText(ADDRESS)).toBeVisible()
+  await expect(card.getByRole("link", { name: SECRET })).toBeVisible()
+  await expect(page.getByText("PCP keeps no plain chats.")).toBeVisible()
+  expect(await page.content()).not.toContain(VALUE)
+
+  await clickHydrated(card.getByLabel("Model (optional)"))
+  await card.getByLabel("Model (optional)").fill("small-1")
+  await card.getByRole("button", { name: "Save" }).click()
+  await expect(card.getByText("Saved.")).toBeVisible()
+  await page.reload()
+  await expect(card.getByLabel("Model (optional)")).toHaveValue("small-1")
+
+  page.once("dialog", (dialog) => dialog.accept())
+  await clickHydrated(card.getByRole("button", { name: "Remove" }))
+  await expect(card).toHaveCount(0)
+})
+
 test("the plugins page offers a voice to run, and the way to choose one", async ({
   page,
 }) => {

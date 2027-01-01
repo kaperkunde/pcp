@@ -24,13 +24,21 @@ import { syncEndpointTools } from "./endpoints"
 import {
   endpointDiscovery,
   forgetOAuthTokens,
+  needsConnecting,
   serverFetch,
   unredirectedServerFetch,
   PcpOAuthProvider,
   syncServerTools,
   verifiedEndpointDiscovery,
 } from "./upstream"
+import { makeRedactor } from "./openapi/redact"
 import type { OpenServer } from "./server-meta"
+import {
+  failedSignInMessage,
+  PlainHttpSignIn,
+  requireSecureSignIn,
+  signInFailureReason,
+} from "./sign-in-failure"
 import {
   boundedFetch,
   challengedMetadataUrl,
@@ -54,7 +62,7 @@ export type StartResult = { redirectTo: string } | { connected: true }
 export async function startOAuth(
   ctx: VaultContext,
   serverId: string,
-  { publicUrl }: { publicUrl: string },
+  options: { publicUrl: string },
 ): Promise<StartResult> {
   const server = await getServer(ctx, serverId)
 
@@ -62,6 +70,87 @@ export async function startOAuth(
     throw new PcpError("state", `${server.name} does not use OAuth.`)
   }
 
+  try {
+    return await beginSignIn(ctx, server, options)
+  } catch (error) {
+    await keepFailure(ctx, server.id, error)
+    throw error
+  }
+}
+
+/** Failures the server's status line tells already. */
+const onStatusLine = new WeakSet<Error>()
+
+/**
+ * Keeps why a sign-in failed as the server's status line, for its page and
+ * check_server. Only while the server waits for its sign-in: one that is
+ * connected goes on working when the owner gives up on signing in again. One
+ * that waits for the owner's client keeps saying so, unless no client would
+ * help either.
+ */
+async function keepFailure(
+  ctx: VaultContext,
+  serverId: string,
+  error: unknown,
+  code?: string,
+): Promise<void> {
+  const server = await getServer(ctx, serverId).catch(() => null)
+
+  if (
+    !server ||
+    !needsConnecting(server) ||
+    (server.status === "client_required" && !(error instanceof PlainHttpSignIn))
+  ) {
+    return
+  }
+
+  // What PCP sent can come back in a provider's words, which reach an
+  // assistant from here.
+  const client = await new PcpOAuthProvider(ctx, server, {
+    redirectUrl: "",
+    publicUrl: "",
+  })
+    .clientInformation()
+    .catch(() => undefined)
+  const sent = [client?.client_secret, code].filter(
+    (value): value is string => typeof value === "string",
+  )
+
+  await setServerStatus(
+    ctx,
+    server.id,
+    "auth_required",
+    failedSignInMessage(
+      makeRedactor(sent).text(signInFailureReason(error), { truncated: true }),
+    ),
+  )
+
+  if (error instanceof Error) {
+    onStatusLine.add(error)
+  }
+}
+
+/**
+ * The page a sign-in that failed sends the owner's browser to: the server's,
+ * where its status line says why, or with the reason in the address where
+ * the line does not (a server that is connected, or none that PCP knows).
+ */
+export function failedSignInPage(
+  serverId: string | null,
+  error: unknown,
+): string {
+  const page = serverId ? `/servers/${serverId}` : "/servers"
+
+  return error instanceof Error && onStatusLine.has(error)
+    ? page
+    : `${page}?error=${encodeURIComponent(signInFailureReason(error).slice(0, 300))}`
+}
+
+async function beginSignIn(
+  ctx: VaultContext,
+  server: Awaited<ReturnType<typeof getServer>>,
+  { publicUrl }: { publicUrl: string },
+): Promise<StartResult> {
   const stateId = randomSecret(24)
   const probe = new PcpOAuthProvider(ctx, server, {
     redirectUrl: oauthRedirectUrl(publicUrl),
@@ -116,6 +205,11 @@ export async function startOAuth(
       : await verifiedEndpointDiscovery(server, fixed))
   } else if (!server.oauthClientId) {
     discovery = await discover(server)
+  }
+
+  // Before a client is registered, or asked of the owner.
+  if (discovery) {
+    requireSecureSignIn(server, discovery)
   }
 
   const method = chooseRegistration({
@@ -366,8 +460,10 @@ async function needsClient(
     (hint ? ` ${hint}` : "")
 
   await setServerStatus(ctx, server.id, "client_required", message)
+  const error = new PcpError("state", message)
+  onStatusLine.add(error)
 
-  return new PcpError("state", message)
+  return error
 }
 
 /**
@@ -394,6 +490,23 @@ export async function finishOAuth(
 
   // Another vault's flow reads as not found, like any other server of theirs.
   const server = await getServer(ctx, state.serverId)
+
+  try {
+    return await finishSignIn(ctx, server, state, params, publicUrl)
+  } catch (error) {
+    await keepFailure(ctx, server.id, error, params.get("code") ?? undefined)
+    throw error
+  }
+}
+
+async function finishSignIn(
+  ctx: VaultContext,
+  server: Awaited<ReturnType<typeof getServer>>,
+  state: { id: string; redirectUri: string; expiresAt: Date },
+  params: URLSearchParams,
+  publicUrl: string,
+): Promise<{ serverId: string }> {
+  const stateId = state.id
 
   if (state.expiresAt.getTime() < Date.now()) {
     await db().oAuthState.delete({ where: { id: stateId } })
@@ -486,7 +599,10 @@ async function afterConnecting(
   await syncServerTools(ctx, server, { publicUrl })
 }
 
-/** Where the callback sends the owner's browser when it cannot finish. */
+/**
+ * The server a callback is for, or null. Asked before finishOAuth, which
+ * spends the state that names it.
+ */
 export async function serverForState(
   ctx: VaultContext,
   params: URLSearchParams,

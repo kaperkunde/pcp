@@ -35,6 +35,7 @@ model Vault {
   permissionRequests   PermissionRequest[]
   permissionReviews    PermissionReview[]
   agentToolRules       AgentToolRule[]
+  voiceChats           VoiceChat[]
   memories             Memory[]
   skills               Skill[]
   sharedToolAccess     VaultToolAccess[]
@@ -234,10 +235,10 @@ model ApiToken {
   toolGroupAccess    ApiTokenToolGroupAccess[]
   folderLevels       FolderLevel[]
   permissionRequests PermissionRequest[]
-  memories           Memory[]                  @relation("MemoryToken")
-  groupMemories      Memory[]                  @relation("MemoryGroup")
-  privateSkills      Skill[]                   @relation("SkillToken")
-  groupSkills        Skill[]                   @relation("SkillGroup")
+  memories           Memory[]                   @relation("MemoryToken")
+  groupMemories      Memory[]                   @relation("MemoryGroup")
+  privateSkills      Skill[]                    @relation("SkillToken")
+  groupSkills        Skill[]                    @relation("SkillGroup")
   webFetchRules      WebFetchRule[]
   toolResults        ToolResult[]
   callRecords        CallRecord[]
@@ -661,6 +662,12 @@ model PermissionRequest {
   /// data key with "permission_request:<id>:folder" as associated data.
   /// Null for a call no folder's level asks about.
   folderCiphertext     Bytes?            @map("folder_ciphertext")
+  /// call and run: who each email it sends or drafts goes from
+  /// (mail/sender.ts), as a JSON list (a call's one, or one per call a run
+  /// declares), AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:senders" as associated data. Null when it has
+  /// no sender, or PCP could not tell.
+  sendersCiphertext    Bytes?            @map("senders_ciphertext")
   /// Which session of the token asked (clients/askers.ts), as "conversation:"
   /// or "connection:" and a hash of the id its client sent, or "session:" and
   /// a hash of the handle PCP gave it. Null when the client gives nothing to
@@ -740,6 +747,27 @@ model AgentToolRule {
   @@unique([serverId, nameKey])
   @@index([vaultId])
   @@map("agent_tool_rule")
+}
+
+/// A plain chat of the owner's with a model, from the voice app
+/// (lib/core/voice/chat.ts): kept until they delete its conversation, so
+/// that it goes on in a later call and after a restart.
+model VoiceChat {
+  id        String   @id
+  vaultId   String   @map("vault_id")
+  vault     Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// The phone's id of the conversation, as a keyed hash under the vault's key.
+  voiceKey  String   @map("voice_key")
+  /// The conversation is at this chat, and not at another or at a session.
+  current   Boolean  @default(true)
+  /// Gateway, model, system prompt and what was said, as JSON, AES-256-GCM
+  /// under the vault's data key with "voice_chat:<id>" as associated data.
+  sealed    Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([vaultId, voiceKey])
+  @@map("voice_chat")
 }
 
 /// A note an assistant keeps for the owner through the gateway's memory
@@ -1181,12 +1209,12 @@ model McpServer {
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?
   wrapperSpec        WrapperSpec?
-  serviceSpec        ServiceSpec?            @relation("ServiceOwn")
+  serviceSpec        ServiceSpec?               @relation("ServiceOwn")
   servicePublication ServicePublication?
-  servicesHosted     ServiceSpec[]           @relation("ServiceHost")
-  registeredBy       ServiceSpec?            @relation("ServiceRegistered")
-  storageRoot        StorageRoot?            @relation("StorageOwn")
-  storageHosted      StorageRoot[]           @relation("StorageHost")
+  servicesHosted     ServiceSpec[]              @relation("ServiceHost")
+  registeredBy       ServiceSpec?               @relation("ServiceRegistered")
+  storageRoot        StorageRoot?               @relation("StorageOwn")
+  storageHosted      StorageRoot[]              @relation("StorageHost")
   storageEntries     StorageEntry[]
   storagePending     StoragePending[]
   authHeaders        ServerAuthHeader[]
@@ -1194,8 +1222,8 @@ model McpServer {
   secretScopes       SecretScope[]
   toolResults        ToolResult[]
   repoItems          RepoItem[]
-  exits              Exit[]                  @relation("ExitHost")
-  exitServices       Exit[]                  @relation("ExitService")
+  exits              Exit[]                     @relation("ExitHost")
+  exitServices       Exit[]                     @relation("ExitService")
   toolTiers          ToolTier[]
   agentToolRules     AgentToolRule[]
 
@@ -1930,9 +1958,6 @@ model FileLink {
   /// The file, AES-256-GCM under the link's key with "file_link:<id>"; null
   /// for an upload that has not arrived.
   ciphertext   Bytes?
-  /// Downloads served, or 1 once an upload arrived.
-  uses         Int       @default(0)
-  maxUses      Int       @map("max_uses")
   createdAt    DateTime  @default(now()) @map("created_at")
   /// The link works until then; an upload that arrived waits until then to
   /// become a kept result.
@@ -1962,9 +1987,6 @@ model FileLink {
   /// A "store" link: that object's file key, AES-256-GCM under the link's
   /// key with "file_link_file_key:<id>", so only the link opens it.
   fileKey      Bytes?    @map("file_key")
-  /// A "store" link: bytes served so far, ranges counted; it serves
-  /// maxUses times the file's size.
-  servedBytes  Float     @default(0) @map("served_bytes")
 
   @@index([tokenId, resultId])
   @@index([expiresAt])

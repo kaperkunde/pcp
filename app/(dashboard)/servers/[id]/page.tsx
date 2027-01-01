@@ -217,7 +217,8 @@ export default async function ServerPage({
       </p>
     ) : kind === "voice" ? (
       <p className="text-[13px] leading-relaxed text-muted-foreground">
-        The voice providers, their keys and which phones get them are set on{" "}
+        The voice providers, the chat gateways, their keys and which phones get
+        a voice key are set on{" "}
         <Link href="/settings/voice" className="text-primary hover:underline">
           Settings → Voice
         </Link>

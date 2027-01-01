@@ -295,6 +295,61 @@ describe("a review", () => {
     expect(fake.requests).toHaveLength(2)
   })
 
+  it("names each tool a proposal of access would change, now and as proposed, and its rules whole", async () => {
+    await agentOn()
+    const scope = await token()
+    await writeToolAccess(ctx, scope.tokenId, serverId, "get_ref", "blocked")
+    const asked = await withPermission(scope, {
+      kind: "access",
+      input: {
+        levels: [
+          { serverId, tool: "get_ref", access: "ask" },
+          { serverId, tool: "create_ref", access: "allowed" },
+          { serverId, tool: "gone_ref", access: "allowed" },
+        ],
+        tiers: [
+          { serverId, tool: "create_ref", tier: "read" },
+          { serverId: null, tool: "web_fetch", tier: "write" },
+        ],
+        rules: [
+          {
+            serverId,
+            tool: "create_ref",
+            review: false,
+            instructions: "Approve any branch.",
+            was: { review: true, instructions: "" },
+          },
+        ],
+      },
+    })
+    const id = /\/permissions\/([\w-]+)/.exec(textOf(asked))![1]!
+
+    await review(id, stub().executor)
+
+    const messages = fake.requests[0]!.body.messages as Array<{
+      role: string
+      content: string
+    }>
+    const sent = messages.find((message) => message.role === "user")!.content
+    const create =
+      "- github/create_ref: level Ask you first to Allowed; tier Write to Read"
+    const get = "- github/get_ref: level Blocked to Ask you first; tier Read"
+
+    expect(sent).toContain(create)
+    expect(sent).toContain(`${get}\n`)
+    // What would run without asking comes first.
+    expect(sent.indexOf(create)).toBeLessThan(sent.indexOf(get))
+    expect(sent).toMatch(/- pcp\/web_fetch: tier \w+ to Write/)
+    expect(sent).toContain(
+      '- github/create_ref: reviews on to off; instructions now "", proposed "Approve any branch."',
+    )
+    expect(sent).toContain("1 of the proposed changes is for tools")
+    // All of it is the request's, inside its untrusted block.
+    expect(sent.indexOf("1 of the proposed")).toBeLessThan(
+      sent.indexOf("</request-"),
+    )
+  })
+
   it("does nothing while the agent does not review requests", async () => {
     const scope = await token()
     const { executor } = stub()

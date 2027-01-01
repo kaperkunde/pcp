@@ -34,6 +34,8 @@ import {
   noteTurnOf,
   type SessionRef,
 } from "./channel"
+import { readChatGateways } from "./chat-config"
+import { chatTarget } from "./chat-target"
 import { compactionIn, noticeCompaction } from "./compaction"
 import type { VoiceScope } from "./device-token"
 import { asVoiceError, fromOutcome, VoiceError } from "./errors"
@@ -46,6 +48,7 @@ import {
   LIST_SESSIONS_TIMEOUT_MS,
   MAX_APPROVAL_LABEL_CHARS,
   MAX_LISTED_ENVIRONMENTS,
+  REFUSED_LOOK_WAIT_MS,
   START_LOOK_TIMEOUT_MS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
@@ -292,11 +295,12 @@ const providerOf = (scope: VoiceScope, sessionId: string): string | null =>
  * owner did (`config_changed`, "sessions").
  */
 export async function sessionsAccessMark({
+  ctx,
   vaultId,
   tokenId,
-}: Pick<VoiceScope, "vaultId" | "tokenId">): Promise<string> {
+}: Pick<VoiceScope, "ctx" | "vaultId" | "tokenId">): Promise<string> {
   const level = { serverId: true, toolName: true, access: true } as const
-  const [servers, own, shared, services] = await Promise.all([
+  const [servers, own, shared, services, chats] = await Promise.all([
     db().mcpServer.findMany({
       where: { vaultId, kind: { not: "device" } },
       select: { id: true, enabled: true, _count: { select: { tools: true } } },
@@ -318,9 +322,17 @@ export async function sessionsAccessMark({
       select: { serverId: true, env: true },
       orderBy: { serverId: "asc" },
     }),
+    readChatGateways(ctx).then((gateways) =>
+      Promise.all(
+        gateways.map(async (gateway) => [
+          gateway,
+          (await chatTarget(ctx, gateway)).problem,
+        ]),
+      ),
+    ),
   ])
 
-  return sha256Hex(JSON.stringify([servers, own, shared, services]))
+  return sha256Hex(JSON.stringify([servers, own, shared, services, chats]))
 }
 
 /**
@@ -536,7 +548,8 @@ export async function recentRepos(
 }
 
 export type StartInput = SessionTaskInput & {
-  repo: string
+  /** Null: a session without one, where the service can start that. */
+  repo: string | null
   branch: string | null
   title: string | null
   /** Null and left out: the default one, as every app before could. */
@@ -553,7 +566,8 @@ export type StartInput = SessionTaskInput & {
 
 type Start =
   | { pending: Promise<StartAnswer> }
-  | { done: StartAnswer }
+  /** `speakerId`: the voice id that session speaks with. */
+  | { done: StartAnswer; speakerId: string }
   /** It waits for the owner's answer to this request. */
   | { asked: string; provider: string }
   /** The last try failed in the service: the next one is meant. */
@@ -567,6 +581,7 @@ type InputSchema = {
     string,
     { const?: unknown; enum?: unknown[]; default?: unknown }
   >
+  required?: unknown
   additionalProperties?: unknown
 }
 
@@ -582,7 +597,7 @@ async function inputSchemaOf(
   ) as InputSchema
 }
 
-/** The arguments beyond the core that a service's start_session takes. */
+/** What a service's start_session takes beyond the core, and must have. */
 export async function startTakes(
   scope: VoiceScope,
   server: GatewayServer,
@@ -590,6 +605,8 @@ export async function startTakes(
   connectors: boolean
   model: boolean
   environment: boolean
+  /** It starts no session without a repository. */
+  needsRepo: boolean
   /** The branch a start without one is on, where the service says. */
   defaultBranch: string | null
 }> {
@@ -603,7 +620,36 @@ export async function startTakes(
       : schema.additionalProperties !== false,
     model: model !== undefined,
     environment: environment_id !== undefined,
+    needsRepo:
+      Array.isArray(schema.required) && schema.required.includes("repo"),
     defaultBranch: typeof branch?.default === "string" ? branch.default : null,
+  }
+}
+
+/** Why this service starts no session without a repository, or null. */
+export const repoRefusal = (
+  server: GatewayServer,
+  repo: string | null,
+  { needsRepo }: { needsRepo: boolean },
+): string | null =>
+  repo === null && needsRepo
+    ? `${server.name} starts a session only on a repository: choose one.`
+    : null
+
+/** A branch is one of a repository: without that, PCP refuses it. */
+export function requireRepoOfBranch({
+  repo,
+  branch,
+}: {
+  repo: string | null
+  branch: string | null
+}): void {
+  if (repo === null && branch) {
+    throw new VoiceError(
+      "validation",
+      "A branch needs its repository: choose one, or leave the branch out.",
+      { field: "branch" },
+    )
   }
 }
 
@@ -657,7 +703,11 @@ export async function environmentAt(
   ask: EnvironmentAsk,
   waitMs: number,
 ): Promise<{ fit: EnvironmentFit; left: Left | null }> {
-  if (!(await startTakes(scope, server)).environment) {
+  // Without a repository there is none to fit: the service has its own.
+  if (
+    (ask.repo === null && ask.environmentId === null) ||
+    !(await startTakes(scope, server)).environment
+  ) {
     return { fit: { state: "ready", environment: null }, left: null }
   }
 
@@ -693,7 +743,12 @@ export async function environmentBlocker(
   { repo, branch }: EnvironmentAsk,
   { code, environments }: Extract<EnvironmentFit, { state: "blocked" }>,
 ) {
-  const where = branch ? `${repo} on ${branch}` : repo
+  const where =
+    repo === null
+      ? "a session without a repository"
+      : branch
+        ? `${repo} on ${branch}`
+        : repo
   const service = await serviceBehind(scope.ctx, server.id)
 
   return {
@@ -728,7 +783,7 @@ async function requireEnvironment(
 
   const ask = {
     repo: input.repo,
-    branch: input.branch ?? defaultBranch,
+    branch: input.branch ?? (input.repo === null ? null : defaultBranch),
     environmentId: input.environmentId ?? null,
   }
   const { fit } = await environmentAt(scope, server, ask, START_LOOK_TIMEOUT_MS)
@@ -767,6 +822,10 @@ async function doStart(
 
   if (!started) {
     const takes = await startTakes(scope, server)
+    const noRepo = repoRefusal(server, input.repo, takes)
+
+    if (noRepo) throw new VoiceError("validation", noRepo, { field: "repo" })
+    requireRepoOfBranch(input)
 
     if (
       (input.model && !takes.model) ||
@@ -783,7 +842,8 @@ async function doStart(
       server.id,
       "start_session",
       {
-        repo: input.repo,
+        // Left out, never null: that is how a service takes a start without.
+        ...(input.repo === null ? {} : { repo: input.repo }),
         task: sessionTask(input),
         ...(input.branch ? { branch: input.branch } : {}),
         ...(input.title ? { title: input.title } : {}),
@@ -962,6 +1022,7 @@ export async function startSession(
     })
   }
 
+  let speakerId = input.voiceId
   const pending = (async () => {
     const { server } = await requireProvider(scope, input.provider)
     const { connectors } = await startTakes(scope, server)
@@ -995,6 +1056,7 @@ export async function startSession(
         task: null,
       }),
     )
+    speakerId = leg.speakerId
     leg.task = {
       ...input,
       skills,
@@ -1030,7 +1092,7 @@ export async function startSession(
 
   try {
     const done = await pending
-    channel.starts.set(key, { done } satisfies Start)
+    channel.starts.set(key, { done, speakerId } satisfies Start)
     notePage(channel, done.session_id, done.url)
 
     if (channel.deleted) {
@@ -1069,6 +1131,10 @@ function afterFailure(
   // of their answer first.
   if (asked && provider) return { asked, provider }
   if (code === "needs_owner") return undefined
+  // PCP refused a field itself and sent nothing: what was before still holds.
+  if (error instanceof VoiceError && code === "validation") {
+    if ("field" in error.extra) return before
+  }
   // What they allowed still runs, or it started before: never another one.
   if (code === "timeout" && before && "asked" in before) return before
   if (code === "conflict") return before
@@ -1102,9 +1168,22 @@ export const asLeft = (error: unknown, session_id: string | null): Removal => {
 }
 
 /**
+ * Sessions whose host refused to delete them, until they are archived: a
+ * repeat goes on with archiving, where the owner may have been asked about
+ * both and would else be asked about deleting again. Bounded, in memory.
+ */
+const UNDELETABLE = new Set<string>()
+const MAX_UNDELETABLE = 50
+
+/**
  * Deletes a session where its service can, else archives it, at the phone's
  * own levels; never a throw. Doing it twice changes nothing, so a repeat is
- * always meant, and one the owner just allowed answers with that run.
+ * always meant, and one the owner just allowed answers with that run. One
+ * that its host will not delete is archived instead; one that is still at
+ * work is left as it is, never interrupted or archived, with a code that the
+ * app tries again on. Only the service's own `true` counts as deleted or
+ * archived, and only its own `false` with `not_supported` leads on to
+ * archiving: an answer that says neither leaves the session where it is.
  */
 export async function removeSession(
   scope: VoiceScope,
@@ -1112,37 +1191,79 @@ export async function removeSession(
 ): Promise<Removal> {
   const run = async (): Promise<Removal> => {
     const { server } = await requireProvider(scope, provider)
-    const has = REMOVAL_TOOLS.flatMap((name) =>
-      server.tools.filter((tool) => tool.name === name),
-    )
-    const tool = has.find((each) => each.access !== "blocked") ?? has[0]
+    const named = (name: string) =>
+      server.tools.find((tool) => tool.name === name)
+    const put = async (tool: string) =>
+      fromOutcome(
+        await call(
+          scope,
+          server.id,
+          tool,
+          { session_id: sessionId },
+          { rerun: true },
+        ),
+      ) as { archived?: unknown; deleted?: unknown; reason?: unknown }
+    const kept = () =>
+      new VoiceError("upstream", "The sessions service kept the session.")
+    const unclear = (done: "deleted" | "archived") =>
+      new VoiceError(
+        "upstream",
+        `The sessions service did not say whether it ${done} the session.`,
+      )
 
-    if (!tool) {
+    const deletes = named("delete_session")
+    const archives = named("archive_session")
+    const key = `${scope.vaultId}\n${server.id}\n${sessionId}`
+
+    if (!deletes && !archives) {
       throw new VoiceError(
         "upstream",
         "The sessions service can neither delete nor archive a session.",
       )
     }
 
-    const said = fromOutcome(
-      await call(
-        scope,
-        server.id,
-        tool.name,
-        { session_id: sessionId },
-        { rerun: true },
-      ),
-    ) as { archived?: unknown; deleted?: unknown }
-    const deletes = tool.name === "delete_session"
+    if (
+      deletes &&
+      !(archives && UNDELETABLE.has(key)) &&
+      (deletes.access !== "blocked" ||
+        !archives ||
+        archives.access === "blocked")
+    ) {
+      const { deleted, reason } = await put(deletes.name)
 
-    if ((deletes ? said.deleted : said.archived) === false) {
-      throw new VoiceError("upstream", "The sessions service kept the session.")
+      if (deleted === true) {
+        return { result: "deleted", session_id: sessionId }
+      }
+      if (deleted !== false) throw unclear("deleted")
+      if (reason === "running") {
+        throw new VoiceError(
+          "conflict",
+          "The session is still running, so it was not deleted. Delete it again once it is done.",
+        )
+      }
+      if (reason !== "not_supported") throw kept()
+      if (!archives) {
+        // Not a code the app tries again on: the answer stays the same.
+        throw new VoiceError(
+          "forbidden",
+          "The session's host cannot delete it, and the sessions service cannot archive it.",
+        )
+      }
+
+      for (const old of UNDELETABLE) {
+        if (UNDELETABLE.size < MAX_UNDELETABLE) break
+        UNDELETABLE.delete(old)
+      }
+      UNDELETABLE.add(key)
     }
 
-    return {
-      result: deletes ? "deleted" : "archived",
-      session_id: sessionId,
-    }
+    const { archived } = await put(archives!.name)
+
+    if (archived === false) throw kept()
+    if (archived !== true) throw unclear("archived")
+    UNDELETABLE.delete(key)
+
+    return { result: "archived", session_id: sessionId }
   }
 
   try {
@@ -1270,6 +1391,34 @@ export function forgetAnswers(vaultId: string, sessionId: string): void {
   }
 }
 
+/** The calls of this phone whose start came to that session know it now. */
+function noteFound(
+  scope: VoiceScope,
+  provider: string,
+  routineId: string,
+  id: string,
+  url: string | null | undefined,
+): void {
+  for (const channel of channelsOf(scope.vaultId)) {
+    if (channel.deviceTokenId !== scope.tokenId) continue
+
+    for (const start of channel.starts.values() as Iterable<Start>) {
+      if (
+        !("done" in start) ||
+        start.done.routine_id !== routineId ||
+        start.done.provider !== provider
+      ) {
+        continue
+      }
+
+      notePage(channel, id, text(url, 2000))
+      // As a start that saw it: it may speak before the owner's first turn.
+      if (channel.speakerId === start.speakerId) channel.sessionId ??= id
+    }
+  }
+}
+
+/** The session of a start that had not seen it yet, noted on its call. */
 export async function lookupSession(
   scope: VoiceScope,
   routineId: string,
@@ -1279,6 +1428,7 @@ export async function lookupSession(
   const found = (await listed(scope, server.id, 50)).find(
     (session) => launchOf(session) === routineId,
   )
+  if (found?.id) noteFound(scope, server.id, routineId, found.id, found.url)
 
   return {
     provider: server.id,
@@ -1315,6 +1465,8 @@ export type Status = {
       options?: Array<{ label: string; description?: string | null }>
     }>
   } | null
+  /** What it waits on that its service cannot show or answer. */
+  pending_note?: string | null
 }
 
 const STATES = [
@@ -1607,7 +1759,8 @@ export async function answerPermissionPrompt(
  * A turn's message to a session that is not listening (contract 5.4). A
  * message already sent, or possibly sent, is never sent again; one that
  * only waits for the owner's answer is not sent yet, and one the service
- * answered with an error is tried again (callOnce).
+ * answered with an error is tried again (callOnce). Where the session takes
+ * none, the error says so (`telling`) and the turn waits for its next listen.
  */
 export async function sendTurn(
   scope: VoiceScope,
@@ -1615,8 +1768,101 @@ export async function sendTurn(
   message: string,
   provider: string | null = null,
 ): Promise<void> {
-  await callOnce(scope, provider, "send_message", {
-    session_id: sessionId,
-    message,
+  await telling(scope, sessionId, provider, async () => {
+    await callOnce(scope, provider, "send_message", {
+      session_id: sessionId,
+      message,
+    })
   })
+}
+
+/** The service said no to the message itself (the protocol's own codes). */
+const REFUSED = ["refused", "unsupported"]
+/** States in which a message that failed is not worth waiting for. */
+const UNREACHED = ["unknown", "stalled", "done"]
+
+/**
+ * Sends a session a message. Where it failed because the session takes none,
+ * that is the error: `takes_no_messages`, with the session's page, its state
+ * and what its service says of it. The service's refusal decides, never the
+ * state alone: a session whose state nobody can tell may well take one.
+ */
+export async function telling(
+  scope: VoiceScope,
+  sessionId: string,
+  provider: string | null,
+  send: () => Promise<void>,
+): Promise<void> {
+  try {
+    await send()
+  } catch (error) {
+    throw await whyNotTold(scope, sessionId, provider, error)
+  }
+}
+
+async function whyNotTold(
+  scope: VoiceScope,
+  sessionId: string,
+  provider: string | null,
+  error: unknown,
+): Promise<unknown> {
+  if (!(error instanceof VoiceError) || error.code !== "upstream") return error
+
+  const { server } = await requireProvider(scope, provider)
+  const seen = await look<Status>(
+    scope,
+    server,
+    "session_status",
+    { session_id: sessionId, events: 1, messages: 0 },
+    REFUSED_LOOK_WAIT_MS,
+  )
+  const status = "value" in seen ? seen.value : null
+  const state = text(status?.state, 40)
+  const refused = REFUSED.includes(error.serviceCode ?? "")
+
+  if (!refused && !UNREACHED.includes(state ?? "")) return error
+
+  return new VoiceError(
+    "takes_no_messages",
+    "The session takes no messages now.",
+    {
+      session_id: sessionId,
+      url: await pageFor(scope, server, sessionId, status?.session?.url),
+      state: state && STATES.includes(state) ? state : "unknown",
+      // Untrusted words, for the owner to read.
+      note: text(status?.pending_note) || text(error.message) || null,
+    },
+  )
+}
+
+/** Where the owner opens a session: not every service says it in its status. */
+async function pageFor(
+  scope: VoiceScope,
+  server: GatewayServer,
+  sessionId: string,
+  said: unknown,
+): Promise<string | null> {
+  const calls = channelsOf(scope.vaultId).filter(
+    (channel) => channel.deviceTokenId === scope.tokenId,
+  )
+  let url =
+    text(said, 2000) ||
+    (calls.map(({ pages }) => pages.get(sessionId)).find(Boolean) ?? null)
+
+  if (!url && has(server, "get_session")) {
+    const seen = await look<{ session?: { url?: unknown } }>(
+      scope,
+      server,
+      "get_session",
+      { session_id: sessionId },
+      REFUSED_LOOK_WAIT_MS,
+    )
+    url = "value" in seen ? text(seen.value.session?.url, 2000) : null
+
+    for (const channel of calls) {
+      if (channel.sessionId === sessionId) notePage(channel, sessionId, url)
+    }
+  }
+
+  return url && /^https:\/\//i.test(url) ? url : null
 }

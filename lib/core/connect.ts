@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { linkLabel, linkLastText, nextMessageCheck } from "./owner-link"
 import { noteOwnerAsked } from "./request-log"
+import { failedSignIn } from "./sign-in-failure"
 import type { ConnectLinks, NeedsOwner, ServerState } from "./tools/outcome"
 import { oauthStartUrl } from "./upstream"
 
@@ -57,12 +58,17 @@ export function connectResult(
     slug: string
     name: string
     status?: string
+    statusMessage?: string
     authType?: string
   },
   publicUrl: string,
   { lead = "Not done yet", state }: { lead?: string; state?: ServerState } = {},
 ): CallToolResult {
-  const connect = connectLinks(server, publicUrl)
+  const failed = failedSignIn(server)
+  const connect: ConnectLinks = {
+    ...connectLinks(server, publicUrl),
+    ...(failed !== null ? { lastFailure: failed } : {}),
+  }
   const google = server.authType === "google"
   const label = google
     ? "Connect Google in PCP"
@@ -79,7 +85,7 @@ export function connectResult(
     ? `${lead}: ${server.name} needs Google connected before its tools can be used. The owner opens the link below signed in to PCP and chooses Connect; one sign-in covers every Google server. ${wait}\n\n${linkLastText(connect.pageUrl, label)}`
     : server.status === "client_required"
       ? `${lead}: ${server.name} needs an OAuth client from the owner before it can be connected, because it does not let PCP register itself. The page at the link below, opened signed in to PCP, says what to create with the provider and where to enter it; then they choose Connect. ${wait}\n\n${linkLastText(connect.pageUrl, label)}`
-      : `${lead}: ${server.name} needs connecting before its tools can be used. The owner opens the link below signed in to PCP and chooses Connect. ${wait}\n\n${linkLastText(connect.pageUrl, label)}`
+      : `${lead}: ${server.name} needs connecting before its tools can be used.${failed !== null ? ` The last sign-in failed: ${failed} Tell the owner why; where that names something to change first, signing in again does not help until it is.` : ""} The owner opens the link below signed in to PCP and chooses Connect. ${wait}\n\n${linkLastText(connect.pageUrl, label)}`
 
   const owner: NeedsOwner = {
     kind: "needs_owner",
