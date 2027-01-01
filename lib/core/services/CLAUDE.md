@@ -73,7 +73,12 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   `service_change` request showing the image it runs and the one it would
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
-  (`basis`); never for a built one. It proposes other ports, variables,
+  (`basis`); never for a built one. Only where the owner allows the token
+  that tool (its own level read in `upstream.ts`, never the gateway's lifted
+  one) and turned automatic updates on does the call first look at once
+  (`updateServiceNow`, once a minute a service) and deploy what their choice
+  covers, under every rule below; what it does not is the same request, with
+  why. It proposes other ports, variables,
   secrets (stored ones, by name), volumes and folders for a service that runs through
   `change_service` (`services/changes.ts`): a `service_change` request that
   shows each now and after and is made by `upstream.ts changeService` alone,
@@ -86,8 +91,8 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   update without a request is automatic (`services/auto-updates.ts`), off
   until the owner chose for that service the tag, GitHub repository,
   workflow and ref (an assistant proposes it, `change_service`'s
-  `automatic_updates`): only through `after()` like the reconcile pass,
-  only a digest whose signed provenance cosign verified against that choice
+  `automatic_updates`): only through `after()` like the reconcile pass, the
+  owner's "Look now" or an allowed `update`, only a digest whose signed provenance cosign verified against that choice
   (`provenance.ts`; never a tag, a label or what the image says), newer
   than what runs, asking for nothing more (`addedNeeds`), through
   `changeAndRemake`, which puts the old image back. Anything else is held
