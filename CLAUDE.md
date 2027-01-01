@@ -74,8 +74,8 @@ change affects, and say in the commit or your summary that e2e was not run.
 ## Branches and versions
 
 Branch from `develop` and target it with pull requests; `main` only takes
-merges from `develop`, and every push to it is a release (see "Branches and
-releases" in CONTRIBUTING.md). A MAJOR or MINOR bump is `pnpm version:bump
+merges from `develop` or a `release/*` branch cut from it, and every push to
+it is a release (see "Branches and releases" in CONTRIBUTING.md). A MAJOR or MINOR bump is `pnpm version:bump
 minor|major` in a commit on `develop`; the patch and the `v*` tags belong to
 the release workflow, never to a hand edit. Anything that states PCP's version
 uses `PCP_VERSION` from `lib/core/version.ts`, not a literal.

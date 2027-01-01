@@ -1,0 +1,70 @@
+# Cuts a release at a commit of develop: started by hand, it makes the branch
+# release/X.Y.Z there, X.Y.Z being the release that commit leads to
+# (scripts/version.mjs next), and links to the form that opens its pull
+# request to main. Merges into develop after that do not touch the branch, so
+# the pull request's checks (ci.yml) run once and stay. Merging it releases
+# (release.yml), which also brings main back into develop.
+#
+# A person opens the pull request: one opened with the workflow token would
+# not start its checks. For the same reason pushing the branch runs nothing.
+#
+# It only ever makes a branch: one that exists is never moved. To cut the
+# same release somewhere else, delete its branch and run this again.
+
+name: release branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit of develop to release (its hash; empty for the newest)
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  cut:
+    name: cut
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # develop whatever branch the run was started on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: develop
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Cut the branch
+        env:
+          COMMIT: ${{ inputs.commit }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          wanted="${COMMIT:-$(git rev-parse origin/develop)}"
+          [[ "$wanted" =~ ^[0-9a-f]{7,40}$ ]] ||
+            fail "Give the hash of a commit, 7 to 40 characters of it."
+          commit="$(git rev-parse --verify --quiet "$wanted^{commit}")" ||
+            fail "There is no commit $wanted."
+          git merge-base --is-ancestor "$commit" origin/develop ||
+            fail "$commit is not on develop."
+          if git merge-base --is-ancestor "$commit" origin/main; then
+            fail "main already has $commit; there is nothing to release."
+          fi
+          git checkout --quiet --detach "$commit"
+          branch="release/$(node scripts/version.mjs next)"
+          # The empty lease: only if the branch does not exist yet.
+          git push --force-with-lease="refs/heads/$branch:" origin "$commit:refs/heads/$branch" ||
+            fail "$branch was not made. If it exists already, merge its pull request, or delete it to cut it again."
+          {
+            echo "\`$branch\` is made at $commit."
+            echo
+            echo "[Open its pull request to main](https://github.com/$GH_REPO/compare/main...$branch?expand=1), and merge it with a merge commit once its checks pass."
+          } >> "$GITHUB_STEP_SUMMARY"

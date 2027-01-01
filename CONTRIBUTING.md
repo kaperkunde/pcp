@@ -92,17 +92,31 @@ workflow, see "Desktop app" below.
 ## Branches and releases
 
 `main` is the stable line; every push to it is a release. Work happens on
-`develop`: branch from it, open pull requests against it, and merge `develop`
-into `main` when it is ready to ship.
+`develop`: branch from it, open pull requests against it, and merge it into
+`main` when it is ready to ship.
+
+To ship, cut a release branch: run the **release branch** workflow
+(`.github/workflows/release-branch.yml`, Actions → release branch → Run
+workflow) with the commit of `develop` to release, or none for the newest. It
+makes `release/X.Y.Z` there and its summary links to the form for the pull
+request to `main`, which you open yourself (one opened by the workflow would
+start no checks). Later merges into `develop` leave that branch alone, so its
+checks run once; a pull request from `develop` itself works too, but starts
+them again on every merge. Merge it with a merge commit, never a squash, so
+`develop` and `main` keep their common history. A fix the release still needs
+goes to `develop` first, and then a new cut: delete the branch and run the
+workflow again. After the release the branch can be deleted.
 
 Versions are `MAJOR.MINOR.PATCH`, held in `package.json` and read by the app
 (`lib/core/version.ts`). On each push to `main`, `.github/workflows/release.yml`
 raises the patch (`0.1.0` → `0.1.1`), commits it to `main` as
 `Release vX.Y.Z` with the release's section of [CHANGELOG.md](CHANGELOG.md)
 (below), tags it, drafts a GitHub Release whose notes are that section, and
-fast-forwards `develop` to it. If `develop` has commits `main` lacks by then,
-the fast-forward is skipped; merge `main` into `develop` before the next
-release. The desktop apps are then built on macOS and Windows runners and
+merges it into `develop`: a fast-forward, or a merge commit when `develop` has
+commits `main` lacks by then. When the two conflict (a MINOR or MAJOR bump made
+on `develop` after the cut does: keep the higher version), the run warns;
+merge `main` into `develop` by hand before the next release.
+The desktop apps are then built on macOS and Windows runners and
 attached to the draft under stable names (`PCP-mac-arm64.dmg`,
 `PCP-mac-x64.dmg`, `PCP-windows-x64.exe`, so the README's
 `releases/latest/download/…` links keep working), with the files the app's
@@ -170,12 +184,15 @@ release, so the stable channel, the README's links and the app's updater keep
 to `main`'s releases; an owner on the develop channel (Settings → Updates) is
 offered each build, then the release (in the desktop app, the release). So a release later than every build of
 `develop` moves the `develop` tag as well as `latest` (`release.yml`,
-`scripts/version.mjs leads`): the fast-forward of `develop` builds nothing,
+`scripts/version.mjs leads`): the merge into `develop` builds nothing,
 and that channel would otherwise be offered the release and pull the build it
-already runs. Only the newest five builds stay on the
+already runs. Not when `develop` moved on since the release was cut: the
+release is then older code than that channel runs, on data newer code may have
+migrated, so the tag stays until the next push to `develop` builds (or the
+develop workflow is run by hand). Only the newest five builds stay on the
 release page. `release.yml` and `develop.yml` share the image build
 (`build-images.yml`), and `release.yml` ignores the `-dev`
-tags, so merging `develop` into `main` still releases.
+tags, so merging a commit of `develop` that has one still releases.
 
 **The changelog** is written from pull requests, never by hand
 (`scripts/changelog.mjs`, tested in `scripts/changelog.test.ts`). The
@@ -225,8 +242,9 @@ push there is who can ship. The repository's settings (not in this
 repository) should hold to that: rulesets on `main`, `develop` and the `v*`
 tags that require a reviewed pull request and refuse force pushes and
 deletion, with GitHub Actions as a bypass actor (`release.yml` pushes the
-release commit, the tag and the fast-forward of `develop` with the workflow
-token, and `develop.yml` deletes old builds' tags); and the packages'
+release commit, the tag and the merge into `develop` with the workflow
+token, `release-branch.yml` pushes a new `release/*` branch, and
+`develop.yml` deletes old builds' tags); and the packages'
 **Manage Actions access** limited to this repository, so no other
 repository's workflow can push to `ghcr.io/kaperkunde/pcp`.
 
@@ -396,7 +414,7 @@ helper, and change it there.
 | `desktop/updates.mjs`                | When the app installs an update the owner asked for                    |
 | `desktop/native/keychain/`           | Touch ID's keychain item; `scripts/keychain-profile.mjs`               |
 | `desktop/scripts/stage.mjs`          | Stages the server for the app, as the Dockerfile lays it out           |
-| `.github/workflows/release.yml`      | Tags, builds the apps and the image, publishes the release             |
+| `.github/workflows/release.yml`      | Publishes a release (its branch: `release-branch.yml` beside it)       |
 | `install.sh`                         | The one-line Linux install: Docker or Podman, published image          |
 
 ## Licence
