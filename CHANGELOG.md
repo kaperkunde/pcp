@@ -6,6 +6,32 @@ the pull requests merged since the release before: each one's "Changelog"
 section, or its title. The builds of develop that led to a release are in its
 section; each also has its own notes on its pre-release.
 
+## [1.0.1](https://github.com/kaperkunde/pcp/releases/tag/v1.0.1) - 2027-01-01
+
+- Fix Kaido issue 747 ([#483](https://github.com/kaperkunde/pcp/pull/483))
+- Fix Kaido issue 748 ([#482](https://github.com/kaperkunde/pcp/pull/482))
+- Fix Kaido issue 749 ([#485](https://github.com/kaperkunde/pcp/pull/485))
+- Fix Kaido issue 751 ([#486](https://github.com/kaperkunde/pcp/pull/486))
+- Fix Kaido issue 750 ([#484](https://github.com/kaperkunde/pcp/pull/484))
+- Fix Kaido issue 753 ([#487](https://github.com/kaperkunde/pcp/pull/487))
+- Fix Kaido issue 752 ([#488](https://github.com/kaperkunde/pcp/pull/488))
+- Fix Kaido issue 754 ([#490](https://github.com/kaperkunde/pcp/pull/490))
+- Fix Kaido issue 765 ([#491](https://github.com/kaperkunde/pcp/pull/491))
+- Fix Kaido issue 772 ([#493](https://github.com/kaperkunde/pcp/pull/493))
+- Fix Kaido issue 778 ([#495](https://github.com/kaperkunde/pcp/pull/495))
+- Fix Kaido issue 727 ([#479](https://github.com/kaperkunde/pcp/pull/479))
+- Fix Kaido issue 710 ([#480](https://github.com/kaperkunde/pcp/pull/480))
+- Fix Kaido issue 782 ([#496](https://github.com/kaperkunde/pcp/pull/496))
+- Fix Kaido issue 784 ([#497](https://github.com/kaperkunde/pcp/pull/497))
+- Fix: Voice: speak's answer suggests a line was heard when it was only sent to the phone (Kaido issue 791) ([#498](https://github.com/kaperkunde/pcp/pull/498))
+- Fix Kaido issue 770 ([#494](https://github.com/kaperkunde/pcp/pull/494))
+- Fix: Access requests reportedly omit tool names from AI review (Kaido issue 679) ([#478](https://github.com/kaperkunde/pcp/pull/478))
+- Fix Kaido issue 723 ([#481](https://github.com/kaperkunde/pcp/pull/481))
+- Fix Kaido issue 766 ([#492](https://github.com/kaperkunde/pcp/pull/492))
+- Fix: Every assistant request gets slower as more tools are added (Kaido issue 798) ([#500](https://github.com/kaperkunde/pcp/pull/500))
+- Fix Kaido issue 813 ([#501](https://github.com/kaperkunde/pcp/pull/501))
+- Fix Kaido issue 814 ([#502](https://github.com/kaperkunde/pcp/pull/502))
+
 ## [1.0.0](https://github.com/kaperkunde/pcp/releases/tag/v1.0.0) - 2027-01-01
 
 - Hosted PCP: web_fetch budget, kept-results total, log cap, disk notice, snapshot, download all files ([#403](https://github.com/kaperkunde/pcp/pull/403))
