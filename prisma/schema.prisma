@@ -661,6 +661,12 @@ model PermissionRequest {
   /// data key with "permission_request:<id>:folder" as associated data.
   /// Null for a call no folder's level asks about.
   folderCiphertext     Bytes?            @map("folder_ciphertext")
+  /// call and run: who each email it sends or drafts goes from
+  /// (mail/sender.ts), as a JSON list (a call's one, or one per call a run
+  /// declares), AES-256-GCM under the vault's data key with
+  /// "permission_request:<id>:senders" as associated data. Null when it has
+  /// no sender, or PCP could not tell.
+  sendersCiphertext    Bytes?            @map("senders_ciphertext")
   /// Which session of the token asked (clients/askers.ts), as "conversation:"
   /// or "connection:" and a hash of the id its client sent, or "session:" and
   /// a hash of the handle PCP gave it. Null when the client gives nothing to

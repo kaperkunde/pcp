@@ -22,6 +22,7 @@ import {
   type TraceSink,
 } from "./diagnostics"
 import { htmlToText } from "./html"
+import { imapFrom } from "./identity"
 import {
   closeBounded,
   forgetListing,
@@ -1489,8 +1490,7 @@ export function openImapBackend(
   }
 
   /** The From address: the one the owner set, or the user name. */
-  const fromAddress =
-    config.from ?? (login.username.includes("@") ? login.username : null)
+  const fromAddress = imapFrom(config.from, login.username)
 
   /**
    * The email send_email and create_draft write, with the reply's headers
