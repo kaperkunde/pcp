@@ -1533,7 +1533,14 @@ export function buildGatewayServer(
     runTiming = {},
     exitNames = [],
     ownTiers = {},
+    instructions = true,
   }: {
+    /**
+     * Whether the request may answer with the instructions
+     * (client-hello.ts mayAskInstructions). They count every server's tools,
+     * which opens them all, so a request that never shows them leaves them out.
+     */
+    instructions?: boolean
     /**
      * The owner's tiers for PCP's own tools (tool-tiers.ts
      * readOwnToolTiers), which the annotations each one advertises follow.
@@ -1573,9 +1580,9 @@ export function buildGatewayServer(
       version: PCP_VERSION,
       icons: gatewayIcons(scope.publicUrl),
     },
-    {
-      instructions: tokenInstructions(scope, servers, memories, skills),
-    },
+    instructions
+      ? { instructions: tokenInstructions(scope, servers, memories, skills) }
+      : {},
   )
 
   const slugs = servers.map((entry) => entry.slug)
@@ -12594,7 +12601,8 @@ export async function ensureCatalogue(
   let refreshed = false
 
   for (const server of servers) {
-    if (server.tools.length === 0 && server.status === "unknown") {
+    // The status first: reading the tools opens them.
+    if (server.status === "unknown" && server.tools.length === 0) {
       const result = await reread(scope, server)
       refreshed ||= result.status === "ok"
     } else if (
