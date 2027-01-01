@@ -11,8 +11,8 @@
 # ci.yml builds it for every pull request. A file the Dockerfile starts to
 # take by name goes here too (scripts/docker.test.ts).
 #
-# amd64 only: the arm64 half would run under emulation and take most of an
-# hour. A fault of arm64 alone still shows first in build-images.yml.
+# amd64 only, to keep to one runner. A fault of arm64 alone still shows
+# first in build-images.yml, which then moves no tag.
 
 name: docker build
 

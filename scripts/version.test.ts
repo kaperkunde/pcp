@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { parse } from "yaml"
@@ -103,7 +105,7 @@ describe("the develop tag", () => {
       {
         outputs?: Record<string, string>
         with?: Record<string, unknown>
-        steps?: { id?: string; run?: string; with?: { tags?: string } }[]
+        steps?: { id?: string; run?: string }[]
       }
     >
   }
@@ -131,19 +133,110 @@ describe("the develop tag", () => {
     })
   })
 
-  it("is pushed for both images when asked, beside the channel's", () => {
-    const images = workflow("build-images.yml")
-
-    expect(images.on.workflow_call?.inputs["develop-tag"]?.type).toBe("boolean")
-    const tags = images.jobs
-      .image!.steps!.map((s) => s.with?.tags)
-      .filter(Boolean)
-    // PCP, the sandbox and the hosted variant.
-    expect(tags).toHaveLength(3)
-    for (const list of tags) {
-      expect(list).toContain(":${{ inputs.channel-tag }}")
-      expect(list).toMatch(/inputs\.develop-tag && .*:develop/)
+  // The step that joins the platforms and sets the tags, run with a docker
+  // that only notes what it is asked.
+  const join = (env: Record<string, string>) => {
+    const script = workflow("build-images.yml").jobs.image!.steps!.find(
+      (s) => s.id === "lists",
+    )!.run!
+    const dir = mkdtempSync(path.join(tmpdir(), "pcp-join-"))
+    try {
+      writeFileSync(
+        path.join(dir, "docker"),
+        `#!/usr/bin/env bash
+echo "$*" >> "$RUNNER_TEMP/calls"
+while [ "$1" != --metadata-file ]; do shift; done
+echo '{"containerimage.descriptor":{"digest":"sha256:list"}}' > "$2"
+`,
+        { mode: 0o755 },
+      )
+      writeFileSync(path.join(dir, "calls"), "")
+      writeFileSync(path.join(dir, "output"), "")
+      const { status } = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_OUTPUT: path.join(dir, "output"),
+          IMAGE: "r/pcp",
+          VERSION: "1.2.3",
+          CHANNEL_TAG: "latest",
+          DEVELOP_TAG: "false",
+          ...env,
+        },
+      })
+      const calls = readFileSync(path.join(dir, "calls"), "utf8")
+      return {
+        status,
+        output: readFileSync(path.join(dir, "output"), "utf8"),
+        lists: calls
+          .split("\n")
+          .filter(Boolean)
+          .map((call) => ({
+            tags: [...call.matchAll(/--tag (\S+)/g)].map((m) => m[1]),
+            from: call.match(/\S+@sha256:\S+/g),
+          })),
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
+  }
+  const sha = (digit: string) => `sha256:${digit.repeat(64)}`
+  const digests = {
+    PCP_AMD64: sha("1"),
+    PCP_ARM64: sha("2"),
+    HOSTED_AMD64: sha("3"),
+    HOSTED_ARM64: sha("4"),
+    SANDBOX_AMD64: sha("5"),
+    SANDBOX_ARM64: sha("6"),
+  }
+  const ready = ["bash", "jq"].every(
+    (name) => spawnSync(name, ["--version"]).status === 0,
+  )
+
+  it.skipIf(!ready)(
+    "is set on every image when asked, beside the channel's",
+    () => {
+      const inputs = workflow("build-images.yml").on.workflow_call?.inputs
+      expect(inputs?.["develop-tag"]?.type).toBe("boolean")
+
+      const asked = join({ ...digests, DEVELOP_TAG: "true" })
+      expect(asked.status).toBe(0)
+      expect(asked.lists).toEqual([
+        {
+          tags: ["r/pcp:1.2.3", "r/pcp:latest", "r/pcp:develop"],
+          from: [`r/pcp@${sha("1")}`, `r/pcp@${sha("2")}`],
+        },
+        {
+          tags: [
+            "r/pcp:1.2.3-hosted",
+            "r/pcp:latest-hosted",
+            "r/pcp:develop-hosted",
+          ],
+          from: [`r/pcp@${sha("3")}`, `r/pcp@${sha("4")}`],
+        },
+        {
+          tags: [
+            "r/pcp-sandbox:1.2.3",
+            "r/pcp-sandbox:latest",
+            "r/pcp-sandbox:develop",
+          ],
+          from: [`r/pcp-sandbox@${sha("5")}`, `r/pcp-sandbox@${sha("6")}`],
+        },
+      ])
+      expect(asked.output).toBe(
+        "pcp=sha256:list\nhosted=sha256:list\nsandbox=sha256:list\n",
+      )
+
+      const not = join(digests)
+      expect(not.lists.flatMap((l) => l.tags).join()).not.toContain(":develop")
+    },
+  )
+
+  it.skipIf(!ready)("moves no tag while a platform's image is missing", () => {
+    const missing = join({ ...digests, SANDBOX_ARM64: "" })
+    expect(missing.status).toBe(1)
+    expect(missing.lists).toEqual([])
   })
 
   it("is the channel's own tag for a build of develop", () => {
