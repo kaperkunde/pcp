@@ -52,14 +52,27 @@ ARCHITECTURE.md, [Voice](../../../ARCHITECTURE.md#voice). Related rules:
   and `needsFull` in `voice/channel.ts` says when it repeats that) and
   never answers a permission request: the phone gets the link
   (`voice/approvals.ts`) and the owner presses the button on PCP's page. The
-  one answer from the phone is a no, by a tap and never from speech
-  (`voice/decline.ts`, a route and never a tool): only to a request that phone
+  phone itself answers two ways, never from speech, each a route and never a
+  tool. A no, by a tap (`voice/decline.ts`): only to a request that phone
   was sent as an `approval` or its own token made, as Not now on the page.
-  No route allows one or writes a level.
+  A yes, by a knock (`voice/knock.ts`): once, as Allow once, never a level,
+  and only signed with the key the owner trusts for that phone, the access
+  token alone approving nothing. They trust it in a request of the phone's own
+  (`knock_trust`, `voice/knock-trust.ts`) that only PCP's page answers; a no is
+  remembered, and it ends with the token, on the token's page, and with a
+  restore. A knock approves anything, a deletion too, but only what was read
+  out in full before it: `voice/knock-rules.ts` refuses a request whose facts
+  are cut, left for the page or say a thing only by a code (`plain` in
+  `approval-facts.ts`), and one where the owner types, ticks or chooses
+  something on the page (`needsPage`: a new part of the page that does goes
+  there, with a test). Its `revision` covers all the phone was told, is worked
+  out again at the knock, and one that comes sooner than the facts can be said
+  is refused. No other route allows a request or writes a level.
   What it may say aloud of one is `voice/approval-details.ts`: PCP's own facts
   from closed lists and the vault's names, never the assistant's words, an
   argument, a site, a secret's name or an `ownerOnly` line; a new request
-  kind goes there, with a test. The assistant's own sentence goes beside it as
+  kind goes there, with a test, and in `voice/approval-facts.ts`, where what it
+  does not say that the page does sets `rest()`. The assistant's own sentence goes beside it as
   `why` (`lib/core/ask-why.ts`), never in the label or `details`, for the app to
   give as the assistant's words.
   A photo or file the owner sends along (`voice/files.ts`,

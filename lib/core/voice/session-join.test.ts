@@ -636,7 +636,14 @@ describe("switching during a call", () => {
     noteApproval(
       ctx.vaultId,
       "token-1",
-      { request_id: "r1", label: "Push", url: "https://x", at: "" },
+      {
+        request_id: "r1",
+        label: "Push",
+        knock: false,
+        revision: "",
+        url: "https://x",
+        at: "",
+      },
       Date.now() + 60_000,
     )
     expect(now.approvals.get("r1")).toMatchObject({ own: false })

@@ -205,6 +205,13 @@ model ApiToken {
   /// the owner's confirmed approval of the sign-in or the switch on the
   /// token's page.
   voiceKeys            Boolean   @default(false) @map("voice_keys")
+  /// The public key whose signed knocks the owner lets answer a request
+  /// (lib/core/voice/knock-trust.ts): AES-256-GCM under the vault's data key
+  /// with "api_token:<id>:knock" as associated data, so nobody without the
+  /// vault's key can put another in its place. Null while none is trusted.
+  knockKey             Bytes?    @map("knock_key")
+  /// The owner refused this phone's knocks, or took them away.
+  knockOff             Boolean   @default(false) @map("knock_off")
   /// The server (mcp_server, kind `device`) with this phone's own tools; null
   /// until it announced itself. A plain id: a relation would rebuild the table.
   deviceServerId       String?   @map("device_server_id")
@@ -620,8 +627,11 @@ model PermissionRequest {
   /// assistant took it back) | closed (a hand-over's tab closed first)
   status               String            @default("pending")
   /// Where the owner answered: app | form | url | web; agent when the
-  /// owner's AI agent allowed a call at Agent approves (#237)
+  /// owner's AI agent allowed a call at Agent approves (#237); knock when
+  /// they knocked on a phone they trust (lib/core/voice/knock.ts)
   via                  String?
+  /// knock: that phone's token. A plain id: a relation would rebuild the table.
+  knockedBy            String?           @map("knocked_by")
   /// The result text, clipped, encrypted with "permission_request:<id>:result".
   resultCiphertext     Bytes?            @map("result_ciphertext")
   resultIsError        Boolean           @default(false) @map("result_is_error")

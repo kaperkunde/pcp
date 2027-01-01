@@ -103,8 +103,10 @@ describe("requests on the phone", () => {
       "at",
       "details",
       "facts",
+      "knock",
       "label",
       "request_id",
+      "revision",
       "url",
     ])
 

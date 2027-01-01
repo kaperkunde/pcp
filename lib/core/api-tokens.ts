@@ -74,6 +74,8 @@ export type ApiTokenSummary = {
   voiceDevice: boolean
   /** PCP may hand this phone the voice provider's key ("Share voice keys"). */
   voiceKeys: boolean
+  /** The owner trusts this phone's knocks (voice/knock-trust.ts). */
+  knocks: boolean
   /** The server with this phone's own tools, once it announced itself. */
   deviceServerId: string | null
   /** A group of tokens (token-groups.ts), not a token. */
@@ -192,6 +194,7 @@ type SummaryRow = {
   plainClientSeen: string | null
   voiceDevice: boolean
   voiceKeys: boolean
+  knockKey: Uint8Array | null
   deviceServerId: string | null
   isGroup: boolean
   groupId: string | null
@@ -230,6 +233,7 @@ function toSummary(ctx: VaultContext, row: SummaryRow): ApiTokenSummary {
     clientSeen: parseClientSeen(client.clientSeen),
     voiceDevice: row.voiceDevice,
     voiceKeys: row.voiceKeys,
+    knocks: row.knockKey !== null,
     deviceServerId: row.deviceServerId,
     isGroup: row.isGroup,
     groupId: row.groupId,
@@ -769,7 +773,7 @@ async function revokeTokenRecord(record: {
   await db().$transaction([
     db().apiToken.update({
       where: { id: record.id },
-      data: { revokedAt: record.revokedAt ?? new Date() },
+      data: { revokedAt: record.revokedAt ?? new Date(), knockKey: null },
     }),
     db().keyGrant.update({
       where: { id: record.grantId },
@@ -798,7 +802,7 @@ export async function revokeAllApiTokens(ctx: VaultContext): Promise<number> {
   await db().$transaction([
     db().apiToken.updateMany({
       where: { id: { in: live.map((token) => token.id) } },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: new Date(), knockKey: null },
     }),
     db().keyGrant.updateMany({
       where: { id: { in: live.map((token) => token.grantId) } },

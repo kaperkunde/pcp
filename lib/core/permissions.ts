@@ -458,7 +458,13 @@ import {
 } from "./web-fetch"
 import { currentWhy } from "./ask-why"
 import { approvalDetails } from "./voice/approval-details"
-import { approvalFacts } from "./voice/approval-facts"
+import { spokenRequest, type SpokenRequest } from "./voice/knock-rules"
+import {
+  describeKnockTrust,
+  type KnockTrustAsk,
+  refuseKnocks,
+  trustKnocks,
+} from "./voice/knock-trust"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -729,6 +735,8 @@ export type PermissionAsk =
   | { kind: "token_change"; input: TokenChangeAsk }
   | { kind: "pcp_update"; input: PcpUpdateAsk }
   | { kind: "met_sites_clear"; input: MetSitesAsk }
+  /** PCP's own, for the owner's phone: may its knocks answer requests? */
+  | { kind: "knock_trust"; input: KnockTrustAsk }
   /**
    * One run of a run_<tier> program whose declaration (`requires`, #226)
    * names calls that would ask: the owner answers once for all of them,
@@ -966,6 +974,8 @@ export type PermissionView = {
    * approves it recommended approving. Null while it waits.
    */
   decidedBy: "owner" | "agent" | null
+  /** The phone they approved it on with a knock, by its name where it is kept. */
+  knockedOn: { name: string | null } | null
   outcome: string | null
   outcomeIsError: boolean
   /** Its run ended with nothing recorded: it may have run. */
@@ -1722,6 +1732,8 @@ function describeAsk(ask: PermissionAsk): {
         target: `met_sites_clear:${ask.input.tokens}`,
         args: ask.input as Record<string, unknown>,
       }
+    case "knock_trust":
+      return { target: "knock_trust", args: ask.input }
     case "run":
       // The whole run is its identity: the program, its language and entry,
       // the declaration and what of it asks.
@@ -1804,6 +1816,8 @@ function toolNameOf(ask: PermissionAsk): string {
       return "update_pcp"
     case "met_sites_clear":
       return "clear_sites"
+    case "knock_trust":
+      return "knock"
     case "run":
       return ask.input.entry
     // A skill is changed through the memory tool, as a memory is.
@@ -2576,6 +2590,11 @@ async function summarizeRow(
     return { ...asked, lines: [...asked.lines, asker] }
   }
 
+  if (row.kind === "knock_trust") {
+    // Nobody asks but the phone it names.
+    return describeKnockTrust(row.token.name)
+  }
+
   if (row.kind === "pcp_update") {
     const asked = describePcpUpdateAsk(args as PcpUpdateAsk)
 
@@ -3198,6 +3217,9 @@ async function toView(
     expiresAt: row.expiresAt,
     decidedAt: row.decidedAt,
     decidedBy: row.decidedAt ? (row.via === "agent" ? "agent" : "owner") : null,
+    knockedOn: row.knockedBy
+      ? { name: await tokenNameOf(ctx, row.knockedBy) }
+      : null,
     outcome: readResult(ctx, row),
     outcomeIsError: row.resultIsError,
     interrupted: isInterrupted(row),
@@ -3336,6 +3358,56 @@ async function toView(
         : null,
     pcpAccess: status === "pending" ? pcpAccessOfferOf(ctx, row) : null,
   }
+}
+
+/** A token's name, revoked or not; null once its row is gone. */
+async function tokenNameOf(
+  ctx: VaultContext,
+  id: string,
+): Promise<string | null> {
+  const token = await db().apiToken.findFirst({
+    where: { id, vaultId: ctx.vaultId },
+    select: TOKEN_NAME_SELECT,
+  })
+
+  return token && tokenName(ctx, token)
+}
+
+/** A stored request as it was asked. */
+function askOf(ctx: VaultContext, row: Row): PermissionAsk {
+  const args = readArgs(ctx, row)
+
+  return (
+    row.kind === "call"
+      ? {
+          kind: "call",
+          server: row.server,
+          tool: { name: row.toolName },
+          args,
+          restoreKept: row.restoreKept,
+        }
+      : { kind: row.kind, input: args }
+  ) as PermissionAsk
+}
+
+/**
+ * A waiting request as the owner's phone would be told of it now, for a
+ * knock on it (voice/knock.ts); null for one that is over, or whose token is.
+ */
+export async function readSpokenRequest(
+  ctx: VaultContext,
+  id: string,
+  publicUrl: string,
+): Promise<(SpokenRequest & { view: PermissionView }) | null> {
+  const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+
+  if (!row || !isOpen(row) || !tokenIsLive(row.token)) {
+    return null
+  }
+
+  const view = await toView(ctx, row, publicUrl)
+
+  return { view, ...(await spokenRequest(ctx, askOf(ctx, row), view)) }
 }
 
 /** A server the owner just turned on, its tools read again as their switch does. */
@@ -4007,7 +4079,8 @@ export async function withPermission(
       requestId: id,
       label: view.title,
       details: await approvalDetails(scope.ctx, ask, view),
-      facts: await approvalFacts(scope.ctx, ask, view),
+      // From the request as stored, so that a knock on it is held to the same.
+      ...(await spokenRequest(scope.ctx, askOf(scope.ctx, row!), view)),
       why: view.why,
       url: view.url,
       expiresAt: view.expiresAt.getTime(),
@@ -4454,7 +4527,8 @@ function noting(
  * The waiting request an ask replaces, if it replaces one: the one a skill
  * or memory change was made on top of, or the token's note proposal still
  * waiting for the same item (a note is proposed whole, so the newer one is
- * what the assistant wants).
+ * what the assistant wants), or the phone's own about its knocks, for the
+ * key it has now.
  */
 async function foldTarget(
   scope: PermissionScope,
@@ -4466,7 +4540,7 @@ async function foldTarget(
     return ask.fold
   }
 
-  if (ask.kind !== "note_change") {
+  if (ask.kind !== "note_change" && ask.kind !== "knock_trust") {
     return undefined
   }
 
@@ -4474,7 +4548,7 @@ async function foldTarget(
     where: {
       vaultId: scope.ctx.vaultId,
       tokenId: scope.tokenId,
-      kind: "note_change",
+      kind: ask.kind,
       targetKey: key,
       status: "pending",
       expiresAt: { gt: now },
@@ -4515,9 +4589,15 @@ export async function decidePermission(
     pcpAccess,
     settled,
     onClaimed,
+    knockedBy,
   }: {
     publicUrl: string
     tokenId?: string
+    /**
+     * The phone whose trusted knock this answer is (its token), checked by
+     * voice/knock.ts; left out for the owner's own on PCP's page.
+     */
+    knockedBy?: string
     /**
      * A proposed server at a private address: the owner ticked "Allow
      * private addresses" on PCP's page. Taken only where the page offered it
@@ -4714,6 +4794,7 @@ export async function decidePermission(
   if (isMemoryKind(kind)) {
     return decideMemory(ctx, row, choice as MemoryDecision, publicUrl, {
       always: always === true,
+      knockedBy,
     })
   }
 
@@ -4791,6 +4872,11 @@ export async function decidePermission(
   }
 
   if (choice === "block" || choice === "decline") {
+    // Remembered before the request ends: no key stays on a no.
+    if (kind === "knock_trust") {
+      await refuseKnocks(ctx, row.tokenId)
+    }
+
     if (choice === "block" && host) {
       await writeSiteAccess(ctx, row.tokenId, host, "blocked")
     } else if (choice === "block" && folderAsk) {
@@ -5107,7 +5193,7 @@ export async function decidePermission(
   }
 
   // One winner, however many answers race for it.
-  const claimed = await claim(row)
+  const claimed = await claim(row, { knockedBy })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
@@ -5449,17 +5535,29 @@ export async function decidePermission(
                                                                     row,
                                                                   ),
                                                                 )
-                                                              : await executeRegister(
-                                                                  ctx,
-                                                                  row,
-                                                                  publicUrl,
-                                                                  executor,
-                                                                  typedValue,
-                                                                  allowPrivate ===
-                                                                    true,
-                                                                  chosenAccess,
-                                                                  chosenLimits,
-                                                                )
+                                                              : kind ===
+                                                                  "knock_trust"
+                                                                ? text(
+                                                                    await trustKnocks(
+                                                                      ctx,
+                                                                      row.tokenId,
+                                                                      readArgs(
+                                                                        ctx,
+                                                                        row,
+                                                                      ) as KnockTrustAsk,
+                                                                    ),
+                                                                  )
+                                                                : await executeRegister(
+                                                                    ctx,
+                                                                    row,
+                                                                    publicUrl,
+                                                                    executor,
+                                                                    typedValue,
+                                                                    allowPrivate ===
+                                                                      true,
+                                                                    chosenAccess,
+                                                                    chosenLimits,
+                                                                  )
   } catch (error) {
     result = text(
       failureText("running an allowed request failed", row.id, error),
@@ -5791,7 +5889,7 @@ export async function approveByAgent(
     return false
   }
 
-  if ((await claim(row, "agent")).count !== 1) {
+  if ((await claim(row, { via: "agent" })).count !== 1) {
     return false
   }
 
@@ -6831,13 +6929,12 @@ async function decideMemory(
   row: Row,
   decision: MemoryDecision,
   publicUrl: string,
-  choice: MemoryChoice,
+  { knockedBy, ...choice }: MemoryChoice & { knockedBy?: string },
 ): Promise<CallToolResult> {
-  const claimed = await claim(
-    row,
-    "web",
-    decision === "allow_once" ? "allowed" : "declined",
-  )
+  const claimed = await claim(row, {
+    outcome: decision === "allow_once" ? "allowed" : "declined",
+    knockedBy,
+  })
 
   if (claimed.count !== 1) {
     return missedAnswer(ctx, row, publicUrl)
@@ -6889,12 +6986,25 @@ async function decideMemory(
  */
 async function claim(
   { id, argsHash }: Pick<Row, "id" | "argsHash">,
-  via: "web" | "agent" = "web",
-  outcome: "allowed" | "declined" = "allowed",
+  {
+    via = "web",
+    outcome = "allowed",
+    knockedBy,
+  }: {
+    via?: "web" | "agent"
+    outcome?: "allowed" | "declined"
+    /** The phone they knocked on, for an answer that came so. */
+    knockedBy?: string
+  } = {},
 ) {
   const claimed = await db().permissionRequest.updateMany({
     where: { id, argsHash, status: "pending", expiresAt: { gt: new Date() } },
-    data: { status: "running", via, decidedAt: new Date() },
+    data: {
+      status: "running",
+      via: knockedBy ? "knock" : via,
+      knockedBy: knockedBy ?? null,
+      decidedAt: new Date(),
+    },
   })
 
   if (claimed.count === 1) {

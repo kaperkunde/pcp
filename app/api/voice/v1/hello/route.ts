@@ -9,6 +9,7 @@ import {
   VOICE_MIN_PROTOCOL,
   VOICE_PROTOCOL,
 } from "@/lib/core/voice/limits"
+import { readKnock } from "@/lib/core/voice/knock-trust"
 import { sessionsSetup } from "@/lib/core/voice/sessions"
 import { voiceSummary } from "@/lib/core/voice/setup"
 import { PCP_VERSION } from "@/lib/core/version"
@@ -19,11 +20,12 @@ export const dynamic = "force-dynamic"
 
 /** What the app asks first: who it is to PCP, and what is set up. */
 export const GET = voiceRoute({}, async (scope) => {
-  const [server, sessions, voice, fileBytes] = await Promise.all([
+  const [server, sessions, voice, fileBytes, knock] = await Promise.all([
     deviceSummary(scope),
     sessionsSetup(scope),
     voiceSummary(scope),
     voiceFileBytes(),
+    readKnock(scope.ctx, scope.tokenId),
   ])
 
   return {
@@ -34,6 +36,7 @@ export const GET = voiceRoute({}, async (scope) => {
       token_id: scope.tokenId,
       token_name: scope.tokenName,
       share_keys: scope.shareKeys,
+      knock: knock?.state ?? "off",
       server,
     },
     sessions,
