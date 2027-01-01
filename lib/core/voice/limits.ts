@@ -60,6 +60,19 @@ export const STREAM_SILENCE_MS = 40 * SECOND
 /** The stream says goodbye this long before its access token runs out. */
 export const STREAM_TOKEN_MARGIN_MS = 30 * SECOND
 
+/** Between the `bye` of a PCP that stops and the end of the stream. */
+export const BYE_FLUSH_MS = 0.5 * SECOND
+/** When a phone may open its stream again that asked a PCP that is stopping. */
+export const RESTART_RETRY_MS = 2 * SECOND
+/**
+ * How long after a start of PCP a session's call may come before its phone is
+ * back, and how long it then waits for it (the phone tries every 8 s or so).
+ */
+export const PHONE_RETURN_MS = 2 * MINUTE
+export const PHONE_RETURN_WAIT_MS = 20 * SECOND
+/** Requests shown again on a phone that came back to a call, newest kept. */
+export const MAX_RESTORED_REQUESTS = 20
+
 /** What a phone that reconnects is sent again. */
 export const MAX_REPLAY_EVENTS = 256
 export const REPLAY_WINDOW_MS = 10 * MINUTE

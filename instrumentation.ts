@@ -56,6 +56,11 @@ export async function register() {
     setNetworkRestart(installerRestart())
     await startNetwork()
 
+    // A call with the owner's phone goes on over a restart: as PCP stops,
+    // both ends are told (lib/core/voice/restart.ts).
+    const { watchStop } = await import("@/lib/core/voice/restart")
+    watchStop()
+
     // The daily check for a newer release, unless the owner turned it off:
     // then there is no timer and no request (lib/core/updates/runtime.ts).
     const { startUpdates } = await import("@/lib/core/updates/runtime")
