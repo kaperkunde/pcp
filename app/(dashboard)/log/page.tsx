@@ -17,7 +17,11 @@ import {
   type RequestState,
 } from "@/lib/core/activity"
 import { MAX_LOG_SEARCH_CHARS } from "@/lib/core/log-limits"
-import { type LogQuery, VOICE_KEY_LOG_TOOL } from "@/lib/core/request-log"
+import {
+  KNOCK_LOG_TOOL,
+  type LogQuery,
+  VOICE_KEY_LOG_TOOL,
+} from "@/lib/core/request-log"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Log" }
@@ -200,6 +204,15 @@ function LogLine({ entry }: { entry: ActivityEntry }) {
                 : "Typed the secret"}{" "}
               &ldquo;{entry.secret}&rdquo;
               {entry.origin ? ` at ${entry.origin}` : ""}
+            </span>
+          ) : null}
+          {entry.tool === KNOCK_LOG_TOOL && entry.request ? (
+            <span className="mt-0.5 block">
+              Approved{" "}
+              <Link href={`/permissions/${entry.request}`} className={LINK}>
+                a request
+              </Link>{" "}
+              with a knock on this phone
             </span>
           ) : null}
           {entry.exit ? (

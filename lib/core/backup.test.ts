@@ -127,6 +127,7 @@ import { ensureSealed } from "./sealing/convert"
 import { toolNamed, toolsWhere } from "./test-servers"
 import { readDevice } from "./voice/device/server"
 import { announce, signInPhone } from "./voice/fake-phone"
+import { endKnockTrust, readKnock, trustKnocks } from "./voice/knock-trust"
 
 // Export and restore against a scratch database: the file carries the
 // vault's rows as they are, a restore puts them back whole, and every way a
@@ -975,6 +976,25 @@ describe("restoring", { timeout: 60_000 }, () => {
     expect(await getTokenInstructions(ctx, tokenId)).toMatchObject({
       saved: false,
       base: null,
+    })
+  })
+
+  it("never brings back a phone whose knocks were trusted", async () => {
+    const { ctx } = await populate()
+    const phone = await signInPhone(ctx)
+    await trustKnocks(ctx, phone.tokenId, { publicKey: "key" })
+    expect((await readKnock(ctx, phone.tokenId))?.state).toBe("on")
+    const file = await exportVault(ctx, EXPORT_PASSWORD)
+    await endKnockTrust(ctx, phone.tokenId)
+
+    await restoreExport(
+      (await readExport(file, EXPORT_PASSWORD)).payload,
+      { into: "vault", ctx },
+      { restoreHostSettings: false },
+    )
+    expect(await readKnock(ctx, phone.tokenId)).toEqual({
+      state: "ask",
+      publicKey: null,
     })
   })
 

@@ -242,6 +242,7 @@ async function factsOf(
     case "met_sites_clear":
       return { action: "delete" }
     case "repo_change":
+    case "knock_trust":
     case "pcp_update":
       return {}
   }

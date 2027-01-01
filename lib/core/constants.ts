@@ -278,6 +278,7 @@ export type PermissionKind =
   | "repo_link"
   | "note_change"
   | "service_change"
+  | "knock_trust"
 
 /**
  * The HTTP methods web_fetch has a level for. Each is the default for a
