@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createApiToken, resolveApiToken, revokeApiToken } from "../api-tokens"
 import { type DetectedClient, detectClient } from "../clients/detect"
-import { makeSessionHandle } from "../clients/session-handle"
+import { makeHelperHandle, makeSessionHandle } from "../clients/session-handle"
+import { askerOfClient } from "../clients/askers"
 import type { VaultContext } from "../context"
 import { buildGatewayServer } from "../gateway"
 import { ownRequests, withPermission } from "../permissions"
@@ -1773,13 +1774,34 @@ it("knows a request of the call's own by its session handle, over another connec
   await asks(over("b", mine), "one")
   await asks(over(null, mine), "two")
   await asks(over("b", others), "three")
+  const helps = (session: string) =>
+    makeHelperHandle(ctx.dek, id, {
+      of: askerOfClient(over(null, session))!,
+      name: "light switches",
+      since: new Date(),
+    })
+  await asks(over("d", helps(mine)), "four")
+  await asks(over("d", helps(others)), "five")
 
   expect(
     events
       .filter((each) => each.event === "approval")
-      .map((each) => (each.data as unknown as { asker: string }).asker),
-  ).toEqual(["session", "session", "another"])
+      .map((each) => each.data as unknown as { asker: string; helper?: string })
+      .map(({ asker, helper }) => [asker, helper]),
+  ).toEqual([
+    ["session", undefined],
+    ["session", undefined],
+    ["another", undefined],
+    ["session", "light switches"],
+    ["another", undefined],
+  ])
   const { open } = await ownRequests(await scopeOf(over("c", mine)))
-  expect(open.map((request) => request.own)).toEqual([true, true, false])
+  expect(open.map((request) => request.own)).toEqual([
+    true,
+    true,
+    false,
+    true,
+    false,
+  ])
   forgetApprovalWatch()
 })

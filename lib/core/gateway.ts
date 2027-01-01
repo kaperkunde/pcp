@@ -618,10 +618,18 @@ import {
   noteMemoryRead,
   noteMirrored,
   noteSeen,
+  sessionStartedAt,
   takeMemoryReminder,
   takeMirror,
 } from "./clients/sessions"
-import { makeSessionHandle, MAX_SESSION_CHARS } from "./clients/session-handle"
+import {
+  helperName,
+  makeHelperHandle,
+  makeSessionHandle,
+  MAX_HELPER_NAME_CHARS,
+  MAX_SESSION_CHARS,
+} from "./clients/session-handle"
+import { askerOfClient, isOneSession } from "./clients/askers"
 import {
   defineTool,
   type LogNames,
@@ -1128,7 +1136,7 @@ export function buildInstructions(
   return [
     ...lead,
     `PCP is a gateway to the owner's MCP servers, APIs, mail and calendar accounts. Tool names are not listed here: ${discovery(hasSkills, memories !== null)} For the owner's tools execute_* take no server or tool name, only the call_handle, and check the arguments before anything runs. Refer to tools as server/tool.`,
-    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")} withdraw_request takes back a request you no longer need. A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${blockedFetchRule()}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
+    `The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")} withdraw_request takes back a request you no longer need. ${HELPER_RULE} A server that needs them to sign in answers with a link to connect it, handed over the same way; check_server, called on their next message the same way, says whether it is connected; after a server was updated, check_server with refresh: true reads its tools again now, and new tools show up after that. register_server proposes something new, which the owner agrees to in PCP: an MCP server by its address, an API from its OpenAPI document, a mail account (JMAP, or IMAP with SMTP), or a calendar account (CalDAV: calendars and reminders, as iCloud's). A mailbox is always a mail account and a calendar a calendar account, never an API written around their servers. It takes no authentication, a secret in a header, a user name and password, or OAuth, naming secrets by name only: a new secret is typed in by the owner on PCP's page, and PCP finds out itself whether an OAuth provider lets it register. propose_tool_access proposes which tools you may run, many at once; the owner reviews and saves it in PCP. ${SET_UP_RULE} ${SERVICE_RULE}${webFetch || browser ? ` ${blockedFetchRule()}` : ""}${browser ? ` ${HARD_PAGE_RULE}` : ""}`,
     'An answer too long to pass on whole ends with a result id: read_result reads all of it, a slice at a time. Files and long values in an answer come back as handles, {"$result": "<id>", …}: pass one as it is in any later call\'s arguments, or as a send_email or create_draft attachment, and PCP puts the value there, so it never has to pass through you.',
     "Servers:",
     ...lines,
@@ -1155,7 +1163,11 @@ export const MEMORY_REMINDER = `Owner's rules: call search with no arguments fir
 /** What search says a session handle (clients/session-handle.ts) stands after. */
 export const SESSION_HANDLE_LEAD = "Session handle of this conversation:"
 /** And what to do with it. */
-const SESSION_HANDLE_RULE = `Pass it as session with every later search, execute_* and run_* call, so the owner can allow a tool for this conversation alone; keep the first you got. Never show, save or share it. If you lose it, a search without session gives a new one.`
+const SESSION_HANDLE_RULE = `Pass it as session with every later search, execute_* and run_* call, so the owner can allow a tool for this conversation alone; keep the first you got. Never show, save or share it; a helper (subagent) gets its own from make_helper_handle. If you lose it, a search without session gives a new one.`
+
+/** How a session hands work to a helper so that PCP knows it as its own. */
+const HELPER_RULE =
+  "Before you hand work that uses PCP to a helper (a subagent), make it a handle with make_helper_handle and have it pass that as session with every call: its requests then count as yours, and what the owner allows for this session covers it."
 
 /** What the instructions' key rules stand under where they are repeated. */
 export const MIRRORED_LEAD =
@@ -1185,6 +1197,7 @@ export function keyRules({
     `- To use the owner's tools, ${discovery(skills, memories)}`,
     `- The owner decides per tool what you may run. A tool they have not allowed yet answers "Not done yet" with a link. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")} ${backgroundCheck("that check")}`,
     "- An answer too long to pass on whole ends with a result id: read_result reads the rest, a slice at a time.",
+    `- ${HELPER_RULE}`,
     `- ${SET_UP_RULE}`,
     `- ${SERVICE_RULE}`,
     ...(fetch ? [`- ${blockedFetchRule()}`] : []),
@@ -1811,9 +1824,12 @@ export function buildGatewayServer(
     // A call may answer before it is done, when the owner speaks to its
     // session on a voice call (calls/early.ts). speak, listen and ask are
     // that conversation itself, and search is short and may hand out a session
-    // handle, which is never stored: an early answer's result is.
+    // handle, which is never stored: an early answer's result is. So may
+    // make_helper_handle.
     release: ({ entry, routed, args, signal }, run) =>
-      entry.name === "search" || VOICE_TOOLS.has(routed?.name ?? "")
+      entry.name === "search" ||
+      routed?.name === "make_helper_handle" ||
+      VOICE_TOOLS.has(routed?.name ?? "")
         ? run(signal)
         : serveReleasable(
             scope,
@@ -2178,7 +2194,7 @@ export function buildGatewayServer(
     .string()
     .max(MAX_SESSION_CHARS)
     .optional()
-    .describe('This conversation\'s session handle ("ps_…"), from search.')
+    .describe('Your session handle ("ps_…"), from search or handed to you.')
 
   /** What one search takes. */
   const searchItem = {
@@ -6167,7 +6183,7 @@ export function buildGatewayServer(
   register({
     name: "check_permission",
     title: "Check a permission request",
-    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour; another session using the same access may have asked some, said apart.`,
+    description: `Check permission requests' outcomes: whether the owner answered each, and how. Call it on the owner's next message after the link, whatever it says, before you send the link again or assume the request is still open; not in the same reply as the link (that would hide the link in some apps), unless the owner sees it while you work. ${backgroundCheck("it")} If it is still open, it waits up to 45 seconds for them. Takes the id from the result that asked, or several in ids (mode any returns as soon as one is answered, with the rest's status; all waits for every one). With several requests open, call it with all their ids on the owner's next message, so each is answered as the owner decides it; while you keep it waiting, call it again with only the ids still open. Without an id, it lists your requests still waiting for the owner, and those they answered in the last hour; those a helper of yours asked are named as its, and ones another session using the same access may have asked are said apart.`,
     input: z
       .object({
         id: z
@@ -6241,6 +6257,8 @@ export function buildGatewayServer(
             asked: z.string(),
             /** Asked in this session; false when another may have. */
             own: z.boolean(),
+            /** The helper of this session that asked, by its name. */
+            helper: z.string().optional(),
           }),
         ),
         /** Those the owner answered in the last hour, newest first. */
@@ -6254,6 +6272,8 @@ export function buildGatewayServer(
             outcome: z.string(),
             /** Asked in this session; false when another may have. */
             own: z.boolean(),
+            /** The helper of this session that asked, by its name. */
+            helper: z.string().optional(),
           }),
         ),
       }),
@@ -6309,6 +6329,7 @@ export function buildGatewayServer(
               url: view.url,
               asked: view.createdAt.toISOString(),
               own: view.own,
+              ...(view.helper ? { helper: view.helper } : {}),
             })),
             answered: answered.map((request) => ({
               id: request.id,
@@ -6318,6 +6339,7 @@ export function buildGatewayServer(
               answered: request.decidedAt.toISOString(),
               outcome: request.outcome,
               own: request.own,
+              ...(request.helper ? { helper: request.helper } : {}),
             })),
           },
           { text: said },
@@ -6331,7 +6353,7 @@ export function buildGatewayServer(
         publicUrl: scope.publicUrl,
         tokenId: scope.tokenId,
       })
-      const another = view && anotherSessionNote(scope, view.askedBy)
+      const another = view && anotherSessionNote(scope, view)
       const result = another ? withLeadNote(checked, another) : checked
 
       const structured = result.structuredContent as
@@ -6374,6 +6396,53 @@ export function buildGatewayServer(
             : {}),
         },
         { text: textOf(result) },
+      )
+    },
+  })
+
+  register({
+    name: "make_helper_handle",
+    title: "Make a helper's handle",
+    description: `Make a helper handle: a session handle for a helper (a subagent) you hand work to, tied to this conversation. Pass your own session handle as session beside tool, unless your app names the conversation itself. Give the helper the handle with its task and have it pass it as session with every search, execute_* and run_* call. Its permission requests then count as this conversation's, told to the owner with the helper's name; "Allow for this session" covers you both; and check_permission with no id lists them for you. It gives no other access. Make one for each helper.`,
+    input: z.object({
+      name: z
+        .string()
+        .min(1)
+        .max(MAX_HELPER_NAME_CHARS)
+        .describe(
+          'What the owner hears it called, in their language: a word or a few for its work, letters and digits only, like "light switches".',
+        ),
+    }),
+    annotations: READS,
+    run: async (args: { name: string }) => {
+      const of = askerOfClient(client)
+
+      if (!client || !isOneSession(of)) {
+        return failure(
+          "PCP cannot tell which conversation this is. Call it again with your own session handle as session, beside tool; a search without session gives you one.",
+          "invalid_arguments",
+        )
+      }
+
+      const name = helperName(args.name)
+
+      if (!name) {
+        return failure(
+          `Give the helper a name of words with letters and digits only, at most ${MAX_HELPER_NAME_CHARS} characters.`,
+          "invalid_arguments",
+        )
+      }
+
+      const handle = makeHelperHandle(scope.ctx.dek, scope.tokenId, {
+        of,
+        name,
+        since:
+          client.session?.since ??
+          new Date(sessionStartedAt(client.sessionKey)),
+      })
+
+      return text(
+        `Handle of your helper "${name}": ${handle}\nGive it to that helper alone, with its task, to pass whole as session with every search, execute_* and run_* call. Keep using your own session handle yourself, and never show or save either.`,
       )
     },
   })

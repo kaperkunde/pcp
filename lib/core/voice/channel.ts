@@ -140,6 +140,12 @@ export type Approval = {
   url: string
   at: string
   asker: ApprovalAsker
+  /**
+   * The helper the call's own session gave the work to, by the name it gave it
+   * (clients/session-handle.ts): left out where the session asked itself, and
+   * with any other `asker`.
+   */
+  helper?: string
 }
 
 /**
@@ -2388,7 +2394,7 @@ function approvalAsker(
  * call's own, and without them it says the label.
  */
 function shownApproval(
-  { details, ...asked }: Omit<Approval, "asker">,
+  { details, helper, ...asked }: Omit<Approval, "asker">,
   asker: ApprovalAsker,
 ): Approval {
   const lead = {
@@ -2401,12 +2407,14 @@ function shownApproval(
     ...asked,
     label: linkLabel(`${lead}${asked.label}`),
     ...(details && asker !== "another" ? { details } : {}),
+    ...(helper && asker === "session" ? { helper } : {}),
     asker,
   }
 }
 
 const sameAsked = (a: Approval, b: Approval): boolean =>
   a.asker === b.asker &&
+  a.helper === b.helper &&
   a.label === b.label &&
   a.why === b.why &&
   a.knock === b.knock &&

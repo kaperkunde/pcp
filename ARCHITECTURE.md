@@ -6199,7 +6199,10 @@ connection's of the same token) or `unknown` (nothing to tell by). Only
 starts with "Another session:" or "Maybe another session:", and `another` has
 no `details`, so that an app that does not know the field says the label. A
 request of another conversation, where the client names them, is not sent at
-all.
+all. `helper`, on `approval`, is the name the session gave the helper that asks
+(Helper handles, above), only beside `asker` `session` and left out where the
+session asked itself: the assistant's word, of letters, digits and spaces, for
+the app to say whose request it is ("your light switches helper").
 
 `facts`, on `approval`, is what the request does, for the app to say first
 (`voice/approval-facts.ts`): `{text, more}`, a short English text of at most
@@ -6730,6 +6733,8 @@ minute, one message each (`app/mcp/route.ts`). The tools:
   permission flow below.
 - `check_run(id)`, beside `run_<tier>` for a token that runs code, says how
   one of the token's runs went (Running code, above). It only reads.
+- `make_helper_handle(name)`, for every token, makes the session handle a session
+  gives a helper (Helper handles, above). It stores nothing.
 - `check_call(id)`, for every token, hands over the answer of a call PCP answered
   early during a voice call (Voice, above). It only reads.
 - `create_notification()`, `wait_for_notification(id, timeout_seconds?)` and
@@ -7633,6 +7638,20 @@ stored. The things said once keep to the connection, but the answers told
 (`answersKey`) go by the handle, and a voice call knows its session by the
 handle it last passed as well as by its conversation or connection.
 
+**Helper handles.** A subagent that searches for itself would get a session
+handle of its own, and count as another session. So a session makes one for it
+first: `make_helper_handle(name)`, a Read tool behind execute, answers with
+`psh_<…>_<name>`, which the helper passes as `session`. It holds the session it
+was made from as its asker (the hash, so the helper cannot work out the
+session's own handle), when that session was first known, a random number and
+the name (letters, digits and spaces, at most `MAX_HELPER_NAME_CHARS`), all
+under an HMAC with a key label of its own and the token's id. PCP keeps no list
+of these either. Which session it is for comes from the call that asks and is
+never an argument, so no session can make or claim another's; a call PCP knows
+by its connection alone, or not at all, is refused one. A helper that makes one
+makes it for the same session. Where a client names a conversation, a helper's
+handle goes before it, as an app may give a subagent a conversation of its own.
+
 **Whose request it is** (`clients/askers.ts`). A request keeps which session
 asked it (`permission_request.asked_by`: the kind of id and a hash of it), or
 null where nothing told. Another conversation's (both named by their client)
@@ -7643,7 +7662,11 @@ of an unknown session may be anyone's: neither is hidden, both are listed
 apart under a line saying that another session may have asked (`own: false`),
 to act on only with an id the session was given. The same request asked by a
 second session is nobody's alone, so it becomes unknown. A subagent that uses
-its parent's connection is its parent. The request's page shows the owner a
+its parent's connection is its parent, and so is one that passes a helper handle:
+`asked_by` is then the session's, and the helper's hash and name are kept beside
+it (`asker_ciphertext`). The session hears of it as its own, with the helper's
+name (`helper`); to the helper only what it asked itself is its own, and the
+rest of that session's is told apart (`whoseOfClient`). The request's page shows the owner a
 short code of the session, the same for all it asks, with its app's own name
 and when it was first seen (`asker_ciphertext`); nothing where unknown.
 
@@ -7869,7 +7892,8 @@ It covers every session of the token, which the page says.
 "Allow for this session" is offered beside it on a tool's call where PCP
 knows the one session that asked (`isOneSession`): a conversation its client
 names, or a session handle; never a connection, nor a request two sessions
-asked. It leaves a row in `api_token_session_allowance` (the token, the
+asked. It covers the session's helpers too, and one given on a helper's request
+covers the session, which the page says before the owner chooses. It leaves a row in `api_token_session_allowance` (the token, the
 session's hash, the server and tool), read as the other is and only for that
 session's requests, and ends after `SESSION_ALLOW_MINUTES` (eight hours), as
 nothing says a session is over. The conversation id is its client's own word,

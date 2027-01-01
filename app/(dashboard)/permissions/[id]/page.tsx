@@ -247,7 +247,9 @@ export default async function PermissionPage({
             <RelativeDate value={view.createdAt} />
             {view.asker ? (
               <>
-                {` · Session ${view.asker.code}`}
+                {view.asker.helper
+                  ? ` · Helper “${view.asker.helper.name}” of session ${view.asker.code}`
+                  : ` · Session ${view.asker.code}`}
                 {view.asker.app ? ` of ${view.asker.app}` : null}
                 {view.asker.since ? (
                   <>

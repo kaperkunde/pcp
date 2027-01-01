@@ -115,6 +115,7 @@ const OWN_TOOLS = [
   "web_search",
   "check_run",
   "check_call",
+  "make_helper_handle",
   "read_image",
   "view_image",
   "convert_document",
@@ -556,6 +557,7 @@ describe("PCP's own tools", () => {
       report_problem: /^Report a problem with PCP/,
       check_run: /run/,
       check_call: /call/,
+      make_helper_handle: /^Make a helper handle/,
       read_result: /result/,
       share_result: /file/,
       receive_file: /file/,
@@ -1670,9 +1672,37 @@ describe("once a session, for the app on the other end (#53)", () => {
       arguments: { tool: "list_token_groups", session: handle },
     })
     expect(listed.isError).not.toBe(true)
+    // And makes its helper a handle of its own, which needs no other either.
+    const makes = (on: Client, name: string) =>
+      allTexts(on, "make_helper_handle", { name })
+    const helper = /\bpsh_[a-z2-7]+_light-switches\b/.exec(
+      (await makes(known, "light switches")).join("\n"),
+    )?.[0]
+    expect(helper).toBeDefined()
+    expect((await makes(known, 'x" y')).join("\n")).toContain(
+      "letters and digits",
+    )
     await known.close()
 
+    const helping = await connectAs("generic", {
+      keepMemories: false,
+      reuse: made,
+      session: helper,
+    })
+    expect(
+      await allTexts(helping, "search", { query: "memory", session: helper }),
+    ).toHaveLength(1)
+    await helping.close()
+
+    // Without a handle PCP cannot tell whose helper it would be.
+    const unknown = await connectAs("generic", { keepMemories: false })
+    expect((await makes(unknown, "lamp")).join("\n")).toContain(
+      "cannot tell which conversation",
+    )
+    await unknown.close()
+
     const chatgpt = await connectAs("chatgpt", { conversation: "v1/one" })
+    expect((await makes(chatgpt, "lamp")).join("\n")).toContain("psh_")
     expect(
       handleIn(await allTexts(chatgpt, "search", { query: "memory" })),
     ).toBeUndefined()

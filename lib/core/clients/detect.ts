@@ -166,10 +166,12 @@ export function detectClient(
       ? connectionKey(token.tokenId, request.connection)
       : sessionKey(token.tokenId, client?.name ?? detected.id)
 
-  const session =
-    token.ctx && !request.conversation
-      ? readSessionHandle(token.ctx.dek, token.tokenId, request.session)
-      : null
+  const passed = token.ctx
+    ? readSessionHandle(token.ctx.dek, token.tokenId, request.session)
+    : null
+  // A conversation the client names is surer than a handle, but for a helper
+  // that has one of its own: its handle says whose it is.
+  const session = request.conversation && !passed?.helper ? null : passed
 
   if (request.initialize) {
     startSession(key)

@@ -270,6 +270,7 @@ const GATEWAY_TOOLS = [
   "move",
   "delete",
   "check_call",
+  "make_helper_handle",
   "check_permission",
   "withdraw_request",
   "check_server",
