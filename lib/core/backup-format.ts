@@ -232,6 +232,10 @@ const ApiTokenRow = renamedFrom(
     // has none. The phone signs in again after a restore, as every app does.
     voiceDevice: z.boolean().default(false),
     voiceKeys: z.boolean().default(false),
+    // Approving with a knock, added in 1.0: an older file's phones were never
+    // asked. A restore never brings the trusted key back (backup.ts).
+    knockKey: bytesOrNull.default(null),
+    knockOff: z.boolean().default(false),
     deviceServerId: id.nullable().default(null),
     // Groups of tokens (lib/core/token-groups.ts), added after 0.7.3: an
     // older file has none.
@@ -354,6 +358,8 @@ const PermissionRequestRow = z.strictObject({
   keep: str.nullable().default(null),
   status: str,
   via: str.nullable(),
+  // Added with approving by a knock: absent from older files.
+  knockedBy: str.nullable().default(null),
   resultCiphertext: bytesOrNull,
   resultIsError: z.boolean(),
   // Added with answering an identical call from a run allowed once: absent

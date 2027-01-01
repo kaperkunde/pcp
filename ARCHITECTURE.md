@@ -6067,8 +6067,9 @@ What the phone sends as the owner's words reaches the session as recognised
 speech from their phone, said to be so, and it never answers a permission
 request. When a call needs the owner, the phone is told of the request
 (`permissions.ts` says so through `voice/link.ts`) and shows a button that
-opens PCP's page, where they answer signed in. No route of the voice API
-allows one.
+opens PCP's page, where they answer signed in. The phone itself answers in two
+ways only: a no by a tap, and a yes by a knock, where the owner trusts that
+phone's knocks.
 
 Declining can do no harm, so the phone does that itself, on a tap and never from
 speech: `POST /api/voice/v1/permissions/<request_id>/decline`, without a body
@@ -6082,6 +6083,48 @@ PCP an older one of a session's is declined on the page. The answer is 204, also
 for a request that is over already, and the stream sends `approval_done` with
 outcome `declined` for one that waited. Over `DECLINE_RATE` it is a 429 `paced`
 with `retry_after_ms`.
+
+**Approving with a knock** (`voice/knock.ts`). The owner can let two knocks on
+their phone approve the request it just read out, whatever it asks, a deletion
+included.
+
+- _Trust_ (`voice/knock-trust.ts`): `PUT /api/voice/v1/device/knock` with
+  `{"public_key"}` (P-256, X9.63, 65 bytes, base64) makes a request of the
+  phone's own, kind `knock_trust`, and answers `{"knock": "ask", "url"}`, or
+  `{"knock": "on", "url": null}` for a key that is trusted already. Only PCP's
+  page answers it, and it is never an `approval`. Asked again while it waits, it
+  is the same request for the newest key. The yes keeps the key in
+  `api_token.knock_key`, sealed with the token's id, and approves nothing else;
+  the no is remembered (`knock_off`). `hello` has it as `device.knock`: `ask`,
+  `on` or `off`, and a change is a `config_changed` with `what` `"token"`. `DELETE`
+  on the same path, or Turn off on the token's page, takes it away together with a
+  request for it that waits; so does revoking the token, and a restore never
+  brings it back.
+- _The knock_: `POST /api/voice/v1/permissions/<request_id>/knock` with
+  `{"revision", "signature"}`, the signature ECDSA with SHA-256 (DER, base64) over
+  `pcp-knock-1`, the request's id and the revision, a newline between each. It is
+  Allow once, never a level or a standing rule. The answer is 204 once what it
+  allows has begun, and the stream sends `approval_done` `allowed`. 409
+  `conflict`: another revision by now. 403 `forbidden`: not trusted, a wrong
+  signature, or a request for the page (then with its `url`). 404 `not_found`: not
+  sent to this phone as an `approval` since PCP started, or over. Over
+  `KNOCK_RATE` it is a 429.
+- _Only what was read out_: the app signs a knock only when it has read `facts` to
+  the end, uncut, just before it. That is what the signature states, and PCP
+  cannot see it; it refuses what it can tell. `knock` on `approval` says whether a
+  request may be answered so (`voice/knock-rules.ts`), whether or not the phone is
+  trusted. It is false where the facts are missing, were cut or leave something to
+  the page (`more`); where they name what is changed only by an id or a code,
+  which nobody can judge by ear; for a secret at a site it was never typed at; and
+  where the owner types, ticks or chooses something on the page (a new secret,
+  levels, limits or settings to look over). `revision` is a keyed hash over the
+  request, its title, `facts`, `why` and `knock`. PCP works it out again at the
+  knock, so a change folded in, a server renamed or a tool whose tier rose since
+  is a 409, and the decision itself takes only the version checked. A knock sooner
+  than `facts` can be said (`MAX_SPOKEN_CHARS_PER_SECOND`) is refused.
+
+The request keeps which phone it was (`permission_request.knocked_by`), its page
+says so, and the log has a line `knock` of that phone with the request.
 
 **Reporting a problem.** `POST /api/voice/v1/problems` (`voice/problems.ts`)
 takes what the owner wrote, read and sent in the app, `{text, logs: [{name,

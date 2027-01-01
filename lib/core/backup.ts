@@ -642,15 +642,15 @@ async function writeExport(
 
         // A revoked token has no key: its grant is blanked the way revoking
         // blanks it, whether it was revoked before the export or since.
-        const apiTokens = tables.apiTokens.map((token) =>
-          carried.has(token.id)
-            ? {
-                ...token,
-                revokedAt: carried.get(token.id)!,
-                deviceServerId: null,
-              }
-            : token,
-        )
+        // No phone's knock is trusted by a restore: the owner may have taken
+        // that away since, and the phone can ask again.
+        const apiTokens = tables.apiTokens.map((token) => ({
+          ...token,
+          knockKey: null,
+          ...(carried.has(token.id)
+            ? { revokedAt: carried.get(token.id)!, deviceServerId: null }
+            : {}),
+        }))
         const revokedGrants = new Set(
           apiTokens.filter((token) => token.revokedAt).map((t) => t.grantId),
         )

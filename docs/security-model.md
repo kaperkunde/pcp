@@ -43,7 +43,9 @@ Consequences worth knowing:
   marked as yours with "Share voice keys" ticked; a phone keeps its copy
   until you replace the key at the provider. A phone's token is not an
   assistant's: it works only with the voice app's part of PCP, and what you
-  say in a call never answers a permission request. A call's words pass
+  say in a call never answers a permission request. Two knocks on the phone
+  do, once per request, if you turned that on for it on PCP's page, and only
+  for a request it could read out to you in full. A call's words pass
   through PCP's memory and are not stored there, except those a tool call has
   to ask you about: they are kept, encrypted, in that request, as any
   call's arguments are. An assistant may read which voice providers you set up

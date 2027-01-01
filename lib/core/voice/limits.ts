@@ -208,6 +208,15 @@ export const VOICE_RATE: RateLimit = { max: 600, windowMs: MINUTE }
 export const DELETE_RATE: RateLimit = { max: 20, windowMs: MINUTE }
 /** POST /permissions/{request_id}/decline. */
 export const DECLINE_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** POST /permissions/{request_id}/knock. */
+export const KNOCK_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** PUT and DELETE /device/knock. */
+export const KNOCK_TRUST_RATE: RateLimit = { max: 10, windowMs: MINUTE }
+/**
+ * No voice says more than this many characters of the facts in a second: a
+ * knock that comes sooner was not felt after they were read out.
+ */
+export const MAX_SPOKEN_CHARS_PER_SECOND = 50
 /** POST /problems. */
 export const PROBLEM_RATE: RateLimit = { max: 10, windowMs: 10 * MINUTE }
 /** PUT /conversations/{voice_id}/files/{file_id}. */
