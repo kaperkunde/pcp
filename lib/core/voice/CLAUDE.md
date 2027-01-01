@@ -133,7 +133,10 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that
   asks the owner, sealed in its request; the duplicate guard's short
-  answer). Turns are marked delivered only once a live token's call that
+  answer). As PCP stops, both ends of a call are told (`voice/restart.ts`),
+  and what would be lost with the process is refused (`refuseWhileStopping`): a
+  new held call ends there too, and a new route that takes the owner's words
+  asks it. Turns are marked delivered only once a live token's call that
   still has its client takes them; a phone's token that is revoked or
   deleted takes its conversations with it (`channel.ts endTokenChannels`),
   and its stream ends with the sign-in that opened it. Only a phone of

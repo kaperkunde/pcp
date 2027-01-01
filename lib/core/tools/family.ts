@@ -10,11 +10,11 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { z } from "zod"
 
 import { notInEditionMessage, type Feature } from "../edition"
-import { isPcpError } from "../errors"
+import { isPcpError, RateLimitedError } from "../errors"
 import {
-  ERROR_META_KEY,
   PCP_META,
   pcpErrorCode,
+  withRetryAfter,
   type ToolErrorCode,
 } from "./outcome"
 import { placeholdersFor, type ValidateOptions } from "./validate"
@@ -39,7 +39,7 @@ import { placeholdersFor, type ValidateOptions } from "./validate"
  * What is PCP's here: `check` takes PCP's placeholders (a kept result's
  * handle anywhere a string goes unless `handles` is false, a secret where
  * `secretAt` lets one in), a refusal carries its code under "gg.pcp" with,
- * for browser_busy, when to try again (`retryAfterMs`), and a PcpError a
+ * for browser_busy and rate_limited, when to try again (`retryAfterMs`), and a PcpError a
  * run threw is a refusal (`refusalOf`).
  */
 
@@ -98,23 +98,9 @@ export function familyError(
 ): CallToolResult {
   const result = kitFamilyError(message, code, { hint, notes, meta: PCP_META })
 
-  if (retryAfterMs === undefined) {
-    return result
-  }
-
-  const error = result._meta?.[ERROR_META_KEY] as
-    Record<string, unknown> | undefined
-
-  return {
-    ...result,
-    _meta: {
-      ...result._meta,
-      [ERROR_META_KEY]: {
-        ...error,
-        retryAfterMs: Math.max(0, Math.round(retryAfterMs)),
-      },
-    },
-  }
+  return retryAfterMs === undefined
+    ? result
+    : withRetryAfter(result, retryAfterMs)
 }
 
 /** Arguments that do not fit: every problem, and that nothing was done. */
@@ -149,7 +135,12 @@ export function refusalOf(
 
   return error.code === "validation"
     ? argumentsResult(label, [error.message], { notes })
-    : familyError(error.message, pcpErrorCode(error), { notes })
+    : familyError(error.message, pcpErrorCode(error), {
+        notes,
+        ...(error instanceof RateLimitedError
+          ? { retryAfterMs: error.retryAfterMs }
+          : {}),
+      })
 }
 
 /**

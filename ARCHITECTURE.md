@@ -4900,7 +4900,10 @@ retryAfterMs}`, as `timeout` and `browser_busy` carry theirs, for pacing's
 refusals and the gate's alike (`pacing/pace.ts pacedResult`). The
 `structuredContent` `{code, retry_after_ms}` from before is still sent for
 one release (`docs/breaking-changes.md`). A program's `pcp.call` throws an
-Error with `code` and `retryAfterMs` for every kind.
+Error with `code` and `retryAfterMs` for every kind. PCP's own limits on how
+often a token makes one kind of call (memory changes, proposals, web requests,
+browsing, …: `call-limit.ts`) refuse with `rate_limited` in the same shape: the
+text and `retryAfterMs` say how long until the limit takes the next call.
 
 ## Data on disk
 
@@ -5897,6 +5900,26 @@ it starts a session: `expressive` for tone tags, and the optional `voice_tags`
 for the ones that switch voices partway (`[voice:ID]`). Only then does the
 session's first message explain them (`voice/session-task.ts`); the
 description of `speak`, which every client reads, says nothing of voice tags.
+
+**A restart during a call** (an update, mostly; `voice/restart.ts`). Calls are
+in memory, so as PCP is asked to stop (`SIGTERM`, `SIGINT`; `instrumentation.ts`)
+it tells both ends, which hold what the call goes on from. The phone's stream
+gets `bye` with `shutdown` and ends half a second later; a held `listen` or
+`ask` answers with an error that says the call is not over and to call again,
+and takes no turn. Until the process is gone, the voice tools, a new stream and
+a turn are refused as `paced`: what they bring would be lost with it. PCP does
+not know whether it is stopped for good or what for, so it says neither, and a
+process that is killed says nothing: the phone then sees only a lost connection.
+On Windows the desktop app's server is ended that way.
+
+Afterwards the phone opens its stream with an event id of the old epoch and posts
+again what was not delivered. A session that calls first, within two minutes of
+the start, waits up to twenty seconds for it (`phoneReturns`). The requests that
+wait for the owner are in the database, but whose they are on the phone is known
+only once the session speaks or listens: the phone that came back is then shown
+them again (`permissions.ts tellPhoneOfWaiting`), and can decline or knock on them
+as before. A session the call had moved to has lost its own voice id; the next
+turn's message tells it the phone's.
 
 What a session shows and does not say goes beside the line, as an event of
 its own (`voice/show.ts`): `show` in `speak` takes markdown, and a markdown

@@ -1,9 +1,10 @@
-import { checkRateLimit } from "@kaperkunde/security"
 import { z } from "zod"
 
+import { requireUnderLimit } from "../call-limit"
 import { handleAsker } from "../clients/askers"
 import { db } from "../db"
 import type { GatewayScope } from "../gateway-servers"
+import { tellPhoneOfWaiting } from "../permissions"
 import { ok, toolError, type Outcome } from "../tools/outcome"
 import { watchApprovals } from "../voice/approvals"
 import {
@@ -41,6 +42,7 @@ import {
   MAX_SAY_CHARS,
   MAX_SHOW_CHARS,
 } from "../voice/limits"
+import { phoneReturns, refuseWhileStopping, restarting } from "../voice/restart"
 import { blockedContent, shownContent, spokenLine } from "../voice/show"
 import {
   cleanSpoken,
@@ -160,20 +162,41 @@ const shared = {
 
 export function registerVoiceTools(
   register: RegisterOwnTool,
-  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client">,
+  scope: Pick<GatewayScope, "ctx" | "tokenId" | "client" | "publicUrl">,
 ): void {
   const { vaultId } = scope.ctx
 
   /** The channel a call names; a refusal as this tool's answer. */
   const open = (id: string): Channel => {
     watchApprovals()
-    return speakerChannel(
+    refuseWhileStopping()
+    const channel = speakerChannel(
       vaultId,
       scope.tokenId,
       id,
       scope.client?.sessionKey ?? null,
       handleAsker(scope.client),
     )
+
+    // Only now is it known whose requests the phone showed before PCP
+    // restarted.
+    if (channel.cameBack) {
+      channel.cameBack = false
+      void tellPhoneOfWaiting(scope.ctx, scope.tokenId, scope.publicUrl).catch(
+        (error: unknown) =>
+          console.error("[voice] could not show what waits for the owner", {
+            error: error instanceof Error ? error.name : "unknown",
+          }),
+      )
+    }
+
+    return channel
+  }
+
+  /** Just after a restart of PCP, the phone may not be back yet. */
+  const phoneBack = async (id: string, signal: AbortSignal | undefined) => {
+    const returns = phoneReturns(vaultId, id, signal)
+    if (returns) await returns
   }
 
   const refused = (error: unknown): Outcome => {
@@ -395,12 +418,9 @@ export function registerVoiceTools(
           )
         }
 
-        if (!checkRateLimit(`voice-speak:${scope.tokenId}`, SPEAKS).allowed) {
-          return toolError("That is a lot of speak calls. Wait a minute.", {
-            code: "rate_limited",
-          })
-        }
+        requireUnderLimit(`voice-speak:${scope.tokenId}`, SPEAKS, "speak calls")
 
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         if (args.blocked) {
           content = blockedContent(
@@ -520,13 +540,17 @@ export function registerVoiceTools(
       : undefined
 
     try {
-      return await hold(channel, {
+      refuseWhileStopping()
+      const waited = await hold(channel, {
         kind,
         askId: askId ?? null,
         ms: seconds * 1_000,
         signal,
         live: stillLive,
       })
+      if (waited.by === "restarting") throw restarting()
+
+      return waited
     } finally {
       clearInterval(ticker)
     }
@@ -562,6 +586,7 @@ export function registerVoiceTools(
       ctx,
     ) {
       try {
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         const status = args.status ? cleanSpoken(args.status) : ""
 
@@ -729,6 +754,7 @@ export function registerVoiceTools(
           })
         }
 
+        await phoneBack(args.voice_id, ctx.signal)
         const channel = open(args.voice_id)
         const line = {
           kind: "ask" as const,

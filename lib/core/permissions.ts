@@ -474,6 +474,7 @@ import {
   refuseKnocks,
   trustKnocks,
 } from "./voice/knock-trust"
+import { MAX_RESTORED_REQUESTS } from "./voice/limits"
 import { noteOwnerAskedFor, noteRequestEnded } from "./voice/link"
 import { addToReach } from "./token-group-rows"
 import { TOKEN_NAME_SELECT, tokenName } from "./token-names"
@@ -3553,6 +3554,58 @@ export async function readSpokenRequest(
   const view = await toView(ctx, row, publicUrl)
 
   return { view, ...(await spokenRequest(ctx, askOf(ctx, row), view)) }
+}
+
+/**
+ * The token's requests that wait for the owner, told to their phone as when
+ * they were asked: PCP restarted during a call, and the phone's list of them
+ * went with it. Which session asked is what the request itself keeps.
+ */
+export async function tellPhoneOfWaiting(
+  ctx: VaultContext,
+  tokenId: string,
+  publicUrl: string,
+): Promise<void> {
+  const waiting = await db().permissionRequest.findMany({
+    where: {
+      vaultId: ctx.vaultId,
+      tokenId,
+      status: "pending",
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: "desc" },
+    take: MAX_RESTORED_REQUESTS,
+    select: { id: true },
+  })
+
+  for (const { id } of waiting.reverse()) {
+    const row = await loadRow(ctx, { id, vaultId: ctx.vaultId })
+    if (!row || !isOpen(row) || !tokenIsLive(row.token)) continue
+
+    const view = await toView(ctx, row, publicUrl)
+    const ask = askOf(ctx, row)
+    const details = await approvalDetails(ctx, ask, view)
+    const spoken = await spokenRequest(ctx, ask, view)
+    const now = await db().permissionRequest.findFirst({
+      where: { id, vaultId: ctx.vaultId },
+      select: { status: true, expiresAt: true, argsHash: true },
+    })
+    // Answered or changed meanwhile: that was told by itself.
+    if (!now || !isOpen(now) || now.argsHash !== row.argsHash) continue
+
+    noteOwnerAskedFor({
+      vaultId: ctx.vaultId,
+      tokenId,
+      requestId: id,
+      label: view.title,
+      details,
+      ...spoken,
+      why: view.why,
+      url: view.url,
+      expiresAt: view.expiresAt.getTime(),
+      asker: view.askedBy,
+    })
+  }
 }
 
 /** A server the owner just turned on, its tools read again as their switch does. */

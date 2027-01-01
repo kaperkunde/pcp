@@ -5,6 +5,7 @@ import type { ApprovalFacts } from "./approval-facts"
 import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
+  BYE_FLUSH_MS,
   CALLED_TOGETHER_MS,
   CHANNEL_IDLE_MS,
   CROSSED_LINE_MS,
@@ -275,6 +276,8 @@ type ReleasedBy =
   | "aborted"
   /** The session's token no longer works. */
   | "revoked"
+  /** PCP stops, to be started again: what was said waits with the phone. */
+  | "restarting"
 
 export type Channel = {
   vaultId: string
@@ -372,6 +375,11 @@ export type Channel = {
   held: Held | null
   call: CallState
   stream: StreamSink | null
+  /**
+   * The phone had this call open before PCP knew of it (it restarted): what
+   * its session still waits on the owner for is yet to be shown there.
+   */
+  cameBack: boolean
   approvals: Map<string, ApprovalEntry>
   /** What the sessions facade keeps of each start (sessions.ts). */
   starts: Map<string, unknown>
@@ -529,6 +537,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     held: null,
     call: "live",
     stream: null,
+    cameBack: false,
     approvals: new Map(),
     lastUsed: Date.now(),
     arrivals: 0,
@@ -605,7 +614,7 @@ export function speakerChannel(
 
     throw new VoiceError(
       "not_found",
-      "No call with that voice id is open on the owner's phone (the call may be over, or PCP restarted).",
+      "No call with that voice id is open on the owner's phone (the call may be over, or PCP restarted). If it is still on, their next words reach you as a message that says how to answer.",
     )
   }
 
@@ -787,6 +796,10 @@ export function openStream(
       old.send("bye", { reason: "replaced" })
       old.close()
     }
+  }
+
+  if (lastEventId && !lastEventId.startsWith(`${channel.epoch}:`)) {
+    channel.cameBack = true
   }
 
   const replay = replayFrom(channel, lastEventId)
@@ -1957,7 +1970,8 @@ export function hold(
           by === "superseded" ||
           by === "moved" ||
           by === "aborted" ||
-          by === "revoked"
+          by === "revoked" ||
+          by === "restarting"
         ) {
           settle(by, false)
         } else if (!live) {
@@ -2052,6 +2066,39 @@ export function endVaultChannels(vaultId: string): void {
     if (channel.vaultId === vaultId) drop(key, channel, "revoked")
   }
 }
+
+/**
+ * PCP stops (restart.ts): each session's held call answers, and each phone is
+ * told before its stream ends, so that it can say so and wait. Nothing here
+ * ends a call: the phone opens it again once PCP is back.
+ */
+export function endForRestart(): void {
+  for (const channel of state().channels.values()) {
+    channel.held?.release("restarting")
+
+    for (const { waiters } of channel.says.values()) {
+      for (const wake of [...waiters]) wake()
+    }
+
+    const { stream } = channel
+    channel.stream = null
+
+    if (stream) {
+      stream.send("bye", { reason: "shutdown" })
+      // PCP exits once nothing is open, so the word gets a moment to leave.
+      setTimeout(() => stream.close(), BYE_FLUSH_MS)
+    }
+  }
+}
+
+/** Whether PCP knows that voice id of a session's, also as one it left. */
+export const knowsSpeaker = (vaultId: string, voiceId: string): boolean =>
+  channelsOf(vaultId).some(
+    ({ speakerId, next, left }) =>
+      speakerId === voiceId ||
+      next?.speakerId === voiceId ||
+      left.ids.has(voiceId),
+  )
 
 /**
  * The owner deleted the conversation, from any of their phones: a call that
