@@ -109,6 +109,7 @@ import {
   copyOutOfContainer,
   detectEngine,
   EngineError,
+  checkFolders,
   existingVolumes,
   inspectContainer,
   buildImage,
@@ -162,6 +163,13 @@ import {
   type PcpAccessChoice,
   type PcpAccessState,
 } from "./pcp-access"
+import {
+  checkServiceFolders,
+  NO_FOLDERS,
+  readServiceFolders,
+  sealedFolders,
+  type ServiceFolders,
+} from "./folders"
 import { publicationView, type PublicationView } from "./publication"
 import { SECRET_META_SELECT, secretName } from "../secret-meta"
 import { toolTier } from "../tool-tiers"
@@ -283,6 +291,8 @@ export type LoadedService = {
   values: ServicePlainValues
   /** The API token PCP made for it, for what runs in it to use PCP. */
   access: PcpAccess | null
+  /** The folders of its SSH server the owner gave it. */
+  folders: ServiceFolders
   engine: ServiceEngine
   /** How PCP reaches what it publishes. */
   reach: ServiceReach
@@ -303,6 +313,7 @@ export function ownPart(
     values: JSON.stringify(loaded.values),
     failure: sealedFailure(loaded.failure, loaded.carry),
     access: sealedPcpAccess(loaded.access),
+    folders: sealedFolders(loaded.folders),
     ...over,
   }
 }
@@ -344,6 +355,7 @@ export async function loadService(
     env: readEnvBindings(spec.env),
     values: readPlainValues(own.values),
     access: readPcpAccess((own as { access?: string }).access),
+    folders: readServiceFolders((own as { folders?: string }).folders),
     engine: engineOf(spec.engine),
     reach: readReach(spec.reach),
     intent: spec.intendedState === "stopped" ? "stopped" : "running",
@@ -451,6 +463,8 @@ export type ServiceLaunchInput = {
    * (their password or Touch ID) first.
    */
   pcpAccess?: unknown
+  /** The folders of the SSH server it is given (services/folders.ts). */
+  folders?: unknown
   /** An exit's service: the exit PCP adds for it, named by the owner. */
   exit?: { name: string; label?: string } | null
   note?: string | null
@@ -472,6 +486,7 @@ export type PreparedLaunch = {
   pcpAccess: PcpAccessChoice | null
   /** That token, once upstream.ts made it. */
   access: PcpAccess | null
+  folders: ServiceFolders
   /** The exit PCP adds for an exit's service, checked free. */
   exit: { name: string; label: string } | null
   containerName: string
@@ -530,6 +545,7 @@ export async function prepareLaunch(
   const values = checkPlainValues(input.values ?? {}, definition)
   const env = checkEnvBindings(input.env, definition, values)
   checkPcpBindings(definition, env)
+  const folders = checkServiceFolders(input.folders ?? NO_FOLDERS, definition)
   const pcpAccess = input.pcpAccess ? checkPcpAccess(input.pcpAccess) : null
 
   if (pcpAccess && !pcpEnv(definition)) {
@@ -591,6 +607,7 @@ export async function prepareLaunch(
     values,
     pcpAccess,
     access: null,
+    folders,
     exit,
     containerName: await containerNameFor(ctx, host.id, name),
   }
@@ -792,6 +809,7 @@ async function makeServiceRows(
           values: JSON.stringify(prepared.values),
           failure: sealedFailure(options.failure),
           access: sealedPcpAccess(prepared.access),
+          folders: sealedFolders(prepared.folders),
         }),
         env: JSON.stringify(prepared.env),
         reach: "tunnel",
@@ -924,7 +942,11 @@ export async function launchServiceOn(
       containerName: prepared.containerName,
       definition: prepared.definition,
       publish: prepared.publish,
+      folders: prepared.folders,
     }
+    await engineCall(() =>
+      checkFolders(host, found.engine, prepared.folders, image),
+    )
 
     // Volumes there already (a service removed before, its data kept) stay
     // whatever happens; only the ones this launch makes are taken back.
@@ -985,6 +1007,7 @@ export async function launchServiceOn(
               values: JSON.stringify(live.values),
               failure: "",
               access: sealedPcpAccess(live.access),
+              folders: sealedFolders(live.folders),
             }),
             env: JSON.stringify(live.env),
             reach: "tunnel",
@@ -1137,6 +1160,7 @@ export async function launchServiceOn(
               values: JSON.stringify(prepared.values),
               failure: sealedFailure(failure.trim(), existing?.carry ?? null),
               access: sealedPcpAccess(prepared.access),
+              folders: sealedFolders(prepared.folders),
             }),
           },
         })
@@ -1808,6 +1832,17 @@ export async function serviceActionOn(
     )
   }
 
+  // An engine finds a mounted folder by its path each time it starts one.
+  if (
+    action !== "stop" &&
+    before.state !== "missing" &&
+    !(action === "start" && before.state === "running")
+  ) {
+    await engineCall(() =>
+      checkFolders(access.host, loaded.engine, loaded.folders),
+    )
+  }
+
   await recordIntent(loaded, action === "stop" ? "stopped" : "running")
 
   if (action === "start" && before.state === "missing") {
@@ -1925,6 +1960,21 @@ export async function haveImage(
 }
 
 /**
+ * Refuses a service's folders that are not on its SSH server as the owner
+ * gave them, or cannot be had with the image, before its container is
+ * touched (engine.ts checkFolders).
+ */
+export async function lookAtFolders(
+  loaded: Pick<LoadedService, "folders" | "engine" | "definition">,
+  access: Pick<ServiceAccess, "host">,
+  image = loaded.definition.image,
+): Promise<void> {
+  await engineCall(() =>
+    checkFolders(access.host, loaded.engine, loaded.folders, image),
+  )
+}
+
+/**
  * Makes the container again from the definition and the variables as they
  * are now (after a secret changed, or an update), keeping its volumes. A
  * service reached directly until now is reached through the SSH connection
@@ -1949,6 +1999,9 @@ export async function recreateServiceOn(
 
   // The image first: when it cannot be had, the container runs on as it was.
   await haveImage(loaded, access)
+  // Its definition may have changed under it, by another service of it.
+  checkServiceFolders(loaded.folders, loaded.definition)
+  await lookAtFolders(loaded, access)
 
   await engineCall(() => removeContainer(access.host, loaded.engine, name))
   await recordIntent(loaded, "running")
@@ -1966,6 +2019,7 @@ export async function recreateServiceOn(
           containerName: name,
           definition: loaded.definition,
           publish: loaded.ask,
+          folders: loaded.folders,
         },
         access.env,
       ),
@@ -2241,6 +2295,8 @@ export async function updateServiceOn(
     JSON.stringify(definition) !== JSON.stringify(loaded.definition)
 
   if (changed) {
+    // A new image that cannot have them leaves the definition as it was.
+    await lookAtFolders(loaded, access, definition.image)
     await writeServiceDefinition(loaded.ctx, loaded.server.id, definition)
   }
 
@@ -2529,6 +2585,7 @@ export async function relaunchFailedOn(
     values: loaded.values,
     pcpAccess: null,
     access: loaded.access,
+    folders: loaded.folders,
     exit: null,
     containerName: loaded.spec.containerName,
   }
@@ -3237,6 +3294,8 @@ export type ServiceView = {
   }>
   /** Whether what runs in it can use PCP, and as which token. */
   pcp: PcpAccessState
+  /** The folders of its SSH server it is given. */
+  folders: ServiceFolders
   /** Its public address, for anyone who has it; null: it has none. */
   publication: PublicationView | null
   /** The exit it added, for an exit's service. */
@@ -3278,6 +3337,7 @@ export async function serviceView(
     id,
     exit,
     pcp: await pcpAccessState(loaded),
+    folders: loaded.folders,
     publication: await publicationView(loaded),
     definitionId: loaded.server.definitionId,
     name: loaded.server.name,

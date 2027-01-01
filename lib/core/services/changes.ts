@@ -24,6 +24,14 @@ import {
   type ServicePublish,
   type ServicePublishAsk,
 } from "./definition"
+import {
+  checkServiceFolders,
+  foldersExplained,
+  foldersWords,
+  sealedFolders,
+  type ServiceFolder,
+  type ServiceFolders,
+} from "./folders"
 import { sealedServiceOwn } from "./own-values"
 import {
   checkPcpBindings,
@@ -50,7 +58,8 @@ import {
 /**
  * A change an assistant proposes to a service that runs (`change_service`):
  * the SSH server's ports it is published on, the secrets and typed values
- * its variables take, and of its definition the container's ports, its
+ * its variables take, the folders of its SSH server it is given
+ * (folders.ts), and of its definition the container's ports, its
  * variables and its volumes. A `service_change` request that always asks,
  * shows each of them now and after, and writes and remakes only that, only
  * while the service is as it was when the owner was asked (`basis`).
@@ -77,6 +86,8 @@ export type ServiceChange = {
   publish: ServicePublishAsk
   env: ServiceEnvBindings
   values: ServicePlainValues
+  /** Absent: the ones it has stay. */
+  folders?: ServiceFolders
 }
 
 export type ServiceSettingsAsk = {
@@ -168,6 +179,8 @@ export type ServiceSettingsArgs = {
   container_ports?: number[]
   variables?: ServiceDefinitionInput["env"]
   volumes?: ServiceDefinitionInput["volumes"]
+  folders?: ServiceFolder[]
+  run_as_login?: boolean
   pcp_access?: boolean
   public_address?: boolean
   reason: string
@@ -183,6 +196,8 @@ export function serviceBasis(loaded: LoadedService): string {
       values: loaded.values,
       registered: loaded.spec.registeredId,
       host: loaded.host?.id ?? null,
+      // Left out when there are none, as a request from before has it.
+      ...(loaded.folders.folders.length > 0 ? { folders: loaded.folders } : {}),
     }),
   )
 }
@@ -381,6 +396,31 @@ export async function prepareServiceSettings(
     )
   }
 
+  const given = args.folders ?? loaded.folders.folders
+  const folders = checkServiceFolders(
+    {
+      folders: given,
+      runAsLogin:
+        args.run_as_login ?? (given.length > 0 && loaded.folders.runAsLogin),
+    },
+    definition,
+  )
+
+  // Nor a volume where one of them has a folder of its own.
+  if (args.volumes) {
+    for (const sibling of siblings) {
+      const other = await loadService(ctx, sibling.id)
+
+      try {
+        checkServiceFolders(other.folders, definition)
+      } catch {
+        throw invalid(
+          `${name} shares its definition with ${sibling.name}, which has a folder of its SSH server where one of these volumes would be and could not be made again with it: mount the volume elsewhere.`,
+        )
+      }
+    }
+  }
+
   const publish = publishAfter(loaded, definition, args.publish_ports)
   const declared = new Map(definition.env.map((entry) => [entry.name, entry]))
   // What a variable that is gone, or typed no more, had goes with it.
@@ -488,13 +528,15 @@ export async function prepareServiceSettings(
     publish,
     env: checkedEnv,
     values: checkedValues,
+    ...(same(folders, loaded.folders) ? {} : { folders }),
   }
 
   if (
     !change.definition &&
     same(publish, loaded.ask) &&
     same(checkedEnv, loaded.env) &&
-    same(checkedValues, loaded.values)
+    same(checkedValues, loaded.values) &&
+    !change.folders
   ) {
     return null
   }
@@ -809,6 +851,21 @@ async function showChange(
     )
   }
 
+  const { folders } = change
+
+  if (folders) {
+    lines.push(
+      `Folders of ${host} now: ${foldersWords(loaded.folders)}`,
+      `Folders of ${host} after: ${foldersWords(folders)}`,
+      ...foldersExplained(folders, host),
+      ...(folders.runAsLogin !== loaded.folders.runAsLogin
+        ? [
+            "It runs as another user than before, who may not be able to use what is in its volumes",
+          ]
+        : []),
+    )
+  }
+
   if (change.definition && siblings.length > 0) {
     tellOwner(
       `It shares its definition with ${siblings.join(", ")}: the variables and volumes above change there too, once each is made again`,
@@ -889,6 +946,7 @@ export async function writeServiceChange(
         ownPart(loaded, {
           publish: JSON.stringify(change.publish),
           values: JSON.stringify(change.values),
+          folders: sealedFolders(change.folders ?? loaded.folders),
         }),
       ),
     },
@@ -945,6 +1003,23 @@ export async function writePcpAccess(
   })
 }
 
+/** Writes the folders a service is given; its container is made next. */
+export async function writeServiceFolders(
+  loaded: LoadedService,
+  folders: ServiceFolders,
+): Promise<void> {
+  const { id } = loaded.server
+
+  await db().serviceSpec.update({
+    where: { serverId: id },
+    data: sealedServiceOwn(
+      loaded.ctx,
+      id,
+      ownPart(loaded, { folders: sealedFolders(folders) }),
+    ),
+  })
+}
+
 /** Puts a service's rows back as they were loaded before a change. */
 export async function restoreService(before: LoadedService): Promise<void> {
   await writeServiceDefinition(before.ctx, before.server.id, before.definition)
@@ -984,7 +1059,7 @@ export async function applyServiceSettings(
 
 /**
  * A service as an assistant reads it before it proposes a change: its
- * definition's ports, variables and volumes as change_service takes them,
+ * definition's ports, variables and volumes, and its folders, as change_service takes them,
  * and where it is published. A typed value is only said to be set, and a
  * secret's name is only for a token that may list them.
  */
@@ -1023,6 +1098,8 @@ export async function serviceForAssistant(
     container_ports: definition.ports.map((port) => port.container),
     variables: definition.env,
     volumes: definition.volumes,
+    folders: loaded.folders.folders,
+    run_as_login: loaded.folders.runAsLogin,
     // Whether what runs in it can use PCP; never its token.
     pcp_access: (await pcpAccessState(loaded)).token?.live === true,
     // Whether it has one; the address itself is a way past the levels.

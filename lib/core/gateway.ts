@@ -134,8 +134,10 @@ import { connectResult, type ServerState } from "./connect"
 import {
   MAX_ENV_DESCRIPTION_CHARS,
   MAX_ENV_VALUE_CHARS,
+  MAX_PATH_CHARS,
   MAX_SERVICE_ENV,
   MAX_SERVICE_PORTS,
+  MAX_SERVICE_FOLDERS,
   MAX_SERVICE_VOLUMES,
   SIGNIN_POLL_MS,
 } from "./services/limits"
@@ -285,6 +287,7 @@ import {
   resolveKind,
   type RegisterKind,
 } from "./register-rules"
+import type { ServiceFolder } from "./services/folders"
 import { prepareServiceProposal } from "./services/proposals"
 import {
   checkPersonalNote,
@@ -751,6 +754,24 @@ const PATCH_SCHEMA = z
   )
   .max(MAX_PATCH_OPERATIONS)
 /** Writes and share requests through the memory tool, per token. */
+const SERVICE_FOLDER = z.object({
+  folder: z
+    .string()
+    .max(MAX_PATH_CHARS)
+    .describe("The folder's own full path on the SSH server."),
+  path: z
+    .string()
+    .max(MAX_PATH_CHARS)
+    .describe("Where it is mounted in the container."),
+  access: z
+    .enum(["read", "write"])
+    .describe("write only if the service changes files there."),
+})
+const SERVICE_FOLDER_RULES =
+  "Each must be there already, by its real path with no link on the way (Fedora's image-based systems have /var/home and /var/mnt where others have /home and /mnt). Ask for the smallest folder that does; files moved within one mounted folder move at once, between two they are copied. Never a system, hidden or whole home folder, nor one inside another mount's path. PCP changes nothing in them itself."
+const RUN_AS_LOGIN_RULE =
+  "Whether its program runs as the user PCP signs in to the SSH server as, not the one its image names (default false): for an image that does not run as root, when its folders' files are that user's and the engine is a rootless Podman. Only with folders."
+
 const MEMORY_WRITES = { max: 60, windowMs: 10 * 60_000 }
 /** Proposals of tool levels, per token: each leaves a request for the owner. */
 const ACCESS_PROPOSALS = { max: 20, windowMs: 10 * 60_000 }
@@ -7419,7 +7440,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, whether what runs in it can use PCP, and whether it has a public address. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, the folders of that server it is given, whether what runs in it can use PCP, and whether it has a public address. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()
@@ -7444,7 +7465,7 @@ export function buildGatewayServer(
   register({
     name: "change_service",
     title: "Propose a change to a running service",
-    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, whether what runs in it (an agent's sessions) can use PCP, and whether apps outside reach it at a public address. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables and volumes each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, which folders of its SSH server it is given (a media library, say), whether what runs in it (an agent's sessions) can use PCP, and whether apps outside reach it at a public address. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables, volumes and folders each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7575,6 +7596,14 @@ export function buildGatewayServer(
         .describe(
           "Every volume it has, replacing the list. PCP deletes no data: a volume taken out stays on the SSH server. For every service that shares its definition.",
         ),
+      folders: z
+        .array(SERVICE_FOLDER)
+        .max(MAX_SERVICE_FOLDERS)
+        .optional()
+        .describe(
+          `Every folder of the SSH server it is given, replacing the list ([] for none). ${SERVICE_FOLDER_RULES}`,
+        ),
+      run_as_login: z.boolean().optional().describe(RUN_AS_LOGIN_RULE),
       pcp_access: z
         .boolean()
         .optional()
@@ -9105,7 +9134,7 @@ export function buildGatewayServer(
         .max(100)
         .optional()
         .describe(
-          "For mcp and api: the short name of a server you see to make another of, at the address in url, with its own sign-in. Its description, schema, edits and tool descriptions come from there: pass only this one's name, url, authentication and read_only, and leave description, openapi_schema, openapi_url and spec_patches out. For service: the short name of a service you see to launch another of; what it runs comes from there: pass only this one's name, ssh_server, publish_address, publish_ports and env_secrets, and leave service and description out.",
+          "For mcp and api: the short name of a server you see to make another of, at the address in url, with its own sign-in. Its description, schema, edits and tool descriptions come from there: pass only this one's name, url, authentication and read_only, and leave description, openapi_schema, openapi_url and spec_patches out. For service: the short name of a service you see to launch another of; what it runs comes from there: pass only this one's name, ssh_server, publish_address, publish_ports, env_secrets, folders and run_as_login, and leave service and description out.",
         ),
       service: z
         .record(z.string(), z.unknown())
@@ -9172,6 +9201,17 @@ export function buildGatewayServer(
         .describe(
           "For kind service: the secret each variable takes, by name, never a value.",
         ),
+      folders: z
+        .array(SERVICE_FOLDER)
+        .max(MAX_SERVICE_FOLDERS)
+        .optional()
+        .describe(
+          `For kind service: folders already on the SSH server that it works on (a media library), beside its own volumes. ${SERVICE_FOLDER_RULES}`,
+        ),
+      run_as_login: z
+        .boolean()
+        .optional()
+        .describe(`For kind service. ${RUN_AS_LOGIN_RULE}`),
       note: noteArg,
       tool_access: TOOL_ACCESS_ARG,
       limits: LIMITS_ARG.optional(),
@@ -9225,6 +9265,8 @@ export function buildGatewayServer(
       publish_address?: string
       publish_ports?: Array<{ container: number; host?: number }>
       env_secrets?: Array<{ name: string; secret: string; generate?: unknown }>
+      folders?: ServiceFolder[]
+      run_as_login?: boolean
       generate?: unknown
       tool_access?: ToolAccessArg
       limits?: LimitsArg
@@ -9324,6 +9366,10 @@ export function buildGatewayServer(
             : {}),
           ...(args.publish_ports ? { publishPorts: args.publish_ports } : {}),
           ...(args.env_secrets ? { envSecrets: args.env_secrets } : {}),
+          ...(args.folders ? { folders: args.folders } : {}),
+          ...(args.run_as_login !== undefined
+            ? { runAsLogin: args.run_as_login }
+            : {}),
           ...(note ? { note } : {}),
           ...(args.tool_access ? { toolAccess: args.tool_access } : {}),
         })

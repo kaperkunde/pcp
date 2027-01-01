@@ -1,3 +1,4 @@
+import { foldersWords, type ServiceFolders } from "./folders"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { SERVER_META_SELECT, serverName } from "../server-meta"
@@ -44,6 +45,8 @@ export type ServiceUpdateAsk = {
   basis: string
   /** The other services of its definition, which see the new image too. */
   instances: string[]
+  /** The folders of its SSH server the new image gets; absent for none. */
+  folders?: ServiceFolders
 }
 
 export function isServiceUpdate(input: unknown): input is ServiceUpdateAsk {
@@ -210,6 +213,7 @@ export async function prepareServiceUpdate(
     to,
     source,
     basis: loaded.spec.hash,
+    ...(loaded.folders.folders.length > 0 ? { folders: loaded.folders } : {}),
     instances: instances.map((each) => serverName(loaded.ctx, each)),
   }
 }
@@ -231,6 +235,11 @@ export function describeServiceUpdate(ask: ServiceUpdateAsk): {
         ? `The newest ${ask.source}, as ${ask.host.name} resolved it when the assistant asked`
         : "A digest the assistant named, in the same repository",
       "PCP pins it on the service's definition and makes its container again from it; its volumes, variables and secrets stay",
+      ...(ask.folders
+        ? [
+            `The new image gets the folders of ${ask.host.name} you gave the service: ${foldersWords(ask.folders)}`,
+          ]
+        : []),
       ...(ask.instances.length > 0
         ? [
             `It shares its definition with ${ask.instances.join(", ")}: they show that they run an older image until each is updated on its page`,

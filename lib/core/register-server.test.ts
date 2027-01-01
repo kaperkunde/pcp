@@ -1531,6 +1531,58 @@ describe("proposing a service", () => {
     expect(launched.at(-1)).not.toHaveProperty("pcpAccess")
   })
 
+  it("asks for folders of the SSH server showing each and its access, and launches with those alone", async () => {
+    const host = await sshServer()
+    await connectSeeing()
+    const ask = (folders: unknown[], more: Record<string, unknown> = {}) =>
+      register({
+        name: "Library",
+        kind: "service",
+        description: "Sorts a media library.",
+        service: DEFINITION,
+        ssh_server: host.slug,
+        env_secrets: [{ name: "DOCLING_SERVE_API_KEY", secret: "Library key" }],
+        folders,
+        ...more,
+      })
+
+    // Nothing of the machine's own gets as far as the owner.
+    for (const folder of ["/etc", "/srv/../etc", "/home/ada", "/"]) {
+      const refused = await ask([{ folder, path: "/data", access: "read" }])
+      expect(refused.isError, folder).toBe(true)
+    }
+    // Nor one without its access said, or for what is no service.
+    expect((await ask([{ folder: "/srv/media", path: "/data" }])).isError).toBe(
+      true,
+    )
+    expect(
+      (
+        await register({
+          name: "Plain",
+          url: "https://mcp.example.com/mcp",
+          folders: [{ folder: "/srv/media", path: "/data", access: "read" }],
+        })
+      ).text,
+    ).toMatch(/folders/)
+    expect(await db().permissionRequest.count()).toBe(0)
+
+    const folders = [
+      { folder: "/srv/media", path: "/data", access: "write" },
+      { folder: "/srv/books", path: "/books", access: "read" },
+    ]
+    await ask(folders, { run_as_login: true })
+    const text = (await shown()).lines.join("\n")
+    expect(text).toContain("/srv/media at /data, read and write")
+    expect(text).toContain("/srv/books at /books, read only")
+    expect(text).toMatch(
+      /can change, move and delete every file in \/srv\/media /,
+    )
+    expect(launched).toEqual([])
+
+    await approve("typed-by-the-owner")
+    expect(launched[0]!.folders).toEqual({ folders, runAsLogin: true })
+  })
+
   it("asks to launch one, showing everything it runs, and launches nothing yet", async () => {
     const host = await sshServer()
     await connectSeeing()
@@ -1559,7 +1611,7 @@ describe("proposing a service", () => {
         "Published on 127.0.0.1: 8001 → 5001 (the SSH server's own loopback: PCP reaches it through the SSH connection)",
         'Variable DOCLING_SERVE_API_KEY: a new secret, saved as "Docling key", which you enter here when you agree',
         "Variable DOCLING_SERVE_ENABLE_UI: its fixed value, false",
-        "Named volumes (never a folder of the server): cache at /opt/cache",
+        "Named volumes of its own: cache at /opt/cache",
         "Health check: GET /health on port 5001",
         "PCP adds an API endpoint from /openapi.json on port 5001, sending DOCLING_SERVE_API_KEY's secret in X-Api-Key",
         "Your note on it, which every assistant that sees it reads as yours:\nOn the build box.",

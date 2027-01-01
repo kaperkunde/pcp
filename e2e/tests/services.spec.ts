@@ -1,10 +1,18 @@
 import {
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import {
   createServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from "node:http"
 import type { AddressInfo } from "node:net"
+import path from "node:path"
 
 import { expect, test } from "@playwright/test"
 
@@ -43,6 +51,8 @@ let ssh: FakeSsh
 let docker: FakeDocker
 let http: Server
 let port: number
+/** A folder of the owner's on the SSH server; no service is given one in /tmp. */
+let media: string
 /** Where the sessions service's container is published: its MCP server. */
 let sessions: Server
 let sessionsPort: number
@@ -170,6 +180,8 @@ function answerOutside(request: IncomingMessage, response: ServerResponse) {
 
 test.beforeAll(async () => {
   docker = startFakeDocker()
+  media = realpathSync(mkdtempSync(path.resolve("node_modules/pcp-e2e-")))
+  writeFileSync(path.join(media, "one.txt"), "one")
   ssh = await startFakeSsh({
     authorizedKey: () => authorized,
     run: docker.run,
@@ -221,6 +233,7 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => sessions?.close(() => resolve()))
   await ssh?.close()
   docker?.close()
+  if (media) rmSync(media, { recursive: true, force: true })
 })
 
 test("a service launches on an SSH server and registers its API endpoint", async ({
@@ -295,6 +308,25 @@ test("a service launches on an SSH server and registers its API endpoint", async
   expect(docker.state().containers[`pcp-docs-${RUN}`]?.image).toBe(
     `ghcr.io/example/docs@sha256:${"a".repeat(64)}`,
   )
+
+  // A folder that is on the SSH server already, given on its page: a missing
+  // one is refused with the container left as it was, one that is there is
+  // mounted, its files untouched.
+  const folders = page.getByTestId("service-folders")
+  await clickHydrated(folders.getByRole("button", { name: "Add a folder" }))
+  await folders.getByLabel("Folder on the SSH server").fill(`${media}/gone`)
+  await folders.getByLabel("Where the service sees it").fill("/media")
+  await folders.getByLabel("What it may do there").selectOption("write")
+  await folders.getByRole("button", { name: "Save folders" }).click()
+  await expect(folders.getByRole("alert")).toContainText("PCP makes none")
+  expect(docker.state().containers[`pcp-docs-${RUN}`]?.mounts).toEqual([])
+  await folders.getByLabel("Folder on the SSH server").fill(media)
+  await folders.getByRole("button", { name: "Save folders" }).click()
+  await expect
+    .poll(() => docker.state().containers[`pcp-docs-${RUN}`]?.mounts)
+    .toEqual([`type=bind,source=${media},target=/media`])
+  await expect(card).toContainText("Running and healthy")
+  expect(readdirSync(media)).toEqual(["one.txt"])
 
   // The endpoint it serves is a server of its own.
   await card.getByRole("link", { name: /Serves/ }).click()

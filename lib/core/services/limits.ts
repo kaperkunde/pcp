@@ -9,6 +9,8 @@ export const MAX_SERVICE_PORTS = 8
 export const MAX_SERVICE_ENV = 64
 /** Named volumes a service may mount. */
 export const MAX_SERVICE_VOLUMES = 8
+/** Folders of its SSH server a service may be given (services/folders.ts). */
+export const MAX_SERVICE_FOLDERS = 8
 /** Arguments after the image, and the length of each. */
 export const MAX_SERVICE_ARGS = 32
 export const MAX_SERVICE_ARG_CHARS = 1000

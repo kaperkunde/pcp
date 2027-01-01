@@ -10,6 +10,8 @@ import {
   IMAGE_BY_TAG,
   imageRepository,
   LOCAL_IMAGE,
+  pathWithin,
+  trimPath,
   volumeOnHost,
   type ServiceBuild,
   type ServiceDefinition,
@@ -17,6 +19,12 @@ import {
   type ServicePublish,
   type ServicePublishAsk,
 } from "./definition"
+import {
+  folderCheck,
+  folderOptions,
+  folderWords,
+  type ServiceFolders,
+} from "./folders"
 import {
   fileName,
   filesFolder,
@@ -437,6 +445,8 @@ export type ContainerSpec = {
   containerName: string
   definition: ServiceDefinition
   publish: ServicePublish
+  /** The folders of the SSH server the owner gave it (services/folders.ts). */
+  folders: ServiceFolders
 }
 
 /** A container name PCP gives one: pcp-<name>. */
@@ -480,8 +490,10 @@ export function envFile(env: ServiceEnv): Buffer {
 
 /**
  * The words of `run -d`: the label, restart policy, ports, named volumes,
- * an exit's capability and device, the env file at "$f" (the script's own temporary file), the image and its
- * arguments. "$f" is the one word left for the shell to expand.
+ * the folders the owner gave it, an exit's capability and device, the env file
+ * at "$f" (the script's own temporary file), the image and its arguments. "$f"
+ * and, with folders, "$@" (what depends on the machine, folderOptions) are the
+ * only words left for the shell to expand.
  */
 export function runWords(engine: ServiceEngine, spec: ContainerSpec): string[] {
   const name = checkName(spec.containerName)
@@ -515,6 +527,10 @@ export function runWords(engine: ServiceEngine, spec: ContainerSpec): string[] {
 
   for (const volume of definition.volumes) {
     words.push("--volume", `${volumeOnHost(name, volume.name)}:${volume.path}`)
+  }
+
+  if (spec.folders.folders.length > 0) {
+    words.push(...folderWords(spec.folders), "\0OPTIONS\0")
   }
 
   // An exit's VPN client: from the two allow-lists only, checked again here
@@ -552,7 +568,13 @@ export function runWords(engine: ServiceEngine, spec: ContainerSpec): string[] {
 /** The script that writes the env file, runs `run -d`, and deletes the file. */
 export function runScript(engine: ServiceEngine, spec: ContainerSpec): string {
   const line = runWords(engine, spec)
-    .map((word) => (word === "\0ENVFILE\0" ? '"$f"' : shellQuote(word)))
+    .map((word) =>
+      word === "\0ENVFILE\0"
+        ? '"$f"'
+        : word === "\0OPTIONS\0"
+          ? '"$@"'
+          : shellQuote(word),
+    )
     .join(" ")
 
   return [
@@ -560,6 +582,9 @@ export function runScript(engine: ServiceEngine, spec: ContainerSpec): string {
     "f=$(mktemp) || exit 1",
     "trap 'rm -f \"$f\"' EXIT",
     'cat > "$f" || exit 1',
+    // Looked at again here, right before the engine mounts them.
+    ...folderCheck(engine, spec.folders),
+    ...folderOptions(engine, spec.folders),
     line,
   ].join("\n")
 }
@@ -583,6 +608,72 @@ export async function runContainer(
     throw new EngineError(
       `${host.name} did not start ${spec.containerName}: ${said(result, env.redact)}`,
     )
+  }
+}
+
+/**
+ * Refuses the folders a service is given when one is not as the owner was
+ * shown it on the SSH server now (folders.ts folderCheck), or when the image
+ * keeps a volume of its own inside one: the engine would make that volume's
+ * folder among the owner's files. Changes nothing there; asked before a
+ * container that runs is touched.
+ */
+export async function checkFolders(
+  host: ServiceHost,
+  engine: ServiceEngine,
+  given: ServiceFolders,
+  image?: string,
+): Promise<void> {
+  if (given.folders.length === 0) {
+    return
+  }
+
+  const looked = await run(host, folderCheck(engine, given).join("\n"))
+
+  if (failed(looked)) {
+    throw new EngineError(`On ${host.name}, ${said(looked, [])}.`)
+  }
+
+  if (!image) {
+    return
+  }
+
+  const read = await run(
+    host,
+    commandLine([
+      program(engine),
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config.Volumes}}",
+      runReference(image),
+    ]),
+  )
+  let volumes: unknown
+
+  try {
+    volumes = failed(read) ? undefined : JSON.parse(text(read.stdout))
+  } catch {
+    volumes = undefined
+  }
+
+  if (volumes === undefined) {
+    throw new EngineError(
+      `${host.name} could not read which volumes the image ${image} keeps: ${said(read, [])}`,
+    )
+  }
+
+  for (const volume of Object.keys(volumes ?? {})) {
+    const around = given.folders.find(
+      (entry) =>
+        trimPath(volume) !== entry.path && pathWithin(volume, entry.path),
+    )
+
+    if (around) {
+      throw new EngineError(
+        `The image keeps a volume of its own at ${short(volume)}, inside ${around.path}, where ${around.folder} would be: the engine would make a folder for it among your files. Mount the folder at another path.`,
+      )
+    }
   }
 }
 

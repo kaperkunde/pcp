@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 
+import { NO_FOLDERS } from "./folders"
 import {
   checkEnvBindings,
   checkPlainValues,
@@ -381,6 +382,7 @@ describe("engine commands", () => {
     containerName: "pcp-docling",
     definition,
     publish: { address: "0.0.0.0", ports: [{ container: 5001, host: 15001 }] },
+    folders: NO_FOLDERS,
   }
 
   it("runs the image by digest with its label, ports, named volumes and env file", () => {
@@ -544,6 +546,7 @@ describe("an exit's definition (a VPN container)", () => {
     const words = runWords("docker", {
       serviceId: "svc1",
       containerName: "pcp-vpn",
+      folders: NO_FOLDERS,
       definition: parseServiceDefinition(EXIT),
       publish: {
         address: "127.0.0.1",
@@ -566,6 +569,7 @@ describe("an exit's definition (a VPN container)", () => {
       runWords("docker", {
         serviceId: "svc1",
         containerName: "pcp-vpn",
+        folders: NO_FOLDERS,
         definition: forged,
         publish: {
           address: "127.0.0.1",
@@ -695,6 +699,7 @@ describe("a definition built from a repository", () => {
       runWords("docker", {
         serviceId: "s1",
         containerName: "pcp-docs",
+        folders: NO_FOLDERS,
         definition: {
           ...definition,
           image: `localhost/pcp-docs-server@${DIGEST}`,

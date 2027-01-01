@@ -28,6 +28,13 @@ import {
   type ServiceDefinition,
   type ServicePublishAsk,
 } from "./definition"
+import {
+  checkServiceFolders,
+  foldersExplained,
+  foldersWords,
+  type ServiceFolder,
+  type ServiceFolders,
+} from "./folders"
 import type { PcpAccessChoice } from "./pcp-access"
 import {
   KeptFailedLaunch,
@@ -81,6 +88,8 @@ export type ServiceChangeAsk = {
   host: { id: string; name: string; address: string }
   publish: ServicePublishAsk
   env: ProposedVariable[]
+  /** The folders of the SSH server it is given; absent for none. */
+  folders?: ServiceFolders
   /** A secret PCP does not hold yet, which the owner types in. */
   newSecret: string | null
   /**
@@ -111,6 +120,9 @@ export type ServiceProposalArgs = {
   publishAddress?: string
   publishPorts?: Array<{ container: number; host?: number }>
   envSecrets?: Array<{ name: string; secret: string; generate?: unknown }>
+  /** Folders of the SSH server, and whether it runs as the login's user. */
+  folders?: ServiceFolder[]
+  runAsLogin?: boolean
   note?: string
   /** tool_access: levels and tiers proposed for what it registers. */
   toolAccess?: ToolAccessArg
@@ -202,6 +214,11 @@ export async function prepareServiceProposal(
       )
     }
   }
+
+  const folders = checkServiceFolders(
+    { folders: args.folders ?? [], runAsLogin: args.runAsLogin ?? false },
+    definition,
+  )
 
   const known = new Set(definition.env.map((entry) => entry.name))
   const given = new Map<string, string>()
@@ -348,6 +365,7 @@ export async function prepareServiceProposal(
     host: { id: host.id, name: host.name, address },
     publish,
     env,
+    ...(folders.folders.length > 0 ? { folders } : {}),
     newSecret,
     ...(newSecretGenerate ? { newSecretGenerate } : {}),
     note,
@@ -396,8 +414,14 @@ export function describeServiceAsk(ask: ServiceChangeAsk): {
             : `Variable ${entry.name}: a new secret, saved as "${entry.secret}", which you enter here when you agree`
     }),
     definition.volumes.length > 0
-      ? `Named volumes (never a folder of the server): ${definition.volumes.map((volume) => `${volume.name} at ${volume.path}`).join(", ")}`
+      ? `Named volumes of its own: ${definition.volumes.map((volume) => `${volume.name} at ${volume.path}`).join(", ")}`
       : "No volumes: it keeps nothing when its container is made again",
+    ...(ask.folders
+      ? [
+          `Folders of ${ask.host.name} it is given: ${foldersWords(ask.folders)}`,
+          ...foldersExplained(ask.folders, ask.host.name),
+        ]
+      : []),
     ...(definition.files
       ? [
           `Files folder: ${definition.files.path}, in its volume ${definition.files.volume}: its put_file copies a file an assistant has into it, and get_file copies one out`,
@@ -438,7 +462,7 @@ export function describeServiceAsk(ask: ServiceChangeAsk): {
   return {
     title: `Launch the service ${ask.name} on ${ask.host.name}?`,
     lines,
-    warning: `PCP will pull ${definition.image} and run it on ${ask.host.name}${secrets.length > 0 ? `, handing it ${secrets.map((entry) => `"${entry.secret}"`).join(" and ")}` : ""}. Only agree if you trust the image.`,
+    warning: `PCP will pull ${definition.image} and run it on ${ask.host.name}${secrets.length > 0 ? `, handing it ${secrets.map((entry) => `"${entry.secret}"`).join(" and ")}` : ""}${ask.folders ? `, with ${ask.folders.folders.map((entry) => entry.folder).join(" and ")} of that machine` : ""}. Only agree if you trust the image.`,
     full: [{ label: "Its definition", text: definitionText(definition) }],
   }
 }
@@ -577,6 +601,7 @@ export async function applyServiceChange(
         : { definition: ask.definition }),
       publish: ask.publish,
       env,
+      ...(ask.folders ? { folders: ask.folders } : {}),
       ...(pcpAccess ? { pcpAccess } : {}),
       note: ask.note,
     })

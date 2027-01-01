@@ -157,13 +157,27 @@ its own credentials) for any token, and its private network only for a
 token you allowed private addresses. A tab through an exit has none of the
 browser's sign-ins and saves nothing. A **VPN exit** is a VPN client
 (gluetun, from PCP's common items) that PCP runs as a service on that
-server: the only container PCP ever gives more than the engine's default,
-and only the NET_ADMIN capability and the /dev/net/tun device its tunnel
+server: the only container PCP ever gives a capability or a device beyond
+the engine's default, and only the NET_ADMIN capability and the /dev/net/tun device its tunnel
 needs. Its proxy listens on the server's 127.0.0.1 alone, signed in with a
 random password PCP makes for it and keeps among your secrets, and PCP
 reaches it through the SSH connection; an assistant cannot propose one. PCP never asks the server to forward
 connections back to it, to a Unix socket, or for an agent or X11. The request
 log says which exit a call used, never the site.
+
+**A service you give a folder of its SSH server** (on its launch form or
+page, or by agreeing to an assistant's request, which shows each folder,
+where the service sees it and whether it may change it) reads everything in
+that folder, and with "read, change and delete" can change or delete it, as
+can every later image you update it to. Give it the smallest folder that
+does. PCP refuses the machine's own folders, hidden ones, a whole home and
+any path with a link on the way, looks again each time it makes or starts
+the container, and itself never makes, moves, deletes or relabels anything
+there. It cannot look when the engine starts the container by itself, after
+the machine restarts: whoever can replace the folder with a link there can
+then choose what is mounted. On a machine with SELinux such a container runs
+without SELinux's separation, as the alternative is new labels on all your
+files.
 
 **An assistant with a token that reaches the browser** (a server you add on
 the Browser page, whose tools ask you first like any other's) drives a

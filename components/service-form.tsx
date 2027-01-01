@@ -12,6 +12,7 @@ import { Button } from "@kaperkunde/ui/button"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
 import { Checkbox, Input, Select, Textarea } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
+import { ServiceFoldersFields } from "@/components/service-folders"
 import { SecretPicker } from "@/components/secret-picker"
 import type { ServerActionResult } from "@/lib/actions/servers"
 import {
@@ -326,7 +327,7 @@ export function ServiceLaunchForm({
   pcpAccess,
 }: {
   /** The SSH servers whose host key PCP has pinned. */
-  hosts: Array<Option & { address: string }>
+  hosts: Array<Option & { address: string; folders?: string[] }>
   secrets: Option[]
   /** For a service whose definition says that what runs in it uses PCP. */
   pcpAccess: PcpAccessSetup
@@ -445,7 +446,7 @@ export function ServiceLaunchForm({
           <Field
             label="Definition"
             htmlFor="service-definition"
-            hint="JSON: the image pinned by digest (repository@sha256:…), or a build of a public GitHub repository at a pinned commit (build: repository, commit, containerfile, and optionally context and args; built on the SSH server, never pulled), its ports, the names of its variables (plain ones are typed here, the rest take secrets), named volumes (never a folder of the server), a files folder in one of them for its put_file and get_file (files: volume and path), a health check, and what PCP adds for it: an API endpoint from its schema (openapi), an MCP server (mcp), an exit from a VPN's proxy (exit, which alone may add NET_ADMIN and /dev/net/tun), or nothing (none)."
+            hint="JSON: the image pinned by digest (repository@sha256:…), or a build of a public GitHub repository at a pinned commit (build: repository, commit, containerfile, and optionally context and args; built on the SSH server, never pulled), its ports, the names of its variables (plain ones are typed here, the rest take secrets), named volumes (a folder of the server is given below, never here), a files folder in one of them for its put_file and get_file (files: volume and path), a health check, and what PCP adds for it: an API endpoint from its schema (openapi), an MCP server (mcp), an exit from a VPN's proxy (exit, which alone may add NET_ADMIN and /dev/net/tun), or nothing (none)."
           >
             <Textarea
               id="service-definition"
@@ -600,6 +601,19 @@ export function ServiceLaunchForm({
           name="address"
           value={shape.exit || !onNetwork ? "127.0.0.1" : address}
         />
+      )}
+      {shape.exit ? null : (
+        <FormSection title="Folders of the SSH server">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            For a service that works on files already there, like a media
+            library: each folder is mounted beside its own volumes. PCP itself
+            changes nothing in them, also when the service is updated or
+            removed.
+          </p>
+          <ServiceFoldersFields
+            suggestions={hosts.find((host) => host.id === hostId)?.folders}
+          />
+        </FormSection>
       )}
       {plain.length > 0 ? (
         <FormSection title="Its settings">
