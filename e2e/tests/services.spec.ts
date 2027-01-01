@@ -317,9 +317,13 @@ test("a service launches on an SSH server and registers its API endpoint", async
   await folders.getByLabel("Folder on the SSH server").fill(`${media}/gone`)
   await folders.getByLabel("Where the service sees it").fill("/media")
   await folders.getByLabel("What it may do there").selectOption("write")
+  await folders.getByLabel("Run as the user").check()
   await folders.getByRole("button", { name: "Save folders" }).click()
   await expect(folders.getByRole("alert")).toContainText("PCP makes none")
+  await expect(folders.getByLabel("What it may do there")).toHaveValue("write")
+  await expect(folders.getByLabel("Run as the user")).toBeChecked()
   expect(docker.state().containers[`pcp-docs-${RUN}`]?.mounts).toEqual([])
+  await folders.getByLabel("Run as the user").uncheck()
   await folders.getByLabel("Folder on the SSH server").fill(media)
   await folders.getByRole("button", { name: "Save folders" }).click()
   await expect

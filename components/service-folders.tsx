@@ -1,6 +1,6 @@
 "use client"
 
-import { useActionState, useId, useState } from "react"
+import { useActionState, useEffect, useId, useRef, useState } from "react"
 
 import { Button } from "@kaperkunde/ui/button"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
@@ -39,8 +39,19 @@ export function ServiceFoldersFields({
   const change = (key: number, part: Partial<Row>) =>
     setRows(rows.map((row) => (row.key === key ? { ...row, ...part } : row)))
 
+  // React resets a form once its action answered: after a refused folder the
+  // choices would show, and send, something else than what was chosen.
+  const marker = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const form = marker.current?.form
+    const keep = (event: Event) => event.preventDefault()
+    form?.addEventListener("reset", keep)
+    return () => form?.removeEventListener("reset", keep)
+  }, [])
+
   return (
     <>
+      <input ref={marker} type="hidden" />
       {rows.map((row, at) => (
         <div
           key={row.key}
