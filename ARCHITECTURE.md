@@ -6268,8 +6268,11 @@ readiness is `blocked` with `needs_repo` (no `url`: one is chosen in the app). A
 branch without a repository is refused too. No environment is looked for, so
 there is never a `no_environment`; one the phone chose is checked and sent as
 ever, and whether it runs without a repository is the service's to say. The
-call's rules tell the session that it has none and to ask the owner before work
-that needs one.
+call's rules tell the session that it has none, to ask the owner which one where
+they did not say, and to add it with its own tool (`session_add_repository`, or
+one like it) as soon as the work needs it. No service says whether its sessions
+have such a tool, so the session looks among its own, and speaks of a new session
+only where it has none.
 
 _Readiness_ (`session-providers.ts sessionReadiness`) says whether a session on a
 repository and branch can start at a service, and only looks. `state` is `ready`
