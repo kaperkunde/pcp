@@ -63,8 +63,8 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   computer: the link's secret is the credential for that file alone, stored
   only as its hash, the file encrypted under a key derived from it (an
   upload's key also wrapped under the vault's, so it becomes a kept result
-  only when the token uses its handle); an hour, a few downloads or one
-  upload, its token live, every use in the request log, never exported, and
+  only when the token uses its handle); an hour, one upload
+  but any number of downloads, its token live, every use in the request log, never exported, and
   pruned by the cleanup. A store's file goes out by a public link
   (`lib/core/store-links.ts`, `share_file`, a store tool at the owner's
   levels, same option): a `file_link` of kind `store` that holds that one
@@ -73,8 +73,12 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   place with that key alone (`openSealedObject`) and the link ends when the
   index no longer names its object; any other store's file is copied when
   shared, sealed the same way, into `<data>/file-links/` (a public request
-  holds no SSH key). Ranges are served, counted against `max_downloads`
-  times the file; at most a week (`storage/limits.ts`); the cleanup removes
+  holds no SSH key). Ranges are served; a link lasts at most
+  a week (`storage/limits.ts`), and nothing counts or ends a download link by
+  how often or how much it is read (a player drops most of the ranges it asks
+  for), the route's rate limit included: it counts only what no link served.
+  Every file goes out sandboxed but a sound or a video, whose player the
+  sandbox breaks (`app/api/files/[secret]/route.ts typeHeaders`). The cleanup removes
   copies no link names. Upload links (`lib/core/upload-links.ts`, same
   option) are the one link for the owner: `create_upload_link` hands the
   assistant `/upload/<secret>` (a page outside the dashboard, no session,

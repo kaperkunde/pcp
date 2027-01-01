@@ -659,6 +659,7 @@ import {
   type ServeHooks,
 } from "./tools/serve"
 import { answerHint } from "./tools/answer-hint"
+import type { DroppedArguments } from "./tools/dropped"
 import {
   GUARD_NEVER,
   GUARD_READS,
@@ -1984,7 +1985,7 @@ export function buildGatewayServer(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     I extends z.ZodObject<any>,
   >(
-    spec: ToolSpec<I> & { guard?: OwnGuard },
+    spec: ToolSpec<I> & { guard?: OwnGuard; dropped?: DroppedArguments },
     { entry = false, dispatch }: { entry?: boolean; dispatch?: Dispatch } = {},
   ) => {
     // The owner's tier for it, when they chose one, is what it advertises.
@@ -6099,7 +6100,7 @@ export function buildGatewayServer(
     get_file:
       'Get a file as a handle: one file of a store as a kept result\'s handle, {"$result": "<id>"}, to pass on whole to another tool (send_email\'s attachments, save_file, an API\'s file field) without reading it yourself; a text file\'s start comes back as text too. To see a picture yourself, pass the handle to view_image (a PDF\'s page: convert_document to "png" first).',
     share_file:
-      "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour and a few downloads by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
+      "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
     publish_page:
       "Publish a web page to share: host an HTML file, a folder with an index.html or a .zip of one from a store at a public link (a random address on the owner's PCP) that anyone holding it can open with no sign-in, until the owner removes it or it expires. Put the files in a store first (save_file, or receive_file with a store). Links between its files must be relative (app.js, not /app.js). Its scripts run, and can ask for the visitor's location; it has no cookies or localStorage, and sends no Referer, which some map tile servers require.",
     save_file:
@@ -6142,6 +6143,7 @@ export function buildGatewayServer(
           ),
       }),
       annotations: inner.annotations,
+      ...(inner.dropped ? { dropped: inner.dropped } : {}),
       guard: GUARD_NEVER.store,
       // save_file given a whole get_attachment answer: the handle inside it.
       invalidHint: answerHint,
@@ -8327,7 +8329,7 @@ export function buildGatewayServer(
       name: "share_result",
       title: "Download a kept file by link",
       description:
-        'Share a kept file to your computer, to store, move or download a file there: a download link your own computer (a sandbox or terminal you run commands in) fetches a file or text PCP keeps for you from, so its bytes never pass through you: a handle\'s {"$result": id} from any answer (a browser download, a mail attachment, a long answer). Answers with the link and a curl command to run. The link works for an hour, for a few downloads; anyone holding it can use it, so run it rather than passing it on.',
+        'Share a kept file to your computer, to store, move or download a file there: a download link your own computer (a sandbox or terminal you run commands in) fetches a file or text PCP keeps for you from, so its bytes never pass through you: a handle\'s {"$result": id} from any answer (a browser download, a mail attachment, a long answer). Answers with the link and a curl command to run. The link works for an hour; anyone holding it can use it, so run it rather than passing it on.',
       input: z.object({
         id: z
           .string()
@@ -8341,7 +8343,6 @@ export function buildGatewayServer(
         type: z.string(),
         size: z.number(),
         expiresAt: z.string(),
-        downloads: z.number(),
         curl: z.string(),
       }),
       annotations: {
@@ -8377,7 +8378,6 @@ export function buildGatewayServer(
           type: link.mediaType,
           size: link.size,
           expiresAt: link.expiresAt.toISOString(),
-          downloads: link.maxUses,
           curl: `curl -fsSL -o ${shellWord(link.name ?? "file")} ${shellWord(link.url)}`,
         })
       },

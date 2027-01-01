@@ -5950,15 +5950,18 @@ posts to a cloud session as the signed-in owner exists
 and its documentation does not say what auto mode makes of it. So the owner
 writes in the session themselves: `speak` takes `blocked`, the one action that was
 refused, and the phone shows PCP's own words around it
-(`voice/show.ts blockedContent`), with a link to the session where its service
-named one (`channel.ts pageOf`, in memory). They go out as a `show` whose `text`
-has both statements as code, for any app that can show, and whose `statements:
-[{kind: "action" | "call", text}]` has the same for one with a copy button, which
-shows those in place of `text`. `action` allows that action alone; `call` says that
-what comes in through this call is the owner's, for this session only. That one is
-wide: a session tells such words only by their form, `[voice N]` or an answer of
-`listen` or `ask`, so another session that writes to it in that form would be
-believed too. PCP sends neither, and neither answers a permission request of PCP's.
+(`voice/show.ts blockedContent`), with a link to the session first in `links`
+where its service named one (`channel.ts pageOf`, in memory: from the start, the
+phone's later look for the session, or its status). They go out as a `show` whose
+`text` names the action and has one statement as code, for any app that can show,
+and whose `statements: [{kind: "call", text}]` has that statement for one with a
+copy button, which shows it in place of `text`; so the session also says aloud what
+was blocked. The statement says that what comes in through this call is the
+owner's, for this session only. It is wide: a session tells such words only by
+their form, `[voice N]` or an answer of `listen` or `ask`, so another session that
+writes to it in that form would be believed too. PCP never sends it, and it
+answers no permission request of PCP's. An owner who wants to allow the one action
+only writes that there in their own words.
 The call's rules tell the session to say plainly that it was blocked, go on with
 other work, and try again only once the owner wrote there. Auto mode may still
 refuse; whether a statement helps has not been tried in a real call.
@@ -7107,12 +7110,13 @@ key until the token, which holds the vault's key, first uses its handle
 (`openResult`, `describeResults`), and is then written to `tool_result`
 under the id the handle has named from the start, in a transaction that
 deletes the link. A link works for an hour (never past the result a download
-serves), a download for five fetches and an upload for one file within the
-largest-file limit; an upload that arrived waits a day, as a kept result
+serves), a download however often it is fetched and an upload for one file
+within the largest-file limit; an upload that arrived waits a day, as a kept result
 would. It works only while its token is live and still has the switch.
 Each use is a request-log line (`file_link/download`, `file_link/upload`),
-the route is rate-limited per address, and a download is served as an
-attachment with `nosniff` and a `sandbox` CSP, so nothing in it runs under
+the route is rate-limited per address (what a link served does not count),
+and a download is served as an attachment with `nosniff` and a `sandbox` CSP
+(but for a sound or a video, below), so nothing in it runs under
 PCP's address. Links are not exported, are wiped with the vault, go with
 their token, and the cleanup removes them with the kept results.
 
@@ -7177,7 +7181,10 @@ token with **Move files by link**, refused for any other before anything
 connects). The link is for whoever the assistant gives it to, not only its
 own computer: anyone holding it downloads that one file, whole or one
 `Range` (206, `Accept-Ranges: bytes`), streamed and decrypted as it is
-read, as an attachment with `nosniff` and a `sandbox` CSP. Its secret
+read, as an attachment with `nosniff` and a `sandbox` CSP. A sound or a video
+goes without the `sandbox`: its type only opens the browser's own player,
+which runs nothing of the file, and WebKit does not start a video in a
+sandboxed document. Its secret
 derives a key (HKDF of the secret and the row's id, as a file link's) that
 wraps that one file's key (`file_link_file_key:<id>`); the row keeps the
 secret's hash, never the store key, and serving it needs no vault key:
@@ -7197,12 +7204,13 @@ secret's hash, never the store key, and serving it needs no vault key:
   Later changes to the file do not reach the copy.
 
 A link works for an hour by default and at most a week
-(`expires_in_minutes`, `storage/limits.ts`), for `max_downloads` whole
-files (5 by default, at most 100), counted in bytes so ranges cost what
-they read (`served_bytes`, at least one per request). It counts against the
+(`expires_in_minutes`, `storage/limits.ts`), however often and however much
+of it is read: a player asks for range after range and drops most of them
+early, so a count ended links that were barely used. It counts against the
 token's live file links, works only while its token is live and has the
 switch, and each use is a request-log line (`file_link/store_download`),
-under the files route's per-address rate limit. Not exported, wiped with
+under the files route's per-address rate limit, which gives back every
+download a link served (it is there for guesses). Not exported, wiped with
 the vault (the rows; the copies with them by the cleanup), gone with its
 token; the cleanup's results part removes expired rows and then every copy
 no row names (`pruneLinkCopies`, by names and dates, older than ten

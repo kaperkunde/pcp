@@ -32,7 +32,9 @@ handles](../../../ARCHITECTURE.md#call-handles). Related rules:
   a reference), logged with the same reference, never the error's words. Arguments are snake_case; a
   renamed one is an alias for one release with a note (and a wrapper's
   answer says how to change its program), then `retired`, refused with the
-  name to use. Each rename goes in `docs/breaking-changes.md`.
+  name to use; one that was removed is `dropped` (`tools/dropped.ts`: taken
+  without effect for one release, with a note), then unknown. Each goes in
+  `docs/breaking-changes.md`.
 - A PCP tool's description opens with a verb, its object and what sets it
   apart, in a search's words, within its first 25 characters: Claude's apps
   show the model little more of a deferred tool (`gateway-tools.test.ts`

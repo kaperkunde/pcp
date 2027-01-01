@@ -8,6 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { createApiToken, resolveApiToken, updateApiToken } from "./api-tokens"
+import { checkCallArguments } from "./call-arguments"
 import type { VaultContext } from "./context"
 import { db } from "./db"
 import { decrypt } from "./crypto"
@@ -21,6 +22,7 @@ import { createSshServer } from "./ssh/hosts"
 import { CHUNK_BYTES } from "./storage/crypt"
 import { localStoreDir } from "./storage/local"
 import { createStorageRoot, ensureOwnStore } from "./storage/roots"
+import { storageTool } from "./storage/tools"
 import {
   linkCopiesDir,
   linkFileKeyAad,
@@ -43,8 +45,8 @@ import { entryCall, listEveryTool } from "./test-handles"
 
 // Public links to one file of a store (share_file): the link's key wraps
 // that file's key, PCP's own store is read in place with it alone, any
-// other store's file is copied when shared; ranges, what a link serves,
-// when it ends, and what the cleanup removes.
+// other store's file is copied when shared; ranges, when a link
+// ends, and what the cleanup removes.
 
 const PUBLIC = { publicUrl: "https://pcp.example" }
 const BIG = Buffer.from(
@@ -184,8 +186,8 @@ describe("a link to a file of PCP's own store", () => {
     expect(shared).toMatchObject({
       name: "film.bin",
       size: BIG.length,
-      downloads: 5,
     })
+    expect(shared).not.toHaveProperty("downloads")
     const secret = secretOf(shared.url)
 
     // No copy: the store's own object, under its own key, wrapped by the
@@ -271,21 +273,55 @@ describe("a link to a file of PCP's own store", () => {
     expect(await openStoreLink(again, null)).toMatchObject({ status: 410 })
   })
 
-  it("serves as many whole files as it was made for, ranges counted", async () => {
-    const own = await saveOwn("ten.txt", Buffer.from("0123456789"))
+  it("is not ended by how often or how much it is read", async () => {
+    const own = await saveOwn("film.bin", BIG)
     const secret = secretOf(
-      data(await call(own, "share_file", { path: "ten.txt", max_downloads: 2 }))
-        .url,
+      data(await call(own, "share_file", { path: "film.bin" })).url,
     )
 
-    await served(secret)
-    await served(secret, "bytes=0-4")
-    await served(secret, "bytes=5-9")
-    // Two whole files' worth served: not one byte more.
-    expect(await openStoreLink(secret, "bytes=0-0")).toMatchObject({
-      ok: false,
-      status: 410,
+    // As a player reads: open ranges, each dropped after its first bytes.
+    for (let at = 0; at < 30; at++) {
+      const file = await openStoreLink(secret, `bytes=${at * 100}-`)
+      expect(file).toMatchObject({ ok: true, partial: true })
+      ;(file as StoreLinkFile).stream.destroy()
+    }
+
+    for (let use = 0; use < 6; use++) {
+      expect((await served(secret)).bytes.equals(BIG)).toBe(true)
+    }
+  })
+
+  it("takes max_downloads for one release, without effect and with a note", async () => {
+    const own = await saveOwn("a.txt", Buffer.from("hello"))
+    const args = { path: "a.txt", max_downloads: 1 }
+
+    // What a program or a wrapper calls, and a request asked for before.
+    const checked = await checkCallArguments(
+      { kind: "storage" },
+      "share_file",
+      null,
+      args,
+    )
+    expect(checked).toMatchObject({
+      fits: true,
+      args: { path: "a.txt" },
+      dropped: ["max_downloads"],
+      notes: [expect.stringMatching(/^max_downloads was removed/)],
     })
+
+    const result = await call(own, "share_file", args)
+    expect(JSON.stringify(result.content)).toContain(
+      "max_downloads was removed and does nothing",
+    )
+    const secret = secretOf(data(result).url)
+    await served(secret)
+    await served(secret)
+
+    const tool = storageTool("share_file")!
+    expect(Object.keys(tool.inputSchema().properties as object)).toEqual([
+      "path",
+      "expires_in_minutes",
+    ])
   })
 
   it("stops at its time, with its token, and for a wrong secret", async () => {
@@ -479,13 +515,24 @@ describe("share_file at /mcp", () => {
     await mover.client.close()
     const allowed = await connect(true, mover.token)
     const shared = await allowed.client.callTool(
-      entryCall("share_file", { path: "a.txt", max_downloads: 1 }),
+      entryCall("share_file", { path: "a.txt" }),
     )
     const link = JSON.parse(
       (shared.content as Array<{ text: string }>)[0]!.text,
     ) as Record<string, unknown>
-    expect(link).toMatchObject({ name: "a.txt", downloads: 1 })
+    expect(link).toMatchObject({ name: "a.txt" })
     expect((await served(secretOf(link.url))).bytes.toString()).toBe("hello")
+
+    // The limit it had: taken for one release without effect, and said so.
+    const old = await allowed.client.callTool(
+      entryCall("share_file", { path: "a.txt", max_downloads: 1 }),
+    )
+    const [note, answer] = old.content as Array<{ text: string }>
+    expect(old.isError).toBeFalsy()
+    expect(note!.text).toMatch(/^max_downloads was removed and does nothing/)
+    const unlimited = secretOf(JSON.parse(answer!.text).url)
+    await served(unlimited)
+    await served(unlimited)
     await allowed.client.close()
   })
 })
