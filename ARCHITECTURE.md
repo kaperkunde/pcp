@@ -6536,7 +6536,10 @@ Sessions protocol's: one that was already gone is `deleted`; one its host will
 not delete (`not_supported`) is archived instead, and where the service has no
 `archive_session` it is `left` with `forbidden`, which the app does not try
 again; one still at work (`running`) is `left` with `conflict`, which it does,
-and PCP neither interrupts nor archives it. Each answer says which it was
+and PCP neither interrupts nor archives it. Only `deleted: true` and
+`archived: true` count as done: after an answer that says neither (empty, plain
+text, another type) the session is `left` with `upstream`, and a deletion that
+was answered so is not followed by archiving. Each answer says which it was
 (`session.result`: `deleted`, `archived`, `kept`, `none`, `left`) and names what did
 not go in `left` with why, a link to the owner's yes included; that never
 keeps PCP's own part from going, and the phone may ask again. PCP keeps no list

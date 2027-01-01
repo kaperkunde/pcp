@@ -327,6 +327,98 @@ it("leaves a running session alone until it is done", async () => {
   expect((await remove("session_9")).session.result).toBe("deleted")
 })
 
+/** Answers that do not say what became of the session, by their field. */
+const unclear = (field: "deleted" | "archived") => [
+  {},
+  { ok: true },
+  { [field]: null },
+  { [field]: "true" },
+  { [field]: "false", reason: "not_supported" },
+  { [field]: 1 },
+  { reason: "not_supported" },
+  { reason: "running" },
+  "",
+  "Done.",
+  "true",
+  `[{"${field}":true}]`,
+]
+
+it.each(unclear("deleted"))(
+  "neither calls a session deleted nor archives it on the answer %j",
+  async (said) => {
+    fake.canDelete = true
+    fake.deletion = said
+    await addService("delete_session", "archive_session")
+
+    expect(await remove("session_9")).toMatchObject({
+      session: { session_id: "session_9", result: "left" },
+      left: [
+        {
+          what: "session",
+          code: "upstream",
+          message: expect.stringContaining("did not say whether it deleted"),
+        },
+      ],
+    })
+    expect(fake.calls.map((call) => call.tool)).toEqual(["delete_session"])
+  },
+)
+
+it.each(unclear("archived"))(
+  "does not call a session archived on the answer %j",
+  async (said) => {
+    fake.archival = said
+    await addService("archive_session")
+
+    expect(await remove("session_9")).toMatchObject({
+      session: { session_id: "session_9", result: "left" },
+      left: [
+        {
+          what: "session",
+          code: "upstream",
+          message: expect.stringContaining("did not say whether it archived"),
+        },
+      ],
+    })
+  },
+)
+
+it("leaves a session its service says it kept", async () => {
+  fake.canDelete = true
+  fake.deletion = { deleted: false, reason: "other" }
+  fake.archival = { archived: false }
+  await addService("delete_session", "archive_session")
+  const kept = {
+    session: { result: "left" },
+    left: [{ code: "upstream", message: expect.stringContaining("kept") }],
+  }
+
+  expect(await remove("session_9")).toMatchObject(kept)
+  expect(made("archive_session")).toHaveLength(0)
+
+  await level("delete_session", "blocked")
+  expect(await remove("session_9")).toMatchObject(kept)
+  expect(made("archive_session")).toHaveLength(1)
+})
+
+it("takes the same answer as JSON text alone, also after the owner's yes", async () => {
+  fake.canDelete = true
+  fake.deletion = '{"deleted":true,"already":false}'
+  fake.archival = '{"archived":true,"already":true}'
+  await addService("archive_session")
+
+  const [asked] = (await remove("session_9")).left
+  expect(asked.code).toBe("needs_owner")
+  await decidePermission(ctx, asked.request_id, "allow_once", {
+    publicUrl: FAKE_PUBLIC_URL,
+  })
+  expect((await remove("session_9")).session.result).toBe("deleted")
+  expect(made("delete_session")).toHaveLength(1)
+
+  await level("delete_session", "blocked")
+  expect((await remove("session_9")).session.result).toBe("archived")
+})
+
 it("neither deletes nor archives a session the call only joined", async () => {
   fake.canDelete = true
   await addService("delete_session", "archive_session")
