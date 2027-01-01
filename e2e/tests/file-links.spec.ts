@@ -7,7 +7,7 @@ import { connectAssistant } from "../lib/ui"
 // and receive_file and is told how; a
 // file sent to a receive_file link with a plain PUT becomes a kept result
 // of the token's, and a share_result link downloads it again as a file,
-// with its name, a few times and then no more. An upload link opens a page
+// with its name, as often as it is fetched. An upload link opens a page
 // the owner sends files from without signing in, and check_upload hands
 // the token their handles. What the browser does with such a file is
 // covered by lib/core/browser's unit tests.
@@ -70,10 +70,10 @@ test("a file sent to a link comes back by another, as a file", async ({
         id: receive.result.$result,
       }),
     ),
-  ) as { url: string; downloads: number; curl: string }
+  ) as { url: string; curl: string }
   expect(shared.curl).toBe(`curl -fsSL -o note.txt ${shared.url}`)
 
-  for (let use = 0; use < shared.downloads; use++) {
+  for (let use = 0; use < 6; use++) {
     const file = await request.get(shared.url)
     expect(file.status()).toBe(200)
     expect(await file.text()).toBe(NOTE)
@@ -84,7 +84,6 @@ test("a file sent to a link comes back by another, as a file", async ({
     expect(file.headers()["cache-control"]).toBe("no-store")
   }
 
-  expect((await request.get(shared.url)).status()).toBe(410)
   expect(
     (
       await request.get(shared.url.replace(/[\w-]{43}$/, "x".repeat(43)))

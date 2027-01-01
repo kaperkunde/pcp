@@ -969,8 +969,6 @@ async function shareFile(
       typeof a.expires_in_minutes === "number"
         ? a.expires_in_minutes
         : undefined,
-    downloads:
-      typeof a.max_downloads === "number" ? a.max_downloads : undefined,
     maxBytes: fileBytes,
   })
 
@@ -980,7 +978,6 @@ async function shareFile(
     type: link.mediaType,
     size: link.size,
     expiresAt: link.expiresAt.toISOString(),
-    downloads: link.maxDownloads,
     note: link.copied
       ? "Anyone holding the link can download the file until it expires: give it only to whom it is for. PCP copied the file for the link, so later changes to it do not reach the link."
       : "Anyone holding the link can download the file until it expires: give it only to whom it is for. The link ends early if the file is changed or deleted.",

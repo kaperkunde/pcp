@@ -17,6 +17,7 @@ import { internalFault, type InternalFault } from "../internal-fault"
 import { whyOf, withWhy } from "../ask-why"
 import { withLogNote, type LogNote } from "../request-log"
 import { publishedSchema, type Tool } from "./define"
+import { withoutDropped, type DroppedArguments } from "./dropped"
 import {
   expectedPcpError,
   NOTES_META_KEY,
@@ -205,23 +206,29 @@ export function withLeadText(
 
 /** One call of a tool, start to end. */
 export async function serveTool(
-  tool: Tool,
+  tool: Tool & { dropped?: DroppedArguments },
   sent: unknown,
   request: ServerContext,
   hooks: ServeHooks,
 ): Promise<CallToolResult> {
+  const kept =
+    tool.dropped && sent !== null && typeof sent === "object"
+      ? withoutDropped(sent as Record<string, unknown>, tool.dropped)
+      : { args: sent, notes: [] }
   // The package's outcome of a thrown refusal has its words and code only.
   let retryAfterMs: number | undefined
   const served = await kitServeTool(
     tool,
-    sent,
+    kept.args,
     request,
     serveOptions(hooks, (wait) => {
       retryAfterMs = wait
     }),
   )
-  const result =
+  const answer =
     retryAfterMs === undefined ? served : withRetryAfter(served, retryAfterMs)
+  const result =
+    kept.notes.length > 0 ? withLeadText(answer, kept.notes.join("\n")) : answer
 
   if (!hooks.lead) {
     return result

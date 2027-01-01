@@ -74,6 +74,3 @@ export const PART_FILE_AGE_MS = 24 * 60 * 60_000
 export const DEFAULT_STORE_LINK_MINUTES = 60
 export const MIN_STORE_LINK_MINUTES = 5
 export const MAX_STORE_LINK_MINUTES = 7 * 24 * 60
-/** Whole downloads it serves when the assistant does not say, and at most. */
-export const DEFAULT_STORE_LINK_DOWNLOADS = 5
-export const MAX_STORE_LINK_DOWNLOADS = 100

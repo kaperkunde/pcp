@@ -704,7 +704,13 @@ async function innerCall(
     )
   }
 
-  notes.push(...fixes)
+  notes.push(
+    ...fixes,
+    ...(checked.dropped ?? []).map(
+      (gone) =>
+        `The wrapper ${wrapper}'s tool ${tool.name} calls ${slug}/${name} with ${gone}, which was removed and does nothing (it is refused from the next release): fix it with update_wrapper (edit tool ${tool.name}'s program: leave ${gone} out).`,
+    ),
+  )
 
   // A secret the owner has not allowed here is refused before anything is
   // sent or asked, saying what to propose (upstream.ts refuses it again).
