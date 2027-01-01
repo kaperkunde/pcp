@@ -24,7 +24,7 @@ import {
 } from "./tool-rows"
 import { accessOf } from "./constants"
 import { accessKey, effectiveLevel, loadToolAccess } from "./tool-access"
-import { loadToolTiers } from "./tool-tiers"
+import { lazily, tierReader } from "./tool-tiers"
 import { withLevels, type GatewayGrouping } from "./tool-groups/decide"
 import { groupingKey, loadGroupings, loadGroupLevels } from "./tool-groups/rows"
 import { readWrapperOperation } from "./wrappers/definition"
@@ -77,7 +77,7 @@ export type GatewayTool = Pick<
    * A wrapper's tool this token sees stands in for this one ("wrapper/tool"):
    * left out of search and list_tools, still called by its name.
    */
-  hiddenBy?: string
+  readonly hiddenBy?: string
   /**
    * It needs a feature this PCP does not have (lib/core/edition.ts): left
    * out of search and list_tools, and refused when called.
@@ -92,7 +92,12 @@ export type GatewayTool = Pick<
 }
 
 export type GatewayServer = OpenServer & {
-  tools: GatewayTool[]
+  /**
+   * Opened the first time it is read (loadGatewayServers): most requests use
+   * one server's tools or none, and opening every name takes longer with
+   * each tool the owner adds. Read it only where the tools are what is needed.
+   */
+  readonly tools: GatewayTool[]
   /**
    * The owner's own note on the server (lib/core/personal-notes.ts),
    * opened: what assistants read as "Owner's note" beside its description.
@@ -130,6 +135,10 @@ const STRICTNESS: Record<ToolAccess, number> = {
  * and as blocked where it cannot, since the call is refused then
  * (program-tools.ts tokenHasOwnTool). The tools a wrapper's tool replaces
  * are hidden from search while that tool is not blocked.
+ *
+ * Every row is read here, in one go, but a server's tools are opened only
+ * when they are read (`tools`), and kept with this request's servers alone:
+ * no opened name outlives the request.
  */
 export async function loadGatewayServers(
   scope: Pick<GatewayScope, "ctx" | "tokenId" | "serverIds"> &
@@ -146,7 +155,11 @@ export async function loadGatewayServers(
       },
       include: {
         tools: {
-          select: { ...TOOL_ABOUT_SELECT, ...TOOL_OVERRIDE_SELECT },
+          select: {
+            ...TOOL_ABOUT_SELECT,
+            ...TOOL_OVERRIDE_SELECT,
+            annotations: true,
+          },
         },
       },
     }),
@@ -156,54 +169,79 @@ export async function loadGatewayServers(
 
   const off = await offServers(scope.ctx, servers)
   const opened = servers
-    .map((row) => ({
-      ...openServer(scope.ctx, row),
-      tools: openTools(scope.ctx, row.tools).sort(byToolName),
+    .filter((row) => !off.has(row.id))
+    .map(({ tools: rows, ...row }) => ({
+      server: openServer(scope.ctx, row),
+      rows: lazily(() => openTools(scope.ctx, rows).sort(byToolName)),
     }))
-    .filter((server) => !off.has(server.id))
-    .map((server) =>
-      server.kind === "storage"
-        ? { ...server, tools: server.tools.filter(offeredStoreTool) }
-        : server,
-    )
-    .sort(byServerName)
-  const tiers = await loadToolTiers(scope.ctx, opened)
-  const groupings = await loadGroupings(
+    .sort((a, b) => byServerName(a.server, b.server))
+  const ids = opened.map(({ server }) => server.id)
+  const tierOf = await tierReader(
     scope.ctx,
-    opened.map((server) => server.id),
+    ids,
+    opened
+      .filter(({ server }) => server.kind !== "wrapper")
+      .map(({ server, rows }) => ({
+        id: server.id,
+        kind: server.kind,
+        definitionId: server.definitionId,
+        tools: lazily(() => new Map(rows().map((tool) => [tool.name, tool]))),
+      })),
   )
+  const groupings = await loadGroupings(scope.ctx, ids)
   const groupLevels =
     groupings.size > 0 ? await loadGroupLevels(scope.ctx, scope.tokenId) : null
-  const loaded: GatewayServer[] = opened.map((server) => ({
-    ...server,
-    note: readServerNote(scope.ctx, server),
-    tools: server.tools.map((tool) => {
-      const stated = effectiveLevel(stored, server.id, tool.name)
-      const level = accessOf(stated)
-      const until = allowances.get(accessKey(server.id, tool.name))
+  const loaded: LeveledServer[] = opened.map(({ server, rows }) => ({
+    server: { ...server, note: readServerNote(scope.ctx, server) },
+    tools: lazily(() =>
+      rows()
+        .filter((tool) => server.kind !== "storage" || offeredStoreTool(tool))
+        .map(({ annotations: _, ...tool }) => {
+          const stated = effectiveLevel(stored, server.id, tool.name)
+          const level = accessOf(stated)
+          const until = allowances.get(accessKey(server.id, tool.name))
+          const grouping = groupings.get(groupingKey(server.id, tool.name))
+          const { tier, override } = tierOf(server.id, tool.name)
 
-      const grouping = groupings.get(groupingKey(server.id, tool.name))
-
-      return {
-        ...tool,
-        ...(grouping && groupLevels
-          ? { grouping: withLevels(grouping, groupLevels) }
-          : {}),
-        tier: tiers.get(accessKey(server.id, tool.name))?.tier ?? "destructive",
-        tierOverride:
-          tiers.get(accessKey(server.id, tool.name))?.override ?? null,
-        access:
-          level === "ask" &&
-          (allowanceHolds(until, now.getTime()) ||
-            onlyProposes(server.kind, tool.name))
-            ? "allowed"
-            : level,
-        ...(stated === "agent" ? { agent: true as const } : {}),
-      }
-    }),
+          return {
+            ...tool,
+            ...(grouping && groupLevels
+              ? { grouping: withLevels(grouping, groupLevels) }
+              : {}),
+            tier,
+            tierOverride: override,
+            access:
+              level === "ask" &&
+              (allowanceHolds(until, now.getTime()) ||
+                onlyProposes(server.kind, tool.name))
+                ? "allowed"
+                : level,
+            ...(stated === "agent" ? { agent: true as const } : {}),
+          }
+        }),
+    ),
   }))
 
   return applyWrappers(scope.ctx, loaded, () => ownToolSwitches(scope), off)
+}
+
+/** A server with its tools at the token's own levels, before its wrappers. */
+type LeveledServer = {
+  server: Omit<GatewayServer, "tools">
+  tools: () => GatewayTool[]
+}
+
+/** The server as the gateway uses it, its tools opened when they are read. */
+function gatewayServer(
+  server: LeveledServer["server"],
+  tools: () => GatewayTool[],
+): GatewayServer {
+  return {
+    ...server,
+    get tools() {
+      return tools()
+    },
+  }
 }
 
 /** The token's switches for PCP's own tools: the scope's, else its row's. */
@@ -225,23 +263,26 @@ async function ownToolSwitches(
   }
 }
 
-/** A wrapper's tools at the strictest level, and what they hide. */
+/**
+ * A wrapper's tools at the strictest level, and what they hide: both worked
+ * out when asked, as they open the tools of the servers the wrappers call.
+ */
 async function applyWrappers(
   ctx: VaultContext,
-  servers: GatewayServer[],
+  servers: LeveledServer[],
   switches: () => Promise<OwnToolSwitches>,
   // A wrapper that calls a server this PCP does not offer (a browser flow,
   // where there is no browser) is left out of search and refused when called.
   off: ReadonlyMap<string, Feature>,
 ): Promise<GatewayServer[]> {
-  const wrappers = servers.filter((server) => server.kind === "wrapper")
+  const wrappers = servers.filter(({ server }) => server.kind === "wrapper")
 
   if (wrappers.length === 0) {
-    return servers
+    return servers.map(({ server, tools }) => gatewayServer(server, tools))
   }
 
   const operations = await db().mcpTool.findMany({
-    where: { serverId: { in: wrappers.map((server) => server.id) } },
+    where: { serverId: { in: wrappers.map(({ server }) => server.id) } },
     select: { ...TOOL_SCHEMA_SELECT, ...TOOL_NAME_SELECT },
   })
   const opOf = new Map(
@@ -250,17 +291,6 @@ async function applyWrappers(
       readWrapperOperation(row.operation),
     ]),
   )
-  const levels = new Map<string, ToolAccess>()
-
-  for (const server of servers) {
-    if (server.kind !== "wrapper") {
-      for (const tool of server.tools) {
-        levels.set(accessKey(server.id, tool.name), tool.access)
-      }
-    }
-  }
-
-  const hidden = new Map<string, string>()
   // Read only where a wrapper calls one of PCP's own tools.
   const own = [...opOf.values()].some((op) =>
     op.calls.some((call) => call.serverId === OWN_SERVER_ID),
@@ -268,82 +298,120 @@ async function applyWrappers(
     ? await switches()
     : null
 
-  for (const wrapper of wrappers) {
-    wrapper.tools = wrapper.tools.map((tool) => {
-      const op = opOf.get(accessKey(wrapper.id, tool.name)) ?? {
-        calls: [{ serverId: "", tool: "" }],
-        replaces: [],
-        callLevels: "token" as const,
-      }
-      let access = tool.access
-      // Whether a call it makes asks or is blocked on its own: then the
-      // wrapper's call does not ask for its own level alone, and the
-      // owner's AI agent does not answer it (#237).
-      let innerAsks = false
+  /** Each other server's tools' levels, by name, for the calls wrappers make. */
+  const levels = new Map(
+    servers
+      .filter(({ server }) => server.kind !== "wrapper")
+      .map(({ server, tools }) => [
+        server.id,
+        lazily(
+          () =>
+            new Map<string, ToolAccess>(
+              tools().map((tool) => [tool.name, tool.access]),
+            ),
+        ),
+      ]),
+  )
+  const operationOf = (serverId: string, tool: string) =>
+    opOf.get(accessKey(serverId, tool)) ?? {
+      calls: [{ serverId: "", tool: "" }],
+      replaces: [],
+      callLevels: "token" as const,
+    }
 
-      for (const call of op.calls) {
-        // A wrapper on the owner's approval is held to its own level alone
-        // (the calls it lists were approved with it), but for PCP's own
-        // tools: those run only where the token can call them itself, the
-        // same for both, and their levels are the stores' and providers'
-        // the tool calls in turn.
-        if (op.callLevels === "approved" && call.serverId !== OWN_SERVER_ID) {
+  const wrapped = new Map(
+    wrappers.map(({ server, tools }) => [
+      server.id,
+      lazily(() =>
+        tools().map((tool): GatewayTool => {
+          const op = operationOf(server.id, tool.name)
+          let access = tool.access
+          // Whether a call it makes asks or is blocked on its own: then the
+          // wrapper's call does not ask for its own level alone, and the
+          // owner's AI agent does not answer it (#237).
+          let innerAsks = false
+
+          for (const call of op.calls) {
+            // A wrapper on the owner's approval is held to its own level alone
+            // (the calls it lists were approved with it), but for PCP's own
+            // tools: those run only where the token can call them itself, the
+            // same for both, and their levels are the stores' and providers'
+            // the tool calls in turn.
+            if (
+              op.callLevels === "approved" &&
+              call.serverId !== OWN_SERVER_ID
+            ) {
+              continue
+            }
+
+            const inner =
+              call.serverId === OWN_SERVER_ID
+                ? own && tokenHasOwnTool(own, call.tool)
+                  ? "allowed"
+                  : "blocked"
+                : (levels.get(call.serverId)?.().get(call.tool) ?? "blocked")
+
+            if (inner !== "allowed") {
+              innerAsks = true
+            }
+
+            if (STRICTNESS[inner] > STRICTNESS[access]) {
+              access = inner
+            }
+          }
+
+          const { agent, ...rest } = tool
+
+          const needs = op.calls
+            .map((call) => off.get(call.serverId))
+            .find((feature) => feature !== undefined)
+
+          return {
+            ...rest,
+            ...(needs ? { notOffered: needs } : {}),
+            access,
+            ...(agent && access === "ask" && !innerAsks ? { agent } : {}),
+          }
+        }),
+      ),
+    ]),
+  )
+  /** What each tool a wrapper's tool stands in for is hidden by. */
+  const hidden = lazily(() => {
+    const by = new Map<string, string>()
+
+    for (const { server } of wrappers) {
+      for (const tool of wrapped.get(server.id)!()) {
+        if (tool.access === "blocked") {
           continue
         }
 
-        const inner =
-          call.serverId === OWN_SERVER_ID
-            ? own && tokenHasOwnTool(own, call.tool)
-              ? "allowed"
-              : "blocked"
-            : (levels.get(accessKey(call.serverId, call.tool)) ?? "blocked")
-
-        if (inner !== "allowed") {
-          innerAsks = true
-        }
-
-        if (STRICTNESS[inner] > STRICTNESS[access]) {
-          access = inner
-        }
-      }
-
-      if (access !== "blocked") {
-        for (const replaced of op.replaces) {
+        for (const replaced of operationOf(server.id, tool.name).replaces) {
           const key = accessKey(replaced.serverId, replaced.tool)
 
-          if (!hidden.has(key)) {
-            hidden.set(key, `${wrapper.slug}/${tool.name}`)
+          if (!by.has(key)) {
+            by.set(key, `${server.slug}/${tool.name}`)
           }
         }
       }
+    }
 
-      const { agent, ...rest } = tool
+    return by
+  })
 
-      const needs = op.calls
-        .map((call) => off.get(call.serverId))
-        .find((feature) => feature !== undefined)
-
-      return {
-        ...rest,
-        ...(needs ? { notOffered: needs } : {}),
-        access,
-        ...(agent && access === "ask" && !innerAsks ? { agent } : {}),
-      }
-    })
-  }
-
-  if (hidden.size === 0) {
-    return servers
-  }
-
-  for (const server of servers) {
-    server.tools = server.tools.map((tool) => {
-      const by = hidden.get(accessKey(server.id, tool.name))
-      return by ? { ...tool, hiddenBy: by } : tool
-    })
-  }
-
-  return servers
+  return servers.map(({ server, tools }) =>
+    gatewayServer(
+      server,
+      lazily(() =>
+        (wrapped.get(server.id) ?? tools)().map((tool) => ({
+          ...tool,
+          get hiddenBy() {
+            return hidden().get(accessKey(server.id, tool.name))
+          },
+        })),
+      ),
+    ),
+  )
 }
 
 /** The tools an assistant with this token may see and call. */

@@ -272,6 +272,15 @@ resolved token, serves the request and discards it. Upstream connections are
 opened per call. Nothing in the endpoint knows how many vaults exist, which
 is what makes it serve many of them at once.
 
+A request opens (decrypts) only the tools it uses. `loadGatewayServers`
+reads the token's servers and their tools' sealed rows, and a server's
+`tools` are opened, with their levels and tiers, the first time something
+reads them: none for a listing or a check on a request, one server's for a
+call of its tool, all of them for a search or for the instructions, which
+count them (`initialize` and `server/discover`; `client-hello.ts
+mayAskInstructions` has every other request leave them out). What is opened
+goes with the request: no tool's name is kept in memory for the next one.
+
 ## Running the core under another host
 
 Nothing in the core assumes one vault, so a host that serves many people
@@ -774,7 +783,8 @@ withPublicOnlyLink`, added in `upstream.ts` where the server and PCP's
   stored tools per endpoint, twenty registrations and twenty changes per token
   per ten minutes, no JSON-RPC batches at the gateway (one POST would be many
   calls), and the catalogue a request loads leaves out tool schemas, which are
-  read when a tool is described or called.
+  read when a tool is described or called (but a wrapper's, whose calls its
+  tier and level come from).
 - **Large schemas (#141).** GitHub's whole REST description (14 MB as JSON,
   1,278 operations) registers by `openapi_schema`, by `openapi_url`, by an
   upload and by a repository's document. There is no fixed cap: the limit is

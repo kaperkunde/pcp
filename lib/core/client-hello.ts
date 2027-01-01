@@ -168,6 +168,22 @@ export function clientHello(
 }
 
 /**
+ * Whether the answer to a request's JSON-RPC body may carry the server's
+ * instructions: `initialize` and `server/discover` do. Only the messages
+ * known to never do so are ruled out, so one PCP does not know gets them.
+ */
+export function mayAskInstructions(body: string): boolean {
+  const method = parse(body)?.method
+
+  return !(
+    method === "tools/call" ||
+    method === "tools/list" ||
+    method === "ping" ||
+    (typeof method === "string" && method.startsWith("notifications/"))
+  )
+}
+
+/**
  * What a request says about the app sending it, the first time this process
  * sees it from a token: the client named in its `_meta` (2026-07-28), the
  * capabilities and protocol version there, its user agent, the values of the

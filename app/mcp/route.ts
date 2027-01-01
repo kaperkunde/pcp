@@ -8,6 +8,7 @@ import { resolveApiToken } from "@/lib/core/api-tokens"
 import {
   clientHello,
   clientSeen,
+  mayAskInstructions,
   CONNECTION_HEADER,
   requestClient,
 } from "@/lib/core/client-hello"
@@ -92,6 +93,7 @@ const mcpHandler = createMcpHandler(
         : [],
       // What PCP's own tools advertise follows the owner's tiers for them.
       ownTiers: await readOwnToolTiers(scope.ctx),
+      instructions: ctx.authInfo?.extra?.instructions !== false,
     })
   },
   {
@@ -258,7 +260,7 @@ async function handle(request: Request): Promise<Response> {
         token: "",
         clientId: resolved.tokenId,
         scopes: [],
-        extra: { scope },
+        extra: { scope, instructions: mayAskInstructions(body) },
       },
     }),
   )
