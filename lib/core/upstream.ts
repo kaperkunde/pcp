@@ -2315,6 +2315,7 @@ export async function supportEndpoint(
   } catch {
     throw new SupportError(
       "The support system's key is gone or cannot be sent. Choose it again under Where reports go.",
+      "setup",
     )
   }
 

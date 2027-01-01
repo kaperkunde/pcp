@@ -68,14 +68,15 @@ export class VoiceError extends Error {
   }
 }
 
-/** The owner has to choose or mend a voice provider, on Settings → Voice. */
+/** The owner has to set something up first: Settings → Voice unless said. */
 export function voiceSetupNeeded(
   publicUrl: string,
   message: string,
+  { path, label } = { path: "/settings/voice", label: "Open Voice in PCP" },
 ): VoiceError {
   return new VoiceError("needs_owner", message, {
-    url: `${publicUrl.replace(/\/+$/, "")}/settings/voice`,
-    label: "Open Voice in PCP",
+    url: `${publicUrl.replace(/\/+$/, "")}${path}`,
+    label,
     request_id: null,
     kind: "setup",
   })

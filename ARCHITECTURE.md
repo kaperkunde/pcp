@@ -6184,6 +6184,21 @@ included.
 The request keeps which phone it was (`permission_request.knocked_by`), its page
 says so, and the log has a line `knock` of that phone with the request.
 
+**Reporting a problem.** `POST /api/voice/v1/problems` (`voice/problems.ts`)
+takes what the owner wrote, read and sent in the app, `{text, logs: [{name,
+text}]}` with `logs` optional, and sends it at once to where the Support page's
+reports go (see [Reports about PCP](#reports-about-pcp)); nothing of it is
+stored or logged. The text has 10 to 10,000 characters and names the app, its
+version and the device; there are at most 5 files, with 1 MiB of UTF-8 together,
+and the body may be 3 MiB. The header `Idempotency-Key`, a UUID, is the same on
+every try and is passed on, so a retry is not a second report. The answer is a
+201 `{outcome}`: `received`, or `confirm_email` where it arrives only once the
+owner opens the link that was mailed to them. A 403 `needs_owner` of kind
+`setup` leads to the Support page: reports are off, an email address is missing,
+the key no longer works, or the page set there takes none from PCP. `upstream`
+and `timeout` say that it did not arrive, and over `PROBLEM_RATE` it is a 429
+`paced`.
+
 The `approval` event, and each of the snapshot's `approvals`, has a short
 English `label`, the `url`, and optionally `details`
 (`voice/approval-details.ts`): what is asked, for the app to say aloud in the
@@ -8282,6 +8297,14 @@ the AI agent or "by themselves" let go never does, since nobody read it. A
 Kaido from before that field answers 400, and gets the report without it. Only then
 can the agent's reports be set to go by themselves, and those leave out
 everything the model wrote, since a request it read may have shaped it.
+
+What the owner reports in the voice app goes the same way, by the same setting
+and with its `email`, but at once (`voice/problems.ts`): they read it on the
+phone and pressed Send there, so it asks for no second press, says
+`reporterTrusted` with a key, and leaves no row. Its text goes through `scrub.ts`;
+its log files go in the intake's `logs` field as the phone showed them, and
+Kaido takes secrets and email addresses out before it stores them. A Kaido from
+before that field answers 400, and gets the report without its files.
 
 `report_problem` is no permission request: it never leaves a standing answer
 and has nothing to run. It answers `needs_owner` (reason `report`) with the

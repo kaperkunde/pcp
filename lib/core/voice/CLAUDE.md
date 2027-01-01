@@ -166,7 +166,10 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   ran for the phone is never run again by its retry
   (`permissions.ts answeredCall`), and an identical call made while that
   run is under way waits for it, whoever makes it, never asking again
-  (`stillRunning`). A device's tools are
+  (`stillRunning`). A problem the owner reports in the app
+  (`voice/problems.ts`, a route and never a tool) goes on by the Support
+  setting, its text and log files never stored or logged
+  ([support](../support/CLAUDE.md)). A device's tools are
   PCP's fixed catalogue (`voice/device/catalogue.ts`): the phone announces
   which groups it offers and never a name, description or schema; they are
   an ordinary server's tools (kind `device`, levels start at ask, but
