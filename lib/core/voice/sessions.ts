@@ -554,7 +554,8 @@ export type StartInput = SessionTaskInput & {
 
 type Start =
   | { pending: Promise<StartAnswer> }
-  | { done: StartAnswer }
+  /** `speakerId`: the voice id that session speaks with. */
+  | { done: StartAnswer; speakerId: string }
   /** It waits for the owner's answer to this request. */
   | { asked: string; provider: string }
   /** The last try failed in the service: the next one is meant. */
@@ -963,6 +964,7 @@ export async function startSession(
     })
   }
 
+  let speakerId = input.voiceId
   const pending = (async () => {
     const { server } = await requireProvider(scope, input.provider)
     const { connectors } = await startTakes(scope, server)
@@ -996,6 +998,7 @@ export async function startSession(
         task: null,
       }),
     )
+    speakerId = leg.speakerId
     leg.task = {
       ...input,
       skills,
@@ -1031,7 +1034,7 @@ export async function startSession(
 
   try {
     const done = await pending
-    channel.starts.set(key, { done } satisfies Start)
+    channel.starts.set(key, { done, speakerId } satisfies Start)
     notePage(channel, done.session_id, done.url)
 
     if (channel.deleted) {
@@ -1271,6 +1274,34 @@ export function forgetAnswers(vaultId: string, sessionId: string): void {
   }
 }
 
+/** The calls of this phone whose start came to that session know it now. */
+function noteFound(
+  scope: VoiceScope,
+  provider: string,
+  routineId: string,
+  id: string,
+  url: string | null | undefined,
+): void {
+  for (const channel of channelsOf(scope.vaultId)) {
+    if (channel.deviceTokenId !== scope.tokenId) continue
+
+    for (const start of channel.starts.values() as Iterable<Start>) {
+      if (
+        !("done" in start) ||
+        start.done.routine_id !== routineId ||
+        start.done.provider !== provider
+      ) {
+        continue
+      }
+
+      notePage(channel, id, text(url, 2000))
+      // As a start that saw it: it may speak before the owner's first turn.
+      if (channel.speakerId === start.speakerId) channel.sessionId ??= id
+    }
+  }
+}
+
+/** The session of a start that had not seen it yet, noted on its call. */
 export async function lookupSession(
   scope: VoiceScope,
   routineId: string,
@@ -1280,6 +1311,7 @@ export async function lookupSession(
   const found = (await listed(scope, server.id, 50)).find(
     (session) => launchOf(session) === routineId,
   )
+  if (found?.id) noteFound(scope, server.id, routineId, found.id, found.url)
 
   return {
     provider: server.id,

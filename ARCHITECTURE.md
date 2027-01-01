@@ -5948,15 +5948,18 @@ posts to a cloud session as the signed-in owner exists
 and its documentation does not say what auto mode makes of it. So the owner
 writes in the session themselves: `speak` takes `blocked`, the one action that was
 refused, and the phone shows PCP's own words around it
-(`voice/show.ts blockedContent`), with a link to the session where its service
-named one (`channel.ts pageOf`, in memory). They go out as a `show` whose `text`
-has both statements as code, for any app that can show, and whose `statements:
-[{kind: "action" | "call", text}]` has the same for one with a copy button, which
-shows those in place of `text`. `action` allows that action alone; `call` says that
-what comes in through this call is the owner's, for this session only. That one is
-wide: a session tells such words only by their form, `[voice N]` or an answer of
-`listen` or `ask`, so another session that writes to it in that form would be
-believed too. PCP sends neither, and neither answers a permission request of PCP's.
+(`voice/show.ts blockedContent`), with a link to the session first in `links`
+where its service named one (`channel.ts pageOf`, in memory: from the start, the
+phone's later look for the session, or its status). They go out as a `show` whose
+`text` names the action and has one statement as code, for any app that can show,
+and whose `statements: [{kind: "call", text}]` has that statement for one with a
+copy button, which shows it in place of `text`; so the session also says aloud what
+was blocked. The statement says that what comes in through this call is the
+owner's, for this session only. It is wide: a session tells such words only by
+their form, `[voice N]` or an answer of `listen` or `ask`, so another session that
+writes to it in that form would be believed too. PCP never sends it, and it
+answers no permission request of PCP's. An owner who wants to allow the one action
+only writes that there in their own words.
 The call's rules tell the session to say plainly that it was blocked, go on with
 other work, and try again only once the owner wrote there. Auto mode may still
 refuse; whether a statement helps has not been tried in a real call.
