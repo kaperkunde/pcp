@@ -1,10 +1,13 @@
 import { z } from "zod"
 
 import { watchApprovals } from "@/lib/core/voice/approvals"
+import { deviceChannel } from "@/lib/core/voice/channel"
+import { joinChat, leaving } from "@/lib/core/voice/chat"
+import { isChat } from "@/lib/core/voice/chat-kinds"
 import { DEVICE_GROUPS } from "@/lib/core/voice/device/catalogue"
 import { PROVIDER_ID, SESSION_ID } from "@/lib/core/voice/ids"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
-import { joinSession } from "@/lib/core/voice/session-join"
+import { joinSession, tellGuests } from "@/lib/core/voice/session-join"
 import { voiceRoute } from "@/lib/server/voice-route"
 
 export const runtime = "nodejs"
@@ -27,21 +30,41 @@ const JOIN = z.object({
 /** Takes the call to a session that is there already; a repeat is the same. */
 export const POST = voiceRoute(
   { body: JOIN, limit: { max: 30, windowMs: 60_000 } },
-  (scope, body, _request, params) => {
+  async (scope, body, _request, params) => {
     watchApprovals()
+    const voiceId = voiceIdOf(params.voice_id)
+    const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
 
-    return joinSession(scope, {
-      voiceId: voiceIdOf(params.voice_id),
-      sessionId: body.session_id,
-      provider: body.provider,
-      lang: body.lang,
-      expressive: body.expressive,
-      voiceTags: body.voice_tags,
-      canShow: body.show,
-      fillsIn: body.fills_in,
-      firstLine: body.first_line,
-      deviceTools: body.device_tools,
-      wantsHandover: body.handover ?? false,
-    })
+    if (isChat(body.session_id)) {
+      try {
+        return await leaving(scope.ctx, channel, () =>
+          joinChat(scope, {
+            voiceId,
+            sessionId: body.session_id,
+            canShow: body.show,
+            firstLine: body.first_line,
+            wantsHandover: body.handover ?? false,
+          }),
+        )
+      } finally {
+        await tellGuests(scope, channel)
+      }
+    }
+
+    return leaving(scope.ctx, channel, () =>
+      joinSession(scope, {
+        voiceId,
+        sessionId: body.session_id,
+        provider: body.provider,
+        lang: body.lang,
+        expressive: body.expressive,
+        voiceTags: body.voice_tags,
+        canShow: body.show,
+        fillsIn: body.fills_in,
+        firstLine: body.first_line,
+        deviceTools: body.device_tools,
+        wantsHandover: body.handover ?? false,
+      }),
+    )
   },
 )

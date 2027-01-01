@@ -205,6 +205,7 @@ export async function read<T>(
   options: SendOptions,
   schema: z.ZodType<T>,
   maxBytes = MAX_VOICE_LIST_BYTES,
+  who = "The voice provider",
 ): Promise<T> {
   const failed = (message: string) => new VoiceError("upstream", message)
   let body: Buffer
@@ -216,25 +217,25 @@ export async function read<T>(
       await response.body?.cancel().catch(() => {})
       throw failed(
         response.status === 401 || response.status === 403
-          ? "The voice provider refused the key."
-          : `The voice provider answered HTTP ${response.status}.`,
+          ? `${who} refused the key.`
+          : `${who} answered HTTP ${response.status}.`,
       )
     }
 
     const { bytes, truncated } = await readCapped(response, maxBytes)
-    if (truncated) throw failed("The voice provider's list is too long.")
+    if (truncated) throw failed(`${who}'s list is too long.`)
     body = bytes
   } catch (error) {
     if (error instanceof VoiceError) throw error
     // The socket's own words could name the address; the phone needs none.
     throw init.signal?.aborted
-      ? new VoiceError("timeout", "The voice provider did not answer in time.")
-      : new Unreached("upstream", "The voice provider could not be reached.")
+      ? new VoiceError("timeout", `${who} did not answer in time.`)
+      : new Unreached("upstream", `${who} could not be reached.`)
   }
 
   try {
     return schema.parse(JSON.parse(body.toString("utf8")))
   } catch {
-    throw failed("The voice provider's list could not be read.")
+    throw failed(`${who}'s list could not be read.`)
   }
 }

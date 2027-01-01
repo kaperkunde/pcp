@@ -85,10 +85,10 @@ export type ShownContent = {
 
 export type Statement = { kind: "action" | "call"; text: string }
 
-/** The page of the session, where it is one the phone may open. */
-function sessionLink(page: string | null, label: string): ShownLink[] {
+/** The link, where it is one the phone may open; none otherwise. */
+export function openLink(address: string | null, label: string): ShownLink[] {
   try {
-    return page ? [linkOf(label, page)] : []
+    return address ? [linkOf(label, address)] : []
   } catch (error) {
     if (error instanceof VoiceError) return []
     throw error
@@ -143,10 +143,7 @@ export function blockedContent(
 
   return {
     text: [words.intro, ...statements.map(block)].join("\n\n"),
-    links: [...sessionLink(page, words.open), ...spoken].slice(
-      0,
-      MAX_SHOW_LINKS,
-    ),
+    links: [...openLink(page, words.open), ...spoken].slice(0, MAX_SHOW_LINKS),
     statements,
   }
 }

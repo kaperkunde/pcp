@@ -10,6 +10,8 @@ import type { OpenServer } from "../server-meta"
 import { serverCreateData } from "../server-meta"
 import { setServerStatus, slugify, uniqueSlug, VOICE_URL } from "../servers"
 import { argumentsResult, familyError, refusalOf } from "../tools/family"
+import { readChatGateways } from "./chat-config"
+import { changeChatModel, listChatModels } from "./chat-settings"
 import {
   chooseVoice,
   readVoiceProviders,
@@ -21,6 +23,8 @@ import { MAX_VOICE_ID_CHARS, VOICE_LIST_RATE } from "./limits"
 import { orqModels } from "./orq-models"
 import { cleanLine, VOICE_KIND_INFO } from "./providers"
 import {
+  CHANGE_CHAT_MODEL,
+  LIST_CHAT_MODELS,
   LIST_VOICES,
   type VoiceChanged,
   type VoicesListed,
@@ -32,15 +36,15 @@ import { listVoices } from "./voices"
 
 /**
  * What PCP Voice speaks with as a server of PCP's own (kind "voice"), one
- * per vault, there once the owner has a voice provider: so its two tools
- * have levels like any tool's, ask to start with. They read the providers
+ * per vault, there once the owner has a voice provider or a chat gateway: so
+ * its tools have levels like any tool's, ask to start with. They read the providers
  * and change the model and voice of one, by the checks of Settings → Voice;
  * no key is read here, and none is in an answer.
  */
 
 const NAME = "PCP Voice"
 const DESCRIPTION =
-  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP."
+  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP, and the model its plain chats start with."
 
 async function findVoiceServer(ctx: VaultContext): Promise<string | null> {
   const row = await db().mcpServer.findFirst({
@@ -54,7 +58,7 @@ async function findVoiceServer(ctx: VaultContext): Promise<string | null> {
 const making = new Map<string, Promise<string | null>>()
 
 /**
- * The vault's server for PCP Voice, made with the first voice provider: on
+ * The vault's server for PCP Voice, made with the first of either: on
  * the vault's next request, as its own store is. Null while there is none.
  */
 export async function ensureVoiceServer(
@@ -62,7 +66,12 @@ export async function ensureVoiceServer(
 ): Promise<string | null> {
   const found = await findVoiceServer(ctx)
   if (found) return found
-  if ((await readVoiceProviders(ctx)).length === 0) return null
+  if (
+    (await readVoiceProviders(ctx)).length === 0 &&
+    (await readChatGateways(ctx)).length === 0
+  ) {
+    return null
+  }
 
   const pending = making.get(ctx.vaultId)
   if (pending) return pending
@@ -123,6 +132,16 @@ export async function callVoiceSettingsTool(
   if (!checked.fits) return argumentsResult(label, checked.problems)
 
   try {
+    if (toolName === LIST_CHAT_MODELS) {
+      return await listChatModels(ctx, checked.args as { gateway?: string })
+    }
+    if (toolName === CHANGE_CHAT_MODEL) {
+      return await changeChatModel(
+        ctx,
+        checked.args as { gateway: string; model: string | null },
+      )
+    }
+
     return toolName === LIST_VOICES
       ? await list(ctx, checked.args as { provider?: string }, publicUrl)
       : await change(ctx, checked.args as VoiceChoice & { provider: string })

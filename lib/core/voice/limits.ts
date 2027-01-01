@@ -199,6 +199,51 @@ export const MAX_REMEMBERED_HANDOFFS = 200
 /** How often one phone may ask for the key of a voice provider. */
 export const VOICE_KEY_HANDOFFS_PER_HOUR = 10
 
+// ---- Plain chats (chat.ts) -------------------------------------------------------
+
+/** The vault's chat gateways (Settings → Voice → Chats). */
+export const MAX_CHAT_GATEWAYS = 20
+export const MAX_CHAT_MODEL_CHARS = 200
+/** The models of one the phone is offered; the owner may type another. */
+export const MAX_CHAT_MODELS = 500
+/** An assistant asks for a gateway's models. */
+export const CHAT_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }
+export const CHAT_MODELS_KEEP_MS = 5 * MINUTE
+export const CHAT_MODELS_TIMEOUT_MS = 15 * SECOND
+/** How long an answer waits to learn how much the model reads. */
+export const CHAT_CONTEXT_WAIT_MS = 2 * SECOND
+/** The owner's own instructions to a chat. */
+export const MAX_CHAT_PROMPT_CHARS = 8_000
+/** POST /sessions for a chat: it starts nothing anywhere else. */
+export const CHAT_STARTS: RateLimit = { max: 60, windowMs: HOUR }
+/** How long a model may be silent, to begin with and while it answers. */
+export const CHAT_SILENCE_MS = 60 * SECOND
+/** And how long it may take in all: some think for a while first. */
+export const CHAT_ANSWER_TIMEOUT_MS = 5 * MINUTE
+/** One answer read aloud: some ten minutes, and then PCP stops the model. */
+export const MAX_CHAT_ANSWER_CHARS = 12_000
+/** What a gateway may send for one answer, its reasoning included. */
+export const MAX_CHAT_STREAM_BYTES = 8 * 1024 * 1024
+export const MAX_CHAT_LINE_BYTES = 1024 * 1024
+/** Between the tries of one answer, where the gateway names no time itself. */
+export const CHAT_RETRY_MS: readonly number[] = [
+  1 * SECOND,
+  3 * SECOND,
+  8 * SECOND,
+]
+/** A gateway that asks for more than this is not waited for. */
+export const MAX_CHAT_RETRY_AFTER_MS = 30 * SECOND
+/**
+ * What a model is sent at most, in tokens as PCP counts them (chat-context.ts):
+ * of a model whose context PCP does not know, and of any.
+ */
+export const UNKNOWN_CHAT_CONTEXT = 16_000
+export const MAX_CHAT_CONTEXT = 64_000
+/** What PCP keeps of one chat: past what any model is sent, the oldest goes. */
+export const MAX_KEPT_CHAT_CHARS = 400_000
+/** An unanswered turn this old is not asked again as the phone comes back. */
+export const CHAT_RESUME_MS = 2 * MINUTE
+
 /** A request's body, unless a route says otherwise. */
 export const MAX_VOICE_BODY_BYTES = 64 * 1024
 

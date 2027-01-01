@@ -35,6 +35,7 @@ model Vault {
   permissionRequests   PermissionRequest[]
   permissionReviews    PermissionReview[]
   agentToolRules       AgentToolRule[]
+  voiceChats           VoiceChat[]
   memories             Memory[]
   skills               Skill[]
   sharedToolAccess     VaultToolAccess[]
@@ -234,10 +235,10 @@ model ApiToken {
   toolGroupAccess    ApiTokenToolGroupAccess[]
   folderLevels       FolderLevel[]
   permissionRequests PermissionRequest[]
-  memories           Memory[]                  @relation("MemoryToken")
-  groupMemories      Memory[]                  @relation("MemoryGroup")
-  privateSkills      Skill[]                   @relation("SkillToken")
-  groupSkills        Skill[]                   @relation("SkillGroup")
+  memories           Memory[]                   @relation("MemoryToken")
+  groupMemories      Memory[]                   @relation("MemoryGroup")
+  privateSkills      Skill[]                    @relation("SkillToken")
+  groupSkills        Skill[]                    @relation("SkillGroup")
   webFetchRules      WebFetchRule[]
   toolResults        ToolResult[]
   callRecords        CallRecord[]
@@ -748,6 +749,27 @@ model AgentToolRule {
   @@map("agent_tool_rule")
 }
 
+/// A plain chat of the owner's with a model, from the voice app
+/// (lib/core/voice/chat.ts): kept until they delete its conversation, so
+/// that it goes on in a later call and after a restart.
+model VoiceChat {
+  id        String   @id
+  vaultId   String   @map("vault_id")
+  vault     Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// The phone's id of the conversation, as a keyed hash under the vault's key.
+  voiceKey  String   @map("voice_key")
+  /// The conversation is at this chat, and not at another or at a session.
+  current   Boolean  @default(true)
+  /// Gateway, model, system prompt and what was said, as JSON, AES-256-GCM
+  /// under the vault's data key with "voice_chat:<id>" as associated data.
+  sealed    Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([vaultId, voiceKey])
+  @@map("voice_chat")
+}
+
 /// A note an assistant keeps for the owner through the gateway's memory
 /// tool (lib/core/memories.ts), or one the owner wrote. `private` ones are
 /// read only by the token that wrote them; `shared` ones by every token that
@@ -1187,12 +1209,12 @@ model McpServer {
   permissionRequests PermissionRequest[]
   spec               OpenApiSpec?
   wrapperSpec        WrapperSpec?
-  serviceSpec        ServiceSpec?            @relation("ServiceOwn")
+  serviceSpec        ServiceSpec?               @relation("ServiceOwn")
   servicePublication ServicePublication?
-  servicesHosted     ServiceSpec[]           @relation("ServiceHost")
-  registeredBy       ServiceSpec?            @relation("ServiceRegistered")
-  storageRoot        StorageRoot?            @relation("StorageOwn")
-  storageHosted      StorageRoot[]           @relation("StorageHost")
+  servicesHosted     ServiceSpec[]              @relation("ServiceHost")
+  registeredBy       ServiceSpec?               @relation("ServiceRegistered")
+  storageRoot        StorageRoot?               @relation("StorageOwn")
+  storageHosted      StorageRoot[]              @relation("StorageHost")
   storageEntries     StorageEntry[]
   storagePending     StoragePending[]
   authHeaders        ServerAuthHeader[]
@@ -1200,8 +1222,8 @@ model McpServer {
   secretScopes       SecretScope[]
   toolResults        ToolResult[]
   repoItems          RepoItem[]
-  exits              Exit[]                  @relation("ExitHost")
-  exitServices       Exit[]                  @relation("ExitService")
+  exits              Exit[]                     @relation("ExitHost")
+  exitServices       Exit[]                     @relation("ExitService")
   toolTiers          ToolTier[]
   agentToolRules     AgentToolRule[]
 

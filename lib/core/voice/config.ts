@@ -21,6 +21,7 @@ import {
   cleanLine,
   isKeyedKind,
   listsAsOf,
+  SPEECH_PATH,
   VOICE_KIND_INFO,
   VOICE_KINDS,
   voiceFamily,
@@ -105,7 +106,7 @@ export async function readVoiceProviders(
   return listOf(value?.providers, ProviderSchema).slice(0, MAX_VOICE_PROVIDERS)
 }
 
-function parsed(raw: string | null): unknown {
+export function parsed(raw: string | null): unknown {
   try {
     return raw ? JSON.parse(raw) : null
   } catch {
@@ -113,7 +114,7 @@ function parsed(raw: string | null): unknown {
   }
 }
 
-function listOf<T>(value: unknown, schema: z.ZodType<T>): T[] {
+export function listOf<T>(value: unknown, schema: z.ZodType<T>): T[] {
   return Array.isArray(value)
     ? value.flatMap((each) => {
         const read = schema.safeParse(each)
@@ -172,7 +173,10 @@ export function voiceConfigChanged(vaultId: string): void {
 }
 
 /** Runs one vault's changes in turn: each reads what the last one wrote. */
-async function inTurn<T>(ctx: VaultContext, run: () => Promise<T>): Promise<T> {
+export async function inTurn<T>(
+  ctx: VaultContext,
+  run: () => Promise<T>,
+): Promise<T> {
   const { writing } = shared()
   const before = writing.get(ctx.vaultId) ?? Promise.resolve()
   const mine = before.then(run, run)
@@ -218,7 +222,17 @@ const LOCAL_NAME = /(^|\.)(localhost|local|internal|intranet|lan|home|arpa)$/
  * An address the phone will send a key to: https, with no login in it, on
  * the public internet. PCP never requests it, so it looks nothing up.
  */
-export function checkVoiceUrl(input: string): string {
+export const checkVoiceUrl = (input: string): string =>
+  checkKeyUrl(input, { path: SPEECH_PATH, sender: "your phone" })
+
+/**
+ * The base of an address that `sender` sends one of the owner's keys to;
+ * `path` is the operation's own end, which is taken off.
+ */
+export function checkKeyUrl(
+  input: string,
+  { path: operation, sender }: { path: string; sender: "your phone" | "PCP" },
+): string {
   const trimmed = input.trim()
   let url: URL
 
@@ -232,7 +246,7 @@ export function checkVoiceUrl(input: string): string {
 
   if (url.protocol !== "https:") {
     throw invalid(
-      "The address must start with https://: your phone sends the key there.",
+      `The address must start with https://: ${sender} sends the key there.`,
     )
   }
 
@@ -252,11 +266,16 @@ export function checkVoiceUrl(input: string): string {
       : !host.includes(".") || LOCAL_NAME.test(host)
   ) {
     throw invalid(
-      "The address must be one your phone reaches from anywhere, not one on your own network.",
+      sender === "PCP"
+        ? "The address must be one on the public internet, not one on your own network."
+        : "The address must be one your phone reaches from anywhere, not one on your own network.",
     )
   }
 
-  const path = url.pathname.replace(/\/+$/, "").replace(/\/audio\/speech$/, "")
+  const whole = url.pathname.replace(/\/+$/, "")
+  const path = whole.endsWith(operation)
+    ? whole.slice(0, -operation.length)
+    : whole
   const base = `${url.origin}${path}`
 
   if (base.length > MAX_VOICE_URL_CHARS) {
@@ -266,7 +285,7 @@ export function checkVoiceUrl(input: string): string {
   return base
 }
 
-function checkName(input: string): string {
+export function checkName(input: string): string {
   const name = cleanLine(input, MAX_VOICE_NAME_CHARS)
   if (!name) {
     throw invalid(
@@ -425,8 +444,8 @@ export async function addVoiceProvider(
   }
 }
 
-/** Only one of the owner's text secrets is ever a voice key. */
-async function requireTextSecret(
+/** Only one of the owner's text secrets is ever a voice key, or a chat's. */
+export async function requireTextSecret(
   ctx: VaultContext,
   secretId: string,
 ): Promise<void> {

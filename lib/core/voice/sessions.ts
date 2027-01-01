@@ -34,6 +34,8 @@ import {
   noteTurnOf,
   type SessionRef,
 } from "./channel"
+import { readChatGateways } from "./chat-config"
+import { chatTarget } from "./chat-target"
 import { compactionIn, noticeCompaction } from "./compaction"
 import type { VoiceScope } from "./device-token"
 import { asVoiceError, fromOutcome, VoiceError } from "./errors"
@@ -293,11 +295,12 @@ const providerOf = (scope: VoiceScope, sessionId: string): string | null =>
  * owner did (`config_changed`, "sessions").
  */
 export async function sessionsAccessMark({
+  ctx,
   vaultId,
   tokenId,
-}: Pick<VoiceScope, "vaultId" | "tokenId">): Promise<string> {
+}: Pick<VoiceScope, "ctx" | "vaultId" | "tokenId">): Promise<string> {
   const level = { serverId: true, toolName: true, access: true } as const
-  const [servers, own, shared, services] = await Promise.all([
+  const [servers, own, shared, services, chats] = await Promise.all([
     db().mcpServer.findMany({
       where: { vaultId, kind: { not: "device" } },
       select: { id: true, enabled: true, _count: { select: { tools: true } } },
@@ -319,9 +322,17 @@ export async function sessionsAccessMark({
       select: { serverId: true, env: true },
       orderBy: { serverId: "asc" },
     }),
+    readChatGateways(ctx).then((gateways) =>
+      Promise.all(
+        gateways.map(async (gateway) => [
+          gateway,
+          (await chatTarget(ctx, gateway)).problem,
+        ]),
+      ),
+    ),
   ])
 
-  return sha256Hex(JSON.stringify([servers, own, shared, services]))
+  return sha256Hex(JSON.stringify([servers, own, shared, services, chats]))
 }
 
 /**

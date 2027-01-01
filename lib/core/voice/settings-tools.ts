@@ -6,18 +6,25 @@ import {
   type InnerTool,
   type ListedTool,
 } from "../tools/family"
-import { MAX_VOICE_ID_CHARS, MAX_VOICE_MODEL_CHARS } from "./limits"
+import { CHAT_KINDS } from "./chat-kinds"
+import {
+  MAX_CHAT_MODEL_CHARS,
+  MAX_VOICE_ID_CHARS,
+  MAX_VOICE_MODEL_CHARS,
+} from "./limits"
 import { VOICE_KINDS } from "./providers"
 
 /**
  * The tools of PCP Voice's own server (settings-server.ts): what the app
  * speaks with, read, and the model and voice of a provider that is there,
- * changed. A provider, its address, its key and the phones that get it have
+ * changed; and the same of the gateways its plain chats go to. A provider, its address, its key and the phones that get it have
  * no argument here: they are the owner's alone.
  */
 
 export const LIST_VOICES = "list_voices"
 export const CHANGE_VOICE = "change_voice"
+export const LIST_CHAT_MODELS = "list_chat_models"
+export const CHANGE_CHAT_MODEL = "change_chat_model"
 
 const provider = z.string().trim().min(1).max(200)
 
@@ -83,6 +90,34 @@ const CHANGED = z.object({
   in_use: Choice,
 })
 
+const CHATS_LISTED = z.object({
+  gateways: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      kind: z.enum(CHAT_KINDS),
+      ready: z.boolean(),
+      /** Why no chat can use it; null when one can. */
+      problem: z.string().nullable(),
+      /** What a chat starts with; null: the owner chooses one in the app. */
+      default_model: z.string().nullable(),
+    }),
+  ),
+  /** For the one gateway asked about. */
+  models: z
+    .array(Named.extend({ context_tokens: z.number().nullable() }))
+    .optional(),
+  models_problem: z.string().nullable().optional(),
+})
+
+const CHAT_CHANGED = z.object({
+  gateway: Named,
+  before: z.string().nullable(),
+  after: z.string().nullable(),
+})
+
+export type ChatsListed = z.infer<typeof CHATS_LISTED>
+export type ChatChanged = z.infer<typeof CHAT_CHANGED>
 export type VoicesListed = z.infer<typeof LISTED>
 export type VoiceChanged = z.infer<typeof CHANGED>
 
@@ -143,6 +178,52 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
         ),
       ],
       output: CHANGED,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    }),
+    defineInnerTool({
+      name: LIST_CHAT_MODELS,
+      title: "List chat gateways and models",
+      description:
+        "Lists the gateways the owner's plain voice chats in PCP Voice go to (a chat with a model alone, without any of PCP's tools), with the model each starts with and whether it is ready. Pass gateway for the models to choose from there, which PCP asks the gateway for. Read it before change_chat_model. Never a key, and nothing of what was said in a chat.",
+      input: z.object({
+        gateway: provider
+          .optional()
+          .describe(
+            "A chat gateway's id or name: answers that one, with the models to choose from.",
+          ),
+      }),
+      output: CHATS_LISTED,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    }),
+    defineInnerTool({
+      name: CHANGE_CHAT_MODEL,
+      title: "Change a chat gateway's model",
+      description:
+        "Changes the model a new plain voice chat in PCP Voice starts with at a gateway that is set up already (list_chat_models has their ids). Answers with the model before and after; pass the one before to take it back. A chat that was started keeps its model, and the owner can choose another in the app. Adding or removing a gateway, its name, address and key are the owner's alone, on Settings → Voice.",
+      input: z.object({
+        gateway: provider.describe(
+          "The chat gateway's name, which the owner reads when they are asked, or its id, from list_chat_models.",
+        ),
+        model: z
+          .string()
+          .min(1)
+          .max(MAX_CHAT_MODEL_CHARS)
+          .nullable()
+          .describe(
+            "The model's id at the gateway. null for none: the owner then chooses one in the app.",
+          ),
+      }),
+      output: CHAT_CHANGED,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

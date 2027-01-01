@@ -132,6 +132,22 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   answer or turn message (`phone_said`), never by a message or a released call
   of its own; `activity` tells the phone the session's status and its tools by
   name only, never an argument.
+  A plain chat (`voice/chat.ts`) is a call whose session is PCP itself: it asks
+  a model of a gateway the owner set up, by the rules of a voice provider
+  (`voice/chat-config.ts`, the vault's `voiceChats` setting: an address never
+  changed, an endpoint only by the owner's press, the key a use of its secret),
+  but that key is never a phone's: `voiceKeyForDevice` does not know it, and
+  `upstream.ts chatGatewayAccess` alone reads it. The model is sent the chat and
+  nothing else: no tools in the request, and no memory, skill, file, server or
+  name of the vault in its words; a chat never gets a way to call a tool. What
+  it writes is untrusted: reasoning and markdown are never said
+  (`voice/chat-text.ts`), links and code go through `show.ts`. Each turn ends in
+  something said or a `chat_error`, never silence, and an error carries a code,
+  never the gateway's words. A chat is the one conversation PCP stores
+  (`voice_chat`, sealed, `voice/chat-store.ts`): it goes with its conversation
+  (`voice/delete.ts`), with "Delete all chats" and with the vault, and no tool
+  reads one. An assistant may change a gateway's default model only
+  (`change_chat_model`).
   Channels, inboxes and waiting calls are memory only, bounded in
   `voice/limits.ts`, never stored, logged or exported; the one thing of a
   call that is kept is what any tool call keeps (the arguments of one that

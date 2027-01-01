@@ -6,6 +6,12 @@ import { List, ListRow, ListSection } from "@kaperkunde/ui/list"
 import { PageColumn, PageHeader } from "@kaperkunde/ui/page"
 import { LocalDate } from "@/components/local-date"
 import {
+  AddChatGateway,
+  ChatGatewayCard,
+  KeptChats,
+  UseEndpointForChats,
+} from "@/components/voice-chat-settings"
+import {
   AddVoiceProvider,
   CallSkills,
   UseEndpointForVoice,
@@ -13,6 +19,9 @@ import {
 } from "@/components/voice-settings"
 import { skillsFor } from "@/lib/core/skills"
 import { readCallSkills } from "@/lib/core/voice/call-skills"
+import { requireChatGateway } from "@/lib/core/voice/chat-config"
+import { chatModels } from "@/lib/core/voice/chat-models"
+import { chatOverview } from "@/lib/core/voice/chat-settings"
 import { orqModels } from "@/lib/core/voice/orq-models"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { voiceOverview } from "@/lib/core/voice/setup"
@@ -23,8 +32,8 @@ export const metadata: Metadata = { title: "Voice" }
 export const dynamic = "force-dynamic"
 
 /**
- * Settings → Voice: what PCP Voice speaks with, and which of the owner's
- * phones are handed its keys. The phone links here with `?use=<id>`: an API
+ * Settings → Voice: what PCP Voice speaks with, which of the owner's
+ * phones are handed its keys, and the gateways its plain chats go to. The phone links here with `?use=<id>`: an API
  * endpoint or a service of the owner's it could speak with.
  */
 export default async function VoiceSettingsPage({
@@ -33,9 +42,10 @@ export default async function VoiceSettingsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
   const ctx = await requireContext()
-  const [{ use }, overview, skills, callSkills] = await Promise.all([
+  const [{ use }, overview, chats, skills, callSkills] = await Promise.all([
     searchParams,
     voiceOverview(ctx),
+    chatOverview(ctx),
     skillsFor(ctx, null, null),
     readCallSkills(ctx),
   ])
@@ -80,8 +90,9 @@ export default async function VoiceSettingsPage({
 
       {voiceServer ? (
         <p className="px-1 text-[13px] leading-relaxed text-muted-foreground">
-          An assistant can change the model and voice of a provider here when
-          you ask it to, nothing else. It asks you first until you give{" "}
+          An assistant can change the model and voice of a provider here, and
+          the model of a chat gateway, when you ask it to, nothing else. It asks
+          you first until you give{" "}
           <Link href={`/servers/${voiceServer}`} className="underline">
             its tools
           </Link>{" "}
@@ -119,6 +130,49 @@ export default async function VoiceSettingsPage({
         secrets={secrets}
         wantedService={wantedService}
       />
+
+      {chats.gateways.map((gateway) => (
+        <ChatGatewayCard
+          key={gateway.id}
+          gateway={gateway}
+          // Not waited for, and the page does without.
+          models={
+            gateway.problem
+              ? null
+              : requireChatGateway(ctx, gateway.id)
+                  .then((one) => chatModels(ctx, one))
+                  .then(
+                    (models) => models.map(({ id, name }) => ({ id, name })),
+                    () => null,
+                  )
+          }
+        />
+      ))}
+
+      {chats.candidates.length > 0 ? (
+        <ListSection
+          title="API endpoints for chats"
+          description="These answer chats too. PCP then asks them for your plain chats; an assistant's levels for them do not count there."
+        >
+          <List as="ul">
+            {chats.candidates.map((candidate) => (
+              <UseEndpointForChats
+                key={`${candidate.id}${candidate.baseUrl}${candidate.secret.id}`}
+                candidate={candidate}
+              />
+            ))}
+          </List>
+        </ListSection>
+      ) : null}
+
+      <AddChatGateway
+        key={`chats${chats.gateways.length}`}
+        secrets={chats.secrets}
+      />
+
+      {chats.gateways.length > 0 || chats.kept > 0 ? (
+        <KeptChats kept={chats.kept} />
+      ) : null}
 
       <CallSkills
         skills={skills.map(({ id, name, description }) => ({

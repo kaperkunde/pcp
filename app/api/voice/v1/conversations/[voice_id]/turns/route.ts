@@ -8,6 +8,7 @@ import {
   turnNotSent,
   turnSent,
 } from "@/lib/core/voice/channel"
+import { chatTurn } from "@/lib/core/voice/chat"
 import { turnFiles } from "@/lib/core/voice/files"
 import { refuseWhileStopping } from "@/lib/core/voice/restart"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
@@ -27,6 +28,9 @@ export const POST = voiceRoute(
     refuseWhileStopping()
     watchApprovals()
     const channel = deviceChannel(scope.vaultId, scope.tokenId, voiceId)
+    const chat = await chatTurn(scope, channel, body)
+    if (chat) return { turn_id: body.turn_id, n: body.n, route: chat.route }
+
     const arrived = noteComing(channel, body)
     let posted: PostedTurn
 
