@@ -118,6 +118,9 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/session-join.ts`). Each session it goes to after its first gets a
   voice id of its own (`channel.ts moveCall`), so the one it left can say
   nothing more; that one is never stopped, and its requests stay on the phone.
+  A message of the owner's or of a join goes through `sessions.ts telling`, which
+  says when the session takes none (`takes_no_messages`); the service's refusal
+  decides that, never its state alone.
   Nothing said moves along unless the phone asks (`handover`), and a list
   never makes a request to the owner. A session that was only joined is never
   deleted or archived with the conversation: `voice/joined.ts` keeps a keyed

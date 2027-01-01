@@ -46,6 +46,7 @@ import {
   LIST_SESSIONS_TIMEOUT_MS,
   MAX_APPROVAL_LABEL_CHARS,
   MAX_LISTED_ENVIRONMENTS,
+  REFUSED_LOOK_WAIT_MS,
   START_LOOK_TIMEOUT_MS,
   START_SESSION_TIMEOUT_MS,
 } from "./limits"
@@ -1315,6 +1316,8 @@ export type Status = {
       options?: Array<{ label: string; description?: string | null }>
     }>
   } | null
+  /** What it waits on that its service cannot show or answer. */
+  pending_note?: string | null
 }
 
 const STATES = [
@@ -1607,7 +1610,8 @@ export async function answerPermissionPrompt(
  * A turn's message to a session that is not listening (contract 5.4). A
  * message already sent, or possibly sent, is never sent again; one that
  * only waits for the owner's answer is not sent yet, and one the service
- * answered with an error is tried again (callOnce).
+ * answered with an error is tried again (callOnce). Where the session takes
+ * none, the error says so (`telling`) and the turn waits for its next listen.
  */
 export async function sendTurn(
   scope: VoiceScope,
@@ -1615,8 +1619,101 @@ export async function sendTurn(
   message: string,
   provider: string | null = null,
 ): Promise<void> {
-  await callOnce(scope, provider, "send_message", {
-    session_id: sessionId,
-    message,
+  await telling(scope, sessionId, provider, async () => {
+    await callOnce(scope, provider, "send_message", {
+      session_id: sessionId,
+      message,
+    })
   })
+}
+
+/** The service said no to the message itself (the protocol's own codes). */
+const REFUSED = ["refused", "unsupported"]
+/** States in which a message that failed is not worth waiting for. */
+const UNREACHED = ["unknown", "stalled", "done"]
+
+/**
+ * Sends a session a message. Where it failed because the session takes none,
+ * that is the error: `takes_no_messages`, with the session's page, its state
+ * and what its service says of it. The service's refusal decides, never the
+ * state alone: a session whose state nobody can tell may well take one.
+ */
+export async function telling(
+  scope: VoiceScope,
+  sessionId: string,
+  provider: string | null,
+  send: () => Promise<void>,
+): Promise<void> {
+  try {
+    await send()
+  } catch (error) {
+    throw await whyNotTold(scope, sessionId, provider, error)
+  }
+}
+
+async function whyNotTold(
+  scope: VoiceScope,
+  sessionId: string,
+  provider: string | null,
+  error: unknown,
+): Promise<unknown> {
+  if (!(error instanceof VoiceError) || error.code !== "upstream") return error
+
+  const { server } = await requireProvider(scope, provider)
+  const seen = await look<Status>(
+    scope,
+    server,
+    "session_status",
+    { session_id: sessionId, events: 1, messages: 0 },
+    REFUSED_LOOK_WAIT_MS,
+  )
+  const status = "value" in seen ? seen.value : null
+  const state = text(status?.state, 40)
+  const refused = REFUSED.includes(error.serviceCode ?? "")
+
+  if (!refused && !UNREACHED.includes(state ?? "")) return error
+
+  return new VoiceError(
+    "takes_no_messages",
+    "The session takes no messages now.",
+    {
+      session_id: sessionId,
+      url: await pageFor(scope, server, sessionId, status?.session?.url),
+      state: state && STATES.includes(state) ? state : "unknown",
+      // Untrusted words, for the owner to read.
+      note: text(status?.pending_note) || text(error.message) || null,
+    },
+  )
+}
+
+/** Where the owner opens a session: not every service says it in its status. */
+async function pageFor(
+  scope: VoiceScope,
+  server: GatewayServer,
+  sessionId: string,
+  said: unknown,
+): Promise<string | null> {
+  const calls = channelsOf(scope.vaultId).filter(
+    (channel) => channel.deviceTokenId === scope.tokenId,
+  )
+  let url =
+    text(said, 2000) ||
+    (calls.map(({ pages }) => pages.get(sessionId)).find(Boolean) ?? null)
+
+  if (!url && has(server, "get_session")) {
+    const seen = await look<{ session?: { url?: unknown } }>(
+      scope,
+      server,
+      "get_session",
+      { session_id: sessionId },
+      REFUSED_LOOK_WAIT_MS,
+    )
+    url = "value" in seen ? text(seen.value.session?.url, 2000) : null
+
+    for (const channel of calls) {
+      if (channel.sessionId === sessionId) notePage(channel, sessionId, url)
+    }
+  }
+
+  return url && /^https:\/\//i.test(url) ? url : null
 }

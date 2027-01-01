@@ -240,6 +240,8 @@ export const MAX_CALL_SKILLS = 5
  */
 export const COMPACTION_CHECK_EVERY_MS = 15 * SECOND
 export const COMPACTION_CHECK_WAIT_MS = 1_500
+/** How long each look at a session that refused a message may take. */
+export const REFUSED_LOOK_WAIT_MS = 3 * SECOND
 
 /** The name of a permission request on the phone. */
 export const MAX_APPROVAL_LABEL_CHARS = 60

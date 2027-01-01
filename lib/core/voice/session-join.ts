@@ -25,6 +25,7 @@ import {
   runsFreely,
   startTakes,
   statusOf,
+  telling,
   text,
 } from "./sessions"
 
@@ -49,6 +50,8 @@ export type Joined = {
   title: string
   /** What it was doing as the call came. */
   state: string
+  /** What its service says it waits on, untrusted; null for nothing. */
+  note: string | null
 }
 
 /** Whether this call's own start made that session. */
@@ -74,6 +77,7 @@ export async function joinSession(
     session_id: sessionId,
     title: text(status.session?.title, 200) ?? "",
     state: text(status.state, 40) ?? "unknown",
+    note: text(status.pending_note) || null,
   }
 
   // Asked again, or the session the call is at: it knows.
@@ -128,15 +132,17 @@ export async function joinSession(
       leg,
       async () => {
         if (leg.guest) await noteJoined(scope.ctx, input.voiceId, sessionId)
-        await answerCall(
-          scope,
-          server.id,
-          `join\n${sessionId}\n${leg.speakerId}`,
-          "send_message",
-          async () => ({
-            session_id: sessionId,
-            message: joinTask(leg.task!),
-          }),
+        await telling(scope, sessionId, server.id, () =>
+          answerCall(
+            scope,
+            server.id,
+            `join\n${sessionId}\n${leg.speakerId}`,
+            "send_message",
+            async () => ({
+              session_id: sessionId,
+              message: joinTask(leg.task!),
+            }),
+          ),
         )
       },
       () => sessionId,
