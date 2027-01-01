@@ -73,7 +73,9 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   `service_change` request showing the image it runs and the one it would
   (the newest of its source tag, or a digest it names in the same
   repository), both by digest, applied only to the definition as it was
-  (`basis`); never for a built one. It proposes other ports, variables,
+  (`basis`); never for a built one. An update that does not come up healthy,
+  the owner's own too, puts the image that ran and the definition back
+  (`upstream.ts remakeOrUndo`). It proposes other ports, variables,
   secrets (stored ones, by name), volumes and folders for a service that runs through
   `change_service` (`services/changes.ts`): a `service_change` request that
   shows each now and after and is made by `upstream.ts changeService` alone,

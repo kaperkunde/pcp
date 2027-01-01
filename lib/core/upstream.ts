@@ -116,6 +116,7 @@ import {
   publishedWords,
   KeptFailedLaunch,
   recreateServiceOn,
+  runningImage,
   relaunchFailedOn,
   saveFailedService,
   removeServiceOn,
@@ -128,7 +129,7 @@ import {
   statusWords,
   stoppedServiceMessage,
   syncServiceTools,
-  updateServiceOn,
+  updatedDefinition,
   writeServiceDefinition,
   type LaunchResult,
   type LoadedService,
@@ -144,6 +145,7 @@ import { newerImageOn, type NewerImage } from "./services/updates"
 import {
   changeLog,
   checkChoice,
+  failedReason,
   holdImage,
   lookForImage,
   readUpdates,
@@ -152,6 +154,7 @@ import {
   sameChoice,
   writeChoice,
   type HeldImage,
+  type UpdateRecord,
 } from "./services/auto-updates"
 import {
   requireBasis,
@@ -5791,8 +5794,10 @@ async function remakeService(
 
 /**
  * A new image pinned and the container made again (services.ts
- * updateServiceOn): the newest of the definition's source, the image an
+ * updatedDefinition): the newest of the definition's source, the image an
  * approved proposal names, or for one built from a repository, a commit.
+ * One that does not come up healthy is taken back: the image that ran runs
+ * again and the definition is as it was, as with an automatic update.
  */
 export async function updateService(
   ctx: VaultContext,
@@ -5801,36 +5806,75 @@ export async function updateService(
   choice: ServiceUpdateChoice = {},
 ): Promise<{ status: ServiceStatus; image: string; changed: boolean }> {
   return serviceTurn(id, async () => {
-    const loaded = await loadService(ctx, id)
-    const from = loaded.definition.image ?? ""
-    const record = (to: string, outcome: "updated" | "failed") =>
+    const before = await loadService(ctx, id)
+    const pinned = before.definition.image ?? ""
+    const access = await requireAccess(ctx, before, {
+      ...options,
+      byOwner: true,
+      bindGenerated: true,
+    })
+    const definition = await updatedDefinition(before, access, choice)
+    const changed = definition !== before.definition
+    const ran = await runningImage(before, access)
+    const from = ran ?? pinned
+    const record = (
+      to: string,
+      outcome: UpdateRecord["outcome"],
+      failure?: string,
+    ) =>
       to === from
         ? undefined
-        : recordOwnUpdate(ctx, id, {
-            from,
-            to,
-            by: choice.basis === undefined ? "owner" : "request",
-            outcome,
-          }).catch((error) =>
+        : recordOwnUpdate(
+            ctx,
+            id,
+            {
+              from,
+              to,
+              by: choice.basis === undefined ? "owner" : "request",
+              outcome,
+            },
+            failure,
+          ).catch((error) =>
             console.error("[services] could not note an update", error),
           )
 
+    // The same image again: there is no other to go back to.
+    if (!changed && from === pinned) {
+      const status = await recreateServiceOn(before, access)
+      // One built there and gone since was built again, and pinned.
+      const image = before.definition.image ?? ""
+      await record(image, "updated")
+      return { status, image, changed: image !== pinned }
+    }
+
+    if (!changed) {
+      // Pinned by another service's update: had before anything is touched.
+      await haveImage(before, access)
+      await lookAtFolders(before, access)
+    }
+
     try {
-      const made = await updateServiceOn(
-        loaded,
-        await requireAccess(ctx, loaded, {
-          ...options,
-          byOwner: true,
-          bindGenerated: true,
-        }),
-        choice,
+      const { status, image } = await remakeOrUndo(
+        ctx,
+        before,
+        async () => {
+          if (changed) {
+            await writeServiceDefinition(ctx, id, definition)
+          }
+        },
+        options,
+        from,
       )
-      await record(made.image, "updated")
-      return made
+      await record(image, "updated")
+      return { status, image, changed: changed || image !== pinned }
     } catch (error) {
-      // Only one that got as far as the container: the image is pinned.
-      const now = await loadService(ctx, id).catch(() => null)
-      await record(now?.definition.image ?? from, "failed")
+      if (error instanceof ChangeUndone) {
+        await record(
+          definition.image ?? "",
+          error.restored ? "restored" : "failed",
+          error.message,
+        )
+      }
       throw error
     }
   })
@@ -6011,9 +6055,7 @@ async function lookAndUpdate(
       const held = holdImage(now.log, {
         image: to,
         kind: "failed",
-        reason: error.restored
-          ? "It did not come up healthy, so PCP put the image from before back. PCP does not try it again by itself."
-          : "It did not come up healthy, and the image from before did not either: look at the service.",
+        reason: failedReason(error.restored),
         detail: error.message,
       })
       await changeLog(ctx, id, (log) => ({
@@ -6426,10 +6468,9 @@ class ChangeUndone extends PcpError {
 }
 
 /**
- * Writes a change of a service and makes its container again with it. When
- * it does not come up, what the service had is written back and its
- * container made again from that (and left stopped if it was): the error
- * says what went wrong and whether the service runs as before.
+ * Writes a change of a service and makes its container again with it, once
+ * what it has now can be had again; taken back when it does not come up
+ * (remakeOrUndo).
  */
 async function changeAndRemake(
   ctx: VaultContext,
@@ -6439,12 +6480,33 @@ async function changeAndRemake(
   /** The folders it is to have; left out when they stay. */
   folders: ServiceFolders = before.folders,
 ): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
-  const { id } = before.server
-
   // What can fail before the running container is touched does so here.
   const access = await requireAccess(ctx, before, options)
   await haveImage(before, access)
   await lookAtFolders({ ...before, folders }, access)
+
+  return remakeOrUndo(ctx, before, write, options)
+}
+
+/**
+ * Writes a change and makes the container again with it. When it does not
+ * come up, what the service had is written back and its container made
+ * again from that (and left stopped if it was): the error says what went
+ * wrong and whether the service runs as before.
+ */
+async function remakeOrUndo(
+  ctx: VaultContext,
+  before: LoadedService,
+  write: () => Promise<void>,
+  options: ServiceOptions,
+  /** The image it ran, where that is not the one its definition pins. */
+  ran = before.definition.image,
+): Promise<{
+  status: ServiceStatus
+  publish: LoadedService["publish"]
+  image: string
+}> {
+  const { id } = before.server
 
   const remake = async (loaded: LoadedService, published = loaded.publish) =>
     recreateServiceOn(
@@ -6467,7 +6529,11 @@ async function changeAndRemake(
       ctx,
       await generatedSecretsOf(ctx, before.env),
     ).catch(() => {})
-    return { status, publish: made.publish }
+    return {
+      status,
+      publish: made.publish,
+      image: made.definition.image ?? "",
+    }
   } catch (error) {
     const failed = error instanceof Error ? error.message : String(error)
     let outcome: string
@@ -6476,6 +6542,7 @@ async function changeAndRemake(
     try {
       await restoreService(before)
       const again = await loadService(ctx, id)
+      again.definition = { ...again.definition, image: ran }
       await remake(again, made?.publish)
 
       if (before.intent === "stopped") {
