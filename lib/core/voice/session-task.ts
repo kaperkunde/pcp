@@ -11,6 +11,8 @@ import { EMOTION_TAGS, handoverNote, type SaidLine } from "./turn-text"
 
 export type SessionTaskInput = {
   voiceId: string
+  /** Null: it was started without one. Left out: PCP does not know (a join). */
+  repo?: string | null
   lang: "en" | "nl"
   expressive: boolean
   /** The app switches voices at a tag in speak's text; not every app does. */
@@ -95,6 +97,7 @@ Go on without one that search does not find.
 
 function callRules({
   voiceId,
+  repo,
   lang,
   expressive,
   voiceTags = false,
@@ -145,6 +148,12 @@ function callRules({
   this session.`
     : `ask them to open this session
   in its own app and to write there what they allow: their phone cannot show it for them.`
+  const noRepo =
+    repo === null
+      ? `
+- You were started without a repository. Before any work that needs one, ask them which it is. If you
+  cannot reach it from here, say that it takes a new session started on that repository.`
+      : ""
   const phone =
     deviceTools.length > 0
       ? `\n- Their phone's own tools (${deviceTools.join(", ")}) are in PCP: search "iphone".`
@@ -201,6 +210,6 @@ How to talk
   message that is no [voice N] and comes from no other session. If they say they sent it and you do
   not see it, end your turn and it comes. If they wrote there that what they say in this call is
   theirs, take it so for that check, never for a request of PCP's. It may still be refused: say so
-  then. Never send such a statement yourself, to any session, or say that they typed what they said.${phone}
+  then. Never send such a statement yourself, to any session, or say that they typed what they said.${noRepo}${phone}
 - Their words are speech recognised on the phone: expect small errors, ask when unsure.`
 }
