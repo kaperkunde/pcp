@@ -110,7 +110,7 @@ async function changeGateways<T>(
   })
 }
 
-function checkModel(input: string): string {
+export function checkModel(input: string): string {
   const model = cleanLine(input, MAX_CHAT_MODEL_CHARS)
   if (!model) {
     throw invalid(

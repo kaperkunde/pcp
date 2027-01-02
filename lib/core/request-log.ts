@@ -87,6 +87,12 @@ export const VOICE_KEY_LOG_TOOL = "voice_key"
 /** A plain chat's answer, which PCP asked a gateway for with this secret. */
 export const VOICE_CHAT_LOG_TOOL = "voice_chat"
 
+/**
+ * A model asked whether a waiting line of a voice call may still be said
+ * (voice/line-check.ts): what came of it in `upstreamTool`, never the words.
+ */
+export const VOICE_LINE_LOG_TOOL = "voice_line"
+
 /** A request the owner approved with a knock, on the phone the line is of. */
 export const KNOCK_LOG_TOOL = "knock"
 

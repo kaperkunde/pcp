@@ -10,11 +10,11 @@ import { watchApprovals } from "../voice/approvals"
 import {
   hold,
   holdBack,
-  type HeldBack,
   interruptSays,
   listensAfterHeld,
   noteKeptTold,
   noteWorking,
+  passLine,
   pageOf,
   phoneState,
   show,
@@ -27,6 +27,8 @@ import {
   takeUnread,
   turnsArrived,
   waitSpoken,
+  whileChecking,
+  wordsBefore,
   type Channel,
   type SayOption,
   type Shown,
@@ -34,6 +36,7 @@ import {
 } from "../voice/channel"
 import { VoiceError } from "../voice/errors"
 import { VOICE_ID } from "../voice/ids"
+import { checkLine } from "../voice/line-check"
 import {
   DEFAULT_HOLD_SECONDS,
   KEPT_LINE_AFTER_MS,
@@ -48,6 +51,7 @@ import {
   cleanSpoken,
   heldBackNote,
   REPLY_DUE,
+  stillSpokenNote,
   turnsText,
 } from "../voice/turn-text"
 import { SESSION_TURN, sessionTurn, type KeptTurn } from "../voice/turns"
@@ -156,6 +160,12 @@ const shared = {
     .describe(
       "Only when your line was not said, since they had said more than you had read: answer both in one line, now. Their words are in turns, or where this says.",
     ),
+  still_spoken: z
+    .string()
+    .optional()
+    .describe(
+      "Only when they had said more than you had read, and your line still fits and is said all the same, perhaps cut or put to fit: what is said, and what is left for you to answer.",
+    ),
   rules: z
     .string()
     .optional()
@@ -223,7 +233,8 @@ export function registerVoiceTools(
   /**
    * Whether the owner said more than the session had read as it wrote this
    * line: it is then not said, and the answer has those words, or says which
-   * message or other answer does.
+   * message or other answer does. Unless a model finds that it still fits
+   * them (line-check.ts): then `say` is what is said of it.
    */
   const heldBack = async (
     channel: Channel,
@@ -231,7 +242,11 @@ export function registerVoiceTools(
     line: Parameters<typeof holdBack>[1],
     seen: number | undefined,
     signal: AbortSignal | undefined,
-  ): Promise<{ turns: KeptTurn[]; note: string } | null> => {
+  ): Promise<{
+    turns: KeptTurn[]
+    note: string
+    say?: { text: string; knows_turn: number }
+  } | null> => {
     // Only then: a listen called with it would else take the turns first.
     if (channel.coming.size > 0) {
       await turnsArrived(channel)
@@ -240,7 +255,39 @@ export function registerVoiceTools(
     // Nobody would read what it is handed.
     if (signal?.aborted) return null
 
-    const held: HeldBack | null = holdBack(channel, line, seen ?? null)
+    const { kind, text, working } = line.input
+    const before =
+      kind === "speak" && !working ? wordsBefore(channel, seen ?? null) : null
+    const verdict =
+      before &&
+      (await whileChecking(channel, () =>
+        checkLine({ ctx: scope.ctx, tokenId: scope.tokenId }, channel, {
+          answer: text,
+          turns: before.map(({ turn }) => turn),
+        }),
+      ))
+    if (verdict) {
+      stillSpeaker(channel, id)
+      if (signal?.aborted) return null
+    }
+    const changed = verdict?.outcome === "dropped"
+
+    if (before && verdict && !changed && verdict.outcome !== "unsure") {
+      const passed = passLine(channel, before, seen ?? null)
+      if (passed) {
+        const said = "text" in verdict ? verdict.text : text
+        return {
+          turns: passed.turns,
+          note: stillSpokenNote(passed, { text: said, how: verdict.outcome }),
+          say: { text: said, knows_turn: passed.through },
+        }
+      }
+    }
+
+    const held = holdBack(channel, line, seen ?? null, {
+      checked: verdict && before ? before : [],
+      changed,
+    })
 
     return (
       held && {
@@ -249,7 +296,8 @@ export function registerVoiceTools(
           through: held.through,
           messages: held.messages,
           answered: held.answered,
-          keptMs: line.input.working ? null : KEPT_LINE_AFTER_MS,
+          keptMs: working || changed ? null : KEPT_LINE_AFTER_MS,
+          changed,
         }),
       }
     )
@@ -304,7 +352,7 @@ export function registerVoiceTools(
   register({
     name: "speak",
     title: "Speak to the owner's phone",
-    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. If they had said more than you had read, nothing is said and not_spoken tells you so: answer all of it in one line. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
+    description: `Speak to the owner's phone during a voice call: what you pass as text is read aloud to them (nothing else you write reaches them). Keep it to one or two short, casual sentences, no lists, no markdown but a link, [label](https://…), of which only the label is read. show puts links and rich text on the phone's screen instead, unspoken, where its app can (shown says whether it did): use it for anything to open or read. Whenever what they asked takes more than a moment, use it at once, before any other tool, with working: true: one short, natural line about what you do next, in words of what they asked ("I'll look for Anna's mail about Friday"), never a stock phrase such as "one moment" or "let me check". Stay silent for a couple of seconds and their phone may say a line in your place; phone_said then tells you. status is a line shown on the phone while work goes on. The answer carries what they said since (turns), and whether the phone is connected. If they had said more than you had read, nothing is said and not_spoken tells you so: answer all of it in one line. Or the line still fits and is said all the same, and still_spoken tells you what is left to answer. To hear their reply, call listen next. Pass wait "spoken" to hold until they heard it or interrupted.`,
     input: z
       .object({
         voice_id: voiceId,
@@ -462,7 +510,7 @@ export function registerVoiceTools(
             )
           : null
 
-        if (held) {
+        if (held && !held.say) {
           return answerWith(
             channel,
             {
@@ -479,7 +527,8 @@ export function registerVoiceTools(
           )
         }
 
-        const said = text || status ? speak(channel, line) : null
+        const said =
+          text || status ? speak(channel, { ...line, ...held?.say }) : null
         if (!said && args.interrupt) interruptSays(channel)
         const shown = content
           ? show(channel, content, said?.sayId ?? null)
@@ -517,12 +566,20 @@ export function registerVoiceTools(
             queued: said?.queued ?? 0,
             spoken,
             shown,
+            ...(held ? { still_spoken: held.note } : {}),
           },
           // A client that went away while it waited would never read them.
           ctx.signal?.aborted
             ? []
-            : takeTurns(channel).map((each) => each.turn),
-          [...(note ? [note] : []), ...shownNote(channel, shown)].join(" "),
+            : [
+                ...(held?.turns ?? []),
+                ...takeTurns(channel).map((each) => each.turn),
+              ],
+          [
+            ...(held ? [held.note] : []),
+            ...(note ? [note] : []),
+            ...shownNote(channel, shown),
+          ].join(" "),
           !ctx.signal?.aborted,
         )
       } catch (error) {

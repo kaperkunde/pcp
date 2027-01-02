@@ -44,6 +44,11 @@ export const KEPT_LINE_AFTER_MS = 10 * SECOND
  * begun, crossed it on the way.
  */
 export const CROSSED_LINE_MS = 5 * SECOND
+/**
+ * How long a model may take to say whether a waiting line still fits
+ * (line-check.ts): the owner waits for it, so a late answer is none.
+ */
+export const LINE_CHECK_MS = 0.9 * SECOND
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND

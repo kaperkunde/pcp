@@ -6,7 +6,7 @@ import { Suspense, use, useActionState, useState } from "react"
 import { Badge } from "@kaperkunde/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@kaperkunde/ui/card"
 import { FormError, FormNote } from "@kaperkunde/ui/form-status"
-import { Input } from "@kaperkunde/ui/input"
+import { Input, Select } from "@kaperkunde/ui/input"
 import { Field } from "@kaperkunde/ui/label"
 import { ListRow } from "@kaperkunde/ui/list"
 import { SegmentedControl } from "@kaperkunde/ui/segmented-control"
@@ -15,12 +15,14 @@ import { SecretPicker } from "@/components/secret-picker"
 import {
   addChatGatewayAction,
   changeChatGatewayAction,
+  changeLinesAction,
   type ChatResult,
   deleteChatsAction,
   removeChatGatewayAction,
   useEndpointForChatsAction as addEndpoint,
 } from "@/lib/actions/voice-chats"
 import { CHAT_KIND_INFO, type KeyedChatKind } from "@/lib/core/voice/chat-kinds"
+import { MAX_BAR, MIN_BAR } from "@/lib/core/voice/line-bars"
 import type { ChatOverview } from "@/lib/core/voice/chat-settings"
 
 const IDLE: ChatResult = { status: "idle" }
@@ -318,6 +320,137 @@ export function AddChatGateway({
           </Field>
           <div className="flex flex-wrap items-center gap-2">
             <SubmitButton>Add</SubmitButton>
+            <Status state={state} />
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+const OUTCOMES: Record<string, string> = {
+  kept: "said as it was",
+  trimmed: "said shorter",
+  adapted: "said a little differently",
+  dropped: "not said",
+  unsure: "not certain",
+  timeout: "too late",
+  failed: "failed",
+}
+
+function Outcomes({
+  outcomes,
+}: {
+  outcomes: Promise<Partial<Record<string, number>>>
+}) {
+  const counts = Object.entries(use(outcomes))
+
+  return (
+    <p className="text-xs text-muted-foreground">
+      {counts.length === 0
+        ? "Nothing was checked yet."
+        : `The last checks: ${counts.map(([outcome, times]) => `${times} ${OUTCOMES[outcome] ?? outcome}`).join(", ")}.`}
+    </p>
+  )
+}
+
+const percent = (bar: number) => String(Math.round(bar * 100))
+
+/** Who decides about an answer that waits while the owner says more. */
+export function LineCheck({
+  lines,
+  gateways,
+  outcomes,
+}: {
+  lines: ChatOverview["lines"]
+  gateways: Array<{ id: string; name: string }>
+  outcomes: Promise<Partial<Record<string, number>>> | null
+}) {
+  const [state, action] = useActionState(changeLinesAction, IDLE)
+  const bounds = {
+    type: "number",
+    min: MIN_BAR * 100,
+    max: MAX_BAR * 100,
+    required: true,
+  } as const
+  const chosen = gateways.some(({ id }) => id === lines.check?.gatewayId)
+    ? lines.check!.gatewayId
+    : ""
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>When you add something in a call</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form
+          action={action}
+          onReset={(event) => event.preventDefault()}
+          className="flex flex-col gap-4"
+          aria-label="When you add something in a call"
+        >
+          <p className="text-[13px] leading-relaxed text-muted-foreground">
+            If you say more while an answer waits, your phone decides whether
+            that answer is still right. Where it is not certain, a small, fast
+            model can: it gets the waiting answer and what you said before and
+            after it, and lets it be said, shortens it, or gives it back to the
+            assistant. Without one, the assistant answers anew.
+          </p>
+          <Field label="Ask a model at" htmlFor="lines-gateway">
+            <Select
+              id="lines-gateway"
+              name="gateway"
+              defaultValue={chosen}
+              key={chosen}
+            >
+              <option value="">No model</option>
+              {gateways.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
+            label="Fast model"
+            htmlFor="lines-model"
+            hint="As the gateway names it. One that answers in under a second: a later answer is not waited for."
+          >
+            <Input
+              id="lines-model"
+              name="model"
+              defaultValue={lines.check?.model ?? ""}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+          <Field
+            label="Your phone decides from (%)"
+            htmlFor="lines-phone-bar"
+            hint="How certain it has to be."
+          >
+            <Input
+              id="lines-phone-bar"
+              name="phoneBar"
+              defaultValue={percent(lines.phoneBar)}
+              {...bounds}
+            />
+          </Field>
+          <Field label="The model decides from (%)" htmlFor="lines-model-bar">
+            <Input
+              id="lines-model-bar"
+              name="modelBar"
+              defaultValue={percent(lines.modelBar)}
+              {...bounds}
+            />
+          </Field>
+          {outcomes ? (
+            <Suspense>
+              <Outcomes outcomes={outcomes} />
+            </Suspense>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <SubmitButton variant="secondary">Save</SubmitButton>
             <Status state={state} />
           </div>
         </form>

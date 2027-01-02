@@ -238,6 +238,13 @@ describe("an assistant's tools", () => {
           default_model: null,
         },
       ],
+      waiting_lines: {
+        gateway: null,
+        model: null,
+        phone_bar: 0.95,
+        model_bar: 0.8,
+        outcomes: {},
+      },
       models: [{ id: "m1", name: "m1", context_tokens: 4_096 }],
       models_problem: null,
     })
@@ -251,6 +258,18 @@ describe("an assistant's tools", () => {
     })
     await run("change_chat_model", { gateway: id, model: null })
     expect((await requireChatGateway(ctx, id)).defaultModel).toBeUndefined()
+  })
+
+  it("change how certain a check has to be, and never who is asked", async () => {
+    const changed = await run("change_line_bars", { model_bar: 0.9 })
+    expect(changed.structuredContent).toEqual({
+      before: { phone_bar: 0.95, model_bar: 0.8 },
+      after: { phone_bar: 0.95, model_bar: 0.9 },
+    })
+    for (const args of [{}, { phone_bar: 0.2 }, { phone_bar: 1, model: "m" }]) {
+      const refused = await run("change_line_bars", args)
+      expect(refused.isError, JSON.stringify(args)).toBe(true)
+    }
   })
 
   it("take no address, key or name, and say which gateways there are", async () => {

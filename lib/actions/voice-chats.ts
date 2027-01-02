@@ -13,6 +13,7 @@ import {
 } from "@/lib/core/voice/chat-config"
 import { isKeyedChatKind } from "@/lib/core/voice/chat-kinds"
 import { chatEndpoints } from "@/lib/core/voice/chat-target"
+import { changeLineBars, chooseLineModel } from "@/lib/core/voice/line-config"
 import { type ActionState, field, guarded } from "@/lib/server/action-state"
 import { requireContext } from "@/lib/server/session"
 
@@ -104,6 +105,24 @@ export async function changeChatGatewayAction(
       name: field(formData, "name"),
       defaultModel: field(formData, "model"),
     })
+    return "Saved."
+  })
+}
+
+/** Who decides about a line that waits while the owner says more. */
+export async function changeLinesAction(
+  _previous: ChatResult,
+  formData: FormData,
+): Promise<ChatResult> {
+  const ctx = await requireContext()
+
+  return acted(async () => {
+    const gatewayId = field(formData, "gateway")
+    await changeLineBars(ctx, {
+      phoneBar: Number(field(formData, "phoneBar")) / 100,
+      modelBar: Number(field(formData, "modelBar")) / 100,
+    })
+    await chooseLineModel(ctx, { gatewayId, model: field(formData, "model") })
     return "Saved."
   })
 }

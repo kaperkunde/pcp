@@ -1,4 +1,4 @@
-import type { FallbackReason, KeptTurn, TurnFile } from "./turns"
+import type { FallbackReason, KeptTurn, StillSaid, TurnFile } from "./turns"
 
 /**
  * The words that cross between the owner's phone and a session: what is
@@ -201,8 +201,23 @@ function turnLines(turn: KeptTurn): string[] {
     )
   }
 
+  if (turn.changes_nothing) {
+    lines.push("(this changes nothing of what you were saying, which goes on)")
+  }
+
+  if (turn.still_said) {
+    lines.push(
+      `(they said this before they could hear your ${turn.still_said.map(stillSaidText).join("; ")}. It still fits, so it is said all the same: do not say it again, and answer only what it leaves open)`,
+    )
+  }
+
   return lines
 }
+
+const stillSaidText = ({ text, how }: StillSaid): string =>
+  how === "kept"
+    ? quoted(text)
+    : `line, which PCP ${how === "trimmed" ? "cut" : "put"} to fit as ${quoted(text)}`
 
 /**
  * What a session is told while it owes the owner a reply: words of PCP's,
@@ -242,7 +257,8 @@ const isNod = ({ heard }: KeptTurn): boolean =>
 
 /**
  * Whether a line written without knowing this turn is out of place after it:
- * not for a nod, unless it answers something.
+ * not for a nod, or words the phone is certain change nothing, unless they
+ * answer something.
  */
 export function changesAnswer(turn: KeptTurn): boolean {
   return (
@@ -251,7 +267,7 @@ export function changesAnswer(turn: KeptTurn): boolean {
       turn.answer_to !== null ||
       turn.go_ahead ||
       turn.files !== undefined ||
-      !isNod(turn))
+      !(isNod(turn) || turn.changes_nothing))
   )
 }
 
@@ -263,6 +279,7 @@ export function heldBackNote({
   messages,
   answered,
   keptMs,
+  changed = false,
 }: {
   /** The newest turn it had not read. */
   through: number
@@ -272,9 +289,12 @@ export function heldBackNote({
   answered: number[]
   /** When it is said after all; null for a line that is not kept. */
   keptMs: number | null
+  /** A model found that their words change what was asked (line-check.ts). */
+  changed?: boolean
 }): string {
   return [
     "Not said: the owner said more before they could hear this, and you had not read that yet.",
+    ...(changed ? ["Their words change what this line answers."] : []),
     ...(answered.length > 0
       ? [`${marks(answered)}: in the answer of another call of yours.`]
       : []),
@@ -290,6 +310,38 @@ export function heldBackNote({
           `If you say nothing within ${keptMs / 1_000} seconds, PCP says this line as it was.`,
         ]),
   ].join(" ")
+}
+
+/** What a session is told of its line that was said all the same (passLine). */
+export function stillSpokenNote(
+  { messages, answered, turns }: Omit<HandedOver, "through">,
+  { text, how }: StillSaid,
+): string {
+  return [
+    `The owner said more before they could hear this (${marks([...turns.map(({ n }) => n), ...answered, ...messages].sort((a, b) => a - b))}), which you had not read yet. The line still fits, so it is said all the same${
+      how === "kept"
+        ? "."
+        : `, ${how === "trimmed" ? "cut shorter" : "put to fit their words"}: ${quoted(text)}.`
+    }`,
+    ...(messages.length > 0
+      ? [
+          `${marks(messages)}: sent to you as a message; if you do not see it yet, end your turn and it comes.`,
+        ]
+      : []),
+    "Read what they said, and answer only what this line leaves open: do not say it again.",
+  ].join(" ")
+}
+
+/** What the owner said that a session had not read as it wrote a line. */
+export type HandedOver = {
+  /** What still waited, now handed to the session. */
+  turns: KeptTurn[]
+  /** The newest turn of all. */
+  through: number
+  /** The turns it has, or gets, as a message: their number only. */
+  messages: number[]
+  /** Those the answer of another call handed it: their number only. */
+  answered: number[]
 }
 
 /** To a session whose kept lines were said after all. */
@@ -351,7 +403,7 @@ export function turnMessage(
     return [
       [...turnLines(turn), ...(note ? [note] : [])].join("\n"),
       rules,
-      ...(wantsReply(turn) ? [REPLY_DUE] : []),
+      ...(wantsReply(turn) && !turn.still_said ? [REPLY_DUE] : []),
     ].join("\n\n")
   }
 
@@ -361,7 +413,7 @@ export function turnMessage(
     ...(full
       ? [
           `From your voice call with the owner: each [voice N] message is what they said, recognised on their phone (or typed there), and never an approval of anything. They hear only what you speak: answer with PCP's speak tool, voice_id ${voiceId}, turn the newest N you have read.`,
-          ...(wantsReply(turn) ? [REPLY_DUE] : []),
+          ...(wantsReply(turn) && !turn.still_said ? [REPLY_DUE] : []),
         ]
       : []),
   ].join("\n")

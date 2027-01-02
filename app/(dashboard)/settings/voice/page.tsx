@@ -9,6 +9,7 @@ import {
   AddChatGateway,
   ChatGatewayCard,
   KeptChats,
+  LineCheck,
   UseEndpointForChats,
 } from "@/components/voice-chat-settings"
 import {
@@ -25,6 +26,7 @@ import { chatOverview } from "@/lib/core/voice/chat-settings"
 import { orqModels } from "@/lib/core/voice/orq-models"
 import { ensureVoiceServer } from "@/lib/core/voice/settings-server"
 import { voiceOverview } from "@/lib/core/voice/setup"
+import { lineOutcomes } from "@/lib/core/voice/line-check"
 import { requireContext } from "@/lib/server/session"
 
 export const metadata: Metadata = { title: "Voice" }
@@ -163,6 +165,14 @@ export default async function VoiceSettingsPage({
             ))}
           </List>
         </ListSection>
+      ) : null}
+
+      {chats.gateways.length > 0 ? (
+        <LineCheck
+          lines={chats.lines}
+          gateways={chats.gateways.map(({ id, name }) => ({ id, name }))}
+          outcomes={chats.lines.check ? lineOutcomes(ctx) : null}
+        />
       ) : null}
 
       <AddChatGateway

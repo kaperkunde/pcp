@@ -16,7 +16,13 @@ import { countChats } from "./chat-store"
 import { chatEndpoints, chatTarget } from "./chat-target"
 import { asVoiceError } from "./errors"
 import { CHAT_LIST_RATE } from "./limits"
-import type { ChatChanged, ChatsListed } from "./settings-tools"
+import { lineOutcomes } from "./line-check"
+import {
+  changeLineBars,
+  type LineSettings,
+  readLineSettings,
+} from "./line-config"
+import type { BarsChanged, ChatChanged, ChatsListed } from "./settings-tools"
 
 /**
  * The chat gateways as Settings → Voice shows them, and as an assistant's two
@@ -48,10 +54,12 @@ export type ChatOverview = {
   secrets: Array<{ id: string; name: string }>
   /** How many chats PCP keeps. */
   kept: number
+  /** Who decides about a line that waits (line-config.ts). */
+  lines: LineSettings
 }
 
 export async function chatOverview(ctx: VaultContext): Promise<ChatOverview> {
-  const [gateways, endpoints, rows, kept] = await Promise.all([
+  const [gateways, endpoints, rows, kept, lines] = await Promise.all([
     readChatGateways(ctx),
     chatEndpoints(ctx),
     db().secret.findMany({
@@ -59,6 +67,7 @@ export async function chatOverview(ctx: VaultContext): Promise<ChatOverview> {
       select: SECRET_META_SELECT,
     }),
     countChats(ctx),
+    readLineSettings(ctx),
   ])
   const names = new Map(rows.map((row) => [row.id, secretName(ctx, row)]))
 
@@ -100,6 +109,7 @@ export async function chatOverview(ctx: VaultContext): Promise<ChatOverview> {
       })),
     secrets: [...names].map(([id, name]) => ({ id, name })).sort(byName),
     kept,
+    lines,
   }
 }
 
@@ -162,6 +172,7 @@ export async function listChatModels(
   const gateways = asked
     ? [await named(ctx, asked)]
     : await readChatGateways(ctx)
+  const lines = await readLineSettings(ctx)
   const value: ChatsListed = {
     gateways: await Promise.all(
       gateways.map(async (gateway) => {
@@ -176,6 +187,16 @@ export async function listChatModels(
         }
       }),
     ),
+    waiting_lines: {
+      gateway: lines.check
+        ? ((await readChatGateways(ctx)).find(
+            ({ id }) => id === lines.check!.gatewayId,
+          )?.name ?? null)
+        : null,
+      model: lines.check?.model ?? null,
+      ...barsOf(lines),
+      outcomes: await lineOutcomes(ctx),
+    },
     ...(asked ? await modelsOf(ctx, gateways[0]!) : {}),
   }
 
@@ -190,12 +211,42 @@ export async function listChatModels(
         : [
             "No chat gateway is set up. The owner adds one on Settings → Voice.",
           ]),
+      `When the owner says more while a line of a call waits: the phone decides where it is ${lines.phoneBar} certain or more, ${
+        lines.check
+          ? `else ${lines.check.model} does, from ${lines.modelBar} on. The last checks: ${
+              Object.entries(value.waiting_lines.outcomes)
+                .map(([outcome, times]) => `${outcome} ${times}`)
+                .join(", ") || "none yet"
+            }.`
+          : "and no model is set to decide the rest: the owner chooses one on Settings → Voice."
+      }`,
       ...(value.models
         ? [
             `Models: ${value.models.map(({ id, name }) => (id === name ? id : `${id} (${name})`)).join("; ") || "none known"}. Another can be set by its id.${value.models_problem ? ` ${value.models_problem}` : ""}`,
           ]
         : []),
     ].join("\n"),
+  )
+}
+
+const barsOf = ({ phoneBar, modelBar }: LineSettings) => ({
+  phone_bar: phoneBar,
+  model_bar: modelBar,
+})
+
+export async function changeBars(
+  ctx: VaultContext,
+  { phone_bar, model_bar }: { phone_bar?: number; model_bar?: number },
+): Promise<CallToolResult> {
+  const { was, now } = await changeLineBars(ctx, {
+    phoneBar: phone_bar,
+    modelBar: model_bar,
+  })
+  const value: BarsChanged = { before: barsOf(was), after: barsOf(now) }
+
+  return answer(
+    value,
+    `Certain enough was ${was.phoneBar} for the phone and ${was.modelBar} for the model; it is now ${now.phoneBar} and ${now.modelBar}.`,
   )
 }
 

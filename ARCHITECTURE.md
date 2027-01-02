@@ -6192,7 +6192,37 @@ takes that back too, however long ago it was sent, so that the first thing the
 owner hears answers what they said last. The turn then has it in `not_said`, no
 longer in `local`, and PCP does not keep it: only the session says it again.
 
-The line is kept, in memory: the session's next line takes its place. If none
+Giving every such line back costs the session a second long thought, and the
+owner a silence, so two layers look first whether the line still fits. Each
+counts only from a bar on, how certain it has to be (`voice/line-config.ts`, the
+sealed setting `voiceLines`).
+
+1. The phone, in the turn itself: `waiting: {verdict: "keep" | "drop",
+certainty}`, from `waiting_lines.phone_bar` of `hello` on. After a certain
+   `keep` ("just now", a cough that became a word) the turn is a nod: nothing is
+   taken or held back, and the turn says `changes_nothing`. After a certain
+   `drop` no model is asked.
+2. Otherwise a small, fast model at one of the owner's chat gateways, where they
+   chose one on Settings → Voice (`voice/line-check.ts`). It gets the line, what
+   the owner had said before it and their new words, and answers keep, trim,
+   adapt or drop with how certain it is. What it writes is checked: a trimmed
+   line has only the line's words in their order, an adapted one
+   only its words and a few that join them, and neither gains or loses a "not". It has `LINE_CHECK_MS`; late,
+   unsure, failed or not allowed is as without a model.
+
+A line that still fits is said, also in its new words, with `knows_turn`, the
+turn it was checked against, so that the phone need not hold it until the session
+has read that turn. `speak` answers with `still_spoken`; lines that were on their
+way are taken back and sent anew, and the turn names them in `still_said`. No
+reply is due for that turn then. A dropped line is not said after all either. A
+question, a `working` line, and words that answer, tap or send something along
+are not checked. If the owner says yet more meanwhile, the check counts for
+nothing. Each check is a `line_check` event to the phone (the outcome,
+certainty, bar, time, and the line before and after), for the log of the call
+that the phone keeps, and a line in the request log (`voice_line`) with the
+outcome and never the words.
+
+The line that goes back is kept, in memory: the session's next line takes its place. If none
 comes in `KEPT_LINE_AFTER_MS`, or the session listens again though it was told,
 the owner hears it as it was, and `phone_said` says so. A `working` line is not
 kept. A `listen` that was called together with the line answers at once, since

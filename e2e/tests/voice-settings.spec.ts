@@ -356,6 +356,20 @@ test("a gateway for plain chats is added, changed and removed", async ({
   await page.reload()
   await expect(card.getByLabel("Model (optional)")).toHaveValue("small-1")
 
+  // Its model may also decide about a line that waits in a call.
+  const lines = page.getByRole("form", {
+    name: "When you add something in a call",
+  })
+  await lines.getByLabel("Ask a model at").selectOption({ label: NAME })
+  await lines.getByLabel("Fast model").fill("fast-1")
+  await lines.getByLabel("The model decides from (%)").fill("85")
+  await lines.getByRole("button", { name: "Save" }).click()
+  await expect(lines.getByText("Saved.")).toBeVisible()
+  await page.reload()
+  await expect(lines.getByLabel("Fast model")).toHaveValue("fast-1")
+  await expect(lines.getByLabel("The model decides from (%)")).toHaveValue("85")
+  await expect(lines.getByText("Nothing was checked yet.")).toBeVisible()
+
   page.once("dialog", (dialog) => dialog.accept())
   await clickHydrated(card.getByRole("button", { name: "Remove" }))
   await expect(card).toHaveCount(0)

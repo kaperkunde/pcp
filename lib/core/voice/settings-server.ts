@@ -11,7 +11,7 @@ import { serverCreateData } from "../server-meta"
 import { setServerStatus, slugify, uniqueSlug, VOICE_URL } from "../servers"
 import { argumentsResult, familyError, refusalOf } from "../tools/family"
 import { readChatGateways } from "./chat-config"
-import { changeChatModel, listChatModels } from "./chat-settings"
+import { changeBars, changeChatModel, listChatModels } from "./chat-settings"
 import {
   chooseVoice,
   readVoiceProviders,
@@ -24,6 +24,7 @@ import { orqModels } from "./orq-models"
 import { cleanLine, VOICE_KIND_INFO } from "./providers"
 import {
   CHANGE_CHAT_MODEL,
+  CHANGE_LINE_BARS,
   LIST_CHAT_MODELS,
   LIST_VOICES,
   type VoiceChanged,
@@ -44,7 +45,7 @@ import { listVoices } from "./voices"
 
 const NAME = "PCP Voice"
 const DESCRIPTION =
-  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP, and the model its plain chats start with."
+  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP, the model its plain chats start with, and when a waiting line of a call is still said."
 
 async function findVoiceServer(ctx: VaultContext): Promise<string | null> {
   const row = await db().mcpServer.findFirst({
@@ -139,6 +140,12 @@ export async function callVoiceSettingsTool(
       return await changeChatModel(
         ctx,
         checked.args as { gateway: string; model: string | null },
+      )
+    }
+    if (toolName === CHANGE_LINE_BARS) {
+      return await changeBars(
+        ctx,
+        checked.args as { phone_bar?: number; model_bar?: number },
       )
     }
 
