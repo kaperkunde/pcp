@@ -43,7 +43,8 @@ import { featureOn, requireFeature } from "../edition"
  * link (store-links.ts), the row keeps its hash, and a key derived from it
  * opens the manifest, which holds each file's own key: serving a page needs
  * no vault key, and the database and the data folder alone open nothing.
- * The owner's list has the title and the link, sealed under the vault's key.
+ * The owner's list has the title and the link, sealed under the vault's key;
+ * list_pages reads a token its own from there.
  *
  * What a page's scripts can do is kept from PCP in the browser: everything
  * under /pages/<id>/site/ is sent with PAGE_CSP, whose sandbox gives it an
@@ -591,7 +592,7 @@ export async function openPageFile(
   }
 }
 
-// ---- The owner's list ---------------------------------------------------------
+// ---- The lists: the owner's, and a token's own ----------------------------------
 
 export type PageView = {
   id: string
@@ -607,9 +608,14 @@ export type PageView = {
   live: boolean
 }
 
+/**
+ * The pages still up, newest first: every one for the owner's Files page, or
+ * only those `tokenId` published, for that assistant (list_pages). A page's
+ * link is its only credential, so no token is given another's.
+ */
 export async function listPages(
   ctx: VaultContext,
-  now = new Date(),
+  { tokenId, now = new Date() }: { tokenId?: string; now?: Date } = {},
 ): Promise<PageView[]> {
   if (!featureOn("publishedPages")) {
     return []
@@ -618,6 +624,7 @@ export async function listPages(
   const rows = await db().hostedPage.findMany({
     where: {
       vaultId: ctx.vaultId,
+      ...(tokenId === undefined ? {} : { tokenId }),
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     },
     include: { token: true },

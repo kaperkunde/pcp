@@ -3,16 +3,20 @@ import path from "node:path"
 import { buffer } from "node:stream/consumers"
 import { crc32, deflateRawSync } from "node:zlib"
 
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { createApiToken, updateApiToken } from "../api-tokens"
+import { createApiToken, resolveApiToken, updateApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { db } from "../db"
+import { buildGatewayServer } from "../gateway"
+import { loadGatewayServers } from "../gateway-servers"
 import { getServer } from "../servers"
 import { decideStorePaths, loadStoreLevels } from "../storage/folder-levels"
 import { ensureOwnStore } from "../storage/roots"
 import { scratchDatabase } from "../test-db"
+import { entryCall } from "../test-handles"
 import { callServerTool, withStorageFolder } from "../upstream"
 import { setupVault } from "../vault"
 import {
@@ -36,6 +40,7 @@ const DAY = 24 * 60 * 60_000
 let cleanup: () => Promise<void>
 let ctx: VaultContext
 let tokenId: string
+let token: string
 let own: string
 
 beforeEach(async () => {
@@ -44,7 +49,7 @@ beforeEach(async () => {
     name: "Ada",
     password: "correct horse battery staple",
   })
-  ;({ id: tokenId } = await createApiToken(ctx, {
+  ;({ id: tokenId, token } = await createApiToken(ctx, {
     name: "Claude",
     allowAllServers: true,
     shareFiles: true,
@@ -98,6 +103,27 @@ async function refused(args: Record<string, unknown>, token = tokenId) {
     [],
   )
   return JSON.stringify(result.content)
+}
+
+/** What list_pages answers this token over /mcp; null where it has no such tool. */
+async function listFor(value: string): Promise<unknown[] | null> {
+  const scope = { ...(await resolveApiToken(value))!, ...PUBLIC }
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+  await buildGatewayServer(scope, await loadGatewayServers(scope)).connect(
+    serverSide,
+  )
+  const client = new Client({ name: "test", version: "1.0.0" })
+  await client.connect(clientSide)
+
+  try {
+    const result = await client.callTool(entryCall("list_pages", {}))
+    const [answer] = result.content as Array<{ text: string }>
+    return result.isError
+      ? null
+      : (JSON.parse(answer!.text) as { pages: unknown[] }).pages
+  } finally {
+    await client.close()
+  }
 }
 
 const idOf = (url: string) => url.split("/").pop()!
@@ -341,6 +367,61 @@ describe("a published page", () => {
     await removePage(ctx, view!.id)
     expect(fs.readdirSync(pagesDir())).toEqual([])
     await expect(removePage(ctx, view!.id)).rejects.toThrow()
+  })
+
+  it("gives an assistant the links of its own pages that are up, and no other token's", async () => {
+    await save({ "a.html": "<p>a" })
+    const first = await published({ path: "a.html", title: "First" })
+    const brief = await published({
+      path: "a.html",
+      title: "Brief",
+      expires_in_days: 2,
+    })
+    const other = await createApiToken(ctx, {
+      name: "Other",
+      allowAllServers: true,
+      shareFiles: true,
+    })
+    const theirs = await publish({ path: "a.html", title: "Theirs" }, other.id)
+    expect(theirs.isError).toBeFalsy()
+    const plain = await createApiToken(ctx, {
+      name: "Plain",
+      allowAllServers: true,
+    })
+
+    const { expiresAt } = await db().hostedPage.findFirstOrThrow({
+      where: { expiresAt: { not: null } },
+    })
+    const mine = await listFor(token)
+    expect(mine).toHaveLength(2)
+    expect(mine).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: "First",
+          url: first.url,
+          files: 1,
+          expiresAt: null,
+        }),
+        expect.objectContaining({
+          title: "Brief",
+          url: brief.url,
+          expiresAt: expiresAt!.toISOString(),
+        }),
+      ]),
+    )
+    expect(await listFor(other.token)).toMatchObject([{ title: "Theirs" }])
+    expect(await listFor(plain.token)).toBeNull()
+
+    // The owner's list has them all; what expired or was removed is in none.
+    expect(await listPages(ctx)).toHaveLength(3)
+    await db().hostedPage.updateMany({
+      where: { expiresAt: { not: null } },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    })
+    expect(await listFor(token)).toMatchObject([{ url: first.url }])
+    const kept = await listPages(ctx, { tokenId })
+    await removePage(ctx, kept[0]!.id)
+    expect(await listFor(token)).toEqual([])
   })
 
   it("leaves its files to the cleanup when its token is deleted", async () => {

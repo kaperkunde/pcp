@@ -226,6 +226,7 @@ describe("published pages and sharing with others", () => {
     for (const [name, args] of [
       ["publish_page", { path: "index.html" }],
       ["share_file", { path: "a.txt" }],
+      ["list_pages", {}],
     ] as const) {
       const made = await call(name, args)
       expect(made.code, name).toBe("not_in_edition")

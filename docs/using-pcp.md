@@ -438,6 +438,7 @@ described further down (`run_read`, `run_write`, `run_destructive` and
 | `check_upload`                             | **move files to and from its own computer by link** | Which files you uploaded to that page, each as a handle the assistant passes on (an attachment, an upload).                                                                                                 |
 | `share_file`                               | **move files to and from its own computer by link** | A public link to download one file of a store, for at most a week.                                                                                                                                          |
 | `publish_page`                             | **move files to and from its own computer by link** | Puts an HTML file, a folder or a zip of one at a public link on your PCP that anyone can open; the page can ask for a visitor's location. You remove it on the Files page.                                  |
+| `list_pages`                               | **move files to and from its own computer by link** | Lists the pages it published that are still up, each with its link, so it can give you one again; not those another assistant published.                                                                    |
 
 Every tool has a tier: **Read** (it only reads), **Write** (it changes
 things, but deletes nothing for good) or **Destructive** (it can change or

@@ -7450,7 +7450,11 @@ and a manifest under a key derived from it (`hosted_page_manifest:<id>`),
 which holds each file's own key; the files are sealed in the store format in
 `<data>/pages/<row id>/`. The title and the link for the owner's list (the
 Files page, where they remove a page) are sealed under the vault key
-(`hosted_page:<id>`). A page stays until removed, or for `expires_in_days`;
+(`hosted_page:<id>`). `list_pages`, a Read tool a token has with the switch,
+opens the same rows for the pages that token published, so an assistant gives
+the owner a link again instead of publishing another copy; never another
+token's, whose link would be a way into files this one may not reach. A page
+stays until removed, or for `expires_in_days`;
 it stops when its token is revoked or loses the switch, not when the token
 merely expires. Visits are not in the request log, which is a token's calls.
 Pages are not exported, are wiped with the vault, and the cleanup's results

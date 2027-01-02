@@ -11,4 +11,5 @@ rules: [app/CLAUDE.md](../../../app/CLAUDE.md).
   page around it hands in only the visitor's location
   (`public/hosted-page/`). Anything new a page may do is added there, never
   by loosening the sandbox. The id is the credential, kept as a hash; hidden
-  files are never published; only the owner removes a page.
+  files are never published; only the owner removes a page. `list_pages`
+  gives a token the links of its own pages only.
