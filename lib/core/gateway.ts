@@ -71,6 +71,7 @@ import { maskKeptResult, maskKeptText } from "./kept-masks"
 import { placeholderIn, placeholderRefusal } from "./masked-placeholders"
 import { instructionsBlock } from "./instructions-block"
 import { receiveFile, shareResult } from "./file-links"
+import { listPages } from "./pages/pages"
 import {
   CLIENT_FILE_FALLBACK,
   FILE_PARAMS_META,
@@ -1535,7 +1536,14 @@ const REPORT_OUTCOMES: Record<Exclude<ReportStatus, "waiting">, string> = {
 
 /** The feature one of PCP's own tools is part of (lib/core/edition.ts). */
 function ownToolFeature(name: string): Feature | null {
-  return name === "update_pcp" ? "updates" : storeToolFeature(name)
+  switch (name) {
+    case "update_pcp":
+      return "updates"
+    case "list_pages":
+      return "publishedPages"
+    default:
+      return storeToolFeature(name)
+  }
 }
 
 /** PCP's own tools a gateway built by buildGatewayServer has. */
@@ -6148,7 +6156,7 @@ export function buildGatewayServer(
     share_file:
       "Share a stored file by public link: a download link to one file of a store, for someone else or another device, which anyone holding it can use until it expires (an hour by default, at most a week); its bytes never pass through you. Give the link only to whom it is for.",
     publish_page:
-      "Publish a web page to share: host an HTML file, a folder with an index.html or a .zip of one from a store at a public link (a random address on the owner's PCP) that anyone holding it can open with no sign-in, until the owner removes it or it expires. Put the files in a store first (save_file, or receive_file with a store). Links between its files must be relative (app.js, not /app.js). Its scripts run, and can ask for the visitor's location; it has no cookies or localStorage, and sends no Referer, which some map tile servers require.",
+      "Publish a web page to share: host an HTML file, a folder with an index.html or a .zip of one from a store at a public link (a random address on the owner's PCP) that anyone holding it can open with no sign-in, until the owner removes it or it expires. Put the files in a store first (save_file, or receive_file with a store). Links between its files must be relative (app.js, not /app.js). Its scripts run, and can ask for the visitor's location; it has no cookies or localStorage, and sends no Referer, which some map tile servers require. For the link of a page you published before, call list_pages instead of publishing it again.",
     save_file:
       'Save a file to a store, to keep it for good: a kept result\'s handle (file, {"$result": "<id>"}: a mail attachment, a download, an upload) or text. It is written whole before it takes its name; a file already there is replaced only with overwrite: true.',
     make_folder:
@@ -6206,6 +6214,46 @@ export function buildGatewayServer(
         ctx.logAs({ server: target.slug, upstreamTool: name })
 
         return runStoreTool(name, ownTier, target, rest, ctx.signal)
+      },
+    })
+  }
+
+  // With publish_page's switch; where this PCP offers no pages, kept to say
+  // so (register).
+  if (scope.shareFiles || !featureOn("publishedPages")) {
+    register({
+      name: "list_pages",
+      title: "List published web pages",
+      description:
+        "List published web pages and their links: the pages publish_page put up for you, in this conversation or an earlier one, that are still up, newest first, each with its title, public link, size, when it was published and when it expires. Call it when the owner asks for a page's link again, before you publish another copy. Only pages published with this token: every other is on PCP's Files page, where the owner also removes one.",
+      input: z.object({}),
+      output: z.object({
+        pages: z.array(
+          z.object({
+            title: z.string(),
+            url: z.string(),
+            files: z.number(),
+            size: z.number(),
+            publishedAt: z.string(),
+            /** Null for a page that stays until the owner removes it. */
+            expiresAt: z.string().nullable(),
+          }),
+        ),
+      }),
+      annotations: READS,
+      async run() {
+        const pages = await listPages(scope.ctx, { tokenId: scope.tokenId })
+
+        return json({
+          pages: pages.map((page) => ({
+            title: page.title,
+            url: `${scope.publicUrl.replace(/\/+$/, "")}${page.href}`,
+            files: page.files,
+            size: page.bytes,
+            publishedAt: page.createdAt.toISOString(),
+            expiresAt: page.expiresAt?.toISOString() ?? null,
+          })),
+        })
       },
     })
   }

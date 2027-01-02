@@ -1023,7 +1023,7 @@ async function publish(
     ...(page.leftOut.length > 0
       ? { notPublished: page.leftOut.slice(0, 20) }
       : {}),
-    note: `Anyone holding the link can open the page${page.expiresAt ? " until it expires" : ""}. It is a copy: publish again for a changed one, which gets a link of its own. The owner removes a page on PCP's Files page.${
+    note: `Anyone holding the link can open the page${page.expiresAt ? " until it expires" : ""}. It is a copy: publish again for a changed one, which gets a link of its own. list_pages gives this link again later. The owner removes a page on PCP's Files page.${
       page.leftOut.length > 0
         ? ` Hidden files and links are not published (${page.leftOut.length}).`
         : ""

@@ -67,6 +67,7 @@ describe("PCP's own tools a program may call", () => {
       "withdraw_request",
       "share_file",
       "publish_page",
+      "list_pages",
       "share_result",
       "receive_file",
       "create_upload_link",

@@ -230,6 +230,8 @@ document.querySelector("#pcp").textContent = "reached: " + reached.join()`,
     title: `Permit map ${RUN}`,
   })
   const at = /\/pages\/[0-9a-f-]{36}/.exec(answer)![0]
+  // The link is there to give again, without publishing another copy.
+  expect(await run("list_pages", {})).toContain(at)
 
   const visitor = await browser.newContext({
     storageState: { cookies: [], origins: [] },
