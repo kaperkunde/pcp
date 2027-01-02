@@ -166,10 +166,22 @@ import {
   type UpdateLook,
   type UpdateRecord,
 } from "./services/auto-updates"
-import { BesideFailed, settleBeside, updateBeside } from "./services/beside"
+import {
+  BesideFailed,
+  sendsSameHeader,
+  settleBeside,
+  updateBeside,
+} from "./services/beside"
+import {
+  giveHeader,
+  headerOnly,
+  type RegisterAuthChange,
+  requireSentAsShown,
+} from "./services/register-auth"
 import {
   requireBasis,
   requireChangeable,
+  ownRegisterAuth,
   restoreService,
   writePcpAccess,
   writeServiceChange,
@@ -203,6 +215,8 @@ import {
   type IdentityOf,
 } from "./services/publication"
 import {
+  HEALTH_INTERVAL_MS,
+  HEALTH_WAIT_MS,
   SERVICE_UPDATE_CHECK_BUDGET_MS,
   SERVICE_UPDATE_CHECK_INTERVAL_MS,
   SERVICE_UPDATE_NOW_INTERVAL_MS,
@@ -289,6 +303,7 @@ import {
   kindNoun,
   renderAuthValue,
   setServerStatus,
+  putBackMcpCredential,
 } from "./servers"
 import {
   appendRequestLog,
@@ -6458,19 +6473,155 @@ export async function changeService(
   id: string,
   { basis, ...change }: ServiceChange,
   options: ServiceOptions,
-): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
+): Promise<{
+  status: ServiceStatus
+  publish: LoadedService["publish"]
+  remade: boolean
+}> {
   return serviceTurn(id, async () => {
     const before = await loadService(ctx, id)
     requireBasis(before, basis)
+    const { auth } = change
 
-    return changeAndRemake(
+    if (auth) {
+      await requireSentAsShown(before, auth)
+
+      if (headerOnly(before, change)) {
+        return changeHeader(ctx, before, auth, options)
+      }
+    }
+
+    const made = await changeAndRemake(
       ctx,
       before,
       () => writeServiceChange(before, change),
       options,
       change.folders,
+      auth && ((loaded) => proveHeader(ctx, loaded, options)),
     )
+
+    // Its tools were read in the end, whatever the first read said.
+    return auth
+      ? { ...made, status: { ...made.status, note: undefined }, remade: true }
+      : { ...made, remade: true }
   })
+}
+
+/**
+ * The secret header of a service's MCP server, as the owner set it on the
+ * service's page (services/register-auth.ts).
+ */
+export async function setServiceMcpAuth(
+  ctx: VaultContext,
+  id: string,
+  given: Parameters<typeof ownRegisterAuth>[2],
+  options: ServiceOptions,
+): Promise<string> {
+  requireFeature("services")
+  requireFeature("ssh")
+  const change = await ownRegisterAuth(ctx, id, given)
+
+  if (!change) {
+    return "Nothing changed."
+  }
+
+  const { status, remade } = await changeService(ctx, id, change, options)
+
+  return `Saved: PCP read its tools with it${remade ? ", and the service was made again" : ""}. ${status.note ?? ""}`.trim()
+}
+
+/** A header alone: tried first, then written, the container left as it is. */
+async function changeHeader(
+  ctx: VaultContext,
+  before: LoadedService,
+  auth: RegisterAuthChange,
+  options: ServiceOptions,
+): Promise<{
+  status: ServiceStatus
+  publish: LoadedService["publish"]
+  remade: boolean
+}> {
+  const { publicUrl } = options
+  const access = await requireAccess(ctx, before, options)
+  await giveHeader(before, auth, access, async (server) => {
+    let connection: UpstreamConnection | null = null
+
+    try {
+      connection = await openUpstream(ctx, server, { publicUrl })
+      await connection.client.listTools(undefined, {
+        timeout: CONNECT_TIMEOUT_MS,
+      })
+    } catch (error) {
+      throw new Error(
+        makeRedactor(await failureSecrets(error, connection)).text(
+          describeFailure(server, error, connection).message,
+        ),
+      )
+    } finally {
+      await connection?.close()
+    }
+  })
+
+  const registered = await findServer(ctx, { id: before.spec.registeredId! })
+  const sync = registered
+    ? await syncServerTools(ctx, registered, { publicUrl, byOwner: true })
+    : null
+  const status = await serviceStatusOn(before, access)
+
+  return {
+    status:
+      sync && sync.status !== "ok"
+        ? { ...status, note: `PCP could not read its tools: ${sync.message}` }
+        : status,
+    publish: before.publish,
+    remade: false,
+  }
+}
+
+/**
+ * After a remake that gave the MCP server a service registered its header:
+ * throws unless it sends it and its tools are read with it. A service with
+ * no health check may not listen yet, so it is given the time one has.
+ */
+async function proveHeader(
+  ctx: VaultContext,
+  loaded: LoadedService,
+  { publicUrl, timing }: ServiceOptions,
+): Promise<void> {
+  const { waitMs, intervalMs } = timing ?? {
+    waitMs: HEALTH_WAIT_MS,
+    intervalMs: HEALTH_INTERVAL_MS,
+  }
+  const deadline = Date.now() + waitMs
+
+  for (;;) {
+    const registered = await findServer(ctx, { id: loaded.spec.registeredId! })
+
+    if (!registered || !sendsSameHeader(loaded, registered)) {
+      throw new PcpError(
+        "upstream",
+        registered?.statusMessage ||
+          "Its MCP server could not take the header.",
+      )
+    }
+
+    if (registered.status === "ok") {
+      return
+    }
+
+    if (
+      loaded.definition.health.kind !== "none" ||
+      Date.now() + intervalMs > deadline
+    ) {
+      throw new PcpError(
+        "upstream",
+        `PCP could not read its tools with the header: ${registered.statusMessage}`,
+      )
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    await syncServerTools(ctx, registered, { publicUrl, byOwner: true })
+  }
 }
 
 /**
@@ -6702,13 +6853,14 @@ async function changeAndRemake(
   options: ServiceOptions,
   /** The folders it is to have; left out when they stay. */
   folders: ServiceFolders = before.folders,
+  prove?: (made: LoadedService) => Promise<void>,
 ): Promise<{ status: ServiceStatus; publish: LoadedService["publish"] }> {
   // What can fail before the running container is touched does so here.
   const access = await requireAccess(ctx, before, options)
   await haveImage(before, access)
   await lookAtFolders({ ...before, folders }, access)
 
-  return remakeOrUndo(ctx, before, write, options)
+  return remakeOrUndo(ctx, before, write, options, undefined, prove)
 }
 
 /**
@@ -6724,12 +6876,19 @@ async function remakeOrUndo(
   options: ServiceOptions,
   /** The image it ran, where that is not the one its definition pins. */
   ran = before.definition.image,
+  /** What else has to work once it is healthy; throws when it does not. */
+  prove?: (made: LoadedService) => Promise<void>,
 ): Promise<{
   status: ServiceStatus
   publish: LoadedService["publish"]
   image: string
 }> {
   const { id } = before.server
+  // The remake may give the MCP server it registered another header.
+  const registered =
+    before.definition.registers.kind === "mcp" && before.spec.registeredId
+      ? await findServer(ctx, { id: before.spec.registeredId })
+      : null
 
   const remake = async (loaded: LoadedService, published = loaded.publish) =>
     recreateServiceOn(
@@ -6747,6 +6906,7 @@ async function remakeOrUndo(
     await write()
     made = await loadService(ctx, id)
     const status = await remake(made, before.publish)
+    await prove?.(made)
 
     await dropUnusedGeneratedSecrets(
       ctx,
@@ -6764,6 +6924,11 @@ async function remakeOrUndo(
 
     try {
       await restoreService(before)
+
+      if (registered) {
+        await putBackMcpCredential(ctx, registered.id, registered)
+      }
+
       const again = await loadService(ctx, id)
       again.definition = { ...again.definition, image: ran }
       await remake(again, made?.publish)

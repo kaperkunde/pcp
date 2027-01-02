@@ -197,7 +197,7 @@ async function notChangeable(server: OpenServer): Promise<string | null> {
   })
 
   if (service) {
-    return `${server.name} was registered by a service, whose variable holds its secret: the owner changes it on the service's page.`
+    return `${server.name} was registered by a service, whose variable holds its secret: the owner changes it on the service's page. For an MCP server, change_service proposes another header or secret (mcp_auth, env_secrets).`
   }
 
   return null

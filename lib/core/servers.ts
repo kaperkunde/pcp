@@ -24,6 +24,7 @@ import { closeSshConnections } from "./ssh/client"
 import { normalizeAuthorizeParams } from "./oauth-client"
 import { failedSignIn } from "./sign-in-failure"
 import {
+  findServer,
   byServerName,
   AUTH_HEADER,
   AUTH_HEADER_SELECT,
@@ -1382,6 +1383,82 @@ export async function updateServer(
   }
 }
 
+/** What says which secret header a server sends; its further ones aside. */
+const MCP_CREDENTIAL_FIELDS = [
+  "authType",
+  "authHeaderName",
+  "authValueTemplate",
+  "authSecretId",
+] as const
+
+export type McpCredential = Pick<
+  OpenServer,
+  (typeof MCP_CREDENTIAL_FIELDS)[number]
+>
+
+/** That part of a server's row alone. */
+export function mcpCredentialOf(server: McpCredential): McpCredential {
+  const { authType, authHeaderName, authValueTemplate, authSecretId } = server
+
+  return { authType, authHeaderName, authValueTemplate, authSecretId }
+}
+
+/**
+ * Refuses a header an MCP server with no credential or a header one cannot
+ * send: a name or a value's shape PCP does not send, or the name of one of
+ * its further headers.
+ */
+export async function checkMcpHeader(
+  ctx: VaultContext,
+  server: OpenServer,
+  header: { headerName: string; valueTemplate: string },
+): Promise<{ headerName: string; template: string }> {
+  const headerName = validateHeaderName(header.headerName)
+  const template = validateValueTemplate(header.valueTemplate)
+  const extras =
+    server.authType === "header" ? await extraAuthHeaders(ctx, server.id) : []
+
+  if (
+    extras.some(
+      (extra) => extra.headerName.toLowerCase() === headerName.toLowerCase(),
+    )
+  ) {
+    throw invalid(
+      `${server.name} sends ${headerName} as a further header already: take that one out on its page and update the service again, or set the header there yourself.`,
+    )
+  }
+
+  return { headerName, template }
+}
+
+/**
+ * Gives an MCP server back the credential it had before a service's change
+ * that was taken back (upstream.ts remakeOrUndo). One the owner moved to
+ * another sign-in meanwhile keeps that.
+ */
+export async function putBackMcpCredential(
+  ctx: VaultContext,
+  id: string,
+  was: McpCredential,
+): Promise<void> {
+  const now = await findServer(ctx, { id })
+
+  if (
+    !now ||
+    (now.authType !== "none" && now.authType !== "header") ||
+    MCP_CREDENTIAL_FIELDS.every((field) => now[field] === was[field])
+  ) {
+    return
+  }
+
+  await writeServer(ctx, id, {
+    ...mcpCredentialOf(was),
+    status: "unknown",
+    statusMessage: "",
+    lastSyncedAt: null,
+  })
+}
+
 /**
  * Makes an MCP server send one secret header, keeping its further headers:
  * what remaking a service does to the MCP server it registered, when its
@@ -1432,18 +1509,7 @@ export async function setMcpHeaderCredential(
     throw invalid("That secret does not exist.")
   }
 
-  const extras =
-    row.authType === "header" ? await extraAuthHeaders(ctx, id) : []
-
-  if (
-    extras.some(
-      (extra) => extra.headerName.toLowerCase() === headerName.toLowerCase(),
-    )
-  ) {
-    throw invalid(
-      `${row.name} sends ${headerName} as a further header already: take that one out on its page and update the service again, or set the header there yourself.`,
-    )
-  }
+  await checkMcpHeader(ctx, row, credential)
 
   await writeServer(ctx, id, {
     authType: "header",
