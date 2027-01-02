@@ -203,20 +203,20 @@ importers:
         specifier: 0.1.0
         version: 0.1.0(react@19.3.1)
       '@kaperkunde/mcp':
-        specifier: 0.7.0
-        version: 0.7.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.6.0)(turndown@7.2.5)(zod@4.6.7)
+        specifier: 0.8.0
+        version: 0.8.0(@kaperkunde/security@0.8.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.6.0)(turndown@7.2.5)(zod@4.6.7)
       '@kaperkunde/next-kit':
         specifier: 0.2.1
         version: 0.2.1(react@19.3.1)
       '@kaperkunde/pcpgg-protocol':
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.4.0
+        version: 0.4.0
       '@kaperkunde/security':
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.8.0
+        version: 0.8.0
       '@kaperkunde/ui':
-        specifier: 0.3.1
-        version: 0.3.1(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
+        specifier: 0.4.0
+        version: 0.4.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
       '@mixmark-io/domino':
         specifier: ^2.3.0
         version: 2.3.0
@@ -719,12 +719,12 @@ packages:
     resolution: {integrity: sha512-3zBEvDwMwDXmss11f0ij3tjzmw9vupI2USzLqQ0vHK/vOlmp6Vwx6ISRuoGHu6bTkfLxTAQekal//7jjKSq4xA==}
     engines: {node: '>=24'}
 
-  '@kaperkunde/mcp@0.7.0':
-    resolution: {integrity: sha512-m2QB/HY3TDSmTx82KceoMdEeLs8CE+bfnQYud54G9vPwLMxKZ21jNmISunyfLfySFszLcNewDhpY3J6tbHVXnA==}
+  '@kaperkunde/mcp@0.8.0':
+    resolution: {integrity: sha512-8fsBztFPgqEuPitL9bzn/6HiYprkR82TP2sz9QCDK6ftFmVMhjW7YUGf1Q6mMKWgZLtnbic0FXAz/bUTGZnGrw==}
     engines: {node: '>=24'}
     peerDependencies:
       '@kaperkunde/auth': '>=0.3.3'
-      '@kaperkunde/security': '>=0.7.0'
+      '@kaperkunde/security': '>=0.8.0'
       '@mixmark-io/domino': ^2.3.0
       '@modelcontextprotocol/server': ^2.6.0
       jose: ^6.3.1
@@ -753,16 +753,16 @@ packages:
       react:
         optional: true
 
-  '@kaperkunde/pcpgg-protocol@0.3.0':
-    resolution: {integrity: sha512-h4uoC51J8L21SnNyNs3p/qWqg3yRBQwtPFmne0NeYXCBc/kCmHKk4+Mu8FQ1DLzLEVluZh4b4W1nC1ZFWVLeqA==}
+  '@kaperkunde/pcpgg-protocol@0.4.0':
+    resolution: {integrity: sha512-TRJhilvWFxjAx9iHgI5lw/lcgZbRtcctTHoie0GkVVkkBu7vzow9az0B2lvVmvIHFqSXxKk3OHfMdfKo+a0nUQ==}
     engines: {node: '>=24'}
 
-  '@kaperkunde/security@0.7.0':
-    resolution: {integrity: sha512-5Fb7BHWR5dd86/e4jyMhPLDXtgVlJ3lYr4IPd0riDPxxs+K43J5M52v/C3xP9OrOiXPV7oH9obkB5LTW7vh6Lw==}
+  '@kaperkunde/security@0.8.0':
+    resolution: {integrity: sha512-stsocqRI2uZHDyBbiucEuGDcETbxQsjCUxhD1OjdpaIJq+8rZWaCDXcr+wBTGjWOMnwtOLleEmwuAbtqmf912g==}
     engines: {node: '>=24'}
 
-  '@kaperkunde/ui@0.3.1':
-    resolution: {integrity: sha512-mlBd0p+/h4T4yXaKzSqcc83cD+fF2b2SAeF/wbOkc5wdR4pN3jxmyhNp9Y00V2k/1dLjZNI6zJWpPtOY+qH4DA==}
+  '@kaperkunde/ui@0.4.0':
+    resolution: {integrity: sha512-JA188w/IjhH7BK54m+GMj5iFS88EFAcEcoZPJi11lk+JTA5FwUDXbxus/UMlQhgVi0a3hoS4jaKJE4SaAm29TA==}
     engines: {node: '>=24'}
     peerDependencies:
       next: '>=16.5.3'
@@ -4714,11 +4714,11 @@ snapshots:
     transitivePeerDependencies:
       - react
 
-  '@kaperkunde/mcp@0.7.0(@kaperkunde/security@0.7.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.6.0)(turndown@7.2.5)(zod@4.6.7)':
+  '@kaperkunde/mcp@0.8.0(@kaperkunde/security@0.8.0)(@mixmark-io/domino@2.3.0)(@modelcontextprotocol/server@2.6.0)(turndown@7.2.5)(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
     optionalDependencies:
-      '@kaperkunde/security': 0.7.0
+      '@kaperkunde/security': 0.8.0
       '@mixmark-io/domino': 2.3.0
       '@modelcontextprotocol/server': 2.6.0
       turndown: 7.2.5
@@ -4727,19 +4727,19 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@kaperkunde/pcpgg-protocol@0.3.0':
+  '@kaperkunde/pcpgg-protocol@0.4.0':
     dependencies:
-      '@kaperkunde/security': 0.7.0
+      '@kaperkunde/security': 0.8.0
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@kaperkunde/security@0.7.0':
+  '@kaperkunde/security@0.8.0':
     dependencies:
       undici: 8.14.1
 
-  '@kaperkunde/ui@0.3.1(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
+  '@kaperkunde/ui@0.4.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
     dependencies:
       '@base-ui/react': 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       class-variance-authority: 0.7.1
