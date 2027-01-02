@@ -18,7 +18,11 @@ import {
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
-import { forgetVoiceLink } from "./link"
+import {
+  MAX_DEVICE_PICTURE_RESULT_BYTES,
+  MAX_DEVICE_RESULT_BYTES,
+} from "./limits"
+import { attachDevice, callDevice, forgetVoiceLink } from "./link"
 import { sessionsSetup } from "./sessions"
 
 // The stream and a turn as the phone's requests meet them.
@@ -40,6 +44,8 @@ const fallbacks =
   await import("@/app/api/voice/v1/conversations/[voice_id]/fallbacks/route")
 
 const sessions = await import("@/app/api/voice/v1/sessions/route")
+const results =
+  await import("@/app/api/voice/v1/device/results/[call_id]/route")
 
 const API = "https://alice.pcp.gg/api/voice/v1"
 const VOICE = `vc_${"f".repeat(26)}`
@@ -105,6 +111,46 @@ it.each([
 
   expect(new TextDecoder().decode(value)).toContain("event: hello")
   expect(channelOf().canShow).toBe(can)
+})
+
+describe("the answer to a call of the phone's tool", () => {
+  it.each([
+    ["any tool's", undefined, MAX_DEVICE_RESULT_BYTES],
+    [
+      "a picture's",
+      MAX_DEVICE_PICTURE_RESULT_BYTES,
+      MAX_DEVICE_PICTURE_RESULT_BYTES,
+    ],
+  ])("is taken up to its tool's size (%s)", async (_, maxResultBytes, max) => {
+    let id = ""
+    attachDevice(ctx.vaultId, phone.tokenId, {
+      toolCall: (call) => void (id = call.call_id),
+      toolCancel: () => {},
+    })
+    const waiting = callDevice(ctx.vaultId, phone.tokenId, {
+      tool: "get_photo",
+      arguments: {},
+      timeoutMs: 10_000,
+      ...(maxResultBytes ? { maxResultBytes } : {}),
+    })
+    const post = async (size: number) => {
+      const empty = JSON.stringify({ ok: true, result: { jpeg: "" } })
+      const body = empty.replace('""', `"${"A".repeat(size - empty.length)}"`)
+      const response = await results.POST(
+        new Request(`${API}/device/results/${id}`, {
+          method: "POST",
+          headers: phone.headers,
+          body,
+        }),
+        { params: Promise.resolve({ call_id: id }) },
+      )
+      return response.status
+    }
+
+    expect(await post(max + 1)).toBe(413)
+    expect(await post(max)).toBe(204)
+    expect(await waiting).toMatchObject({ ok: true })
+  })
 })
 
 describe("a line the phone said itself", () => {
@@ -366,10 +412,14 @@ describe("the first message of a session the phone starts", () => {
     },
   )
 
-  it("takes the phone's session log among its tools, and names it to the session", async () => {
-    const task = await firstMessage({ device_tools: ["time", "logs"] })
+  it("takes the phone's photos and session log among its tools, and names it to the session", async () => {
+    const task = await firstMessage({
+      device_tools: ["time", "photos", "logs"],
+    })
 
-    expect(task).toContain("Their phone's own tools (time, logs) are in PCP")
+    expect(task).toContain(
+      "Their phone's own tools (time, photos, logs) are in PCP",
+    )
   })
 
   it("says that the phone fills a silence only for an app that does", async () => {

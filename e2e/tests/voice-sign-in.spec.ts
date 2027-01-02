@@ -172,6 +172,7 @@ test("its token works on the voice API, never at /mcp", async ({ baseURL }) => {
         location: "denied",
         calendar: "off",
         reminders: "granted",
+        photos: "granted",
         logs: "granted",
       },
     }),
@@ -212,8 +213,11 @@ test("the token's page shows the phone, and its switch asks for the password to 
   await expect(card.getByText("iPhone 17 Pro")).toBeVisible()
   await expect(card.getByText("Not in a call")).toBeVisible()
   await expect(card.getByText("Not allowed on the phone")).toBeVisible()
+  await clickHydrated(page.getByRole("button", { name: /^Show all/ }))
   await expect(page.getByText("get_time")).toBeVisible()
   await expect(card.getByText("Session log", { exact: true })).toBeVisible()
+  await expect(card.getByText("Photos", { exact: true })).toBeVisible()
+  await expect(page.getByText("search_photos", { exact: true })).toBeVisible()
   await expect(page.getByText("get_location")).toBeHidden()
 })
 

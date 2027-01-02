@@ -2,8 +2,11 @@ import { z } from "zod"
 
 import { VoiceError } from "@/lib/core/voice/errors"
 import { CALL_ID } from "@/lib/core/voice/ids"
-import { MAX_DEVICE_RESULT_BYTES } from "@/lib/core/voice/limits"
-import { DEVICE_ERROR_CODES, settleDeviceCall } from "@/lib/core/voice/link"
+import {
+  DEVICE_ERROR_CODES,
+  deviceResultBytes,
+  settleDeviceCall,
+} from "@/lib/core/voice/link"
 import { voiceRoute } from "@/lib/server/voice-route"
 
 export const runtime = "nodejs"
@@ -19,7 +22,11 @@ const ANSWER = z.discriminatedUnion("ok", [
 
 /** The phone's answer to a call of one of its tools (voice/link.ts). */
 export const POST = voiceRoute(
-  { body: ANSWER, maxBytes: MAX_DEVICE_RESULT_BYTES },
+  {
+    body: ANSWER,
+    maxBytes: (scope, { call_id: callId }) =>
+      deviceResultBytes(scope.vaultId, scope.tokenId, callId),
+  },
   async (scope, answer, _request, { call_id: callId }) => {
     if (
       !CALL_ID.test(callId) ||

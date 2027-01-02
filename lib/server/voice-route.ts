@@ -43,7 +43,12 @@ export function voiceRoute<B = undefined>(
     body: schema,
     limit,
     maxBytes = MAX_VOICE_BODY_BYTES,
-  }: { body?: z.ZodType<B>; limit?: RateLimit; maxBytes?: number },
+  }: {
+    body?: z.ZodType<B>
+    limit?: RateLimit
+    /** A number, or what this phone's request may hold. */
+    maxBytes?: number | ((scope: VoiceScope, params: Params) => number)
+  },
   handler: (
     scope: VoiceScope,
     body: B,
@@ -64,7 +69,11 @@ export function voiceRoute<B = undefined>(
       }
 
       const body = schema
-        ? await jsonBody(request, schema, maxBytes)
+        ? await jsonBody(
+            request,
+            schema,
+            typeof maxBytes === "function" ? maxBytes(scope, params) : maxBytes,
+          )
         : (undefined as B)
       // As /mcp does: what a call hands on to do once it has answered.
       const later = afterAnswerScope()
