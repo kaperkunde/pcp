@@ -6043,6 +6043,12 @@ what the owner set for it (on the vault's next request, or as the phone
 announces itself), and an app that does not announce `session_log` is still
 sent the old name.
 
+A reminder can have a place: `create_reminder` and `update_reminder` take one
+by the owner's name for it, with an address or where the phone is now the first
+time, and the phone finds and remembers it; PCP keeps no places. An app from
+before them (`PLACE_CATALOGUE`) is not sent one, since it could make the
+reminder without it and say nothing.
+
 A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
 by vault and token) and waits at most thirty seconds for the phone's answer,
 which is checked against the tool's output: fields the catalogue does not

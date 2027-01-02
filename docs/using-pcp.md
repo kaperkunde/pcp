@@ -838,6 +838,11 @@ until you give it a level, as any tool does. Mind that all your claude.ai
 chats share one token: with the location on **Allowed**, any of them can read
 it while a call is on.
 
+A reminder can go off at a place instead of a time: when you arrive at the
+supermarket, or leave work. The first time, tell the assistant the address, or
+that you are there now; your phone remembers the name after that. This needs a
+version of the app that knows places.
+
 The session log is the exception: `get_session_log` is allowed for all tokens
 from the start, so that you can ask why your phone was silent, or what its own
 small model chose. It is the PCP app's own log of your voice sessions with an
