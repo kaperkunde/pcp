@@ -11,7 +11,7 @@ import { currentToolName, SESSION_LOG_TOOL } from "./names"
 
 /**
  * The tools of the owner's phone: its time, its place, its calendars, its
- * reminders and its app's session log. PCP owns every name, description and
+ * reminders, its photos and its app's session log. PCP owns every name, description and
  * schema; the phone only says which groups it offers (voice/device/server.ts)
  * and runs what it is sent, so nothing a phone says ever becomes a tool's text.
  * Each is on PCP's one tool interface (tools/family.ts), its arguments
@@ -19,8 +19,8 @@ import { currentToolName, SESSION_LOG_TOOL } from "./names"
  *
  * A fixed set on purpose: none adds or mails attendees. A tool added, or an
  * argument, raises DEVICE_CATALOGUE; the app is built against the same list.
- * The number is the one the app gives the newest addition PCP has: 2 is an
- * addition PCP does not offer, and 3 (a reminder's place) came to PCP after 4.
+ * The number is the one the app gives the newest addition PCP has, whatever
+ * order PCP took them in: 2 is the photos, 3 a reminder's place.
  * The app goes by the tools it is answered.
  * A new name raises nothing: names.ts has the one an older app knows.
  */
@@ -46,6 +46,7 @@ export const DEVICE_GROUPS = [
   "location",
   "calendar",
   "reminders",
+  "photos",
   "logs",
 ] as const
 
@@ -67,6 +68,13 @@ export type DeviceToolSpec = Omit<InnerTool, "output"> & {
   group: DeviceGroup
   tier: "read" | "write" | "destructive"
   output: z.ZodType
+  /**
+   * The phone's answer also has the picture itself, base64 in `jpeg`: the
+   * assistant gets it as an image, never as text, so `output` has none.
+   */
+  picture: boolean
+  /** The phone asks the owner each time, whatever level the tool has. */
+  asksOnPhone: boolean
 }
 
 const DAY_MS = 24 * 60 * 60_000
@@ -245,6 +253,22 @@ const REMINDER = z.object({
     .optional(),
 })
 
+const latitude = z.number().min(-90).max(90)
+const longitude = z.number().min(-180).max(180)
+
+const PHOTO = z.object({
+  id,
+  taken: when.nullable(),
+  latitude: latitude.nullable(),
+  longitude: longitude.nullable(),
+  width: z.number().int().min(0),
+  height: z.number().int().min(0),
+  favorite: z.boolean(),
+  screenshot: z.boolean(),
+  labels: z.array(said),
+  has_text: z.boolean(),
+})
+
 const LOG_LINE = z.object({
   at: when,
   // Text, not a closed list: one line of a new kind must not cost the page.
@@ -286,14 +310,25 @@ function tool(spec: {
   output: z.ZodType
   rules?: ArgumentRule[]
   annotations?: ToolAnnotations
+  picture?: boolean
+  asksOnPhone?: boolean
 }): DeviceToolSpec {
-  const { group, tier, output, ...rest } = spec
+  const {
+    group,
+    tier,
+    output,
+    picture = false,
+    asksOnPhone = false,
+    ...rest
+  } = spec
 
   return {
     ...defineInnerTool({ annotations: hints(tier), ...rest, output }),
     group,
     tier,
     output,
+    picture,
+    asksOnPhone,
   }
 }
 
@@ -363,8 +398,8 @@ const TOOLS: readonly DeviceToolSpec[] = [
         ),
     }),
     output: z.object({
-      latitude: z.number().min(-90).max(90),
-      longitude: z.number().min(-180).max(180),
+      latitude,
+      longitude,
       accuracy_m: z.number().min(0),
       at: when,
       place: z
@@ -625,6 +660,99 @@ const TOOLS: readonly DeviceToolSpec[] = [
       "Deletes a reminder on the owner's iPhone, for good. To tick one off, use complete_reminder.",
     input: z.strictObject({ reminder_id: reminderId }),
     output: DELETED,
+  }),
+  tool({
+    group: "photos",
+    tier: "read",
+    name: "search_photos",
+    title: "Search the owner's photos",
+    description:
+      "Searches the photos on the owner's iPhone by what is in them, the text on them, date, place or album. Answers with facts about each photo and never the picture: its id, when and where it was taken, its size, what the phone saw in it (labels) and whether it has text; get_photo gets one. query is one or two nouns, which must all match: in English for what is in the photo, in its own language for text on it. When not_looked_at is above 0, the phone has not looked into that many photos yet: search again, or narrow it by date. limited_access true means that the app may see only the photos the owner chose.",
+    input: z
+      .strictObject({
+        query: z
+          .string()
+          .max(100)
+          .optional()
+          .describe(
+            'One or two nouns that must all match, such as "dog beach" (English), or a word written on the photo, in its own language.',
+          ),
+        from: when
+          .optional()
+          .describe("Only photos taken from this time or date on."),
+        to: when
+          .optional()
+          .describe("Only photos taken up to this time or date."),
+        latitude: latitude
+          .optional()
+          .describe("Only photos taken near this place; with longitude."),
+        longitude: longitude
+          .optional()
+          .describe("The place's longitude; with latitude."),
+        radius_km: z
+          .number()
+          .min(1)
+          .max(1_000)
+          .optional()
+          .describe(
+            "How far from that place, in kilometres (default 10). Only with latitude and longitude.",
+          ),
+        album: z
+          .string()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Only photos in the album of this name."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("How many at most (default 20)."),
+      })
+      .refine((value) => orderly("from", "to", value), {
+        message: "to is before from.",
+        path: ["to"],
+      })
+      .refine(
+        (value) =>
+          (value.latitude === undefined) === (value.longitude === undefined),
+        {
+          message: "latitude and longitude go together.",
+          path: ["latitude"],
+        },
+      )
+      .refine(
+        (value) =>
+          value.radius_km === undefined ||
+          value.latitude !== undefined ||
+          value.longitude !== undefined,
+        {
+          message: "radius_km needs a place: latitude and longitude.",
+          path: ["radius_km"],
+        },
+      ),
+    output: z.object({
+      photos: z.array(PHOTO),
+      truncated: z.boolean(),
+      not_looked_at: z.number().int().min(0),
+      limited_access: z.boolean(),
+    }),
+  }),
+  tool({
+    group: "photos",
+    tier: "read",
+    name: "get_photo",
+    title: "Get one of the owner's photos",
+    description:
+      "Gets one photo from the owner's iPhone, as an image with the facts search_photos gives of it; a large one comes as a kept file, which view_image shows. The phone shows the owner the photo and asks them each time whether you may have it, so tell them which one you ask for and why. When it says that they have not answered yet, call it again with the same photo_id.",
+    input: z.strictObject({
+      photo_id: id.describe("The photo's id, from search_photos."),
+    }),
+    output: z.object({ photo: PHOTO }),
+    picture: true,
+    asksOnPhone: true,
   }),
   tool({
     group: "logs",

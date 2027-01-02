@@ -2,10 +2,17 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import type { VaultContext } from "../../context"
 import { db } from "../../db"
+import { sniffMediaType } from "../../media-types"
 import type { OpenServer } from "../../server-meta"
 import { argumentsResult, familyError } from "../../tools/family"
 import type { ToolErrorCode } from "../../tools/outcome"
-import { DEVICE_CALL_TIMEOUT_MS, MAX_DEVICE_MESSAGE_CHARS } from "../limits"
+import {
+  DEVICE_ASKING_TIMEOUT_MS,
+  DEVICE_CALL_TIMEOUT_MS,
+  MAX_DEVICE_MESSAGE_CHARS,
+  MAX_DEVICE_PICTURE_BYTES,
+  MAX_DEVICE_PICTURE_RESULT_BYTES,
+} from "../limits"
 import { callDevice, type DeviceErrorCode } from "../link"
 import { deviceTool, PLACE_CATALOGUE } from "./catalogue"
 import { phoneToolName } from "./names"
@@ -54,6 +61,37 @@ const CODES: Record<
     code: "timeout",
     says: "The call ended before the owner's iPhone answered. A change may still have been made: look before you make it again.",
   },
+}
+
+/**
+ * The same for a tool the phone asks the owner about: silence is mostly
+ * theirs, and a no is an answer. PCP cannot tell a no from access that is off
+ * by the code alone, so the phone's own words follow.
+ */
+const ASKING_SAYS: Partial<Record<DeviceErrorCode, string>> = {
+  permission_denied:
+    "The owner's iPhone does not allow this: the owner said no there, or access is off for the app. Do not ask for it again unless they want you to.",
+  unavailable:
+    "The owner's iPhone has nothing to hand over yet: the owner has not answered there, or it has to be unlocked first. Call again with the same arguments.",
+  timeout: `The owner did not answer on their iPhone within ${DEVICE_ASKING_TIMEOUT_MS / 1_000} seconds. Nothing was shared; call again with the same arguments.`,
+  cancelled:
+    "The call ended before the owner answered on their iPhone. Nothing was shared.",
+}
+
+/** The picture of the phone's answer, or null when it is not a JPEG that fits. */
+function pictureOf(result: unknown): Buffer | null {
+  const { jpeg } = (result ?? {}) as { jpeg?: unknown }
+
+  if (typeof jpeg !== "string") {
+    return null
+  }
+
+  const bytes = Buffer.from(jpeg, "base64")
+
+  return bytes.length <= MAX_DEVICE_PICTURE_BYTES &&
+    sniffMediaType(bytes) === "image/jpeg"
+    ? bytes
+    : null
 }
 
 export async function callDeviceTool(
@@ -105,7 +143,12 @@ export async function callDeviceTool(
     ? await callDevice(ctx.vaultId, token.id, {
         tool: phoneToolName(tool.name, device),
         arguments: checked.args,
-        timeoutMs: DEVICE_CALL_TIMEOUT_MS,
+        timeoutMs: tool.asksOnPhone
+          ? DEVICE_ASKING_TIMEOUT_MS
+          : DEVICE_CALL_TIMEOUT_MS,
+        ...(tool.picture
+          ? { maxResultBytes: MAX_DEVICE_PICTURE_RESULT_BYTES }
+          : {}),
         ...(signal ? { signal } : {}),
       })
     : null
@@ -115,8 +158,9 @@ export async function callDeviceTool(
   }
 
   if (!answer.ok) {
-    const { code, says } =
+    const { code, says: plain } =
       CODES[answer.error.code as Exclude<DeviceErrorCode, "device_offline">]
+    const says = (tool.asksOnPhone && ASKING_SAYS[answer.error.code]) || plain
     const own = phoneWords(answer.error)
 
     return familyError(own ? `${says} It says: ${own}` : says, code)
@@ -124,12 +168,15 @@ export async function callDeviceTool(
 
   // Fields a later app adds are dropped here, never passed on unread.
   const result = tool.output.safeParse(answer.result)
+  const picture = tool.picture ? pictureOf(answer.result) : null
 
-  if (!result.success) {
-    const where = result.error.issues
-      .slice(0, 3)
-      .map((issue) => issue.path.join(".") || "the answer")
-      .join(", ")
+  if (!result.success || (tool.picture && !picture)) {
+    const where = result.success
+      ? "jpeg"
+      : result.error.issues
+          .slice(0, 3)
+          .map((issue) => issue.path.join(".") || "the answer")
+          .join(", ")
 
     return familyError(
       `The owner's iPhone answered ${toolName} in a form PCP does not know (${where}), so the answer was left out.${tool.tier === "read" ? "" : " The change may have been made: look before you make it again."}`,
@@ -138,7 +185,19 @@ export async function callDeviceTool(
   }
 
   return {
-    content: [{ type: "text", text: JSON.stringify(result.data) }],
+    content: [
+      { type: "text", text: JSON.stringify(result.data) },
+      // A large one becomes a kept file on its way out (answers.ts).
+      ...(picture
+        ? [
+            {
+              type: "image" as const,
+              data: picture.toString("base64"),
+              mimeType: "image/jpeg",
+            },
+          ]
+        : []),
+    ],
     structuredContent: result.data as Record<string, unknown>,
   }
 }

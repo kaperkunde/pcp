@@ -829,8 +829,8 @@ the names of the tools it uses. PCP then tells the assistant what your phone
 said, so that you do not hear it twice.
 
 Your phone's own tools are a server under **Servers**, named after the phone:
-the time where you are, your location, your calendars, your reminders and the
-app's session log. The app asks you on the phone which of them it may use, and
+the time where you are, your location, your calendars, your reminders, your
+photos and the app's session log. The app asks you on the phone which of them it may use, and
 only those are there.
 They run on the phone and only while a call is on; at other times an
 assistant is told that your phone is not in a call. Each tool asks you first
@@ -842,6 +842,13 @@ A reminder can go off at a place instead of a time: when you arrive at the
 supermarket, or leave work. The first time, tell the assistant the address, or
 that you are there now; your phone remembers the name after that. This needs a
 version of the app that knows places.
+
+With photos on, an assistant can search them by what is in them, the text on
+them, date, place or album (`search_photos`). It then gets facts, never the
+picture: when and where each was taken and what the phone saw in it. To get one
+photo (`get_photo`) the phone shows it to you and asks each time, also when you
+set the tool to **Allowed** in PCP. A photo you share is kept in PCP, encrypted,
+for a day, as other files in an answer are. An older app has no such tools.
 
 The session log is the exception: `get_session_log` is allowed for all tokens
 from the start, so that you can ask why your phone was silent, or what its own

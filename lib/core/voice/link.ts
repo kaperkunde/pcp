@@ -5,6 +5,7 @@ import { newCallId } from "./ids"
 import {
   MAX_APPROVAL_LABEL_CHARS,
   MAX_DEVICE_CALLS,
+  MAX_DEVICE_RESULT_BYTES,
   MAX_REMEMBERED_REQUESTS,
 } from "./limits"
 
@@ -90,6 +91,7 @@ type Waiting = {
   tool: string
   arguments: unknown
   until: number
+  maxResultBytes: number
   settle(answer: DeviceAnswer): void
 }
 
@@ -173,6 +175,8 @@ export function callDevice(
     tool: string
     arguments: unknown
     timeoutMs: number
+    /** What the phone may answer with (default MAX_DEVICE_RESULT_BYTES). */
+    maxResultBytes?: number
     signal?: AbortSignal
   },
 ): Promise<DeviceAnswer> {
@@ -219,6 +223,7 @@ export function callDevice(
       tool: call.tool,
       arguments: call.arguments,
       until: Date.now() + call.timeoutMs,
+      maxResultBytes: call.maxResultBytes ?? MAX_DEVICE_RESULT_BYTES,
       settle,
     })
     safely(() =>
@@ -242,6 +247,18 @@ export function settleDeviceCall(
   const waiting = find(vaultId, tokenId)?.calls.get(callId)
   waiting?.settle(answer)
   return waiting !== undefined
+}
+
+/** How large the answer to a call may be; a call that is over has the least. */
+export function deviceResultBytes(
+  vaultId: string,
+  tokenId: string,
+  callId: string,
+): number {
+  return (
+    find(vaultId, tokenId)?.calls.get(callId)?.maxResultBytes ??
+    MAX_DEVICE_RESULT_BYTES
+  )
 }
 
 /** The calls still waiting, with the time each has left. */

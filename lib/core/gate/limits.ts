@@ -128,13 +128,14 @@ export const GATE_DEFAULTS: Record<GateClass, GateLimits> = {
     bytesPerDay: null,
     ...BACKOFF,
   },
-  // The phone answers within DEVICE_CALL_TIMEOUT_MS (voice/limits.ts), or
-  // the call is given up there first.
+  // The phone answers within DEVICE_CALL_TIMEOUT_MS, or the longer
+  // DEVICE_ASKING_TIMEOUT_MS (voice/limits.ts), or the call is given up
+  // there first.
   device: {
     maxConcurrent: 4,
     minIntervalMs: 0,
     callsPerMinute: null,
-    timeoutMs: 40 * SECOND,
+    timeoutMs: 55 * SECOND,
     bytesPerDay: null,
     ...BACKOFF,
   },

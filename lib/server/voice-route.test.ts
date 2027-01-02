@@ -308,7 +308,7 @@ describe("a phone's tools over its API", () => {
     )
     expect(announced.status).toBe(200)
     const { server, tools } = await announced.json()
-    expect(tools).toHaveLength(14)
+    expect(tools).toHaveLength(16)
     expect(
       (await (await hello.GET(request("GET", "/hello"), none)).json()).device
         .server,

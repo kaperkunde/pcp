@@ -13,6 +13,11 @@ const GROUPS: Record<string, { label: string; about: string }> = {
     label: "Reminders",
     about: "Reading, adding, changing and deleting reminders.",
   },
+  photos: {
+    label: "Photos",
+    about:
+      "Searching your photos, and getting one after you said yes to it on the phone.",
+  },
   logs: {
     label: "Session log",
     about:

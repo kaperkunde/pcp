@@ -175,5 +175,8 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   an ordinary server's tools (kind `device`, levels start at ask, but
   for `get_session_log`, made allowed for all tokens as the phone first has it,
   the owner's alone to change), reach the phone only while its stream is open,
-  and are never in a linked repository. A new route, tool or catalogue
+  and are never in a linked repository. A picture of the phone's (`get_photo`)
+  is handed on as an image, never as text, and the phone asks the owner for each
+  one whatever the level; only such a tool may answer with more than
+  `MAX_DEVICE_RESULT_BYTES`. A new route, tool or catalogue
   entry gets a test (`voice/*.test.ts`, against `voice/fake-phone.ts`).

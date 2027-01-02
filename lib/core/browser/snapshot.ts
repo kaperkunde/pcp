@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import type { Frame, Locator, Page } from "patchright-core"
 
 import { heldValues } from "./held"
@@ -46,10 +47,6 @@ export const PASSWORD_MASK = "[password]"
 /** What stands for the value of a field PCP could not tell the kind of. */
 export const UNREAD_MASK = "[not read]"
 
-export function secretMask(name: string): string {
-  return `[secret: ${name}]`
-}
-
 /** The fields a snapshot may show whose frame was not read. */
 export type UnreadFields = {
   /** The page's own document was not read, not just a frame inside it. */
@@ -72,7 +69,7 @@ export async function readFields(
   const masks = new Map<string, string>()
 
   for (const { name, value } of (await heldValues(page)).values) {
-    masks.set(value, secretMask(name))
+    masks.set(value, secretText(name))
   }
 
   const main = page.mainFrame()
