@@ -1,4 +1,4 @@
-import { isResultHandle } from "./validate"
+import { isKeptResultHandle } from "@kaperkunde/mcp"
 
 /**
  * A kept file's handle where an MCP server's tool wants a path
@@ -34,9 +34,7 @@ export function handlesAtPaths(
     }
 
     const ids = (Array.isArray(value) ? value : [value]).flatMap((item) =>
-      isResultHandle(item) && (item as { as?: string }).as === undefined
-        ? [(item as { $result: string }).$result]
-        : [],
+      isKeptResultHandle(item) && item.as === undefined ? [item.$result] : [],
     )
 
     return ids.length > 0 &&

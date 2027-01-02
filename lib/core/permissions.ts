@@ -200,6 +200,7 @@ import {
   WAITING_ORDER,
   waitingRequestsWhere,
 } from "./owner-queue"
+import { keptText } from "@kaperkunde/mcp"
 import { waitForOwner } from "@kaperkunde/mcp/owner"
 import { foldedText, isFoldingKind, targetKey } from "./permission-fold"
 import {
@@ -385,7 +386,6 @@ import {
   type ProposedAccessShown,
 } from "./proposed-access"
 import {
-  keptLabel,
   maskKeptError,
   maskKeptJson,
   maskKeptText,
@@ -3283,7 +3283,7 @@ function restoreKeptDecisions(): Array<{
  * the tool that kept it, its type and its length (`kept`).
  */
 function restoreKeptLines(kept: RequestFile[]): string[] {
-  const ids = kept.map((value) => keptLabel(value.id)).join(", ")
+  const ids = kept.map((value) => keptText(value.id)).join(", ")
 
   return [
     `Puts back: ${ids}. The assistant was shown ${kept.length === 1 ? "this placeholder" : "these placeholders"} in place of ${kept.length === 1 ? "a value" : "values"} PCP keeps from it, and its call has ${kept.length === 1 ? "it" : "them"} in its arguments. If you allow it, PCP puts each value back in its place and runs the call once; the assistant never sees the values, and its answer shows them as placeholders again.`,
@@ -6426,7 +6426,7 @@ async function executeCall(
 
     if (gone.length > 0) {
       return text(
-        `${gone.map(keptLabel).join(", ")} ${gone.length === 1 ? "is" : "are"} no longer kept for the token (kept results last a day), so there was nothing to put back and the call did not run. Make the call again from the start, with the tool that produced the value.`,
+        `${gone.map(keptText).join(", ")} ${gone.length === 1 ? "is" : "are"} no longer kept for the token (kept results last a day), so there was nothing to put back and the call did not run. Make the call again from the start, with the tool that produced the value.`,
         true,
       )
     }

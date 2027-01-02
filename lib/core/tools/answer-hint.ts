@@ -1,4 +1,4 @@
-import { isResultHandle } from "./validate"
+import { isKeptResultHandle } from "@kaperkunde/mcp"
 
 const MAX_ANSWER_NODES = 2_000
 const MAX_ANSWER_DEPTH = 8
@@ -40,7 +40,7 @@ export function answerHint(
       return
     }
 
-    if (isResultHandle(record.result)) {
+    if (isKeptResultHandle(record.result)) {
       found.push(pointer)
       return
     }

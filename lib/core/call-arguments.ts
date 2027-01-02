@@ -1,3 +1,5 @@
+import { keptText } from "@kaperkunde/mcp"
+
 import { tabHint, tabProblem } from "./browser/call"
 import { browserToolSpec } from "./browser/tools"
 import { calendarToolSpec } from "./caldav/tools"
@@ -108,7 +110,7 @@ export async function placeholderCheck(
 
   return missing === undefined
     ? { restore: found.kept }
-    : { refusal: placeholderRefusal(target, `[kept: ${missing}]`) }
+    : { refusal: placeholderRefusal(target, keptText(missing)) }
 }
 
 export type CallArgumentCheck =
