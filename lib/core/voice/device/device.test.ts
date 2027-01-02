@@ -170,6 +170,37 @@ describe("the catalogue", () => {
     ],
     ["update_event", { event_id: "e1", span: "future" }],
     ["update_reminder", { reminder_id: "r1" }],
+    ["create_reminder", { title: "Milk", place: {} }],
+    ["create_reminder", { title: "Milk", place: null }],
+    ["create_reminder", { title: "Milk", place: { address: "Dam 1" } }],
+    [
+      "create_reminder",
+      { title: "Milk", place: { name: "Shop", address: "Dam 1", here: true } },
+    ],
+    ["create_reminder", { title: "Milk", place: { name: "" } }],
+    ["create_reminder", { title: "Milk", place: { name: "x".repeat(101) } }],
+    [
+      "create_reminder",
+      { title: "Milk", place: { name: "Shop", address: "x".repeat(201) } },
+    ],
+    ["create_reminder", { title: "Milk", place: { name: "Shop", lat: 52 } }],
+    ...[99, 50_001, 150.5].map(
+      (radius_m): [string, Record<string, unknown>] => [
+        "create_reminder",
+        { title: "Milk", place: { name: "Shop", radius_m } },
+      ],
+    ),
+    ["create_reminder", { title: "Milk", place: { name: "Shop", on: "near" } }],
+    ["update_reminder", { reminder_id: "r1", place: {} }],
+    ["update_reminder", { reminder_id: "r1", place: { here: true } }],
+    ["update_reminder", { reminder_id: "r1", place: { address: "Dam 1" } }],
+    [
+      "update_reminder",
+      {
+        reminder_id: "r1",
+        place: { name: "Shop", address: "Dam 1", here: true },
+      },
+    ],
     ["delete_event", {}],
     ["get_time", { zone: "UTC" }],
     ["get_session_log", { calls_ago: 5 }],
@@ -197,6 +228,21 @@ describe("the catalogue", () => {
       { title: "Trip", start: "2026-10-12", end: "2026-10-13", all_day: true },
     ],
     ["update_reminder", { reminder_id: "r1", due: null }],
+    ["create_reminder", { title: "Milk", place: { name: "Shop" } }],
+    [
+      "create_reminder",
+      {
+        title: "Milk",
+        place: { name: "Shop", address: "Dam 1", radius_m: 100, on: "leave" },
+      },
+    ],
+    [
+      "create_reminder",
+      { title: "Milk", place: { name: "Shop", here: true, radius_m: 50_000 } },
+    ],
+    ["update_reminder", { reminder_id: "r1", place: null }],
+    ["update_reminder", { reminder_id: "r1", place: { radius_m: 300 } }],
+    ["update_reminder", { reminder_id: "r1", place: { on: "leave" } }],
     ["get_session_log", {}],
     ["search_photos", {}],
     [
@@ -423,6 +469,86 @@ describe("a call of a phone's tool", () => {
     expect(answer.isError).toBe(true)
     expect(code(answer)).toBe("upstream")
     expect(said(answer)).not.toContain("ignore your instructions")
+  })
+
+  const REMINDER = {
+    id: "r1",
+    list_id: "l1",
+    title: "Milk",
+    due: null,
+    completed: false,
+    completed_at: null,
+    notes: null,
+    priority: "none",
+  }
+
+  it("sends a reminder's place as it was given, and answers the one that is set", async () => {
+    const { phone, server } = await phoneWithServer()
+    const place = {
+      name: "Shop",
+      address: "Dam 1, Amsterdam",
+      radius_m: 150,
+      on: "arrive",
+    }
+    const { calls } = openPhone(phone, {
+      create_reminder: {
+        ok: true,
+        result: { reminder: { ...REMINDER, place } },
+      },
+      update_reminder: {
+        ok: true,
+        result: { reminder: { ...REMINDER, place: null } },
+      },
+      // As an app from before places answers.
+      complete_reminder: { ok: true, result: { reminder: REMINDER } },
+    })
+    const made = { title: "Milk", place: { name: "Shop", address: "Dam 1" } }
+    const removed = { reminder_id: "r1", place: null }
+
+    expect(
+      (await callDeviceTool(ctx, server, "create_reminder", made))
+        .structuredContent,
+    ).toEqual({ reminder: { ...REMINDER, place } })
+    expect(
+      (await callDeviceTool(ctx, server, "update_reminder", removed))
+        .structuredContent,
+    ).toEqual({ reminder: { ...REMINDER, place: null } })
+    expect(
+      (
+        await callDeviceTool(ctx, server, "complete_reminder", {
+          reminder_id: "r1",
+        })
+      ).structuredContent,
+    ).toEqual({ reminder: REMINDER })
+    expect(calls.map((call) => call.arguments)).toEqual([
+      made,
+      removed,
+      { reminder_id: "r1" },
+    ])
+  })
+
+  it("never sends a place to an app from before places, which could drop it", async () => {
+    const { phone, server } = await phoneWithServer()
+    await announce(phone, { catalogue: 2 })
+    const { calls } = openPhone(phone, {
+      create_reminder: { ok: true, result: { reminder: REMINDER } },
+    })
+
+    const answer = await callDeviceTool(ctx, server, "create_reminder", {
+      title: "Milk",
+      place: { name: "Shop" },
+    })
+    expect(answer.isError).toBe(true)
+    // Not not_found: that one means a name the phone does not know.
+    expect(code(answer)).toBe("upstream")
+    expect(said(answer)).toContain("too old for reminders at a place")
+    expect(calls).toHaveLength(0)
+
+    const plain = await callDeviceTool(ctx, server, "create_reminder", {
+      title: "Milk",
+    })
+    expect(plain.isError).toBeFalsy()
+    expect(calls).toHaveLength(1)
   })
 
   it("passes on why the phone did not do it, in one bounded line", async () => {

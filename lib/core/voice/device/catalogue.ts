@@ -20,12 +20,18 @@ import { currentToolName, SESSION_LOG_TOOL } from "./names"
  * A fixed set on purpose: none adds or mails attendees. A tool added, or an
  * argument, raises DEVICE_CATALOGUE; the app is built against the same list.
  * The number is the one the app gives the newest addition PCP has, whatever
- * order PCP took them in: 2 is the photos, 3 an addition PCP does not offer.
+ * order PCP took them in: 2 is the photos, 3 a reminder's place.
  * The app goes by the tools it is answered.
  * A new name raises nothing: names.ts has the one an older app knows.
  */
 
 export const DEVICE_CATALOGUE = 4
+
+/**
+ * The catalogue a reminder's place came with. An app from before it may leave
+ * the place out without a word, so it is never sent one (dispatch.ts).
+ */
+export const PLACE_CATALOGUE = 3
 
 /**
  * The catalogue the session log came with. The log is the app's own, of its
@@ -123,6 +129,74 @@ const span = z
 const priority = z
   .enum(["none", "low", "medium", "high"])
   .describe("How important it is.")
+const placeName = z
+  .string()
+  .min(1)
+  .max(100)
+  .describe(
+    "What the owner calls the place: home, work, the supermarket. Alone, it is a place the phone knows already.",
+  )
+
+const PLACE_FIELDS = {
+  address: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "Where it is: an address, or a shop or building with its town. Needs name; never with here.",
+    ),
+  here: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: the place is where the phone is now. Needs name; never with address.",
+    ),
+  radius_m: z
+    .number()
+    .int()
+    .min(100)
+    .max(50_000)
+    .optional()
+    .describe("How far around it counts as there, in metres (default 150)."),
+  on: z
+    .enum(["arrive", "leave"])
+    .optional()
+    .describe("Alert on arriving there (the default) or on leaving."),
+}
+
+const ONE_WHERE = {
+  message: "Give address or here, not both.",
+  path: ["here"],
+}
+
+/** How an assistant goes about a place: said by both tools that take one. */
+const PLACE_HOW =
+  "The phone remembers a place's name once it was given with address or here; from then on the name alone is enough. A name it does not know is answered not_found: ask the owner for the address, or whether they are there now. After giving an address, check with the owner that the address in the answer is the right one."
+
+const newPlace = z
+  .strictObject({ name: placeName, ...PLACE_FIELDS })
+  .refine(
+    ({ address, here }) => address === undefined || here === undefined,
+    ONE_WHERE,
+  )
+  .describe("Alerts the owner on arriving at or leaving this place.")
+
+const changedPlace = z
+  .strictObject({ name: placeName.optional(), ...PLACE_FIELDS })
+  .refine(
+    ({ address, here }) => address === undefined || here === undefined,
+    ONE_WHERE,
+  )
+  .refine(
+    ({ name, address, here }) =>
+      name !== undefined || (address === undefined && here === undefined),
+    { message: "address and here need a name.", path: ["name"] },
+  )
+  .refine((value) => Object.values(value).some((each) => each !== undefined), {
+    message: "Say what to change of the place, or null to remove it.",
+  })
+
 const limit = z
   .number()
   .int()
@@ -167,6 +241,16 @@ const REMINDER = z.object({
   completed_at: when.nullable(),
   notes: orNull,
   priority: z.enum(["none", "low", "medium", "high"]),
+  // Left out by an app from before reminders had one.
+  place: z
+    .object({
+      name: said,
+      address: orNull,
+      radius_m: z.number().min(0),
+      on: z.enum(["arrive", "leave"]),
+    })
+    .nullable()
+    .optional(),
 })
 
 const latitude = z.number().min(-90).max(90)
@@ -484,7 +568,7 @@ const TOOLS: readonly DeviceToolSpec[] = [
     name: "list_reminders",
     title: "List reminders",
     description:
-      "Lists reminders on the owner's iPhone: open ones unless asked for others, from every list or the ones named, with when each is due, its notes and its priority.",
+      "Lists reminders on the owner's iPhone: open ones unless asked for others, from every list or the ones named, with when each is due, its place, its notes and its priority.",
     input: z.strictObject({
       list_ids: z
         .array(listId)
@@ -507,14 +591,14 @@ const TOOLS: readonly DeviceToolSpec[] = [
     tier: "write",
     name: "create_reminder",
     title: "Add a reminder",
-    description:
-      "Creates a reminder on the owner's iPhone, in the list named or the one new reminders go to. With a time in due, the phone alerts them then.",
+    description: `Creates a reminder on the owner's iPhone, in the list named or the one new reminders go to. With a time in due, the phone alerts them then; with a place, when they arrive there or leave. ${PLACE_HOW}`,
     input: z.strictObject({
       title,
       list_id: listId.optional(),
       due: when.optional().describe("When it is due: a time, or a date."),
       notes: notes.optional(),
       priority: priority.optional(),
+      place: newPlace.optional(),
     }),
     output: z.object({ reminder: REMINDER }),
   }),
@@ -523,8 +607,7 @@ const TOOLS: readonly DeviceToolSpec[] = [
     tier: "write",
     name: "update_reminder",
     title: "Change a reminder",
-    description:
-      "Updates a reminder on the owner's iPhone: its title, when it is due, notes, priority or list. Only what is given changes.",
+    description: `Updates a reminder on the owner's iPhone: its title, when it is due, the place it goes off at, notes, priority or list. Only what is given changes. ${PLACE_HOW}`,
     input: z.strictObject({
       reminder_id: reminderId,
       title: title.optional(),
@@ -535,11 +618,17 @@ const TOOLS: readonly DeviceToolSpec[] = [
       notes: notes.optional(),
       priority: priority.optional(),
       list_id: listId.optional(),
+      place: changedPlace
+        .nullable()
+        .optional()
+        .describe(
+          "The place it goes off at, on arriving or leaving. Fields left out stay as they are; null removes the place.",
+        ),
     }),
     output: z.object({ reminder: REMINDER }),
     rules: [
       atLeastOne(
-        ["title", "due", "notes", "priority", "list_id"],
+        ["title", "due", "notes", "priority", "list_id", "place"],
         "Say what to change: at least one field beside reminder_id.",
       ),
     ],

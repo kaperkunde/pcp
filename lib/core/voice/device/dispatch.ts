@@ -14,7 +14,7 @@ import {
   MAX_DEVICE_PICTURE_RESULT_BYTES,
 } from "../limits"
 import { callDevice, type DeviceErrorCode } from "../link"
-import { deviceTool } from "./catalogue"
+import { deviceTool, PLACE_CATALOGUE } from "./catalogue"
 import { phoneToolName } from "./names"
 import { readDevice } from "./server"
 
@@ -116,6 +116,18 @@ export async function callDeviceTool(
 
   if (!checked.fits) {
     return argumentsResult(label, checked.problems)
+  }
+
+  // An older app may make the reminder without its place and say it went well.
+  if (
+    tool.group === "reminders" &&
+    checked.args.place !== undefined &&
+    device.catalogue < PLACE_CATALOGUE
+  ) {
+    return familyError(
+      "The PCP Voice app on the owner's iPhone is too old for reminders at a place, so nothing was done. Updating the app adds them. Without place, the reminder can be made or changed now.",
+      "upstream",
+    )
   }
 
   const token = await db().apiToken.findFirst({

@@ -846,6 +846,11 @@ until you give it a level, as any tool does. Mind that all your claude.ai
 chats share one token: with the location on **Allowed**, any of them can read
 it while a call is on.
 
+A reminder can go off at a place instead of a time: when you arrive at the
+supermarket, or leave work. The first time, tell the assistant the address, or
+that you are there now; your phone remembers the name after that. This needs a
+version of the app that knows places.
+
 With photos on, an assistant can search them by what is in them, the text on
 them, date, place or album (`search_photos`). It then gets facts, never the
 picture: when and where each was taken and what the phone saw in it. To get one

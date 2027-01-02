@@ -6043,6 +6043,12 @@ what the owner set for it (on the vault's next request, or as the phone
 announces itself), and an app that does not announce `session_log` is still
 sent the old name.
 
+A reminder can have a place: `create_reminder` and `update_reminder` take one
+by the owner's name for it, with an address or where the phone is now the first
+time, and the phone finds and remembers it; PCP keeps no places. An app from
+before them (`PLACE_CATALOGUE`) is not sent one, since it could make the
+reminder without it and say nothing.
+
 `search_photos` answers with facts alone. `get_photo` has a picture in the
 phone's answer (`picture` in the catalogue), which `device/dispatch.ts` checks
 and hands on as an image block, so it is shown or kept as any image is and never
