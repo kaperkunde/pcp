@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import {
@@ -31,7 +32,6 @@ import {
   type ScriptRun,
   type Tab,
 } from "./runtime"
-import { secretMask } from "./snapshot"
 import { noteScript, typedDocument } from "./traces"
 import { OwnerNeeded } from "./types"
 
@@ -289,7 +289,7 @@ function shown(
   let masked = maskTyped(tab.page, text)
 
   for (const { name, value: secret } of held) {
-    masked = makeRedactor([secret], { replacement: secretMask(name) }).text(
+    masked = makeRedactor([secret], { replacement: secretText(name) }).text(
       masked,
     )
   }

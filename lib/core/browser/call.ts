@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import { sliceText } from "@kaperkunde/mcp/web"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Locator, Page } from "patchright-core"
@@ -167,7 +168,6 @@ import {
   findInSnapshot,
   nodeByRef,
   parseSnapshot,
-  secretMask,
   snapshotText,
   type SnapshotNode,
 } from "./snapshot"
@@ -2189,7 +2189,7 @@ async function maskHeld(
     pages.push(tab.page)
 
     for (const { name, value } of (await heldValues(tab.page)).values) {
-      masked = scrubResult(masked, [value], { replacement: secretMask(name) })
+      masked = scrubResult(masked, [value], { replacement: secretText(name) })
     }
   }
 
@@ -2395,7 +2395,7 @@ async function typeSecret(
     lead: [
       typer.part === "username"
         ? `Typed the login name of "${typer.name}" into ${label}.`
-        : `Typed the secret "${typer.name}" into ${label}. It shows as ${secretMask(typer.name)}, and the tab takes no screenshots while a field holds it.`,
+        : `Typed the secret "${typer.name}" into ${label}. It shows as ${secretText(typer.name)}, and the tab takes no screenshots while a field holds it.`,
     ],
   })
 }
@@ -2879,7 +2879,7 @@ async function capturesRefused(
 
   if (held) {
     return text(
-      `A field in tab ${tab.id} holds the secret "${held}", which PCP typed, so the tab takes no ${what} until the field changes or the page moves on. Take a snapshot to see the page: it shows the field as ${secretMask(held)}.`,
+      `A field in tab ${tab.id} holds the secret "${held}", which PCP typed, so the tab takes no ${what} until the field changes or the page moves on. Take a snapshot to see the page: it shows the field as ${secretText(held)}.`,
       true,
     )
   }
@@ -2901,7 +2901,7 @@ async function capturesRefused(
 
   return shown
     ? text(
-        `Tab ${tab.id} shows the secret "${shown}", which PCP typed, in its page, so it takes no ${what} while the page shows it. Take a snapshot to see the page: it shows it as ${secretMask(shown)}.`,
+        `Tab ${tab.id} shows the secret "${shown}", which PCP typed, in its page, so it takes no ${what} while the page shows it. Take a snapshot to see the page: it shows it as ${secretText(shown)}.`,
         true,
       )
     : null

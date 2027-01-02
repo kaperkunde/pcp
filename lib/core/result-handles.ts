@@ -255,7 +255,7 @@ export async function resolveHandles(
 
 /**
  * `[kept: <id>]`: what PCP shows in place of a kept value it keeps from an
- * assistant (kept-masks.ts keptLabel), as text inside a string. The id is
+ * assistant (@kaperkunde/mcp keptText), as text inside a string. The id is
  * the first group. Global: use it with replace or matchAll only.
  */
 export const KEPT_PLACEHOLDER = /\[kept: ([^\]\r\n]{1,200})\]/g

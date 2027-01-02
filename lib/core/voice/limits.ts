@@ -64,10 +64,18 @@ export const MAX_COUNTED_TURNS = 10_000
 
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
+/**
+ * The same where the phone asks the owner first: time to look and to tap, as
+ * long as `ask` holds, which clients are known to wait for.
+ */
+export const DEVICE_ASKING_TIMEOUT_MS = MAX_HOLD_SECONDS * SECOND
 /** Calls waiting for one phone at a time. */
 export const MAX_DEVICE_CALLS = 20
 /** What a phone may answer a tool with. */
 export const MAX_DEVICE_RESULT_BYTES = 256 * 1024
+/** The same for a tool that answers with a picture, and the picture's own. */
+export const MAX_DEVICE_PICTURE_RESULT_BYTES = 3 * 1024 * 1024
+export const MAX_DEVICE_PICTURE_BYTES = 1.5 * 1024 * 1024
 /** The phone's own words about a failure, as passed on. */
 export const MAX_DEVICE_MESSAGE_CHARS = 300
 

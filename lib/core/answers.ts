@@ -1,3 +1,4 @@
+import { keptText } from "@kaperkunde/mcp"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import { invalid, isPcpError } from "./errors"
@@ -1011,7 +1012,7 @@ class Handles {
       (a, b) => b.text.length - a.text.length,
     )) {
       if (masked.includes(secret)) {
-        masked = masked.split(secret).join(`[kept: ${path}]`)
+        masked = masked.split(secret).join(keptText(path))
       }
     }
 

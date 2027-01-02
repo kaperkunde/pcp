@@ -1,3 +1,4 @@
+import { keptText } from "@kaperkunde/mcp"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import type { VaultContext } from "./context"
@@ -71,11 +72,6 @@ const MAX_SCRUBBED_CHARS = 65_536
 /** The most results whose hashes this process holds at once. */
 const MAX_CACHED_RESULTS = 4_096
 
-/** What stands in for a kept value in an answer. */
-export function keptLabel(id: string): string {
-  return `[kept: ${id}]`
-}
-
 /**
  * The forms a kept value is handed to a tool in (result-handles.ts
  * contentOf): its text when it has one, its bytes as base64. None for a
@@ -136,7 +132,7 @@ export function passOnlyTracker(open: ResultOpener | undefined) {
     let out = text
 
     for (const { id, forms } of scrubbers()) {
-      out = makeRedactor(forms, { replacement: keptLabel(id) }).text(out)
+      out = makeRedactor(forms, { replacement: keptText(id) }).text(out)
     }
 
     return out
@@ -179,7 +175,7 @@ export function passOnlyTracker(open: ResultOpener | undefined) {
       let out = result
 
       for (const { id, forms } of scrubbers()) {
-        out = scrubResult(out, forms, { replacement: keptLabel(id) })
+        out = scrubResult(out, forms, { replacement: keptText(id) })
       }
 
       return out
@@ -190,7 +186,7 @@ export function passOnlyTracker(open: ResultOpener | undefined) {
       let out = value
 
       for (const { id, forms } of scrubbers()) {
-        out = makeRedactor(forms, { replacement: keptLabel(id) }).value(out)
+        out = makeRedactor(forms, { replacement: keptText(id) }).value(out)
       }
 
       return out
@@ -363,7 +359,7 @@ async function keptMasks(
   }
 
   const masker = valueMasker(values, {
-    render: keptLabel,
+    render: keptText,
     minNormalChars: MIN_KEPT_MASK_CHARS,
     // An assistant makes these values: one that repeats itself is found as
     // a whole word only, so no answer costs more than a pass (#158).

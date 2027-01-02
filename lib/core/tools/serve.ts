@@ -1,4 +1,5 @@
 import {
+  KEPT_RESULT_PLACEHOLDER,
   ownerLinkIn,
   sameJson,
   serveTool as kitServeTool,
@@ -27,7 +28,7 @@ import {
   toolError,
   type NeedsOwner,
 } from "./outcome"
-import { RESULT_HANDLE, validate } from "./validate"
+import { validate } from "./validate"
 
 /**
  * How a call of a tool defined with defineTool runs is @kaperkunde/mcp's
@@ -166,7 +167,7 @@ function serveOptions(
       return { message: thrown.message, code: "internal" }
     },
     internalMessage: mismatch.message,
-    placeholders: [RESULT_HANDLE],
+    placeholders: [KEPT_RESULT_PLACEHOLDER],
     ownerLink: (result) => permissionLinkIn(result, hooks.publicUrl),
     log: hooks.log,
     scope: withLogNote,

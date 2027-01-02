@@ -6021,7 +6021,7 @@ and `change_chat_model` do the same for the model a plain chat starts with
 (`voice/chat-settings.ts`).
 
 **The phone's own tools.** After signing in, the app says what it is and
-which of five groups it may use: time, location, calendars, reminders and logs
+which of six groups it may use: time, location, calendars, reminders, photos and logs
 (`PUT /api/voice/v1/device`). PCP keeps that as a server of kind `device`
 (`lib/core/voice/device/`), one per phone, named by `api_token.device_server_id`
 and removed with the token. The phone sends states only. Every tool's name,
@@ -6043,8 +6043,16 @@ what the owner set for it (on the vault's next request, or as the phone
 announces itself), and an app that does not announce `session_log` is still
 sent the old name.
 
+`search_photos` answers with facts alone. `get_photo` has a picture in the
+phone's answer (`picture` in the catalogue), which `device/dispatch.ts` checks
+and hands on as an image block, so it is shown or kept as any image is and never
+text. The phone itself asks the owner about each photo (`asksOnPhone`), beside
+the tool's level in PCP, so that call waits 45 seconds rather than thirty, and
+its answer may be 3 MiB where every other is held to 256 KiB: the route finds
+the size by the call that waits (`link.ts deviceResultBytes`).
+
 A call goes over the stream the phone holds open (`voice/link.ts`, in memory,
-by vault and token) and waits at most thirty seconds for the phone's answer,
+by vault and token) and waits at most thirty seconds (`get_photo`: 45) for the phone's answer,
 which is checked against the tool's output: fields the catalogue does not
 know are dropped, and an answer of another shape is left out. With no stream
 the call fails at once as `device_offline`; nothing is stored to run later.

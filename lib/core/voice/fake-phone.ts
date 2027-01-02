@@ -126,6 +126,7 @@ export function announcement(
       location: "granted",
       calendar: "granted",
       reminders: "granted",
+      photos: "granted",
       logs: "granted",
       ...over.capabilities,
     },

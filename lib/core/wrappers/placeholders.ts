@@ -1,3 +1,5 @@
+import { isSecretHandle } from "@kaperkunde/mcp"
+
 import { invalid } from "../errors"
 import { makeRedactor } from "../openapi/redact"
 import type { CallToolResult } from "@modelcontextprotocol/server"
@@ -62,25 +64,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function parseSecretRef(
   value: unknown,
 ): { name: string; part: SecretPart } | null {
-  if (!isRecord(value)) {
-    return null
-  }
-
-  const keys = Object.keys(value)
-
-  if (
-    !keys.includes("$secret") ||
-    !keys.every((key) => key === "$secret" || key === "part") ||
-    (value.part !== undefined &&
-      value.part !== "password" &&
-      value.part !== "username")
-  ) {
-    return null
-  }
-
-  return typeof value.$secret === "string" &&
-    value.$secret.length > 0 &&
-    value.$secret.length <= 200
+  return isSecretHandle(value)
     ? {
         name: value.$secret,
         part: value.part === "username" ? "username" : "password",

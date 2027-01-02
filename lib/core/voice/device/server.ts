@@ -78,7 +78,8 @@ export const ANNOUNCEMENT = z.object({
     location: state,
     calendar: state,
     reminders: state,
-    // Left out by an app from before it kept one.
+    // These two are left out by an app from before it had them.
+    photos: state.default("unavailable"),
     logs: state.default("unavailable"),
   }),
 })
@@ -96,11 +97,13 @@ export type AnnouncedDevice = {
 }
 
 export const DEVICE_DESCRIPTION =
-  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the PCP app's own log of its voice sessions."
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars, reminders and photos on it, and the PCP app's own log of its voice sessions."
 
-/** The same until the session log had its name. */
-const FORMER_DESCRIPTION =
-  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the log of the call."
+/** The same before the photos, and before the session log had its name. */
+const FORMER_DESCRIPTIONS: readonly string[] = [
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the PCP app's own log of its voice sessions.",
+  "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the log of the call.",
+]
 
 /** The server's page, for a link the phone shows. */
 function pageOf(scope: Pick<VoiceScope, "publicUrl">, id: string): string {
@@ -366,7 +369,7 @@ async function renameSessionLog(
   await takeNewName(ctx, server.id)
 
   // The owner's own words stay.
-  if (server.description === FORMER_DESCRIPTION) {
+  if (FORMER_DESCRIPTIONS.includes(server.description)) {
     await writeServer(ctx, server.id, { description: DEVICE_DESCRIPTION })
   }
 }

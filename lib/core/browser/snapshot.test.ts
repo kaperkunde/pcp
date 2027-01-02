@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import type { Frame, Page } from "patchright-core"
 import { describe, expect, it } from "vitest"
 
@@ -11,7 +12,6 @@ import {
   parseSnapshot,
   PASSWORD_MASK,
   readFields,
-  secretMask,
   snapshotText,
   UNREAD_MASK,
 } from "./snapshot"
@@ -201,7 +201,7 @@ describe("a snapshot's masked fields", () => {
 
   it("names the secret a field holds", () => {
     expect(
-      maskFields(TREE, new Map([["ada@example.com", secretMask("Mail")]])),
+      maskFields(TREE, new Map([["ada@example.com", secretText("Mail")]])),
     ).toContain('textbox "Email" [ref=e2]: [secret: Mail]')
     expect(maskFields(TREE, new Map())).toBe(TREE)
   })
@@ -221,7 +221,7 @@ describe("a snapshot's masked fields", () => {
       maskFields(
         tree,
         new Map([
-          ["NL91 ABNA 0417 1643 00", secretMask("Bank")],
+          ["NL91 ABNA 0417 1643 00", secretText("Bank")],
           ["hunter2", PASSWORD_MASK],
         ]),
       ),
