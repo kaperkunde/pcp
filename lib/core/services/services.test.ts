@@ -109,7 +109,7 @@ import {
 import { catalogueHandle, entryCall } from "../test-handles"
 import { setToolAccess } from "../tool-access"
 import type { ToolLevel } from "../constants"
-import { prepareServiceSettings } from "./changes"
+import { prepareServiceSettings, serviceForAssistant } from "./changes"
 import { forwardToPublished, publicPort } from "./publication"
 import {
   fakeRepositoryTarball,
@@ -4913,6 +4913,86 @@ describe("updates PCP makes by itself", { timeout: 60_000 }, () => {
 
     expect(await look()).toEqual({ did: "updated" })
     expect(container()!.image).toBe(NEWER)
+  })
+
+  describe("where the platform's manifest comes first, signed without a provenance", () => {
+    const PLATFORM = `ghcr.io/example/docs@sha256:${"e".repeat(64)}`
+
+    beforeEach(async () => {
+      await setAutoUpdates(ctx, id, TRUST)
+      docker.update((state) => {
+        state.otherDigests = [PLATFORM.split("@")[1]!]
+        state.provenance[PLATFORM] = signed(11, {
+          predicateType: "https://sigstore.dev/cosign/sign/v1",
+        })
+      })
+    })
+
+    const forAssistant = async () =>
+      (await serviceForAssistant(ctx, id, { secretNames: false }))
+        .automatic_updates
+
+    it("deploys the index that has one", async () => {
+      expect(await look()).toEqual({ did: "updated" })
+      expect(container()!.image).toBe(NEWER)
+      expect(await forAssistant()).toMatchObject({ held: null, problem: null })
+    })
+
+    it.each([
+      ["has none either", undefined],
+      [
+        "has one whose signature is not valid",
+        "no matching attestations: failed to verify signature: invalid signature when validating ASN.1 encoded signature",
+      ],
+    ])("holds it when the index %s", async (_, error) => {
+      docker.update((state) => {
+        delete state.provenance[NEWER]
+        state.cosignErrors = error ? { [NEWER]: error } : {}
+      })
+
+      expect(await look()).toMatchObject({
+        did: "held",
+        held: {
+          kind: "unverified",
+          detail: expect.stringMatching(/found: https:\/\/sigstore\.dev/),
+        },
+      })
+      expect(container()!.image).toBe(OLD)
+      expect(await forAssistant()).toMatchObject({
+        held: { reason: expect.stringMatching(/no signed provenance/) },
+        problem: null,
+      })
+    })
+
+    it.each([
+      ["the index", NEWER, "Get https://ghcr.io/v2/: dial tcp: i/o timeout"],
+      // Not passed over, though the index would pass.
+      ["the manifest", PLATFORM, "Get https://ghcr.io/v2/: connection refused"],
+      ["the manifest", PLATFORM, "converting to consumable policy: bad JSON"],
+    ])(
+      "deploys and holds nothing when %s could not be checked, and says so",
+      async (_, image, error) => {
+        docker.update((state) => {
+          state.cosignErrors = { [image]: error }
+        })
+
+        expect(await look()).toMatchObject({ did: "failed" })
+        expect(container()!.image).toBe(OLD)
+        expect(await forAssistant()).toMatchObject({
+          held: null,
+          problem: {
+            at: expect.any(String),
+            message: expect.stringContaining(error),
+          },
+        })
+
+        docker.update((state) => {
+          state.cosignErrors = {}
+        })
+        expect(await look()).toEqual({ did: "updated" })
+        expect(await forAssistant()).toMatchObject({ problem: null })
+      },
+    )
   })
 
   it("holds an older build the tag was moved back to", async () => {

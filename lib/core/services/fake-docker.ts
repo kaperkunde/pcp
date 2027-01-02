@@ -113,6 +113,8 @@ export type FakeDockerState = {
   provenance: Record<string, FakeProvenance>
   /** cosign cannot do its work, with this error. */
   failCosign: string | null
+  /** What cosign says of one image instead of checking it, by digest. */
+  cosignErrors: Record<string, string>
   /** What an image asks for (`.Config`), by digest; nothing by default. */
   configs: Record<string, Record<string, unknown>>
   /** Containers of these images exit at once. */
@@ -127,6 +129,8 @@ export type FakeProvenance = {
   repository: string
   ref: string
   run: number
+  /** Another kind of attestation than a build provenance. */
+  predicateType?: string
 }
 
 export type FakeDocker = {
@@ -409,6 +413,14 @@ function cosign(
     fail(`Error: ${state.failCosign}\n`)
   }
 
+  // As cosign does: everything twice.
+  const refuse = (words: string) =>
+    fail(`Error: ${words}\nerror during command execution: ${words}\n`)
+
+  if (state.cosignErrors[image]) {
+    refuse(state.cosignErrors[image])
+  }
+
   const signed = state.provenance[image]
   const exact = option("--certificate-identity")
   const pattern = option("--certificate-identity-regexp")
@@ -422,8 +434,12 @@ function cosign(
     option("--certificate-github-workflow-repository") !== signed.repository ||
     (ref !== null && ref !== signed.ref)
   ) {
-    fail(
-      "Error: no matching attestations: \nerror during command execution: no matching attestations: \n",
+    refuse("no matching attestations: ")
+  }
+
+  if (signed.predicateType) {
+    refuse(
+      `none of the attestations matched the predicate type: ${option("--type")}, found: ${signed.predicateType}`,
     )
   }
 
@@ -859,6 +875,7 @@ export function startFakeDocker({
     copiedIn: [],
     provenance: {},
     failCosign: null,
+    cosignErrors: {},
     configs: {},
     brokenImages: [],
     otherDigests: [],

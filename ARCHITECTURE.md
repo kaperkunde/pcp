@@ -1939,8 +1939,12 @@ nobody uses deploys nothing until it is used. For each service it:
    provenance (`actions/attest-build-provenance`, `push-to-registry: true`)
    whose certificate names exactly that workflow, repository and ref.
    `readProvenance` reads what cosign verified once more, for the ref of a
-   tag pattern and the number of the run. The container gets no variable,
-   volume or capability;
+   tag pattern and the number of the run. A digest without one, or with
+   attestations of another kind only (a platform's manifest can carry a plain
+   signature while the index has the provenance), is passed over for the next;
+   any other failure of cosign ends the look (`problem` in the log, on the
+   page and in `get_service`). The container gets no variable, volume or
+   capability;
 3. refuses an older run than the one that built what runs (a tag moved
    back), then pulls the image by digest and compares its `.Config` with the
    running one's: a new port the definition does not publish, a volume
