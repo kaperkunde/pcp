@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { CDPSession, Page } from "patchright-core"
 
@@ -18,7 +19,6 @@ import {
 } from "./limits"
 import { bounded } from "./queue"
 import type { Tab } from "./runtime"
-import { secretMask } from "./snapshot"
 
 /**
  * A tab's logs, for console_log and network_log: what the tab's own
@@ -732,7 +732,7 @@ async function keepBody(
   if (body.text) {
     let text = maskTyped(tab.page, body.bytes.toString("utf8"))
     for (const { name: secret, value } of held) {
-      text = makeRedactor([value], { replacement: secretMask(secret) }).text(
+      text = makeRedactor([value], { replacement: secretText(secret) }).text(
         text,
       )
     }

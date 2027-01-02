@@ -1,3 +1,4 @@
+import { secretText } from "@kaperkunde/mcp"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import type { Page } from "patchright-core"
 
@@ -157,7 +158,7 @@ function typedMasker(pages: Iterable<Page>): ((text: string) => string) | null {
   for (const page of pages) typed.push(...(TYPED.get(page) ?? []))
 
   return valueMasker(typed, {
-    render: (name) => `[secret: ${name}]`,
+    render: secretText,
     minNormalChars: MIN_NORMALISED_MASK_CHARS,
   })
 }

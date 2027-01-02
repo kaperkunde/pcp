@@ -45,7 +45,9 @@ readSecretValueFromResult`, #174) and the owner's page open it; every reader (re
   whose arguments hold `[kept: …]` or `[secret: …]` text is refused before
   anything runs or asks (`masked-placeholders.ts`, in `checkCallArguments`
   and for PCP's own tools `withoutPlaceholders`): a handle passes, the
-  placeholder is never written back. The one exception (#208): where every
+  placeholder is never written back. Write both texts with `@kaperkunde/mcp`'s
+  `keptText` and `secretText`, never by hand, so other apps' check finds them
+  (`placeholder-forms.test.ts`). The one exception (#208): where every
   placeholder is a `[kept: <id>]` for a live result of the calling token
   (execute, `pcp.call`, a wrapper's call outside an owner-approved run;
   never a store or PCP's own tools), the call is a `call` request with
