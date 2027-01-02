@@ -206,7 +206,7 @@ jobs:
   arm64:
     name: build (arm64)
     needs: stamp
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     env:
       ARCH: arm64
