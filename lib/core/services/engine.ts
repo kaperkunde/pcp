@@ -294,8 +294,13 @@ export function pickDigests(output: string, source: string): string[] {
   ]
 }
 
-/** What cosign says when an image has no attestation that passes. */
-const NOT_ATTESTED = /no matching attestations/i
+/**
+ * What cosign says when an image has no attestation that passes, or only
+ * ones of another kind: its plain signature, which a platform's manifest
+ * can have while the provenance is the index's.
+ */
+const NOT_ATTESTED =
+  /no matching attestations|^Error: none of the attestations matched the predicate type: slsaprovenance1, found: /im
 
 /**
  * Checks on the SSH server, with cosign's own image, that `image` (by

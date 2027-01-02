@@ -748,7 +748,10 @@ export async function applyServiceAuto(
       : `${ask.name} (${ask.slug}) updates by itself now, to images of ${ask.set.image} built by ${ask.set.workflow} of ${ask.set.repository} for ${ask.set.ref}. get_service says what was deployed or held.`
 }
 
-/** What get_service says of it, without what a container wrote. */
+/**
+ * What get_service says of it, without what a container wrote: `problem`
+ * is of a look that ended before the container was touched.
+ */
 export async function updatesForAssistant(loaded: LoadedService) {
   const view = await updatesView(loaded)
 
@@ -761,6 +764,11 @@ export async function updatesForAssistant(loaded: LoadedService) {
           workflow: view.choice.workflow,
           ref: view.choice.ref,
           last_checked: view.checkedAt,
+          // Why the last look could not be finished; null when it was.
+          problem: view.problem && {
+            at: view.problem.at,
+            message: view.problem.message.slice(0, MAX_UPDATE_REASON_CHARS),
+          },
           held: view.held
             ? { image: view.held.image, reason: view.held.reason }
             : null,
