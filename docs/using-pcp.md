@@ -766,6 +766,14 @@ running, and what it asks you still shows on your phone. The new one learns
 what was said before only if the app is told to pass on the last few lines.
 Each service has its own levels for your phone, like any server.
 
+Some services start a session only in an environment that is set up for its
+repository. Where the service says that there is none and can make one, starting
+the session asks you first whether it may: the request names the repository, and
+the environment reaches the service's default hosts and no others. Once you allow
+it, the session starts in it, and so do the next ones on that repository. It is on
+the repository's default branch, so for another branch you add one at the service
+yourself.
+
 A session can hear and speak only if it can use PCP. When you start or join a
 call at a service PCP runs whose sessions have no access yet, the app says so
 and links to the page where you give it, rather than leaving you with a silent

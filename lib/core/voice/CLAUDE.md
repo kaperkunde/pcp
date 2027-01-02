@@ -118,6 +118,11 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   `voice/session-join.ts`). Each session it goes to after its first gets a
   voice id of its own (`channel.ts moveCall`), so the one it left can say
   nothing more; that one is never stopped, and its requests stay on the phone.
+  An environment is made only by a start, never by a look at whether one can
+  start (`sessionReadiness`), only where the service's whole list has none, at
+  the phone's level for `create_environment`, and with its network said; a
+  service's refusal is told, never worked around (`sessions.ts
+makeEnvironment`).
   A message of the owner's or of a join goes through `sessions.ts telling`, which
   says when the session takes none (`takes_no_messages`); the service's refusal
   decides that, never its state alone.

@@ -50,6 +50,9 @@ export type FakeSessions = {
   /** list_environments: what it answers, and whether it fails. */
   environments: Record<string, unknown>
   failEnvironments: boolean
+  /** create_environment: whether it has it, takes repos, and runs. */
+  canMake: boolean | "no_repos"
+  onMake: ((args: Record<string, unknown>) => Record<string, unknown>) | null
   close(): Promise<void>
 }
 
@@ -71,6 +74,15 @@ const chosenFreely = chosen.extend({
   repo: z.string().optional(),
   branch: z.string().optional(),
 })
+
+/** create_environment as the protocol publishes it, as far as PCP uses it. */
+const makes = (repos: number) =>
+  z.strictObject({
+    name: z.string().max(100),
+    default_hosts: z.boolean().default(true),
+    allowed_hosts: z.array(z.string()).default([]),
+    repos: z.array(z.string()).max(repos).default([]),
+  })
 
 export async function startFakeSessions({
   choices = false,
@@ -101,6 +113,8 @@ export async function startFakeSessions({
       environments: [{ id: "env_1", name: "Default", kind: "cloud" }],
     },
     failEnvironments: false,
+    canMake: false,
+    onMake: null,
     close: async () => {},
   }
   let started = 0
@@ -132,7 +146,9 @@ export async function startFakeSessions({
               ? z.strictObject({
                   limit: z.number().int().min(1).max(100).default(50),
                 })
-              : loose) as typeof loose,
+              : name === "create_environment"
+                ? makes(fake.canMake === "no_repos" ? 0 : 50)
+                : loose) as typeof loose,
           annotations: { readOnlyHint: readOnly, destructiveHint: false },
         },
         async (args) => {
@@ -214,6 +230,12 @@ export async function startFakeSessions({
         if (fake.failEnvironments) throw new Error("Access denied.")
         return fake.environments
       })
+      if (fake.canMake) {
+        tool("create_environment", false, (args) => {
+          if (!fake.onMake) throw new Error("GitHub is not connected.")
+          return fake.onMake(args)
+        })
+      }
     }
     tool("answer_question", false, () => ({ answered: true }))
     tool("answer_permission", false, () => ({ answered: true }))

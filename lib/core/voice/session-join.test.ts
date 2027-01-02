@@ -8,7 +8,7 @@ import type { VaultContext } from "../context"
 import { db } from "../db"
 import { ensureDefinition } from "../definition-rows"
 import { decidePermission } from "../permissions"
-import { createServer } from "../servers"
+import { createServer, getServer } from "../servers"
 import { serverCreateData } from "../server-meta"
 import { writePcpAccess } from "../services/changes"
 import {
@@ -18,6 +18,7 @@ import {
 import { loadService } from "../services/services"
 import { scratchDatabase } from "../test-db"
 import { setToolAccess } from "../tool-access"
+import { syncServerTools } from "../upstream"
 import { setupVault } from "../vault"
 import {
   deviceChannel,
@@ -346,15 +347,21 @@ describe("whether a repository can start at a service", () => {
       undefined,
       { provider_id: id },
     )
-  const env = (id: string, repo: string | null, branch: string | null) => ({
+  const env = (
+    id: string,
+    repo: string | null,
+    branch: string | null,
+    more: object = {},
+  ) => ({
     id,
     name: `${repo}@${branch}`,
     kind: "cloud",
-    repo,
-    branch,
+    bindings: [{ repo, branch, default_branch_only: false }],
+    automatic: "match",
+    ...more,
   })
   const bound = (...environments: object[]) => {
-    two.environments = { bound_to_repos: true, environments }
+    two.environments = { environments, next_cursor: null, complete: true }
   }
   const starts = () => sent(two, "start_session")
 
@@ -374,13 +381,22 @@ describe("whether a repository can start at a service", () => {
       state: "ready",
       environment: null,
       blocker: null,
+      setup: null,
       left: [],
     })
-    two.environments = { bound_to_repos: false, environments: [] }
+    bound(env("env_any", null, null, { automatic: "fallback" }))
     expect((await readiness(twoId)).body).toMatchObject({
       state: "ready",
-      environment: null,
+      environment: { id: "env_any" },
     })
+    // One for the default branch only: whether "main" is that, nobody said.
+    bound(
+      env("env_default", null, null, {
+        automatic: "fallback",
+        bindings: [{ repo: null, branch: null, default_branch_only: true }],
+      }),
+    )
+    expect((await readiness(twoId)).body.state).toBe("unknown")
   })
 
   it("finds the environment of the repository and branch, and the start leaves it to the service", async () => {
@@ -494,10 +510,11 @@ describe("whether a repository can start at a service", () => {
       blocker: null,
       left: [],
     })
-    // A full page: there may be more.
-    bound(
-      ...Array.from({ length: 100 }, (_, i) => env(`e${i}`, "ada/old", "main")),
-    )
+    // What it lists is not all there is.
+    bound(env("env_old", "ada/old", "main"))
+    two.environments.complete = false
+    expect((await readiness(twoId)).body.state).toBe("unknown")
+    bound(env("env_old", "ada/old", "main", { bindings: null }))
     expect((await readiness(twoId)).body.state).toBe("unknown")
     two.failEnvironments = true
     expect((await readiness(twoId)).body).toMatchObject({
@@ -511,6 +528,175 @@ describe("whether a repository can start at a service", () => {
     })
 
     expect((await start({ provider: twoId })).status).toBe(201)
+  })
+
+  describe("where the service can make one", () => {
+    const NAME = "PCP ada/new"
+    const made = (more: object = {}) =>
+      env("env_made", "ada/new", "main", {
+        name: NAME,
+        automatic: "never",
+        ...more,
+      })
+    const asks = () => sent(two, "create_environment")
+    const go = (more = {}) => start({ provider: twoId, ...more })
+    const answer = (id: string, how: "allow_once" | "decline") =>
+      decidePermission(ctx, id, how, { publicUrl: FAKE_PUBLIC_URL })
+
+    const reread = async () =>
+      syncServerTools(ctx, (await getServer(ctx, twoId))!, {
+        publicUrl: FAKE_PUBLIC_URL,
+      })
+
+    beforeEach(async () => {
+      two.canMake = true
+      two.onMake = () => {
+        bound(made())
+        return { environment: made(), created: true, note: "Made." }
+      }
+      bound(env("env_old", "ada/old", "main"))
+      await reread()
+    })
+
+    it("only says so when asked, and makes it once the owner allows the start to", async () => {
+      expect((await readiness(twoId)).body).toMatchObject({
+        state: "unknown",
+        blocker: null,
+        setup: {
+          name: NAME,
+          repos: ["ada/new"],
+          default_hosts: true,
+          allowed_hosts: [],
+        },
+      })
+      expect(asks()).toEqual([])
+      expect(await db().permissionRequest.count()).toBe(0)
+
+      const { status, body } = await go()
+      expect(status).toBe(403)
+      expect(body.error).toMatchObject({
+        code: "needs_owner",
+        kind: "permission",
+        request_id: expect.any(String),
+      })
+      // The same again is the same request, and nothing was made yet.
+      expect((await go()).body.error.request_id).toBe(body.error.request_id)
+      expect([...asks(), ...starts()]).toEqual([])
+
+      await answer(body.error.request_id, "allow_once")
+      const started = await go()
+      expect(started.status).toBe(201)
+      expect(asks()).toEqual([
+        {
+          name: NAME,
+          repos: ["ada/new"],
+          default_hosts: true,
+          allowed_hosts: [],
+        },
+      ])
+      expect(starts()).toMatchObject([{ environment_id: "env_made" }])
+    })
+
+    it("uses the one it made for the next start, and never starts twice after a restart", async () => {
+      await level(twoId, "create_environment", "allowed")
+      const first = await go()
+      expect(first.status).toBe(201)
+      expect(first.body.note).toContain("Made.")
+
+      forgetChannels()
+      expect((await go()).status).toBe(409)
+      expect((await go({ switch_id: "s1" })).status).toBe(201)
+      expect(asks()).toHaveLength(1)
+      expect(starts()).toMatchObject([
+        { environment_id: "env_made" },
+        { environment_id: "env_made" },
+      ])
+    })
+
+    it("leaves one that the service comes to by itself to the service", async () => {
+      await level(twoId, "create_environment", "allowed")
+      two.onMake = () => ({
+        environment: made({ automatic: "match" }),
+        created: true,
+        note: "",
+      })
+      expect((await go()).status).toBe(201)
+      expect(starts()[0]).not.toHaveProperty("environment_id")
+    })
+
+    it("names it still when the start itself waits for the owner", async () => {
+      await level(twoId, "create_environment", "allowed")
+      await level(twoId, "start_session", "ask")
+      const asked = await go()
+      expect(asked.body.error.kind).toBe("permission")
+      expect((await go()).status).not.toBe(201)
+      expect(await db().permissionRequest.count()).toBe(1)
+      await answer(asked.body.error.request_id, "allow_once")
+      expect((await go()).status).toBe(201)
+      expect(starts()).toMatchObject([{ environment_id: "env_made" }])
+    })
+
+    it("tells why it failed after a yes, and starts nothing", async () => {
+      two.onMake = null
+      const asked = await go()
+      await answer(asked.body.error.request_id, "allow_once")
+      const failed = await go()
+      expect(failed.status).toBe(502)
+      expect(failed.body.error.message).toContain("GitHub is not connected.")
+      expect(asks()).toHaveLength(1)
+      expect(starts()).toEqual([])
+    })
+
+    it("starts nothing after a no, or in one that is not for it", async () => {
+      const asked = await go()
+      await answer(asked.body.error.request_id, "decline")
+      expect((await go()).status).not.toBe(201)
+      expect(asks()).toEqual([])
+
+      await level(twoId, "create_environment", "allowed")
+      two.onMake = () => ({
+        environment: env("env_x", "ada/old", "main", { name: NAME }),
+        created: false,
+        note: "It was there.",
+      })
+      const other = await go()
+      expect(other.status).toBe(403)
+      expect(other.body.error.blocker.code).toBe("environment_mismatch")
+      expect(starts()).toEqual([])
+    })
+
+    it("makes none for a named branch, where nobody may, or where it would hold no repository", async () => {
+      const onBranch = await go({ branch: "develop" })
+      expect(onBranch.body.error).toMatchObject({
+        kind: "setup",
+        blocker: { code: "no_environment" },
+      })
+      expect(onBranch.body.error.message).toContain("leave the branch out")
+      expect(
+        (await readiness(twoId, "repo=ada/new&branch=develop")).body,
+      ).toMatchObject({ state: "blocked", setup: null })
+
+      await level(twoId, "create_environment", "blocked")
+      expect((await go()).body.error.kind).toBe("setup")
+
+      await level(twoId, "create_environment", "allowed")
+      two.canMake = "no_repos"
+      await reread()
+      expect((await go()).body.error.kind).toBe("setup")
+      expect(asks()).toEqual([])
+    })
+
+    it("makes none where one is there to choose, or the service does not say", async () => {
+      await level(twoId, "create_environment", "allowed")
+      bound(env("env_hers", "ada/new", "main", { automatic: "never" }))
+      expect((await go()).body.error.blocker).toMatchObject({
+        code: "choose_environment",
+        environments: [{ id: "env_hers" }],
+      })
+      two.environments.complete = false
+      expect((await go()).status).toBe(201)
+      expect(asks()).toEqual([])
+    })
   })
 
   it("names what is to be set up first, and refuses what it cannot look up", async () => {
@@ -568,7 +754,7 @@ describe("a session without a repository", () => {
   afterEach(() => three.close())
 
   it("starts with repo left out, looks for no environment and tells the session", async () => {
-    three.environments = { bound_to_repos: true, environments: [] }
+    three.environments = { environments: [], complete: true }
     expect((await readiness(threeId)).body).toEqual({
       provider: threeId,
       repo: null,
@@ -576,6 +762,7 @@ describe("a session without a repository", () => {
       state: "ready",
       environment: null,
       blocker: null,
+      setup: null,
       left: [],
     })
 
@@ -637,13 +824,16 @@ describe("a session without a repository", () => {
       (await start({ provider: threeId, repo: null, branch: "main" })).status,
     ).toBe(400)
 
-    const named = { name: "Cloud", kind: "cloud", branch: null }
+    const named = (id: string, repo: string | null) => ({
+      id,
+      name: "Cloud",
+      kind: "cloud",
+      bindings: [{ repo, branch: null, default_branch_only: false }],
+      automatic: "never",
+    })
     three.environments = {
-      bound_to_repos: true,
-      environments: [
-        { ...named, id: "env_any", repo: null },
-        { ...named, id: "env_old", repo: "ada/old" },
-      ],
+      environments: [named("env_any", null), named("env_old", "ada/old")],
+      complete: true,
     }
     const code = async (id: string) =>
       (await readiness(threeId, `environment_id=${id}`)).body.blocker?.code
