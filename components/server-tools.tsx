@@ -102,7 +102,7 @@ function none(kind: ServerKind): string {
     case "browser":
       return "No tools yet: check the browser again."
     case "device":
-      return "No tools: the phone offers none now. Turn on calendars, reminders or location in the app's settings on the phone."
+      return "No tools: the phone offers none now. Turn on calendars, reminders, photos or location in the app's settings on the phone."
     case "voice":
     case "support":
     case "log":

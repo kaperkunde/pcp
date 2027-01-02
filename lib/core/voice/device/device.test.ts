@@ -35,7 +35,11 @@ import {
   openPhone,
   signInPhone,
 } from "../fake-phone"
-import { DEVICE_CALL_TIMEOUT_MS } from "../limits"
+import {
+  DEVICE_ASKING_TIMEOUT_MS,
+  DEVICE_CALL_TIMEOUT_MS,
+  MAX_DEVICE_PICTURE_BYTES,
+} from "../limits"
 import { deviceOnline, forgetVoiceLink, pendingDeviceCalls } from "../link"
 import { DEVICE_GROUPS, deviceTool, deviceTools } from "./catalogue"
 import { callDeviceTool } from "./dispatch"
@@ -107,7 +111,7 @@ async function assistant() {
 
 describe("the catalogue", () => {
   it("opens each description with what the tool does, on the owner's iPhone", () => {
-    expect(deviceTools()).toHaveLength(14)
+    expect(deviceTools()).toHaveLength(16)
 
     for (const tool of deviceTools()) {
       const listed = tool.listed()
@@ -140,6 +144,8 @@ describe("the catalogue", () => {
         expect(lead(tool.name)).toContain("calendar")
       } else if (tool.group === "reminders") {
         expect(lead(tool.name)).toContain("reminder")
+      } else if (tool.group === "photos") {
+        expect(lead(tool.name)).toContain("photo")
       }
     }
   })
@@ -167,6 +173,15 @@ describe("the catalogue", () => {
     ["delete_event", {}],
     ["get_time", { zone: "UTC" }],
     ["get_session_log", { calls_ago: 5 }],
+    ["search_photos", { from: "2026-10-12", to: "2026-10-11" }],
+    ["search_photos", { latitude: 52.1 }],
+    ["search_photos", { longitude: 4.3, radius_km: 5 }],
+    ["search_photos", { radius_km: 5 }],
+    ["search_photos", { latitude: 52.1, longitude: 4.3, radius_km: 1_001 }],
+    ["search_photos", { query: "x".repeat(101) }],
+    ["search_photos", { album: "" }],
+    ["search_photos", { limit: 51 }],
+    ["get_photo", {}],
     ["get_session_log", { after: -1 }],
   ]
   it.each(refused)("refuses %s with %j", (name, args) => {
@@ -183,6 +198,12 @@ describe("the catalogue", () => {
     ],
     ["update_reminder", { reminder_id: "r1", due: null }],
     ["get_session_log", {}],
+    ["search_photos", {}],
+    [
+      "search_photos",
+      { query: "dog", latitude: 0, longitude: 0, radius_km: 1, limit: 50 },
+    ],
+    ["get_photo", { photo_id: "AB-1/L0/001" }],
     ["get_session_log", { calls_ago: 4, after: 1_200 }],
   ]
   it.each(taken)("takes %s with %j", (name, args) => {
@@ -209,6 +230,7 @@ describe("a phone that announces itself", () => {
     expect([...new Set(first.tools.map((tool) => tool.group))]).toEqual([
       "time",
       "reminders",
+      "photos",
       "logs",
     ])
     const server = await getServer(ctx, first.server.id)
@@ -220,8 +242,8 @@ describe("a phone that announces itself", () => {
     // Again with more: the same server, nothing twice.
     const second = await announce(phone)
     expect(second.server).toEqual(first.server)
-    expect(second.tools).toHaveLength(14)
-    expect((await getServer(ctx, first.server.id)).tools).toHaveLength(14)
+    expect(second.tools).toHaveLength(16)
+    expect((await getServer(ctx, first.server.id)).tools).toHaveLength(16)
     expect(await db().mcpServer.count({ where: { kind: "device" } })).toBe(1)
 
     // The tiers it told the phone are the ones PCP goes by.
@@ -434,6 +456,151 @@ describe("a call of a phone's tool", () => {
     expect(code(answer)).toBe("timeout")
     expect(cancelled).toEqual([calls[0]!.call_id])
     expect(pendingDeviceCalls(ctx.vaultId, phone.tokenId)).toEqual([])
+  })
+})
+
+describe("the phone's photos", () => {
+  const PHOTO = {
+    id: "AB-1/L0/001",
+    taken: "2026-08-02T14:03:00+02:00",
+    latitude: null,
+    longitude: null,
+    width: 4032,
+    height: 3024,
+    favorite: false,
+    screenshot: false,
+    labels: ["dog", "beach"],
+    has_text: false,
+  }
+  /** As long as said, and a JPEG by its first bytes. */
+  const jpeg = (length: number) => {
+    const bytes = Buffer.alloc(length)
+    bytes.set([0xff, 0xd8, 0xff, 0xe0])
+    return bytes.toString("base64")
+  }
+
+  async function phoneWithServer(
+    answers: Parameters<typeof openPhone>[1] = {},
+  ) {
+    const phone = await signInPhone(ctx)
+    const { server } = await announce(phone)
+    return {
+      phone,
+      server: await getServer(ctx, server.id),
+      ...openPhone(phone, answers),
+    }
+  }
+
+  it("are not offered by an app from before them, whose server says so once they are", async () => {
+    const phone = await signInPhone(ctx)
+    const { photos: _, ...capabilities } = announcement().capabilities
+    const { server, tools } = await announceDevice(
+      phone.scope,
+      ANNOUNCEMENT.parse({ ...announcement(), capabilities }),
+    )
+    expect(tools.map((tool) => tool.group)).not.toContain("photos")
+    const { name } = await getServer(ctx, server.id)
+    await describeDevice(ctx, server.id, {
+      name,
+      description:
+        "The owner's own iPhone, while it is in a voice call with PCP: the time and place where they are, the calendars and reminders on it, and the PCP app's own log of its voice sessions.",
+    })
+
+    await announce(phone)
+
+    const now = await getServer(ctx, server.id)
+    expect(now.tools.map((tool) => tool.name)).toContain("search_photos")
+    expect(now.description).toContain("photos")
+  })
+
+  it("are found as facts, never as a picture", async () => {
+    const found = {
+      photos: [PHOTO],
+      truncated: false,
+      not_looked_at: 12,
+      limited_access: false,
+    }
+    const { server } = await phoneWithServer({
+      search_photos: {
+        ok: true,
+        result: { ...found, photos: [{ ...PHOTO, jpeg: jpeg(2_000) }] },
+      },
+    })
+
+    const answer = await callDeviceTool(ctx, server, "search_photos", {})
+
+    expect(answer.structuredContent).toEqual(found)
+    expect(answer.content).toHaveLength(1)
+    expect(said(answer)).not.toContain("jpeg")
+  })
+
+  it.each([
+    ["a small one is shown", 2_000, true],
+    ["a large one is kept as a file", 1_000_000, false],
+  ])("reach an assistant as an image: %s", async (_, length, shown) => {
+    const { server, calls } = await phoneWithServer({
+      get_photo: { ok: true, result: { photo: PHOTO, jpeg: jpeg(length) } },
+    })
+    const { id, connect } = await assistant()
+    await setToolAccess(ctx, id, server.id, "get_photo", "allowed")
+    const client = await connect()
+
+    const ran = await client.callTool({
+      name: "execute_read",
+      arguments: await withCallHandle(client, {
+        server: server.slug,
+        tool: "get_photo",
+        arguments: { photo_id: PHOTO.id },
+      }),
+    })
+
+    expect(ran.isError, said(ran).slice(0, 500)).toBeFalsy()
+    const blocks = ran.content as Array<{ type: string; text?: string }>
+    const texts = blocks.flatMap((block) => block.text ?? [])
+    expect(JSON.parse(texts[0]!)).toEqual({ photo: PHOTO })
+    expect(texts.join("")).toContain("$result")
+    expect(texts.join("").length).toBeLessThan(2_000)
+    expect(blocks.filter((block) => block.type === "image")).toEqual(
+      shown
+        ? [{ type: "image", data: jpeg(length), mimeType: "image/jpeg" }]
+        : [],
+    )
+    expect(calls).toMatchObject([{ deadline_ms: DEVICE_ASKING_TIMEOUT_MS }])
+    await client.close()
+  })
+
+  it.each([
+    ["none", undefined],
+    ["another kind of file", Buffer.from("%PDF-1.7 ...").toString("base64")],
+    ["one too large", jpeg(MAX_DEVICE_PICTURE_BYTES + 1)],
+  ])("are left out when the picture is %s", async (_, picture) => {
+    const { server } = await phoneWithServer({
+      get_photo: { ok: true, result: { photo: PHOTO, jpeg: picture } },
+    })
+
+    const answer = await callDeviceTool(ctx, server, "get_photo", {
+      photo_id: PHOTO.id,
+    })
+
+    expect(code(answer)).toBe("upstream")
+    expect(said(answer)).toContain("(jpeg)")
+    expect(said(answer).length).toBeLessThan(500)
+  })
+
+  it("say that the owner has not answered on the phone, and to call again", async () => {
+    const { server } = await phoneWithServer({
+      get_photo: {
+        ok: false,
+        error: { code: "unavailable", message: "Not answered yet." },
+      },
+    })
+
+    const answer = await callDeviceTool(ctx, server, "get_photo", {
+      photo_id: PHOTO.id,
+    })
+
+    expect(said(answer)).toContain("Call again with the same arguments.")
+    expect(said(answer)).toContain("It says: Not answered yet.")
   })
 })
 
