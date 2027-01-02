@@ -7,10 +7,7 @@ import { VoiceError } from "./errors"
 import { newEpoch, newSayId, newShowId } from "./ids"
 import {
   BYE_FLUSH_MS,
-  CALLED_TOGETHER_MS,
   CHANNEL_IDLE_MS,
-  CROSSED_LINE_MS,
-  KEPT_LINE_AFTER_MS,
   MAX_ACTIVITY_TOOLS,
   MAX_CHANNELS_PER_VAULT,
   MAX_HANDOVER_CHARS,
@@ -23,7 +20,6 @@ import {
   MAX_REPLAY_EVENTS,
   MAX_SHORT_TURN_MESSAGES,
   MAX_WAITING_SAYS,
-  MESSAGE_READ_AFTER_MS,
   REPLAY_WINDOW_MS,
   SAY_TTL_MS,
 } from "./limits"
@@ -52,6 +48,7 @@ import {
   wantsReply,
   withoutStillSaid,
 } from "./turn-text"
+import { tunedNow } from "./tuning-values"
 import {
   type FallbackBody,
   keptTurn,
@@ -210,7 +207,7 @@ type KeptLine = { input: SayInput; content: ShownContent | null }
 /**
  * What the session wrote without having read the owner's newest words. It was
  * told so and is to make one answer of both; should it say nothing, these are
- * said after all (KEPT_LINE_AFTER_MS). Its next line takes their place.
+ * said after all (keptLineMs). Its next line takes their place.
  */
 type Kept = {
   lines: KeptLine[]
@@ -345,6 +342,11 @@ export type Channel = {
   kept: Kept | null
   /** Kept lines that were said after all, which it was not told yet. */
   saidLate: Array<{ entry: SayEntry; text: string }>
+  /**
+   * The newest turn, whose answer and its first sound are timed (measure.ts):
+   * since when, and the line that answers it once there is one.
+   */
+  measuring: { n: number; since: number; sayId: string | null } | null
   /** How many lines the session has said (speak, ask). */
   lines: number
   /** The last words sent to it as a message (background.ts). */
@@ -539,6 +541,7 @@ function create(vaultId: string, voiceId: string, deviceTokenId: string) {
     kept: null,
     saidLate: [],
     lines: 0,
+    measuring: null,
     unheard: null,
     unreadSince: null,
     replyDue: false,
@@ -1282,7 +1285,8 @@ export function speak(
     if (channel.messaged) channel.messaged.answered = true
     if (
       channel.unreadSince !== null &&
-      Date.now() - channel.unreadSince >= MESSAGE_READ_AFTER_MS
+      Date.now() - channel.unreadSince >=
+        tunedNow(channel.vaultId).messageReadMs
     ) {
       channel.unreadSince = null
     }
@@ -1336,8 +1340,8 @@ export async function turnsArrived(channel: Channel): Promise<void> {
 /**
  * The turns the session cannot have read when it wrote a line. `seen` is the
  * newest it says it read. Without that, one in the inbox is unread, and so is
- * one that only just went, as a message (MESSAGE_READ_AFTER_MS) or in the
- * answer of a call made together with this one (CALLED_TOGETHER_MS).
+ * one that only just went, as a message (messageReadMs) or in the
+ * answer of a call made together with this one (calledTogetherMs).
  */
 function unreadTurns(channel: Channel, seen: number | null): Unread[] {
   const inbox = [...channel.inbox].filter(
@@ -1351,13 +1355,13 @@ function unreadTurns(channel: Channel, seen: number | null): Unread[] {
   const now = Date.now()
   const justSent =
     channel.unreadSince !== null &&
-    now - channel.unreadSince < MESSAGE_READ_AFTER_MS
+    now - channel.unreadSince < tunedNow(channel.vaultId).messageReadMs
   const fresh = [...channel.fresh].filter(([, { turn, asMessage, at }]) =>
     seen !== null
       ? turn.n > seen
       : asMessage
         ? justSent
-        : now - at < CALLED_TOGETHER_MS,
+        : now - at < tunedNow(channel.vaultId).calledTogetherMs,
   )
 
   return [
@@ -1575,7 +1579,7 @@ export function holdBack(
   // Written together with the one that was just held back.
   const together =
     kept !== null &&
-    Date.now() - kept.at < MESSAGE_READ_AFTER_MS &&
+    Date.now() - kept.at < tunedNow(channel.vaultId).messageReadMs &&
     !(seen !== null && seen >= kept.through)
 
   if (unread.length === 0 && !together) {
@@ -1606,7 +1610,10 @@ function keep(
   const answers = lines.filter(({ input }) => !input.working)
 
   if (kept) clearTimeout(kept.timer)
-  const timer = setTimeout(() => sayKept(channel), KEPT_LINE_AFTER_MS)
+  const timer = setTimeout(
+    () => sayKept(channel),
+    tunedNow(channel.vaultId).keptLineMs,
+  )
   timer.unref()
 
   channel.kept = {
@@ -1767,7 +1774,8 @@ function crossedBy(channel: Channel, turn: KeptTurn) {
   const held = waiting.filter(({ say }) => stillSays(turn, say.text))
   const crossed = waiting.filter(
     ({ sentAt, say }) =>
-      now - sentAt < CROSSED_LINE_MS && !tellsOfLine(turn, say.text),
+      now - sentAt < tunedNow(channel.vaultId).crossedLineMs &&
+      !tellsOfLine(turn, say.text),
   )
   const back = waiting.filter(
     (entry) => held.includes(entry) || crossed.includes(entry),
@@ -2030,6 +2038,8 @@ export function postTurn(
   body: TurnBody,
   files: TurnFile[] = [],
   checked: CheckedLines | null = null,
+  /** Told of a turn that is new, once its lines are taken back. */
+  taken?: (turn: KeptTurn) => void,
 ): PostedTurn {
   channel.lastUsed = Date.now()
   const interrupted = body.interrupted
@@ -2098,7 +2108,10 @@ export function postTurn(
     arrived: ++channel.arrivals,
   }
   channel.inbox.set(body.turn_id, entry)
-  if (!known) takeBackCrossed(channel, turn, checked)
+  if (!known) {
+    takeBackCrossed(channel, turn, checked)
+    taken?.(turn)
+  }
 
   if (channel.held) {
     channel.held.release("turn")

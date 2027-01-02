@@ -14,6 +14,7 @@ import {
 } from "./limits"
 import { MAX_BAR, MIN_BAR } from "./line-bars"
 import { VOICE_KINDS } from "./providers"
+import { TUNING_UNITS } from "./tuning-values"
 
 /**
  * The tools of PCP Voice's own server (settings-server.ts): what the app
@@ -27,6 +28,8 @@ export const CHANGE_VOICE = "change_voice"
 export const LIST_CHAT_MODELS = "list_chat_models"
 export const CHANGE_CHAT_MODEL = "change_chat_model"
 export const CHANGE_LINE_BARS = "change_line_bars"
+export const LIST_VOICE_TUNING = "list_call_tuning"
+export const CHANGE_VOICE_TUNING = "change_call_tuning"
 
 const provider = z.string().trim().min(1).max(200)
 
@@ -132,6 +135,69 @@ const Bars = z.object({ phone_bar: z.number(), model_bar: z.number() })
 const BARS_CHANGED = z.object({ before: Bars, after: Bars })
 const bar = z.number().min(MIN_BAR).max(MAX_BAR).optional()
 
+const Spread = z
+  .object({ middle: z.number(), slow: z.number() })
+  .nullable()
+  .describe("The middle one, and the one a tenth is slower than.")
+const Counts = z.object({
+  turns: z.number(),
+  wait_ms: Spread,
+  answer_ms: Spread,
+  sound_ms: Spread,
+  first_sound_ms: Spread,
+  cut_off: z.number().nullable(),
+  ended_by: z.record(z.string(), z.number()),
+  signals: z.record(z.string(), z.number()),
+  lines: z.array(
+    z.object({
+      layer: z.enum(["phone", "model", "none"]),
+      kept: z.number().optional(),
+      dropped: z.number().optional(),
+      passed_on: z.number().optional(),
+      cut_off: z.number().optional(),
+      certainty: Spread,
+      ms: Spread,
+    }),
+  ),
+})
+const TUNING_LISTED = z.object({
+  values: z.array(
+    z.object({
+      name: z.string(),
+      label: z.string(),
+      help: z.string(),
+      unit: z.enum(TUNING_UNITS),
+      /** Who goes by it. */
+      of: z.enum(["pcp", "phone"]),
+      value: z.number(),
+      default: z.number(),
+      min: z.number(),
+      max: z.number(),
+    }),
+  ),
+  /** The newest first; null is the default. */
+  changes: z.array(
+    z.object({
+      name: z.string(),
+      from: z.number().nullable(),
+      to: z.number().nullable(),
+      at: z.string(),
+      by: z.enum(["owner", "assistant"]),
+    }),
+  ),
+  measuring: z.boolean(),
+  all: Counts,
+  days: z.array(Counts.extend({ day: z.string() })),
+})
+const TUNING_CHANGED = z.object({
+  name: z.string(),
+  before: z.number(),
+  after: z.number(),
+  default: z.number(),
+})
+
+export type TuningListed = z.infer<typeof TUNING_LISTED>
+export type TuningChanged = z.infer<typeof TUNING_CHANGED>
 export type BarsChanged = z.infer<typeof BARS_CHANGED>
 export type ChatsListed = z.infer<typeof CHATS_LISTED>
 export type ChatChanged = z.infer<typeof CHAT_CHANGED>
@@ -264,6 +330,40 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
         ),
       ],
       output: BARS_CHANGED,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    }),
+    defineInnerTool({
+      name: LIST_VOICE_TUNING,
+      title: "List how calls are tuned",
+      description:
+        "Lists every value the calls of PCP Voice go by (how certain something has to be, how long PCP or the phone waits), each with its range, its default and what it was changed from, and how the turns of their calls went, together and by day: how long until a turn was sent (wait_ms, from their last word), until the answer was there and began (answer_ms and sound_ms, from then), which share was sent too early (cut_off), what the phone heard go wrong (signals), and what became of answers that waited while they said more, by what decided (lines). Only numbers, never what was said. measuring false: the owner does not let calls be measured; propose_settings_change has voice_measure_calls. A label of the phone's is its app's own words. Read it before change_call_tuning.",
+      input: z.object({}),
+      output: TUNING_LISTED,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    }),
+    defineInnerTool({
+      name: CHANGE_VOICE_TUNING,
+      title: "Tune a value calls go by",
+      description:
+        "Tunes one value the calls of PCP Voice go by, within its range (list_call_tuning has the names, ranges and how calls went). Take small steps, one value at a time, and look at the numbers of some days of calls before the next. Answers with the value before and after; pass the one before to take it back.",
+      input: z.object({
+        name: z.string().min(1).max(60).describe("The value's name."),
+        value: z
+          .number()
+          .nullable()
+          .describe("What it is to be. null for the default, also later ones."),
+      }),
+      output: TUNING_CHANGED,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

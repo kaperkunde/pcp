@@ -7056,7 +7056,7 @@ export function buildGatewayServer(
   register({
     name: "get_settings",
     title: "Read the owner's settings",
-    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls, and this assistant's own instructions. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
+    description: `Get PCP's settings an assistant may propose changes to, and how dynamic DNS (DDNS) goes: the AI agent's model, steps and time limit, the image model, the web search provider and its key (by the secret's name), search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls and whether they are measured, and this assistant's own instructions. Each with its value now, in words, its bounds or choices, and whether it can be proposed now. Dynamic DNS only the owner changes, on the page it links: the name PCP keeps pointed at its network's public IP, the address last sent and any error. Read before propose_settings_change. Never a secret's value; what only the owner changes is listed as such.`,
     input: z.object({}),
     output: z.object({
       settings: z.array(
@@ -7160,7 +7160,7 @@ export function buildGatewayServer(
   register({
     name: "propose_settings_change",
     title: "Propose a settings change",
-    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls, or this assistant's own instructions (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
+    description: `Propose settings changes for the owner to save: the AI agent's model, steps and time limit, the image model, the web search provider and its key, search's embeddings model and what it embeds, the browser's time zone and language, the default time repeated calls are held back and each tool's own, the cleanup's schedule and how long the log is kept, the machine's resources, the update check and its channel, the skills of voice calls and whether they are measured, or this assistant's own instructions (get_settings reads them now). Always asks the owner, whatever this token may do, and the AI agent never decides it: they see each setting before and after, may change the new values, and save them; nothing changes until they do, and only if those settings are still as they were. Name a provider's key by the secret's NAME only (list_secrets lists them; a new one the owner adds first), never a value. Not for anything else in Settings, which is the owner's alone: ${OWNER_ONLY_SETTINGS.join("; ")}. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with its id")}`,
     input: z.object({
       changes: z
         .object({
@@ -7291,6 +7291,10 @@ export function buildGatewayServer(
           voice_call_skills: settingArg(
             "voice_call_skills",
             "The names of the shared skills a session loads for a voice call with the owner, separated by commas: the whole new list. Null for none.",
+          ),
+          voice_measure_calls: settingArg(
+            "voice_measure_calls",
+            "Note how each turn of the owner's voice calls went, in numbers and never what was said, for list_call_tuning. Only when they asked for it.",
           ),
           own_instructions: settingArg(
             "own_instructions",

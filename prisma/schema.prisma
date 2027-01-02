@@ -36,6 +36,7 @@ model Vault {
   permissionReviews    PermissionReview[]
   agentToolRules       AgentToolRule[]
   voiceChats           VoiceChat[]
+  voiceTurns           VoiceTurn[]
   memories             Memory[]
   skills               Skill[]
   sharedToolAccess     VaultToolAccess[]
@@ -768,6 +769,28 @@ model VoiceChat {
 
   @@index([vaultId, voiceKey])
   @@map("voice_chat")
+}
+
+/// How one turn of a voice call went, in numbers and never a word of it
+/// (lib/core/voice/measure.ts): only while the owner lets their calls be
+/// measured, for as long as the request log is kept, and not exported.
+model VoiceTurn {
+  id       String   @id
+  vaultId  String   @map("vault_id")
+  vault    Vault    @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  /// The phone's id of the conversation, as a keyed hash under the vault's key.
+  voiceKey String   @map("voice_key")
+  /// Which turn of the conversation.
+  n        Int
+  /// When PCP first heard of it.
+  at       DateTime @default(now())
+  /// The numbers as JSON, AES-256-GCM under the vault's data key with
+  /// "voice_turn:<id>" as associated data.
+  sealed   Bytes
+
+  @@unique([vaultId, voiceKey, n])
+  @@index([at])
+  @@map("voice_turn")
 }
 
 /// A note an assistant keeps for the owner through the gateway's memory

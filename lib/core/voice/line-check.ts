@@ -14,9 +14,11 @@ import {
 import { askModel, ChatFailure } from "./chat-client"
 import { requireChatGateway } from "./chat-config"
 import { withoutThinking } from "./chat-text"
-import { LINE_CHECK_MS, MAX_SAY_CHARS } from "./limits"
+import { MAX_SAY_CHARS } from "./limits"
 import { readLineSettings } from "./line-config"
+import { noteLine } from "./measure"
 import { spokenLine } from "./show"
+import { tunedNow } from "./tuning-values"
 import { keptTurn, type KeptTurn, type TurnBody } from "./turns"
 
 /**
@@ -155,7 +157,7 @@ type Scope = { ctx: VaultContext; tokenId: string }
 
 /**
  * Asks about one answer. Null when the owner chose no model for it. Never
- * throws, and takes LINE_CHECK_MS at most, the reading of the setting aside.
+ * throws, and takes `lineCheckMs` at most, the reading of the setting aside.
  */
 export async function checkLine(
   { ctx, tokenId }: Scope,
@@ -169,7 +171,7 @@ export async function checkLine(
   let verdict: LineVerdict = { outcome: "unsure" }
   let certainty: number | null = null
   let bar: number
-  const late = AbortSignal.timeout(LINE_CHECK_MS)
+  const late = AbortSignal.timeout(tunedNow(ctx.vaultId).lineCheckMs)
 
   try {
     const { check, modelBar } = await readLineSettings(ctx)
@@ -215,8 +217,20 @@ export async function checkLine(
   }
 
   const ms = Date.now() - started
+  const turn = Math.max(...turns.map(({ n }) => n))
+  noteLine(ctx, channel, turn, {
+    layer: "model",
+    result:
+      outcome === "dropped"
+        ? "dropped"
+        : verdict.outcome === "unsure"
+          ? "passed_on"
+          : "kept",
+    certainty,
+    ms,
+  })
   noteLineCheck(channel, {
-    turn: Math.max(...turns.map(({ n }) => n)),
+    turn,
     outcome,
     certainty,
     bar: bar || null,

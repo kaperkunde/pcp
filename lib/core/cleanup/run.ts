@@ -18,6 +18,7 @@ import { pruneSupportReports } from "../support/reports"
 import { pruneExpiredSessions } from "../sessions"
 import { pruneKeptTotal, pruneToolResults } from "../tool-results"
 import { pruneUploadLinks } from "../upload-links"
+import { pruneMeasured } from "../voice/measure"
 import { reclaimSpace, storesSpace } from "./space"
 import {
   describeRemoved,
@@ -64,12 +65,14 @@ const PARTS: Part[] = [
     label: "old permission requests",
     // With the answers kept a little while for a call made again, and the
     // calls the duplicate guard remembers (calls/guard.ts), and reports
-    // about PCP (support/reports.ts).
-    run: async (_, now) =>
+    // about PCP (support/reports.ts), and what was measured of voice calls,
+    // kept as long as the log (voice/measure.ts).
+    run: async (logDays, now) =>
       (await prunePermissionRequests(now)) +
       (await pruneReusableAnswers(now)) +
       (await pruneCallRecords(now)) +
-      (await pruneSupportReports(now)),
+      (await pruneSupportReports(now)) +
+      (await pruneMeasured(logDays, now)),
   },
   {
     key: "results",

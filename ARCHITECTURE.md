@@ -6198,7 +6198,7 @@ together with the line took them (`CALLED_TOGETHER_MS`). A turn holds back
 only what was written before the session got it, so the next line is said. A nod
 ("okay", "uh-huh": `turn-text.ts changesAnswer`), a turn the phone answered
 itself and news without words hold back nothing. A line that was already on its
-way to the phone when the turn came, sent at most `CROSSED_LINE_MS` before and
+way to the phone when the turn came, sent at most `crossedLineMs` before and
 not begun, is taken back with `say_cancel`, and the turn names it in `not_said`;
 not where the turn's `local` tells of it, as an app does that holds it itself.
 Where it says there that it will still say the line (`Still said: <text>`), PCP
@@ -6208,8 +6208,8 @@ longer in `local`, and PCP does not keep it: only the session says it again.
 
 Giving every such line back costs the session a second long thought, and the
 owner a silence, so two layers look first whether the line still fits. Each
-counts only from a bar on, how certain it has to be (`voice/line-config.ts`, the
-sealed setting `voiceLines`).
+counts only from a bar on, how certain it has to be (`voice/line-config.ts`; the
+bars are two of the values under "Tuning a call" below).
 
 1. The phone, in the turn itself: `waiting: {verdict: "keep" | "drop",
 certainty}`, from `waiting_lines.phone_bar` of `hello` on. After a certain
@@ -6221,7 +6221,7 @@ certainty}`, from `waiting_lines.phone_bar` of `hello` on. After a certain
    the owner had said before it and their new words, and answers keep, trim,
    adapt or drop with how certain it is. What it writes is checked: a trimmed
    line has only the line's words in their order, an adapted one
-   only its words and a few that join them, and neither gains or loses a "not". It has `LINE_CHECK_MS`; late,
+   only its words and a few that join them, and neither gains or loses a "not". It has `lineCheckMs`; late,
    unsure, failed or not allowed is as without a model.
 
 A line that still fits is said, also in its new words, with `knows_turn`, the
@@ -6237,10 +6237,41 @@ that the phone keeps, and a line in the request log (`voice_line`) with the
 outcome and never the words.
 
 The line that goes back is kept, in memory: the session's next line takes its place. If none
-comes in `KEPT_LINE_AFTER_MS`, or the session listens again though it was told,
+comes in `keptLineMs`, or the session listens again though it was told,
 the owner hears it as it was, and `phone_said` says so. A `working` line is not
 kept. A `listen` that was called together with the line answers at once, since
 the session reads neither answer before it has both.
+
+**Tuning a call.** How certain something has to be and how long PCP or the phone
+waits are values in one place (`voice/tuning.ts`, the sealed setting
+`voiceTuning`), each with a name, a default, a range and what it was changed
+from. PCP's own are defined in `voice/tuning-values.ts`. The phone's are announced
+by its app, `PUT /tuning` with `{values: [{name, label, help?, unit, default, min,
+max}]}` (`unit`: `ms`, `s`, `share`, `count` or `factor`), so an app with a new
+value needs no new PCP. Its answer, and `tuning` in `hello`, is `{measure,
+values}`: whether calls are measured, and the phone's values the owner set, by
+name; the app goes by its own default for the rest. A change sends
+`config_changed` `voice`. Only what differs from the default is stored: a better
+default in a later version reaches everyone who left a value alone, and nobody's
+own choice is overwritten.
+
+While the owner has "Measure my calls" on, each turn leaves a row in `voice_turn`
+(`voice/measure.ts`), sealed, in numbers and names from closed lists, never a
+word. PCP adds what it sees: the time from the turn's arrival until the session's
+answer and until the phone began it, and for each line that waited which layer
+decided, how certain it was, how long it took (the phone sends `ms` in `waiting`)
+and what came of it. The phone adds what only it knows, with `POST
+/conversations/{voice_id}/measurements`, `{turns: [{n, sent_at, wait_ms, ended_by,
+cut_off, answer_ms, sound_ms, first_sound_ms, signals, values}]}`, all but `n`
+optional and more of the same turn sent later added to it: `wait_ms` is from the
+end of speech until it was sent, the next three count from `sent_at`, `cut_off`
+says that the owner went on right after, `signals` are `repeated`,
+`asked_if_there`, `corrected` and `phone_line_misfit`, and `values` the values that
+turn went by. `{kept: 0}` answers a phone whose owner has it off. The rows go with
+their conversation, with "Delete what was measured", and after as many days as
+the request log is kept; an export leaves them out. Settings → Voice → Tuning and
+`list_call_tuning` show the numbers together and by day. Nothing changes a value by
+itself yet.
 
 A turn sent as a message stays in the session's context for the rest of the
 call, so it is only `[voice N]` and the words, with a line in brackets for what
@@ -6257,9 +6288,9 @@ A session whose context was compacted has only a summary of its first message.
 The sessions service names the last compaction in `session_status`
 (`last_compaction`), whatever started it, and PCP reads it (`voice/compaction.ts`)
 in every status the phone asks for and, where nothing read one in the last
-`COMPACTION_CHECK_EVERY_MS`, as a turn arrives: only where the phone's level
+`compactionEveryMs`, as a turn arrives: only where the phone's level
 for that tool is Allowed, so it never makes a request to the owner, and a turn
-waits at most `COMPACTION_CHECK_WAIT_MS` for it. One for a held call does not wait,
+waits at most `compactionWaitMs` for it. One for a held call does not wait,
 nor one for a session that was idle when its status was last read and that PCP gave
 nothing and heard nothing of since: it cannot have been compacted by the call.
 A compaction PCP did not know of makes the call's rules due once

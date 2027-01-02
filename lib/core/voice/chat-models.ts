@@ -7,7 +7,6 @@ import { chatListsAs } from "./chat-kinds"
 import { chatTarget } from "./chat-target"
 import { VoiceError } from "./errors"
 import {
-  CHAT_CONTEXT_WAIT_MS,
   CHAT_MODELS_KEEP_MS,
   CHAT_MODELS_TIMEOUT_MS,
   MAX_CHAT_MODEL_CHARS,
@@ -16,6 +15,7 @@ import {
 } from "./limits"
 import { cleanLine } from "./providers"
 import { read } from "./voices"
+import { tunedNow } from "./tuning-values"
 
 /**
  * The models a chat gateway answers with, and how much each can read: for
@@ -204,7 +204,10 @@ export async function contextOf(
     const models = await Promise.race([
       chatModels(ctx, gateway),
       new Promise<ChatModel[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), CHAT_CONTEXT_WAIT_MS)
+        timer = setTimeout(
+          () => resolve([]),
+          tunedNow(ctx.vaultId).chatContextMs,
+        )
       }),
     ])
     return models.find(({ id }) => id === model)?.context ?? null

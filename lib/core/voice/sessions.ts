@@ -41,8 +41,6 @@ import type { VoiceScope } from "./device-token"
 import { asVoiceError, fromOutcome, VoiceError } from "./errors"
 import { voiceIdFrom } from "./ids"
 import {
-  COMPACTION_CHECK_EVERY_MS,
-  COMPACTION_CHECK_WAIT_MS,
   DELETE_SESSION_TIMEOUT_MS,
   DELETE_START_WAIT_MS,
   LIST_SESSIONS_TIMEOUT_MS,
@@ -64,6 +62,7 @@ import {
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
 import type { TurnBody } from "./turns"
+import { tunedNow } from "./tuning-values"
 
 /**
  * The sessions facade (contract 6): the phone starts, reads and answers
@@ -1199,6 +1198,8 @@ export async function startSession(
     leg.task = {
       ...input,
       skills,
+      // The same for a start made again, which the owner may have allowed.
+      fallbackMs: leg.task?.fallbackMs ?? tunedNow(scope.vaultId).fallbackMs,
       voiceId: leg.speakerId,
       handover: leg.handover,
     }
@@ -1714,15 +1715,17 @@ export async function checkCompaction(
     return
   }
 
+  const { compactionEveryMs, compactionWaitMs } = tunedNow(scope.vaultId)
+
   if (
     !channel.statusCheck &&
-    Date.now() - channel.statusReadAt >= COMPACTION_CHECK_EVERY_MS
+    Date.now() - channel.statusReadAt >= compactionEveryMs
   ) {
     channel.statusReadAt = Date.now()
     const look = lookForCompaction(scope, sessionId, channel.provider).catch(
       () => undefined,
     )
-    const check = within(look, COMPACTION_CHECK_WAIT_MS, undefined).then(() => {
+    const check = within(look, compactionWaitMs, undefined).then(() => {
       channel.statusCheck = null
     })
     channel.statusCheck = check

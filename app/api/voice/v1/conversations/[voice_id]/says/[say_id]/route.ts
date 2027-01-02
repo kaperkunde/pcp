@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { deviceChannel, reportSay } from "@/lib/core/voice/channel"
 import { chatReport } from "@/lib/core/voice/chat"
+import { noteSound } from "@/lib/core/voice/measure"
 import { sayIdOf, voiceIdOf } from "@/lib/core/voice/route-params"
 import { voiceRoute } from "@/lib/server/voice-route"
 
@@ -35,6 +36,7 @@ export const POST = voiceRoute(
     // A chat's line from before PCP restarted is only in the chat.
     if (!ofChat || channel.says.has(sayId)) {
       reportSay(channel, sayId, body.state)
+      if (body.state === "started") noteSound(scope.ctx, channel, sayId)
     }
   },
 )

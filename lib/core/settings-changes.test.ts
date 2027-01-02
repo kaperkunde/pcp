@@ -47,6 +47,7 @@ import { setToolAccess, setToolAccessShared } from "./tool-access"
 import { scratchDatabase } from "./test-db"
 import { setupVault } from "./vault"
 import { readCallSkills, writeCallSkills } from "./voice/call-skills"
+import { readTuning } from "./voice/tuning"
 import { readVoiceProviders } from "./voice/config"
 import { readWebSearchConfig, writeWebSearchConfig } from "./websearch/config"
 
@@ -808,6 +809,19 @@ describe("get_settings", () => {
   })
 })
 
+describe("measuring voice calls", () => {
+  it("is proposed, and on only once the owner says so", async () => {
+    await connect()
+    const asked = await propose({ voice_measure_calls: true })
+    expect(asked.isError, asked.text).toBeFalsy()
+    expect((await readTuning(ctx)).measure).toBe(false)
+    await decidePermission(ctx, (await newest()).row.id, "allow_once", {
+      publicUrl: PUBLIC_URL,
+    })
+    expect((await readTuning(ctx)).measure).toBe(true)
+  })
+})
+
 describe("PCP Voice, the owner's alone", () => {
   it("is named as such, and no proposal reaches it", async () => {
     await connect({ manageEndpoints: true })
@@ -818,7 +832,7 @@ describe("PCP Voice, the owner's alone", () => {
     }
     expect(value.owner_only.join(" ")).toContain("PCP Voice's providers")
     expect(value.settings.filter(({ key }) => /voice/.test(key))).toMatchObject(
-      [{ key: "voice_call_skills" }],
+      [{ key: "voice_call_skills" }, { key: "voice_measure_calls" }],
     )
 
     for (const change of [

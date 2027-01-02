@@ -118,10 +118,14 @@ export async function changeLinesAction(
 
   return acted(async () => {
     const gatewayId = field(formData, "gateway")
-    await changeLineBars(ctx, {
-      phoneBar: Number(field(formData, "phoneBar")) / 100,
-      modelBar: Number(field(formData, "modelBar")) / 100,
-    })
+    await changeLineBars(
+      ctx,
+      {
+        phoneBar: Number(field(formData, "phoneBar")) / 100,
+        modelBar: Number(field(formData, "modelBar")) / 100,
+      },
+      "owner",
+    )
     await chooseLineModel(ctx, { gatewayId, model: field(formData, "model") })
     return "Saved."
   })

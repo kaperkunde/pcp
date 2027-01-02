@@ -39,7 +39,6 @@ import { VOICE_ID } from "../voice/ids"
 import { checkLine } from "../voice/line-check"
 import {
   DEFAULT_HOLD_SECONDS,
-  KEPT_LINE_AFTER_MS,
   MAX_BLOCKED_CHARS,
   MAX_HOLD_SECONDS,
   MAX_SAY_CHARS,
@@ -57,6 +56,8 @@ import {
 import { SESSION_TURN, sessionTurn, type KeptTurn } from "../voice/turns"
 import type { RegisterOwnTool } from "./own-tools"
 import { progressSender } from "./progress"
+import { noteAnswer, noteLine } from "../voice/measure"
+import { tunedNow } from "../voice/tuning-values"
 
 /**
  * speak, listen and ask: how a session on a voice call with the owner talks
@@ -288,6 +289,14 @@ export function registerVoiceTools(
       checked: verdict && before ? before : [],
       changed,
     })
+    if (held && !working && (!verdict || verdict.outcome === "unsure")) {
+      noteLine(scope.ctx, channel, held.through, {
+        layer: "none",
+        result: "dropped",
+        certainty: null,
+        ms: null,
+      })
+    }
 
     return (
       held && {
@@ -296,7 +305,7 @@ export function registerVoiceTools(
           through: held.through,
           messages: held.messages,
           answered: held.answered,
-          keptMs: working || changed ? null : KEPT_LINE_AFTER_MS,
+          keptMs: working || changed ? null : tunedNow(vaultId).keptLineMs,
           changed,
         }),
       }
@@ -530,6 +539,9 @@ export function registerVoiceTools(
         const said =
           text || status ? speak(channel, { ...line, ...held?.say }) : null
         if (!said && args.interrupt) interruptSays(channel)
+        if (said?.entry && !args.working) {
+          noteAnswer(scope.ctx, channel, said.sayId)
+        }
         const shown = content
           ? show(channel, content, said?.sayId ?? null)
           : null
@@ -863,6 +875,7 @@ export function registerVoiceTools(
         }
 
         const said = speak(channel, line)
+        if (said.entry) noteAnswer(scope.ctx, channel, said.sayId)
         const shown = content ? show(channel, content, said.sayId) : null
         // Turns that arrived before the question are not its answer.
         const before = channel.arrivals

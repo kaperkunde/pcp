@@ -229,7 +229,10 @@ export async function listChatModels(
   )
 }
 
-const barsOf = ({ phoneBar, modelBar }: LineSettings) => ({
+const barsOf = ({
+  phoneBar,
+  modelBar,
+}: Pick<LineSettings, "phoneBar" | "modelBar">) => ({
   phone_bar: phoneBar,
   model_bar: modelBar,
 })
@@ -238,10 +241,11 @@ export async function changeBars(
   ctx: VaultContext,
   { phone_bar, model_bar }: { phone_bar?: number; model_bar?: number },
 ): Promise<CallToolResult> {
-  const { was, now } = await changeLineBars(ctx, {
-    phoneBar: phone_bar,
-    modelBar: model_bar,
-  })
+  const { was, now } = await changeLineBars(
+    ctx,
+    { phoneBar: phone_bar, modelBar: model_bar },
+    "assistant",
+  )
   const value: BarsChanged = { before: barsOf(was), after: barsOf(now) }
 
   return answer(

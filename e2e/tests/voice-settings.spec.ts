@@ -375,6 +375,39 @@ test("a gateway for plain chats is added, changed and removed", async ({
   await expect(card).toHaveCount(0)
 })
 
+test("tunes what a call goes by, and measures calls only once turned on", async ({
+  page,
+}) => {
+  await page.goto("/settings/voice")
+  await page.getByRole("link", { name: /^Tuning/ }).click()
+  await expect(page).toHaveURL(/\/settings\/voice\/tuning$/)
+
+  const measure = page.getByRole("switch", { name: "Measure my calls" })
+  await expect(measure).not.toBeChecked()
+  await clickHydrated(measure)
+  await expect(measure).toBeChecked()
+  await expect(page.getByText(/Nothing was measured yet/)).toBeVisible()
+
+  const values = page.getByRole("form", { name: "PCP", exact: true })
+  const silence = values.getByLabel("Your phone fills a silence (s)")
+  await expect(silence).toHaveValue("2")
+  await silence.fill("2.5")
+  await values.getByRole("button", { name: "Save" }).click()
+  await expect(values.getByText("Saved.")).toBeVisible()
+  await page.reload()
+  await expect(silence).toHaveValue("2.5")
+  await clickHydrated(page.getByText("What was changed"))
+  await expect(
+    page.getByText(/from the default to 2.5 s, by you/),
+  ).toBeVisible()
+
+  await silence.fill("")
+  await values.getByRole("button", { name: "Save" }).click()
+  await expect(silence).toHaveValue("2")
+  await clickHydrated(measure)
+  await expect(measure).not.toBeChecked()
+})
+
 test("the plugins page offers a voice to run, and the way to choose one", async ({
   page,
 }) => {

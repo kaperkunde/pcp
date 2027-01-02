@@ -860,6 +860,8 @@ export async function wipeVault(
   await tx.callRecord.deleteMany(byVault)
   // Nor are reports about PCP, kept for a while only.
   await tx.supportReport.deleteMany(byVault)
+  // Nor is what was measured of voice calls, kept as long as the log is.
+  await tx.voiceTurn.deleteMany(byVault)
   // Nor are the links that move them to and from an assistant's computer,
   // or the pages the owner uploads them from.
   await tx.fileLink.deleteMany(byVault)

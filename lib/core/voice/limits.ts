@@ -50,6 +50,18 @@ export const CROSSED_LINE_MS = 5 * SECOND
  */
 export const LINE_CHECK_MS = 0.9 * SECOND
 
+/** The values an app may announce to be tuned (tuning.ts), and the changes kept. */
+export const MAX_PHONE_TUNING = 100
+export const MAX_TUNING_CHANGES = 500
+/**
+ * Measured turns (measure.ts): how many one request of the phone may tell of,
+ * how long anything in one may have taken, and how many are read for the
+ * numbers over time.
+ */
+export const MAX_MEASURED_TURNS = 50
+export const MAX_MEASURED_MS = 10 * MINUTE
+export const MAX_COUNTED_TURNS = 10_000
+
 /** How long PCP waits for the phone to answer one of its own tools. */
 export const DEVICE_CALL_TIMEOUT_MS = 30 * SECOND
 /**
@@ -298,6 +310,11 @@ export const KEY_HANDOFF_RATE: RateLimit = {
   max: VOICE_KEY_HANDOFFS_PER_HOUR,
   windowMs: HOUR,
 }
+
+/** PUT /tuning: once as the app starts. */
+export const TUNING_RATE: RateLimit = { max: 30, windowMs: MINUTE }
+/** POST /conversations/{voice_id}/measurements. */
+export const MEASURE_RATE: RateLimit = { max: 120, windowMs: MINUTE }
 
 /** GET /voice/providers/{id}/voices. */
 export const VOICE_LIST_RATE: RateLimit = { max: 20, windowMs: MINUTE }

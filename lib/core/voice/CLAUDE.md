@@ -98,6 +98,19 @@ mayTakeVoiceFile`), a turn hands over only the handle, and its name is shown,
   nothing takes its place, but for one the phone held and would still say
   (`turn-text.ts stillSays`), which only the session says again; a nod holds
   nothing back (`turn-text.ts changesAnswer`), and a new way to speak goes through it, with a test.
+  Every bar, weight and wait that decides how a call feels is a value of
+  `voice/tuning.ts`, never a constant where it is used: PCP's own are defined in
+  `voice/tuning-values.ts` (name, default, range; a channel reads `tunedNow`),
+  the phone's are what its app announces (`PUT /tuning`). Only what was set to
+  something else than the default is kept, with each change, so a better default
+  reaches everyone else; a default is changed by its value alone, never with
+  anything taken from a call. What a call may hold, and how long a failing
+  service is waited for, stay bounds in `voice/limits.ts`. How turns went is measured
+  (`voice/measure.ts`, `voice_turn`) only while the owner has that on
+  (`voice_measure_calls`, off to start with), in numbers and closed lists: never a
+  word that was said, never out of this PCP, kept as long as the request log,
+  gone with its conversation, and not exported. A new thing that decides about a
+  waiting line notes it there (`noteLine`), and no call waits for it.
   Words that went to a busy session as a message free it by fixed rules in
   `voice/background.ts` alone: its shell work through `background_work`, its
   calls at PCP by answering early (`calls/early.ts releaseCalls`), only those of

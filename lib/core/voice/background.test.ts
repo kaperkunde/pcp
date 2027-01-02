@@ -27,11 +27,7 @@ import {
 } from "./channel"
 import { type FakePhone, signInPhone } from "./fake-phone"
 import { type FakeSessions, startFakeSessions } from "./fake-sessions"
-import {
-  BACKGROUND_AFTER_MS,
-  EARLY_ANSWER_AFTER_MS,
-  FALLBACK_AFTER_MS,
-} from "./limits"
+import { BACKGROUND_AFTER_MS, FALLBACK_AFTER_MS } from "./limits"
 import { sessionsSetup } from "./sessions"
 
 vi.mock("../request-log", async (original) => ({
@@ -60,8 +56,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  BACKGROUND_WAITS.callsMs = EARLY_ANSWER_AFTER_MS
-  BACKGROUND_WAITS.afterMs = BACKGROUND_AFTER_MS
+  delete BACKGROUND_WAITS.callsMs
+  delete BACKGROUND_WAITS.afterMs
   forgetChannels()
   await fake.close()
   await cleanup()

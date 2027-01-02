@@ -3,8 +3,8 @@ import { releaseCalls } from "../calls/early"
 import { BACKGROUND_TOOL } from "../constants"
 import { type Channel, noteBackground } from "./channel"
 import type { VoiceScope } from "./device-token"
-import { BACKGROUND_AFTER_MS, EARLY_ANSWER_AFTER_MS } from "./limits"
 import { callOnce, requireProvider, runsFreely } from "./sessions"
+import { tunedNow } from "./tuning-values"
 
 /**
  * A session that waits on a long command cannot read what the owner says
@@ -12,12 +12,12 @@ import { callOnce, requireProvider, runsFreely } from "./sessions"
  * where it goes on (`background_work` of the Agent Sessions protocol). It
  * cannot move a call to an MCP server, so the calls the session has open at
  * PCP itself answer early instead, while their work goes on (calls/early.ts):
- * the first time after EARLY_ANSWER_AFTER_MS, and again at each step below,
+ * the first time after `earlyAnswerMs` (tuning-values.ts), and again at each step below,
  * for one it began since. When PCP does either is fixed here, never the
  * session's or a model's choice:
  *
  * 1. The owner's words went to the session as a message, since it was not
- *    listening, and it has said nothing for the first of BACKGROUND_AFTER_MS.
+ *    listening, and it has said nothing for `backgroundFirstMs`.
  * 2. It is still silent at each of the later ones: it was in a call that
  *    cannot be moved, or read the words and began another long command.
  * 3. The call joined a session that is at work: the message that tells it so
@@ -40,10 +40,19 @@ import { callOnce, requireProvider, runsFreely } from "./sessions"
  * the early answer says itself that it may be another session's.
  */
 
-/** Tests: shorter waits. */
-export const BACKGROUND_WAITS = {
-  callsMs: EARLY_ANSWER_AFTER_MS,
-  afterMs: BACKGROUND_AFTER_MS,
+/** Tests: shorter waits than the values of tuning-values.ts. */
+export const BACKGROUND_WAITS: { callsMs?: number; afterMs?: number[] } = {}
+
+function waitsOf(vaultId: string) {
+  const now = tunedNow(vaultId)
+  return {
+    callsMs: BACKGROUND_WAITS.callsMs ?? now.earlyAnswerMs,
+    afterMs: BACKGROUND_WAITS.afterMs ?? [
+      now.backgroundFirstMs,
+      now.backgroundSecondMs,
+      now.backgroundThirdMs,
+    ],
+  }
 }
 
 /**
@@ -68,7 +77,7 @@ export function freeForWords(
 
   afterAnswer(async () => {
     const start = Date.now()
-    const { callsMs, afterMs } = BACKGROUND_WAITS
+    const { callsMs, afterMs } = waitsOf(channel.vaultId)
 
     const movable = await canMove(scope, channel).catch((error: unknown) => {
       console.error("[voice] running work cannot be moved", error)
