@@ -7,7 +7,7 @@ import { createApiToken, revokeApiToken } from "../api-tokens"
 import type { VaultContext } from "../context"
 import { db } from "../db"
 import { ensureDefinition } from "../definition-rows"
-import { decidePermission } from "../permissions"
+import { decidePermission, getAccessProposal } from "../permissions"
 import { createServer, getServer } from "../servers"
 import { serverCreateData } from "../server-meta"
 import { writePcpAccess } from "../services/changes"
@@ -36,6 +36,7 @@ import { type FakeSessions, startFakeSessions } from "./fake-sessions"
 import { newTurnId } from "./ids"
 import { forgetVoiceLink } from "./link"
 import { rulesAgain } from "./session-task"
+import { requestAccess } from "./sessions"
 import type { TurnBody } from "./turns"
 
 vi.mock("server-only", () => ({}))
@@ -64,6 +65,7 @@ const routes = {
   turns:
     await import("@/app/api/voice/v1/conversations/[voice_id]/turns/route"),
   remove: await import("@/app/api/voice/v1/conversations/delete/route"),
+  rename: await import("@/app/api/voice/v1/sessions/[session_id]/rename/route"),
 }
 
 const VOICE = `vc_${"h".repeat(26)}`
@@ -221,6 +223,95 @@ const says = (text: string) => ({
   interrupt: false,
 })
 
+describe("renaming a session", () => {
+  const rename = (title: string, provider = twoId) =>
+    call(
+      "rename",
+      "POST",
+      `/sessions/session_1/rename?provider=${provider}`,
+      { title },
+      { session_id: "session_1" },
+    )
+  const titles = () =>
+    sent(two, "rename_session").map((args) => args.title as string)
+  const answer = (body: { error: { request_id: string } }, say: "allow_once") =>
+    decidePermission(ctx, body.error.request_id, say, {
+      publicUrl: FAKE_PUBLIC_URL,
+    })
+
+  it("gives it the title, one it had before too", async () => {
+    await level(twoId, "rename_session", "allowed")
+
+    for (const title of [" Plan ", "Trip", "Plan"]) {
+      expect((await rename(title)).status).toBe(204)
+    }
+    expect(titles()).toEqual(["Plan", "Trip", "Plan"])
+    expect(sent(two, "rename_session")[0]).toEqual({
+      session_id: "session_1",
+      title: "Plan",
+    })
+  })
+
+  it("asks the owner where the level asks, and runs their yes once", async () => {
+    const asked = await rename("Plan")
+    expect(asked).toMatchObject({
+      status: 403,
+      body: { error: { code: "needs_owner", kind: "permission" } },
+    })
+    // Still waiting: the same request, and nothing ran.
+    expect((await rename("Plan")).body.error.request_id).toBe(
+      asked.body.error.request_id,
+    )
+    expect(titles()).toEqual([])
+
+    await answer(asked.body, "allow_once")
+    expect((await rename("Plan")).status).toBe(204)
+    expect(titles()).toEqual(["Plan"])
+    // That yes was for one rename.
+    expect((await rename("Trip")).body.error.code).toBe("needs_owner")
+    expect(titles()).toEqual(["Plan"])
+  })
+
+  it("takes an earlier yes for no other title", async () => {
+    const first = await rename("Plan")
+    await rename("Trip")
+    await answer(first.body, "allow_once")
+    expect((await rename("Trip")).body.error.code).toBe("needs_owner")
+    expect(titles()).toEqual(["Plan"])
+  })
+
+  it("says why it did not", async () => {
+    await level(twoId, "rename_session", "blocked")
+    expect((await rename("Plan")).body.error.code).toBe("blocked")
+    const { body } = await call("providers", "GET", "/sessions/providers")
+    expect(
+      body.providers.find((each: { id: string }) => each.id === twoId).offers
+        .rename,
+    ).toBe(false)
+
+    // The first service has no such tool.
+    expect((await rename("Plan", oneId)).body.error.code).toBe("not_found")
+
+    await level(twoId, "rename_session", "allowed")
+    for (const title of ["", "  ", "a\nb", "x".repeat(201)]) {
+      expect((await rename(title)).body.error.code).toBe("validation")
+    }
+    two.failRename = true
+    expect((await rename("Plan")).body.error.code).toBe("upstream")
+    two.failRename = false
+    expect((await rename("Plan")).status).toBe(204)
+  })
+
+  it("is part of the access the phone asks for", async () => {
+    const { request_id } = await requestAccess(phone.scope, twoId)
+    expect(JSON.stringify(await getAccessProposal(ctx, request_id))).toContain(
+      '"rename_session"',
+    )
+    // Proposed only: until the owner saves it, a rename asks.
+    expect((await rename("Plan")).body.error.code).toBe("needs_owner")
+  })
+})
+
 describe("what there is to choose from", () => {
   it("lists every sessions service with what it offers", async () => {
     const { body } = await call("providers", "GET", "/sessions/providers")
@@ -231,13 +322,23 @@ describe("what there is to choose from", () => {
         name: "One",
         default: true,
         state: "needs_access",
-        offers: { models: false, environments: false, connectors: true },
+        offers: {
+          models: false,
+          environments: false,
+          connectors: true,
+          rename: false,
+        },
       },
       {
         id: twoId,
         name: "Two",
         default: false,
-        offers: { models: true, environments: true, connectors: false },
+        offers: {
+          models: true,
+          environments: true,
+          connectors: false,
+          rename: true,
+        },
       },
     ])
   })

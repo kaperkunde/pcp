@@ -25,6 +25,7 @@ import {
   look,
   providersAmong,
   reached,
+  renames,
   repoRefusal,
   requireProvider,
   requireRepoOfBranch,
@@ -61,6 +62,8 @@ export type SessionProvider = Omit<
      * Without that it can speak only if PCP is set up there.
      */
     connectors: boolean
+    /** Its sessions can get another title (POST /sessions/<id>/rename). */
+    rename: boolean
   }
   /** Whether a session there can hear and speak in a call. */
   pcp: PcpReach
@@ -95,6 +98,7 @@ export async function sessionProviders(
                 environments:
                   takes.environment && has(server, "list_environments"),
                 connectors: takes.connectors,
+                rename: renames(server),
               },
               pcp: await pcpReach(scope, server, takes.connectors),
             }
@@ -129,7 +133,12 @@ async function chatProviders(scope: VoiceScope): Promise<SessionProvider[]> {
           sign_in: { done: true, url: null, who: null },
           access: { done: true, url: null },
         },
-        offers: { models: true, environments: false, connectors: false },
+        offers: {
+          models: true,
+          environments: false,
+          connectors: false,
+          rename: false,
+        },
         pcp: { state: "ready" as const, url: null },
       }
     }),

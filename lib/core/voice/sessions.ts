@@ -96,6 +96,12 @@ const ASKED_TOOLS = ["answer_permission"]
  */
 export const REMOVAL_TOOLS = ["delete_session", "archive_session"]
 
+/**
+ * Asked for with the rest, and not part of "ready" either: where the level
+ * asks, the owner is asked as they rename.
+ */
+const RENAME_TOOL = "rename_session"
+
 /** What a session may be started with, asked for with the rest as well. */
 const CHOICE_TOOLS = ["list_models", "list_environments"]
 
@@ -280,6 +286,12 @@ export const runsFreely = (server: GatewayServer, name: string): boolean =>
     (tool) => tool.name === name && tool.access === "allowed" && !tool.grouping,
   )
 
+/** Whether its sessions can be renamed from the phone, asked about or not. */
+export const renames = (server: GatewayServer): boolean =>
+  server.tools.some(
+    (tool) => tool.name === RENAME_TOOL && tool.access !== "blocked",
+  )
+
 export const has = (server: GatewayServer, name: string): boolean =>
   server.tools.some((tool) => tool.name === name)
 
@@ -352,6 +364,7 @@ export async function requestAccess(
     ...[
       ...ALLOWED_TOOLS,
       ...REMOVAL_TOOLS,
+      RENAME_TOOL,
       ...CHOICE_TOOLS,
       BACKGROUND_TOOL,
     ].map((tool) => ({
@@ -1806,14 +1819,18 @@ const MAX_PENDING = 50
 /** How long a repeat waits for what the owner just allowed. */
 const ALLOWED_RUN_WAIT_MS = 20_000
 
+const pendingKey = (scope: VoiceScope, key: string) =>
+  `${scope.vaultId}\n${scope.tokenId}\n${key}`
+
 export async function answerCall(
   scope: VoiceScope,
   provider: string | null,
   key: string,
   tool: string,
   args: () => Promise<Record<string, unknown>>,
+  options: { rerun?: boolean } = {},
 ): Promise<void> {
-  const full = `${scope.vaultId}\n${scope.tokenId}\n${key}`
+  const full = pendingKey(scope, key)
   const waiting = PENDING.get(full)
   const sent = waiting?.args ?? (await args())
 
@@ -1822,7 +1839,7 @@ export async function answerCall(
       !waiting?.request ||
       !(await allowedRun(scope, waiting.request, ALLOWED_RUN_WAIT_MS))
     ) {
-      await callOnce(scope, provider, tool, sent)
+      await callOnce(scope, provider, tool, sent, options)
     }
     PENDING.delete(full)
   } catch (error) {
@@ -1926,6 +1943,39 @@ export async function answerPermissionPrompt(
         ...(input.allow ? { expected_input: pending.input } : {}),
       }
     },
+  )
+}
+
+/**
+ * The owner gives a session another title. At the phone's level for it, as
+ * its other calls: one that asks is a request on PCP's page, and the same
+ * rename posted again takes what their yes ran. A title it had before is set
+ * again (`rerun`): the duplicate guard would take that for a repeat.
+ */
+export async function renameSession(
+  scope: VoiceScope,
+  sessionId: string,
+  title: string,
+  named: string | null = providerOf(scope, sessionId),
+): Promise<void> {
+  const { server } = await requireProvider(scope, named)
+
+  if (!has(server, RENAME_TOOL)) {
+    throw new VoiceError("not_found", `${server.name} cannot rename a session.`)
+  }
+
+  const key = `rename\n${server.id}\n${sessionId}`
+  const full = pendingKey(scope, key)
+  // What was asked about another title says nothing of this one.
+  if (PENDING.get(full)?.args.title !== title) PENDING.delete(full)
+
+  await answerCall(
+    scope,
+    server.id,
+    key,
+    RENAME_TOOL,
+    async () => ({ session_id: sessionId, title }),
+    { rerun: true },
   )
 }
 

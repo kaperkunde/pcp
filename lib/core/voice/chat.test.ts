@@ -224,7 +224,12 @@ describe("a plain chat", () => {
           default: false,
           server: null,
           state: "ready",
-          offers: { models: true, environments: false, connectors: false },
+          offers: {
+            models: true,
+            environments: false,
+            connectors: false,
+            rename: false,
+          },
         }),
       ],
     })

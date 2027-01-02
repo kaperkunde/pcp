@@ -31,6 +31,8 @@ export type FakeSessions = {
   archival: Record<string, unknown> | string
   canArchive: boolean
   failArchive: boolean
+  /** Whether rename_session fails; only the one with `choices` has it. */
+  failRename: boolean
   /** Runs as start_session answers. */
   onStart: (() => void) | null
   /** How long list_sessions takes, session_status and send_message. */
@@ -99,6 +101,7 @@ export async function startFakeSessions({
     archival: { archived: true, already: false },
     canArchive: true,
     failArchive: false,
+    failRename: false,
     onStart: null,
     listDelayMs: 0,
     statusDelayMs: 0,
@@ -220,6 +223,10 @@ export async function startFakeSessions({
       return { sent: true, interrupted: false }
     })
     if (choices) {
+      tool("rename_session", false, (args) => {
+        if (fake.failRename) throw new Error("The service did not answer.")
+        return { title: args.title }
+      })
       tool("list_models", true, () => ({
         models: [
           { id: "small", label: "Small", default: true },
