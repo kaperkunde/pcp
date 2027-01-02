@@ -7490,7 +7490,7 @@ export function buildGatewayServer(
     name: "get_service",
     title: "Read how a service is set up",
     description:
-      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, the folders of that server it is given, whether what runs in it can use PCP, whether it has a public address, whether it serves on while it is updated, and whether PCP updates its image by itself, with the image it held for the owner, why its last check failed and the updates made. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
+      "Get a service's settings: the SSH server a container PCP runs is on, its image, the ports it is published on, its variables and what each takes, its volumes, the secret header its MCP server is called with (mcp_auth, by variable), the folders of that server it is given, whether what runs in it can use PCP, whether it has a public address, whether it serves on while it is updated, and whether PCP updates its image by itself, with the image it held for the owner, why its last check failed and the updates made. Read before change_service, whose arguments have the same shapes. Never a secret's value, nor one the owner typed: only that there is one.",
     input: z.object({
       server: z
         .string()
@@ -7515,7 +7515,7 @@ export function buildGatewayServer(
   register({
     name: "change_service",
     title: "Propose a change to a running service",
-    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, which folders of its SSH server it is given (a media library, say), whether what runs in it (an agent's sessions) can use PCP, whether apps outside reach it at a public address, and whether PCP deploys its new images by itself. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again, and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables, volumes and folders each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
+    description: `Change a service's settings: the ports a running container is published on, the secrets and values its variables take, which variables and volumes it has, which folders of its SSH server it is given (a media library, say), whether what runs in it (an agent's sessions) can use PCP, whether apps outside reach it at a public address, which secret header PCP calls its MCP server with, and whether PCP deploys its new images by itself. Always asks the owner, whatever this token may do: they see each setting now and after, and nothing changes until they agree; then PCP makes the container again (not for the header alone), and puts back what it had if it does not come up healthy. Read it first with get_service. Pass only what changes; container_ports, variables, volumes and folders each replace that whole list. Name secrets by their NAME only, ones the owner stored (request_secret asks for a new one first). Not for its image (the service's own update tool), what else it registers, its health check, the address it is published on or its SSH server, nor for a service whose launch failed or an exit's. ${OWNER_LINK_RULE} ${nextMessageCheck("check_permission with the id it gave")}`,
     input: z.object({
       server: z
         .string()
@@ -7654,6 +7654,31 @@ export function buildGatewayServer(
           `Every folder of the SSH server it is given, replacing the list ([] for none). ${SERVICE_FOLDER_RULES}`,
         ),
       run_as_login: z.boolean().optional().describe(RUN_AS_LOGIN_RULE),
+      mcp_auth: z
+        .object({
+          env: z
+            .string()
+            .max(128)
+            .describe(
+              "The variable whose secret is sent: one it has, or a new one named in variables and env_secrets of the same call.",
+            ),
+          header: z
+            .string()
+            .max(200)
+            .optional()
+            .describe("The header's name (default Authorization)."),
+          template: z
+            .string()
+            .max(200)
+            .optional()
+            .describe(
+              "The header's value, with {{secret}} where the secret goes (default Bearer {{secret}}).",
+            ),
+        })
+        .optional()
+        .describe(
+          "The secret header PCP sends the MCP server this service registered, added or changed. Its address, tools and levels stay. Kept only once PCP read the tools with it.",
+        ),
       pcp_access: z
         .boolean()
         .optional()

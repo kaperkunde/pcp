@@ -764,6 +764,12 @@ async function factsOf(
           )
       } else if (isServiceSettings(input)) {
         say.rest().add(`Change the service ${name}.`)
+        if (input.change.auth) {
+          const { env, header } = input.change.auth.to
+          say.add(
+            `PCP then sends it the secret of ${say.quote(env)} in ${say.quote(header)}.`,
+          )
+        }
         folderFacts(say, input.change.folders)
       } else {
         say

@@ -70,6 +70,7 @@ import { deviceOnline } from "@/lib/core/voice/link"
 import { publicUrlFor } from "@/lib/server/public-url"
 import { requireContext } from "@/lib/server/session"
 import { publicAuthWords, publicPort } from "@/lib/core/services/publication"
+import { ServiceMcpAuth } from "@/components/service-mcp-auth"
 import { ServicePcpAccess } from "@/components/service-pcp-access"
 import { ServicePublicAddress } from "@/components/service-public-address"
 import { ServiceUpdates } from "@/components/service-updates"
@@ -619,6 +620,26 @@ export default async function ServerPage({
             defaults={DEFAULT_PCP_ENV}
             stopped={service.intent === "stopped"}
             setup={await pcpAccessSetup(ctx)}
+          />
+        ) : null}
+        {service?.host &&
+        !service.failure &&
+        service.registered &&
+        service.definition.registers.kind === "mcp" ? (
+          <ServiceMcpAuth
+            serviceId={server.id}
+            name={server.name}
+            auth={service.definition.registers.auth ?? null}
+            variables={service.definition.env
+              .filter((entry) => !entry.plain && entry.pcp === undefined)
+              .map((entry) => ({
+                name: entry.name,
+                secretId:
+                  service.env.find((each) => each.name === entry.name)
+                    ?.secretId ?? null,
+                generated: entry.generated !== undefined,
+              }))}
+            secrets={secrets}
           />
         ) : null}
         {service && (service.publication || servicePort !== null) ? (

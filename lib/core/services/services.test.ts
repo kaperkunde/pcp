@@ -63,6 +63,7 @@ import {
   restartServicesUsingSecret,
   runServiceAction,
   setServiceFolders,
+  setServiceMcpAuth,
   serviceStateLine,
   syncServerTools,
   updateService,
@@ -4012,6 +4013,275 @@ describe("a change an assistant proposes", { timeout: 60_000 }, () => {
     expect(done.isError).toBe(true)
     expect(JSON.stringify(done.content)).toMatch(/changed since this was asked/)
     expect(container()!.publish).toEqual([`127.0.0.1:${httpPort}:5001`])
+  })
+
+  describe("the secret header of the MCP server it registered", () => {
+    const AUTH = MCP_WITH_AUTH.auth
+    const mcp = (change: Partial<ServiceDefinitionInput> = {}) => ({
+      definition: definition({ registers: MCP, ...change }),
+    })
+    /** The owner's yes, the secret's scope ticked. */
+    const agree = async () => {
+      const request = await waiting()
+      const { alsoAllows } = (await getPermissionView(ctx, request, PUBLIC))!
+
+      return decidePermission(ctx, request, "allow_once", {
+        ...PUBLIC,
+        alsoAllow: alsoAllows.map((also) => also.key),
+      })
+    }
+    const remakes = (from: number) =>
+      docker
+        .state()
+        .calls.slice(from)
+        .filter((call) => ["rm", "run", "stop"].includes(call[0]!))
+
+    it("is added with the container left as it is, its server the same one", async () => {
+      const { call, id, registeredId } = await launched(mcp())
+      // Its tools were read without one; now it asks for it.
+      mcpAuthorization = `Bearer ${API_KEY}`
+      const before = await getServer(ctx, registeredId!)
+      const was = await loadService(ctx, id)
+      const calls = docker.state().calls.length
+      const servers = await db().mcpServer.count()
+      expect(JSON.parse((await call("get_service")).text).mcp_auth).toBeNull()
+
+      const told = await call("change_service", {
+        mcp_auth: { env: "API_KEY" },
+      })
+      expect(told.text).toMatch(/permissions\//)
+      expect(told.text).not.toContain("PCP sends its MCP server now")
+      const request = await waiting()
+      const view = (await getPermissionView(ctx, request, PUBLIC))!
+      expect(view.title).toBe("Change how PCP signs in to Docs service?")
+      expect(view.lines).toEqual(
+        expect.arrayContaining([
+          "PCP sends its MCP server now: no secret",
+          "PCP sends its MCP server after: what API_KEY takes, in Authorization as Bearer {{secret}}, with every call to /mcp on its port 5001",
+          'API_KEY takes: your secret "docs-key"',
+        ]),
+      )
+      expect((await getServer(ctx, registeredId!)).authType).toBe("none")
+
+      // The service has the secret; the server it registered does not yet.
+      expect(view.alsoAllows.map((also) => also.consumerId)).toEqual([
+        registeredId,
+      ])
+      const done = await agree()
+
+      expect(done.isError, JSON.stringify(done.content)).not.toBe(true)
+      expect(JSON.stringify(done)).not.toContain(API_KEY)
+      const after = await getServer(ctx, registeredId!)
+      expect(after).toMatchObject({
+        id: before.id,
+        slug: before.slug,
+        url: before.url,
+        status: "ok",
+        authType: "header",
+        authHeaderName: AUTH.header,
+        authValueTemplate: AUTH.template,
+        authSecretId: was.env.API_KEY,
+      })
+      expect(after.tools.map((tool) => tool.id)).toEqual(
+        before.tools.map((tool) => tool.id),
+      )
+      expect(await db().mcpServer.count()).toBe(servers)
+      const now = await loadService(ctx, id)
+      expect(now.definition).toEqual({
+        ...was.definition,
+        registers: MCP_WITH_AUTH,
+      })
+      expect(now.publish).toEqual(was.publish)
+      expect(remakes(calls)).toEqual([])
+      expect(mcpSeen.at(-1)).toBe(`Bearer ${API_KEY}`)
+      expect(JSON.parse((await call("get_service")).text).mcp_auth).toEqual(
+        AUTH,
+      )
+      expect(
+        (
+          await call("change_service", {
+            mcp_auth: { env: "API_KEY", header: "Authorization" },
+          })
+        ).text,
+      ).toMatch(/Nothing to propose/)
+    })
+
+    it("changes nothing when the server refuses it", async () => {
+      const { call, id, registeredId } = await launched(mcp())
+      mcpAuthorization = "Bearer another-value"
+      const was = await loadService(ctx, id)
+      const before = await getServer(ctx, registeredId!)
+      const calls = docker.state().calls.length
+
+      await call("change_service", { mcp_auth: { env: "API_KEY" } })
+      const done = await agree()
+
+      expect(done.isError).toBe(true)
+      expect(JSON.stringify(done.content)).toMatch(/Nothing was changed/)
+      expect(JSON.stringify(done)).not.toContain(API_KEY)
+      expect(await getServer(ctx, registeredId!)).toEqual(before)
+      expect((await loadService(ctx, id)).definition).toEqual(was.definition)
+      expect(remakes(calls)).toEqual([])
+    })
+
+    it("comes with a new variable and its secret in one request, and goes with them when refused", async () => {
+      const { call, id, registeredId } = await launched(mcp())
+      await createSecret(ctx, { name: "mcp-token", value: "token-value-5555" })
+      const was = await loadService(ctx, id)
+      const ask = (reason: string) =>
+        call("change_service", {
+          reason,
+          variables: [
+            { name: "API_KEY", required: true },
+            { name: "LOG_LEVEL", value: "info" },
+            { name: "MCP_TOKEN", required: true },
+          ],
+          env_secrets: [{ name: "MCP_TOKEN", secret: "mcp-token" }],
+          mcp_auth: { env: "MCP_TOKEN" },
+        })
+
+      mcpAuthorization = "Bearer another-value"
+      await ask("It is needed.")
+      const failed = await agree()
+      expect(failed.isError).toBe(true)
+      expect(JSON.stringify(failed.content)).toMatch(/PCP put back what/)
+      expect((await getServer(ctx, registeredId!)).authType).toBe("none")
+      const back = await loadService(ctx, id)
+      expect(back.definition).toEqual(was.definition)
+      expect(back.env).toEqual(was.env)
+      expect(container()!.state).toBe("running")
+
+      mcpAuthorization = "Bearer token-value-5555"
+      const again = await ask("The server takes it now.")
+      expect(again.text).toMatch(/permissions\//)
+      const done = await agree()
+      expect(done.isError, JSON.stringify(done.content)).not.toBe(true)
+      expect(await getServer(ctx, registeredId!)).toMatchObject({
+        status: "ok",
+        authType: "header",
+        authSecretId: (await loadService(ctx, id)).env.MCP_TOKEN,
+      })
+      expect(container()!.volumes).toEqual(["pcp-docs-data:/data"])
+      expect(everythingSent()).not.toContain("token-value-5555")
+    })
+
+    it("is taken back with a change that does not come up healthy", async () => {
+      const { id, registeredId } = await launched(mcp())
+      const ask = (await prepareServiceSettings(ctx, id, {
+        server: "docs",
+        mcp_auth: { env: "API_KEY" },
+        publish_ports: [{ container: 5001, host: NEW_PORT }],
+        reason: "It is needed.",
+      }))!
+      // It comes up unhealthy, after the remake gave the server its header.
+      anyPort = false
+
+      await expect(changeService(ctx, id, ask.change, FAST)).rejects.toThrow(
+        /running as before/,
+      )
+      expect(await getServer(ctx, registeredId!)).toMatchObject({
+        authType: "none",
+        authSecretId: null,
+        status: "ok",
+      })
+    })
+
+    it("waits for a server with no health check to listen", async () => {
+      const { id, registeredId } = await launched(
+        mcp({ health: { kind: "none" } }),
+      )
+      const { id: secretId } = await createSecret(ctx, {
+        name: "mcp-token",
+        value: "token-value-5555",
+      })
+      // Nothing is served for its first moments.
+      mcpAuthorization = "Bearer not-yet"
+      const later = setTimeout(
+        () => (mcpAuthorization = "Bearer token-value-5555"),
+        600,
+      )
+
+      try {
+        expect(
+          await setServiceMcpAuth(
+            ctx,
+            id,
+            { env: "MCP_TOKEN", secretId },
+            FAST,
+          ),
+        ).toMatch(/Saved.*made again/)
+      } finally {
+        clearTimeout(later)
+      }
+      expect((await getServer(ctx, registeredId!)).status).toBe("ok")
+    })
+
+    it("is set by the owner on the service's page, and not once the server is sent something else", async () => {
+      const { id, registeredId } = await launched(mcp())
+      const own = { env: "API_KEY", header: "X-Token", template: "{{secret}}" }
+      const ask = (await prepareServiceSettings(ctx, id, {
+        server: "docs",
+        mcp_auth: { env: "API_KEY" },
+        reason: "It is needed.",
+      }))!
+
+      expect(await setServiceMcpAuth(ctx, id, own, FAST)).toBe(
+        "Saved: PCP read its tools with it.",
+      )
+      expect(await getServer(ctx, registeredId!)).toMatchObject({
+        authHeaderName: "X-Token",
+        authValueTemplate: "{{secret}}",
+      })
+      expect(await setServiceMcpAuth(ctx, id, own, FAST)).toBe(
+        "Nothing changed.",
+      )
+      await expect(changeService(ctx, id, ask.change, FAST)).rejects.toThrow(
+        /changed since this was asked/,
+      )
+    })
+
+    it("is refused where it cannot be", async () => {
+      const { call, id, registeredId } = await launched(
+        mcp({
+          env: [
+            { name: "API_KEY", required: true },
+            { name: "REGION", plain: true },
+            { name: "SPARE" },
+          ],
+        }),
+      )
+      const refused = async (mcp_auth: Record<string, string>, why: RegExp) => {
+        const told = await call("change_service", { mcp_auth })
+        expect(told.isError, told.text).toBe(true)
+        expect(told.text).toMatch(why)
+      }
+
+      await refused({ env: "NOPE" }, /not one of the service's variables/)
+      await refused({ env: "SPARE" }, /Choose the secret for SPARE/)
+      await refused({ env: "REGION" }, /REGION/)
+      await refused({ env: "API_KEY", template: "Bearer" }, /\{\{secret\}\}/)
+      await refused({ env: "API_KEY", header: "no good" }, /header/)
+
+      await runServiceAction(ctx, id, "stop", FAST)
+      await refused({ env: "API_KEY" }, /start it first/)
+      await runServiceAction(ctx, id, "start", FAST)
+
+      await db().mcpServer.update({
+        where: { id: registeredId! },
+        data: { authType: "oauth" },
+      })
+      await refused({ env: "API_KEY" }, /signs in another way/)
+      expect(await db().permissionRequest.count()).toBe(0)
+    })
+
+    it("is refused for an API endpoint", async () => {
+      const { call } = await launched()
+      const told = await call("change_service", {
+        mcp_auth: { env: "API_KEY" },
+      })
+      expect(told.isError).toBe(true)
+      expect(told.text).toMatch(/API endpoint, which keeps the header/)
+    })
   })
 
   it("asks nothing where nothing changes, and refuses what it cannot change", async () => {

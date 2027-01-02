@@ -11,6 +11,7 @@ import { checkReason } from "../sign-in-changes"
 import {
   checkEnvBindings,
   checkPlainValues,
+  generatedEnv,
   isLoopback,
   parsePublish,
   parseServiceDefinition,
@@ -43,6 +44,13 @@ import {
   type PcpAccess,
   type PcpVariables,
 } from "./pcp-access"
+import {
+  headerOnly,
+  planRegisterAuth,
+  type RegisterAuthChange,
+  requireRunning,
+  withRegisterAuth,
+} from "./register-auth"
 import { isPublished, publicAuthWords, publicPort } from "./publication"
 import {
   checkServiceSecrets,
@@ -62,11 +70,12 @@ import {
  * the SSH server's ports it is published on, the secrets and typed values
  * its variables take, the folders of its SSH server it is given
  * (folders.ts), and of its definition the container's ports, its
- * variables and its volumes. A `service_change` request that always asks,
+ * variables, its volumes and the secret header its MCP server is called with
+ * (register-auth.ts). A `service_change` request that always asks,
  * shows each of them now and after, and writes and remakes only that, only
  * while the service is as it was when the owner was asked (`basis`).
  *
- * Never its image (the service's own `update`), what it registers, its
+ * Never its image (the service's own `update`), what else it registers, its
  * health check, its arguments, the address it is published on or its SSH
  * server; never an exit's service, and never one whose launch failed, which
  * the owner changes on its page. Secrets are named, stored ones only.
@@ -90,6 +99,8 @@ export type ServiceChange = {
   values: ServicePlainValues
   /** Absent: the ones it has stay. */
   folders?: ServiceFolders
+  /** Absent: what its MCP server is sent stays as it is. */
+  auth?: RegisterAuthChange
 }
 
 export type ServiceSettingsAsk = {
@@ -186,6 +197,7 @@ export type ServiceSettingsArgs = {
   pcp_access?: boolean
   public_address?: boolean
   automatic_updates?: AutomaticUpdatesArg
+  mcp_auth?: { env: string; header?: string; template?: string }
   reason: string
 }
 
@@ -345,6 +357,16 @@ export async function prepareServiceSettings(
   ctx: VaultContext,
   serviceId: string,
   args: ServiceSettingsArgs,
+  /** Finds a secret env_secrets names; the owner's page names it by id. */
+  findSecret: (
+    given: string,
+    consumer: { id: string; name: string },
+  ) => Promise<{ id: string; name: string } | null> = (given, consumer) =>
+    resolveSecretRef(ctx, given, {
+      kind: "service_env",
+      consumer,
+      scope: "ask",
+    }),
 ): Promise<ServiceSettingsAsk | null> {
   const reason = checkReason(args.reason)
   const loaded = await loadService(ctx, serviceId)
@@ -353,7 +375,7 @@ export async function prepareServiceSettings(
   const { name, slug } = loaded.server
   const before = loaded.definition
   const definition = parseServiceDefinition({
-    ...before,
+    ...(args.mcp_auth ? withRegisterAuth(before, args.mcp_auth, name) : before),
     ...(args.container_ports
       ? { ports: args.container_ports.map((container) => ({ container })) }
       : {}),
@@ -474,11 +496,7 @@ export async function prepareServiceSettings(
       continue
     }
 
-    const secret = await resolveSecretRef(ctx, entry.secret, {
-      kind: "service_env",
-      consumer: { id: serviceId, name },
-      scope: "ask",
-    })
+    const secret = await findSecret(entry.secret, { id: serviceId, name })
 
     if (!secret) {
       throw invalid(
@@ -519,19 +537,26 @@ export async function prepareServiceSettings(
     )
   }
 
+  const registered = loaded.spec.registeredId
+    ? await findServer(ctx, { id: loaded.spec.registeredId })
+    : null
+  const header = args.mcp_auth
+    ? await planRegisterAuth(ctx, loaded, definition, checkedEnv, registered)
+    : null
+  const part = ({ ports, env, volumes }: ServiceDefinition) => ({
+    ports,
+    env,
+    volumes,
+  })
+
   const change: ServiceChange = {
     basis: serviceBasis(loaded),
-    definition: same(definition, before)
-      ? null
-      : {
-          ports: definition.ports,
-          env: definition.env,
-          volumes: definition.volumes,
-        },
+    definition: same(part(definition), part(before)) ? null : part(definition),
     publish,
     env: checkedEnv,
     values: checkedValues,
     ...(same(folders, loaded.folders) ? {} : { folders }),
+    ...(header ? { auth: header } : {}),
   }
 
   if (
@@ -539,16 +564,22 @@ export async function prepareServiceSettings(
     same(publish, loaded.ask) &&
     same(checkedEnv, loaded.env) &&
     same(checkedValues, loaded.values) &&
-    !change.folders
+    !change.folders &&
+    !change.auth
   ) {
     return null
   }
 
-  const registered = loaded.spec.registeredId
-    ? await findServer(ctx, { id: loaded.spec.registeredId })
-    : null
+  if (headerOnly(loaded, change)) {
+    requireRunning(loaded)
+  }
+
+  const made = new Set(generatedEnv(definition).map((entry) => entry.name))
   const bound = Object.entries(checkedEnv).filter(
-    ([variable, secretId]) => loaded.env[variable] !== secretId,
+    ([variable, secretId]) =>
+      loaded.env[variable] !== secretId ||
+      // Bound already, and now sent by the MCP server too.
+      (change.auth?.to.env === variable && !made.has(variable)),
   )
 
   return {
@@ -765,7 +796,15 @@ async function showChange(
   }
 
   const rows = await db().secret.findMany({
-    where: { vaultId: ctx.vaultId, id: { in: Object.values(loaded.env) } },
+    where: {
+      vaultId: ctx.vaultId,
+      id: {
+        in: [
+          ...Object.values(loaded.env),
+          ...(registered?.authSecretId ? [registered.authSecretId] : []),
+        ],
+      },
+    },
     select: { ...SECRET_META_SELECT, kind: true },
   })
 
@@ -869,9 +908,36 @@ async function showChange(
     )
   }
 
-  if (change.definition && siblings.length > 0) {
+  const { auth } = change
+  const alone = headerOnly(loaded, change)
+
+  if (auth && registered && definition.registers.kind === "mcp") {
+    const { port, path } = definition.registers
+
     tellOwner(
-      `It shares its definition with ${siblings.join(", ")}: the variables and volumes above change there too, once each is made again`,
+      `PCP sends its MCP server now: ${
+        registered.authType === "header"
+          ? `${secretWords(registered.authSecretId ?? undefined)}, in ${registered.authHeaderName} as ${registered.authValueTemplate}`
+          : "no secret"
+      }`,
+    )
+    lines.push(
+      `PCP sends its MCP server after: what ${auth.to.env} takes, in ${auth.to.header} as ${auth.to.template}, with every call to ${path} on its port ${port}`,
+    )
+
+    if (change.env[auth.to.env] === loaded.env[auth.to.env]) {
+      tellOwner(`${auth.to.env} takes: ${secretWords(loaded.env[auth.to.env])}`)
+    }
+  }
+
+  if (!same(definition, before) && siblings.length > 0) {
+    tellOwner(
+      `It shares its definition with ${siblings.join(", ")}: ${[
+        ...(change.definition ? ["the variables and volumes"] : []),
+        ...(auth ? ["the header"] : []),
+      ].join(
+        " and ",
+      )} above change${change.definition ? "" : "s"} there too, once each is made again`,
     )
   }
 
@@ -881,21 +947,27 @@ async function showChange(
     )
   }
 
-  if (loaded.intent === "stopped") {
+  if (loaded.intent === "stopped" && !alone) {
     lines.push("You stopped it: this change starts it again")
   }
 
   lines.push(
-    "Its container is made again, so it is away for a moment. If it does not come up healthy, PCP puts back what it had and makes it again from that",
+    alone
+      ? "Its container is not made again. PCP reads its tools with the header first, and changes nothing if that does not work"
+      : `Its container is made again, so it is away for a moment. If it does not come up healthy${auth ? ", or its tools cannot be read with the header" : ""}, PCP puts back what it had and makes it again from that`,
     `The assistant says: ${reason}`,
   )
 
   return {
-    title: `Change how ${name} runs?`,
+    title: alone
+      ? `Change how PCP signs in to ${name}?`
+      : `Change how ${name} runs?`,
     lines,
     ownerOnly,
-    warning: `PCP will make ${name}'s container again on ${host}, from the same image, with what is shown here.`,
-    full: change.definition
+    warning: alone
+      ? `PCP will send what ${auth!.to.env} takes to ${name} with every call.`
+      : `PCP will make ${name}'s container again on ${host}, from the same image, with what is shown here.`,
+    full: !same(definition, before)
       ? [
           {
             label: "Its definition after",
@@ -932,11 +1004,16 @@ export async function writeServiceChange(
 
   await checkServiceSecrets(ctx, change.env, loaded.env)
 
-  if (change.definition) {
-    await writeServiceDefinition(ctx, id, {
-      ...loaded.definition,
-      ...change.definition,
-    })
+  if (change.definition || change.auth) {
+    const definition = { ...loaded.definition, ...change.definition }
+
+    await writeServiceDefinition(
+      ctx,
+      id,
+      change.auth
+        ? withRegisterAuth(definition, change.auth.to, loaded.server.name)
+        : definition,
+    )
   }
 
   await db().serviceSpec.update({
@@ -1040,7 +1117,56 @@ export type ServiceChanger = (
   ctx: VaultContext,
   id: string,
   change: ServiceChange,
-) => Promise<{ status: ServiceStatus; publish: ServicePublish }>
+) => Promise<{
+  status: ServiceStatus
+  publish: ServicePublish
+  /** False: only its MCP server's header changed (register-auth.ts). */
+  remade: boolean
+}>
+
+/**
+ * The secret header of a service's MCP server as the owner sets it on the
+ * service's page: a variable the service has, or a new one that takes a
+ * secret, and the secret it takes, by id (left out: the one it has). Null
+ * when that is how it is.
+ */
+export async function ownRegisterAuth(
+  ctx: VaultContext,
+  id: string,
+  {
+    secretId,
+    ...auth
+  }: { env: string; header?: string; template?: string; secretId?: string },
+): Promise<ServiceChange | null> {
+  const { server, definition } = await loadService(ctx, id)
+  const env = auth.env.trim()
+  const known = definition.env.find((entry) => entry.name === env)
+  const ask = await prepareServiceSettings(
+    ctx,
+    id,
+    {
+      server: server.slug,
+      mcp_auth: { ...auth, env },
+      ...(known
+        ? {}
+        : { variables: [...definition.env, { name: env, required: true }] }),
+      ...(secretId && known?.generated === undefined
+        ? { env_secrets: [{ name: env, secret: secretId }] }
+        : {}),
+      reason: "Set on the service's page.",
+    },
+    async (given) => {
+      const row = await db().secret.findFirst({
+        where: { id: given, vaultId: ctx.vaultId, kind: "text" },
+        select: SECRET_META_SELECT,
+      })
+
+      return row && { id: row.id, name: secretName(ctx, row) }
+    },
+  )
+
+  return ask?.change ?? null
+}
 
 /** The owner said yes: exactly what they were shown. */
 export async function applyServiceSettings(
@@ -1048,10 +1174,16 @@ export async function applyServiceSettings(
   ask: ServiceSettingsAsk,
   { change }: { change: ServiceChanger },
 ): Promise<string> {
-  const { status, publish } = await change(ctx, ask.serviceId, ask.change)
+  const { status, publish, remade } = await change(
+    ctx,
+    ask.serviceId,
+    ask.change,
+  )
 
   return [
-    `${ask.name} (${ask.slug}) was changed and its container made again.`,
+    remade
+      ? `${ask.name} (${ask.slug}) was changed and its container made again.`
+      : `${ask.name} (${ask.slug}) is called with its secret from now on; its container was left as it is.`,
     statusWords(ask.name, status),
     publishedWords(publish),
     status.note ?? "",
@@ -1101,6 +1233,10 @@ export async function serviceForAssistant(
     container_ports: definition.ports.map((port) => port.container),
     variables: definition.env,
     volumes: definition.volumes,
+    // The secret header its MCP server is called with, by its variable.
+    ...(definition.registers.kind === "mcp"
+      ? { mcp_auth: definition.registers.auth ?? null }
+      : {}),
     folders: loaded.folders.folders,
     run_as_login: loaded.folders.runAsLogin,
     // Whether what runs in it can use PCP; never its token.

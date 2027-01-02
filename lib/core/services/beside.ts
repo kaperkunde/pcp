@@ -187,7 +187,7 @@ export async function updateBeside(
  * already. One that is to send another would fail at one of the two
  * containers, so it gets it from a remake (services.ts followRegisteredAuth).
  */
-function sendsSameHeader(
+export function sendsSameHeader(
   { definition: { registers }, env }: LoadedService,
   server: OpenServer,
 ): boolean {
@@ -279,7 +279,7 @@ async function proveWorks(
 }
 
 /** The service's rows, to see whether anything changed them since. */
-async function snapshot(
+export async function snapshot(
   id: string,
   client: Parameters<typeof serviceBasis>[1] = db(),
 ): Promise<string> {

@@ -1975,12 +1975,13 @@ it serves as chosen.
 **An assistant's change of settings** (`services/changes.ts`):
 `change_service` proposes other published ports, secrets and typed values
 for a service that runs, and of its definition other container ports,
-variables and volumes (each list whole); `get_service` reads them first,
+variables and volumes (each list whole), and the secret header of the MCP
+server it registered; `get_service` reads them first,
 never a value. The `service_change` request (`action: "change"`) shows each
 now and after, the definition whole when it changes, the volumes whose data
 stays on the SSH server, the services that share the definition, and asks
 for each secret outside its scope. It never names a new secret, moves the
-published address, or touches the image, the health check or what it
+published address, or touches the image, the health check or what else it
 registers, and is refused for an exit's service, for a launch that failed,
 and where another service of the definition could not be made again with it
 (a new port, a variable that needs a value). "Change it" runs `upstream.ts
@@ -1989,6 +1990,23 @@ definition, ports, variables and SSH server), it writes the change and makes
 the container again; what it registered follows the port. If that fails or
 is unhealthy, what the service had is written back and its container made
 again from that, stopped if it was stopped, and the answer says so.
+
+**The secret header of its MCP server** (`services/register-auth.ts`).
+`registers.auth` can be added or changed after the launch: by the owner on
+the service's page ("Secret for its MCP server"; `upstream.ts
+setServiceMcpAuth`), or proposed with `change_service` (`mcp_auth`: the
+variable, the header and its format), in one request with the variable and
+the secret it takes where those are new. The request shows what the server
+is sent now and after, and asks for the secret's scope for that server too.
+Both end in `changeService`, while the server is still sent what was shown.
+When the container would get nothing new (`headerOnly`) it is left alone:
+PCP reads the tools with the new header, storing nothing, and only then
+writes the definition and the server's credential in one transaction. Else
+the remake sets the header, and a server that does not take it or whose
+tools cannot be read with it (`proveHeader`) takes the whole change back, the
+credential it had included. The server's row, address, tools and levels stay.
+An API endpoint keeps its header, which shapes its tools, and a server the
+owner moved to OAuth keeps that. A header is not taken away here.
 
 **Folders of the SSH server** (`services/folders.ts`). Beside its named
 volumes a service may be given folders that are there already, such as a

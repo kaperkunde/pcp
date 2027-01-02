@@ -515,6 +515,20 @@ test("a service that signs in to an account: PCP's own sign-in page takes the co
   await expect(card).toContainText("Running and healthy")
   await expect(card).toContainText("MCP_AUTH_TOKEN: made by PCP")
 
+  // The header its MCP server is called with, changed on its page: tried
+  // first, and the container is not made again.
+  const auth = page.getByTestId("service-mcp-auth")
+  await expect(auth).toContainText("the secret of MCP_AUTH_TOKEN")
+  const made = docker.state().calls.filter((call) => call[0] === "run").length
+  await clickHydrated(auth.getByLabel("Header"))
+  await auth.getByLabel("Header").fill("X-Sessions-Token")
+  await auth.getByLabel("Format").fill("{{secret}}")
+  await auth.getByRole("button", { name: "Save" }).click()
+  await expect(auth).toContainText("PCP read its tools with it.")
+  expect(docker.state().calls.filter((call) => call[0] === "run").length).toBe(
+    made,
+  )
+
   // Its account, on PCP's own sign-in page.
   await card.getByTestId("service-account").click()
   await expect(page).toHaveURL(/\/servers\/[0-9a-f-]+\/sign-in$/)

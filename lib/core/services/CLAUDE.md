@@ -81,14 +81,20 @@ type=bind` (never `--volume`, which makes a missing one), and PCP never
   (`updateServiceNow`, once a minute a service) and deploy what their choice
   covers, under every rule below; what it does not is the same request, with
   why. It proposes other ports, variables,
-  secrets (stored ones, by name), volumes and folders for a service that runs through
+  secrets (stored ones, by name), volumes, folders and the secret header of
+  the MCP server it registered for a service that runs through
   `change_service` (`services/changes.ts`): a `service_change` request that
   shows each now and after and is made by `upstream.ts changeService` alone,
   while its `basis` holds, which puts back what the service had when the
   change does not come up healthy; never the published address, the image,
-  the health check, what it registers, an exit's service or a failed
+  the health check, what else it registers, an exit's service or a failed
   launch, nor what another service of the definition could not be made
-  again with. The owner's "Check for a newer image"
+  again with. That header (`services/register-auth.ts`, `mcp_auth`; the
+  owner's on the service's page) goes only to the server the service
+  registered, never to an endpoint or in place of an OAuth sign-in, and is
+  kept only once its tools were read with it: alone, tried before anything is
+  written and the container left as it is; with a change of the container,
+  taken back with it, the server's credential too. The owner's "Check for a newer image"
   resolves the source's digest on their click only, never polled. The one
   update without a request is automatic (`services/auto-updates.ts`), off
   until the owner chose for that service the tag, GitHub repository,

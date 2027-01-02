@@ -24,6 +24,7 @@ import {
   runHeldImage,
   runServiceAction,
   setServiceFolders,
+  setServiceMcpAuth,
   setAutoUpdates,
   takeServiceAccess,
   unpublishService,
@@ -258,6 +259,33 @@ export async function setServiceFoldersAction(
     message: await setServiceFolders(ctx, id, foldersFrom(formData), {
       publicUrl,
     }),
+  }))
+
+  revalidate(id)
+  return result
+}
+
+/** The secret header its MCP server is called with (services/register-auth.ts). */
+export async function setServiceMcpAuthAction(
+  _previous: ServerActionResult,
+  formData: FormData,
+): Promise<ServerActionResult> {
+  const ctx = await requireContext()
+  const id = field(formData, "id")
+  const publicUrl = await publicUrlFor(ctx)
+
+  const result = await guarded(async () => ({
+    message: await setServiceMcpAuth(
+      ctx,
+      id,
+      {
+        env: field(formData, "env"),
+        header: field(formData, "header"),
+        template: field(formData, "template"),
+        secretId: field(formData, "secret") || undefined,
+      },
+      { publicUrl },
+    ),
   }))
 
   revalidate(id)
