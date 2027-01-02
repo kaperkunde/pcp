@@ -57,6 +57,9 @@ import {
   type EnvironmentAsk,
   environmentFit,
   type EnvironmentFit,
+  environmentName,
+  MADE_ENVIRONMENT,
+  takesStart,
 } from "./session-environment"
 import { sessionTask, type SessionTaskInput } from "./session-task"
 import { cleanSpoken } from "./turn-text"
@@ -564,12 +567,20 @@ export type StartInput = SessionTaskInput & {
   switchId?: string | null
 }
 
+/** How far a start is with the environment it runs in. */
+type Setup = {
+  /** The owner is asked about making it, and not yet about the start. */
+  making: boolean
+  /** The one the start names though the phone chose none, or null. */
+  environment: string | null
+}
+
 type Start =
   | { pending: Promise<StartAnswer> }
   /** `speakerId`: the voice id that session speaks with. */
   | { done: StartAnswer; speakerId: string }
   /** It waits for the owner's answer to this request. */
-  | { asked: string; provider: string }
+  | ({ asked: string; provider: string } & Setup)
   /** The last try failed in the service: the next one is meant. */
   | { failed: true }
 
@@ -579,7 +590,7 @@ export const text = (value: unknown, max = 500) =>
 type InputSchema = {
   properties?: Record<
     string,
-    { const?: unknown; enum?: unknown[]; default?: unknown }
+    { const?: unknown; enum?: unknown[]; default?: unknown; maxItems?: number }
   >
   required?: unknown
   additionalProperties?: unknown
@@ -708,7 +719,10 @@ export async function environmentAt(
     (ask.repo === null && ask.environmentId === null) ||
     !(await startTakes(scope, server)).environment
   ) {
-    return { fit: { state: "ready", environment: null }, left: null }
+    return {
+      fit: { state: "ready", environment: null, named: false },
+      left: null,
+    }
   }
 
   if (!has(server, "list_environments")) {
@@ -717,7 +731,7 @@ export async function environmentAt(
 
   const { properties } = await inputSchemaOf(scope, server, "list_environments")
   const limited = properties?.limit !== undefined
-  const seen = await look<{ environments?: unknown }>(
+  const seen = await look<unknown>(
     scope,
     server,
     "list_environments",
@@ -727,13 +741,91 @@ export async function environmentAt(
 
   if ("left" in seen) return { fit: { state: "unknown" }, left: seen.left }
 
-  const { environments } = seen.value
-  const complete =
-    !limited ||
-    (Array.isArray(environments) &&
-      environments.length < MAX_LISTED_ENVIRONMENTS)
+  return { fit: environmentFit(seen.value, ask), left: null }
+}
 
-  return { fit: environmentFit(seen.value, ask, complete), left: null }
+export type EnvironmentToMake = {
+  name: string
+  repos: string[]
+  default_hosts: boolean
+  allowed_hosts: string[]
+}
+
+/**
+ * What PCP asks the service's own create_environment for, as the owner reads
+ * it in the request; null where the service makes none that holds a
+ * repository. It takes no branch: one it makes is on the repository's default,
+ * so only a start that names no branch has one made. Its network is always
+ * said: the service's default hosts and no other.
+ */
+export async function environmentToMake(
+  scope: VoiceScope,
+  server: GatewayServer,
+  repo: string | null,
+): Promise<EnvironmentToMake | null> {
+  const tool = server.tools.find(({ name }) => name === "create_environment")
+  if (repo === null || !tool || tool.access === "blocked") return null
+
+  const { properties } = await inputSchemaOf(scope, server, tool.name)
+  const { name, repos, default_hosts, allowed_hosts } = properties ?? {}
+
+  return name && repos && repos.maxItems !== 0 && default_hosts && allowed_hosts
+    ? {
+        name: environmentName(repo),
+        repos: [repo],
+        default_hosts: true,
+        allowed_hosts: [],
+      }
+    : null
+}
+
+/**
+ * Has the service make an environment, at the phone's own level for its tool:
+ * one that asks is a request to the owner. Asking twice makes one, so a repeat
+ * is always meant; what came of the owner's yes (`asked`) is taken first, so
+ * that a failure is told and not asked about again.
+ */
+async function makeEnvironment(
+  scope: VoiceScope,
+  server: GatewayServer,
+  make: EnvironmentToMake,
+  ask: EnvironmentAsk,
+  asked: string | null,
+): Promise<{ environment: string | null; note: string | null }> {
+  const answer =
+    (asked && (await allowedRun(scope, asked, START_SESSION_TIMEOUT_MS))) ||
+    fromOutcome(
+      await call(scope, server.id, "create_environment", make, { rerun: true }),
+    )
+  const made = MADE_ENVIRONMENT.safeParse(answer)
+
+  if (!made.success) {
+    throw new VoiceError(
+      "upstream",
+      `${server.name} did not say which environment it made.`,
+    )
+  }
+
+  const { environment, note } = made.data
+
+  // One of that name that was there, or a service that made something else.
+  if (takesStart(environment, ask) === "no") {
+    throw blockedBy(
+      await environmentBlocker(scope, server, ask, {
+        state: "blocked",
+        code: "environment_mismatch",
+        environments: [],
+      }),
+    )
+  }
+
+  return {
+    environment:
+      environment.automatic === "match" || environment.automatic === "fallback"
+        ? null
+        : environment.id,
+    note: text(note),
+  }
 }
 
 /** A start with no environment for it, in words, and where to mend it. */
@@ -754,8 +846,16 @@ export async function environmentBlocker(
   return {
     code,
     message: {
-      no_environment: `${server.name} has no environment for ${where}, and PCP cannot make one there. Add it to ${server.name}, then try again.`,
-      choose_environment: `${server.name} has more than one environment for ${where}: choose one.`,
+      no_environment: `${server.name} has no environment for ${where}, and ${
+        code === "no_environment" &&
+        (await environmentToMake(scope, server, repo))
+          ? "PCP can have one made on the repository's default branch only: leave the branch out for that, or add one for this branch"
+          : "PCP cannot make one there. Add it"
+      } to ${server.name}, then try again.`,
+      choose_environment:
+        environments.length === 1
+          ? `${server.name} uses its environment for ${where} only when it is chosen: choose it.`
+          : `${server.name} has more than one environment for ${where}: choose one.`,
       environment_gone: `${server.name} no longer has the chosen environment.`,
       environment_mismatch: `The chosen environment of ${server.name} is not for ${where}.`,
     }[code],
@@ -765,40 +865,69 @@ export async function environmentBlocker(
   }
 }
 
+const blockedBy = (
+  blocker: Awaited<ReturnType<typeof environmentBlocker>>,
+): VoiceError =>
+  new VoiceError("needs_owner", blocker.message, {
+    url: blocker.url,
+    label: blocker.label,
+    request_id: null,
+    kind: "setup",
+    blocker,
+  })
+
 /**
- * Refuses a start the service would refuse, before anything is sent. As
- * what the owner has to mend, never as a failed start: a start made before
- * PCP restarted stays guarded. A start sends no environment PCP worked out
- * by itself, so the same start stays the same call.
+ * The environment a start names though the phone chose none, and the one to
+ * have made first. Refuses a start the service would refuse, before anything
+ * is sent: as what the owner has to mend, never as a failed start, so a start
+ * made before PCP restarted stays guarded. A start names an environment only
+ * where the service would not come to it by itself, and always the same one,
+ * so the same start stays the same call.
  */
 async function requireEnvironment(
   scope: VoiceScope,
   server: GatewayServer,
   input: StartInput,
-): Promise<void> {
-  if (!runsFreely(server, "list_environments")) return
-
+  /** The owner was asked about making one for this start. */
+  making: boolean,
+): Promise<{
+  ask: EnvironmentAsk
+  environment: string | null
+  make: EnvironmentToMake | null
+}> {
   const { environment, defaultBranch } = await startTakes(scope, server)
-  if (!environment) return
-
   const ask = {
     repo: input.repo,
     branch: input.branch ?? (input.repo === null ? null : defaultBranch),
     environmentId: input.environmentId ?? null,
   }
+  const none = { ask, environment: null, make: null }
+
+  if (!environment || !runsFreely(server, "list_environments")) return none
+
   const { fit } = await environmentAt(scope, server, ask, START_LOOK_TIMEOUT_MS)
 
-  if (fit.state === "blocked") {
-    const blocker = await environmentBlocker(scope, server, ask, fit)
-
-    throw new VoiceError("needs_owner", blocker.message, {
-      url: blocker.url,
-      label: blocker.label,
-      request_id: null,
-      kind: "setup",
-      blocker,
-    })
+  if (fit.state === "ready") {
+    return { ...none, environment: fit.named ? fit.environment!.id : null }
   }
+
+  const missing = fit.state === "blocked" && fit.code === "no_environment"
+
+  // A list that cannot be read now does not take back what was asked for.
+  if (
+    !input.branch &&
+    !input.environmentId &&
+    (missing || (making && fit.state === "unknown"))
+  ) {
+    const make = await environmentToMake(scope, server, input.repo)
+    if (make) return { ...none, make }
+  }
+
+  if (fit.state === "blocked") {
+    throw blockedBy(await environmentBlocker(scope, server, ask, fit))
+  }
+
+  return none
 }
 
 async function doStart(
@@ -1023,14 +1152,24 @@ export async function startSession(
   }
 
   let speakerId = input.voiceId
+  const asked = before && "asked" in before ? before : null
+  // One that only waits for its environment has sent no start yet.
+  const sent = asked?.making ? undefined : before
+  const setup: Setup = {
+    making: false,
+    environment: asked?.environment ?? null,
+  }
   const pending = (async () => {
     const { server } = await requireProvider(scope, input.provider)
     const { connectors } = await startTakes(scope, server)
     const reach = await pcpReach(scope, server, connectors)
     // One the owner already allowed may have started: it is looked at first.
-    if (!before || !("asked" in before)) {
+    let needed: Awaited<ReturnType<typeof requireEnvironment>> | null = null
+    const making = asked?.making === true && asked.provider === server.id
+    if (!asked || asked.making) {
       requirePcpReach(server.name, reach)
-      await requireEnvironment(scope, server, input)
+      needed = await requireEnvironment(scope, server, input, making)
+      setup.environment = needed.environment
     }
     const skills = (await readCallSkills(scope.ctx)).map(({ name }) => name)
     const leg = await legFor(
@@ -1069,18 +1208,47 @@ export async function startSession(
       channel,
       leg,
       async () => {
+        let madeNote: string | null = null
+
+        if (needed?.make) {
+          setup.making = true
+          const made = await makeEnvironment(
+            scope,
+            server,
+            needed.make,
+            needed.ask,
+            making ? asked!.asked : null,
+          )
+          setup.making = false
+          setup.environment = made.environment
+          madeNote = made.note
+
+          // It took a while: nothing is started for a call that is gone.
+          if (channel.deleted) {
+            throw new VoiceError(
+              "not_found",
+              "That voice conversation was deleted.",
+            )
+          }
+        }
+
         const done = await doStart(
           scope,
-          { ...input, ...leg.task },
+          {
+            ...input,
+            ...leg.task,
+            environmentId: input.environmentId || setup.environment,
+          },
           server,
-          before,
+          sent,
         )
-        const note =
-          done.provider === server.id ? pcpReachNote(server.name, reach) : null
+        const notes = [
+          madeNote,
+          done.note,
+          done.provider === server.id ? pcpReachNote(server.name, reach) : null,
+        ].filter(Boolean)
 
-        return note
-          ? { ...done, note: [done.note, note].filter(Boolean).join(" ") }
-          : done
+        return { ...done, note: notes.length > 0 ? notes.join(" ") : null }
       },
       (done) => {
         leg.provider = done.provider
@@ -1102,14 +1270,19 @@ export async function startSession(
 
     return done
   } catch (error) {
-    const after = afterFailure(error, channel.next?.provider ?? null, before)
+    const after = afterFailure(
+      error,
+      channel.next?.provider ?? null,
+      before,
+      setup,
+    )
     if (after) channel.starts.set(key, after)
     else channel.starts.delete(key)
-    const asked = askedRequest(error)
+    const request = askedRequest(error)
 
-    if (channel.removeLate && asked) {
+    if (channel.removeLate && request) {
       await closePendingRequests(
-        { id: asked, vaultId: scope.vaultId },
+        { id: request, vaultId: scope.vaultId },
         "withdrawn",
       )
     }
@@ -1123,13 +1296,14 @@ function afterFailure(
   error: unknown,
   provider: string | null,
   before: Start | undefined,
+  setup: Setup,
 ): Start | undefined {
   const code = error instanceof VoiceError ? error.code : null
   const asked = askedRequest(error)
 
   // Waiting on the owner is no failure: the same start looks at what came
   // of their answer first.
-  if (asked && provider) return { asked, provider }
+  if (asked && provider) return { asked, provider, ...setup }
   if (code === "needs_owner") return undefined
   // PCP refused a field itself and sent nothing: what was before still holds.
   if (error instanceof VoiceError && code === "validation") {

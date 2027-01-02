@@ -17,6 +17,8 @@ import {
   defaultProvider,
   environmentAt,
   environmentBlocker,
+  type EnvironmentToMake,
+  environmentToMake,
   has,
   type Left,
   type ListedSession,
@@ -333,7 +335,9 @@ export type StartBlocker = {
  * Whether a session on this repository and branch, or on none, can start at
  * a service, before it is started. "ready" is that nothing the service or PCP knows
  * stands in the way, "unknown" that the service does not say, which is no
- * reason not to start. It only looks: nothing is started, made or asked.
+ * reason not to start. Where there is no environment but a start has one made
+ * (`setup`), it is "unknown" too: that is the owner's and the service's to
+ * say. It only looks: nothing is started, made or asked.
  */
 export async function sessionReadiness(
   scope: VoiceScope,
@@ -347,6 +351,8 @@ export async function sessionReadiness(
   state: "ready" | "blocked" | "unknown"
   environment: FittingEnvironment | null
   blocker: StartBlocker | null
+  /** The environment a start has made first, where there is none yet. */
+  setup: EnvironmentToMake | null
   left: Left[]
 }> {
   const { server } = await requireProvider(scope, provider)
@@ -368,6 +374,7 @@ export async function sessionReadiness(
     branch,
     environment: null,
     blocker: null,
+    setup: null,
     left: [],
   }
   const blocked = (blocker: Omit<StartBlocker, "environments">) => ({
@@ -428,6 +435,15 @@ export async function sessionReadiness(
     { ...ask, branch },
     LIST_SESSIONS_TIMEOUT_MS,
   )
+
+  if (
+    fit.state === "blocked" &&
+    fit.code === "no_environment" &&
+    ask.branch === null
+  ) {
+    const setup = await environmentToMake(scope, server, ask.repo)
+    if (setup) return { ...answer, state: "unknown", setup }
+  }
 
   return {
     ...answer,

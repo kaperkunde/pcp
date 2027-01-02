@@ -6469,7 +6469,7 @@ under `/api/voice/v1`:
 | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /sessions/providers`                                              | `{providers: [{id, name, default, state, server, steps, offers, pcp}]}`. `state` and `steps` are as in `/sessions/setup`; `offers` is `{models, environments, connectors}`, `connectors` false where a session there does not get the owner's, PCP among them, by itself; `pcp` is `{state, url}`: `ready`, `needs_access` (a start or join there is refused) or `unknown`, and where the owner gives it |
 | `GET /sessions/providers/<id>/options`                                 | `{provider, models: [{id, name, default}] or null, environments: [{id, name, kind}] or null, left}`; null where there is no choice, or where `left` (`what`: `models` or `environments`) says why it could not be read                                                                                                                                                                                   |
-| `GET /sessions/providers/<id>/readiness?repo=&branch=&environment_id=` | Before a start or a switch to a new session, on `repo` or without one: `{provider, repo, branch, state, environment, blocker, left}`, see below                                                                                                                                                                                                                                                          |
+| `GET /sessions/providers/<id>/readiness?repo=&branch=&environment_id=` | Before a start or a switch to a new session, on `repo` or without one: `{provider, repo, branch, state, environment, blocker, setup, left}`, see below                                                                                                                                                                                                                                                   |
 | `GET /sessions?provider=&limit=`                                       | `{sessions: [{provider, session_id, title, status, updated_at, repos, url, voice_id}], left}`, of one service or of each, newest first; `status` is the service's own word, `voice_id` this phone's call that is at it. `limit` is per service (20, at most 100); `left` names a service that could not be read (`provider`, `code`)                                                                     |
 | `POST /sessions`                                                       | As before, with `repo` null for a session without a repository, and optionally `provider`, `model`, `environment_id`, `switch_id`, `handover`. The answer has `provider`                                                                                                                                                                                                                                 |
 | `POST /conversations/<voice_id>/session`                               | Takes the call to a session that is there: `{session_id, provider, lang, expressive, device_tools}` and optionally `voice_tags`, `show`, `fills_in`, `first_line`, `handover`, as when starting one. Answers `{provider, session_id, title, state, note}`                                                                                                                                                |
@@ -6509,17 +6509,33 @@ service does not say, its list was cut short or could not be read, and then
 `signed_out`, `needs_access` (no `url`: `/sessions/setup/access` asks for it),
 `needs_pcp`, `no_environment`, `choose_environment` (`environments` has the ones
 that fit, by name; the choice goes back as `environment_id`), `environment_gone`
-or `environment_mismatch` (a choice that is stale). A service without
+or `environment_mismatch` (a choice that is stale, or not for that). A service without
 `environment_id` on `start_session` needs no environment. One that has it says
-in `list_environments` whether its sessions start only in an environment set up
-for the repository: `bound_to_repos`, and with true each environment's `repo` and
-`branch`, null for any (`session-environment.ts`). PCP never reads that out of a
-name. The service picks the one that fits itself, so a start's arguments are the
+in `list_environments` which repositories and branches each environment takes
+(`bindings`) and how a start that names none comes to it (`automatic`: `match`,
+`fallback` or `never`), and whether the list is `complete`: the Agent Sessions
+protocol's `environments.bindings` (`session-environment.ts`). PCP never reads
+that out of a name, and what a service leaves out is `unknown`. Where the service
+picks the one that fits by itself, a start names none, so its arguments are the
 same with or without the look, and a repeat stays the same call. A start does
 the look too, for at most `START_LOOK_TIMEOUT_MS`, and one that is blocked by its
 environment is refused before anything is sent: `needs_owner` of kind `setup`,
-with the `blocker`. PCP makes no environment: `create_environment` ties none to a
-repository, so it would mend nothing.
+with the `blocker`.
+
+_Making the environment_ (`sessions.ts makeEnvironment`). Where there surely is
+none, and the service's `create_environment` takes repositories, a start that
+names no branch has one made first; readiness only says so: `unknown`, with
+`setup` the arguments (`{name, repos, default_hosts, allowed_hosts}`), else null.
+The call is the phone token's at the owner's level for that tool, which starts
+at ask: the start then answers `needs_owner` of kind `permission`, and the same
+start posted again after the yes takes what was made and goes on. The request
+shows the repository and the network: the service's default hosts and no other.
+`create_environment` takes no branch, so for a named one the start stays
+refused, saying to leave the branch out. The name is fixed per repository
+(`environmentName`), so asking twice makes one, and a later start finds it again:
+only such a one (`automatic` `never`, and its bindings fit) does PCP name in
+`environment_id` by itself; any other is the owner's to choose. What the service
+refuses is told as it is, and nothing is started elsewhere instead.
 
 A session that cannot use PCP cannot hear or speak (`voice/pcp-reach.ts`). Where
 a service gives its sessions no connectors and PCP runs it, PCP knows: one whose
