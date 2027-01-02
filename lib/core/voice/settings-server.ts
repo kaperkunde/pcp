@@ -25,7 +25,9 @@ import { cleanLine, VOICE_KIND_INFO } from "./providers"
 import {
   CHANGE_CHAT_MODEL,
   CHANGE_LINE_BARS,
+  CHANGE_VOICE_TUNING,
   LIST_CHAT_MODELS,
+  LIST_VOICE_TUNING,
   LIST_VOICES,
   type VoiceChanged,
   type VoicesListed,
@@ -33,6 +35,7 @@ import {
   voiceSettingsTools,
 } from "./settings-tools"
 import { voiceTarget, type VoiceTarget } from "./target"
+import { changeVoiceTuning, listVoiceTuning } from "./tuning-tools"
 import { listVoices } from "./voices"
 
 /**
@@ -45,7 +48,7 @@ import { listVoices } from "./voices"
 
 const NAME = "PCP Voice"
 const DESCRIPTION =
-  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP, the model its plain chats start with, and when a waiting line of a call is still said."
+  "What the PCP Voice app on the owner's phone speaks with: the voice and speech model of each voice provider set up in PCP, the model its plain chats start with, when a waiting line of a call is still said, and the other values a call goes by."
 
 async function findVoiceServer(ctx: VaultContext): Promise<string | null> {
   const row = await db().mcpServer.findFirst({
@@ -58,6 +61,20 @@ async function findVoiceServer(ctx: VaultContext): Promise<string | null> {
 
 const making = new Map<string, Promise<string | null>>()
 
+/** The servers this process wrote the tools of: an older PCP had others. */
+const caughtUp = new Set<string>()
+
+async function catchUp(ctx: VaultContext, id: string): Promise<void> {
+  if (caughtUp.has(id)) return
+  caughtUp.add(id)
+  try {
+    await syncVoiceSettingsTools(ctx, { id })
+  } catch (error) {
+    caughtUp.delete(id)
+    console.error("[voice] could not update PCP Voice's tools", error)
+  }
+}
+
 /**
  * The vault's server for PCP Voice, made with the first of either: on
  * the vault's next request, as its own store is. Null while there is none.
@@ -66,7 +83,10 @@ export async function ensureVoiceServer(
   ctx: VaultContext,
 ): Promise<string | null> {
   const found = await findVoiceServer(ctx)
-  if (found) return found
+  if (found) {
+    await catchUp(ctx, found)
+    return found
+  }
   if (
     (await readVoiceProviders(ctx)).length === 0 &&
     (await readChatGateways(ctx)).length === 0
@@ -146,6 +166,13 @@ export async function callVoiceSettingsTool(
       return await changeBars(
         ctx,
         checked.args as { phone_bar?: number; model_bar?: number },
+      )
+    }
+    if (toolName === LIST_VOICE_TUNING) return await listVoiceTuning(ctx)
+    if (toolName === CHANGE_VOICE_TUNING) {
+      return await changeVoiceTuning(
+        ctx,
+        checked.args as { name: string; value: number | null },
       )
     }
 

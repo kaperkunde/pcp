@@ -3,6 +3,7 @@ import { z } from "zod"
 import { FILE_ID, PROVIDER_ID, SAY_ID, SESSION_ID, TURN_ID } from "./ids"
 import {
   MAX_FALLBACK_CHARS,
+  MAX_MEASURED_MS,
   MAX_SAY_CHARS,
   MAX_TURN_CHARS,
   MAX_TURN_FILES,
@@ -78,6 +79,8 @@ export const TURN_BODY = z.object({
     .object({
       verdict: z.enum(["keep", "drop"]),
       certainty: z.number().min(0).max(1),
+      /** How long it took to decide. */
+      ms: z.number().min(0).max(MAX_MEASURED_MS).nullish().catch(null),
     })
     .nullish()
     .catch(null),

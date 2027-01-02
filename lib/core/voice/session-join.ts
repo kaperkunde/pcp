@@ -28,6 +28,7 @@ import {
   telling,
   text,
 } from "./sessions"
+import { tunedNow } from "./tuning-values"
 
 /**
  * A call goes to a session that is there already, at any of the sessions
@@ -120,6 +121,8 @@ export async function joinSession(
   leg.task = {
     ...input,
     skills,
+    // The same for a join made again, which the owner may have allowed.
+    fallbackMs: leg.task?.fallbackMs ?? tunedNow(scope.vaultId).fallbackMs,
     voiceId: leg.speakerId,
     handover: leg.handover,
   }

@@ -193,6 +193,14 @@ export default async function VoiceSettingsPage({
         chosen={callSkills.map((skill) => skill.id)}
       />
 
+      <List>
+        <ListRow
+          href="/settings/voice/tuning"
+          title="Tuning"
+          description="How long your phone and PCP wait, how certain they have to be, and how your calls went"
+        />
+      </List>
+
       <ListSection
         title="Your phones"
         description={

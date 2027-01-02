@@ -21,6 +21,8 @@ export type SessionTaskInput = {
   canShow?: boolean
   /** The app says a line itself when the session stays silent. */
   fillsIn?: boolean
+  /** After how long (tuning-values.ts). */
+  fallbackMs?: number
   /** The app says a short line of its own at once after every turn. */
   firstLine?: boolean
   /** The groups of the phone's own tools it offers. */
@@ -103,6 +105,7 @@ function callRules({
   voiceTags = false,
   canShow = false,
   fillsIn = false,
+  fallbackMs = FALLBACK_AFTER_MS,
   firstLine = false,
   deviceTools,
 }: SessionTaskInput): string {
@@ -130,7 +133,7 @@ function callRules({
     : ""
   const silence = fillsIn
     ? `If you say
-  nothing for about ${FALLBACK_AFTER_MS / 1_000} seconds, their phone makes up a line from your status in your place, and
+  nothing for about ${fallbackMs / 1_000} seconds, their phone makes up a line from your status in your place, and
   "phone_said" in your next answer tells you what it said: do not say that again.`
     : `While
   you work in silence they hear nothing.`

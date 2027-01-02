@@ -344,7 +344,7 @@ describe("what the phone is certain of", () => {
 
     await say("Right now.", keep(0.9))
     expect(asked).toHaveLength(1)
-    await changeLineBars(ctx, { phoneBar: 0.85 })
+    await changeLineBars(ctx, { phoneBar: 0.85 }, "owner")
     await say("Right now.", keep(0.9))
     expect(asked).toHaveLength(1)
   })

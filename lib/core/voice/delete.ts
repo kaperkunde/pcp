@@ -9,6 +9,7 @@ import { deleteChannel, type SessionRef, shownElsewhere } from "./channel"
 import type { VoiceScope } from "./device-token"
 import { VoiceError } from "./errors"
 import { deleteVoiceFiles } from "./files"
+import { deleteMeasured } from "./measure"
 import { wasJoined } from "./joined"
 import { sayFarewells } from "./session-join"
 import {
@@ -24,7 +25,8 @@ import {
  * Deleting voice conversations for good, for the owner's phone alone
  * (POST /conversations/delete; no tool does it). First what PCP keeps: the
  * channel with its turns, lines, status and waiting words (channel.ts), the
- * plain chats (chat-store.ts), the files the owner sent along (files.ts), and the phone's requests that carry
+ * plain chats (chat-store.ts), the files the owner sent along (files.ts), what was measured of
+ * its turns (measure.ts), and the phone's requests that carry
  * them. Then the sessions it started, which
  * their service deletes or, where it or the host cannot, archives; what does not go is
  * named in `left` and never keeps the rest from going. A session that was
@@ -98,6 +100,7 @@ async function finish(
 ): Promise<Deleted> {
   const { voice_id: voiceId } = input
   await deleteVoiceFiles(scope.ctx, voiceId)
+  await deleteMeasured(scope.ctx, voiceId)
   const chats = await deleteChats(scope.ctx, voiceId)
   const started = open ? await startedSessions(scope, open.channel) : []
   const sessions = new Map<string, SessionRef & { keep: boolean }>()

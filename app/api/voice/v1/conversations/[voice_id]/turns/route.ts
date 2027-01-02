@@ -12,6 +12,7 @@ import { chatTurn } from "@/lib/core/voice/chat"
 import { turnFiles } from "@/lib/core/voice/files"
 import { checkCrossed } from "@/lib/core/voice/line-check"
 import { readLineSettings } from "@/lib/core/voice/line-config"
+import { noteTurn } from "@/lib/core/voice/measure"
 import { refuseWhileStopping } from "@/lib/core/voice/restart"
 import { voiceIdOf } from "@/lib/core/voice/route-params"
 import { checkCompaction, sendTurn } from "@/lib/core/voice/sessions"
@@ -46,7 +47,12 @@ export const POST = voiceRoute(
         checkCompaction(scope, channel, body),
       ])
       const files = await turnFiles(scope.ctx, voiceId, body.files ?? [])
-      posted = postTurn(channel, body, files, checked)
+      posted = postTurn(channel, body, files, checked, (turn) =>
+        noteTurn(scope.ctx, channel, posting, turn, {
+          bar: phoneBar,
+          decided: checked !== null && checked.verdict.outcome !== "unsure",
+        }),
+      )
     } finally {
       arrived()
     }

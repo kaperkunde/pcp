@@ -42,7 +42,7 @@ Related rules: [docs/rules/token-groups.md](token-groups.md).
   provider and key, search's embeddings model and what it embeds, the
   browser's time zone and language, the repeated-calls default and one tool's
   own time, the cleanup's schedule and the log's days, resources, the update
-  check and its channel, the skills of voice calls (only ones the token
+  check and its channel, whether voice calls are measured, the skills of voice calls (only ones the token
   sees), the asking token's own instructions), read with
   `get_settings` and proposed with `propose_settings_change`: a
   `settings_change` request that always asks (never the AI agent's), shows

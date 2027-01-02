@@ -388,7 +388,7 @@ and time limit; the image model; the web search provider; search's embeddings
 model and what it embeds; the browser's time zone and language; how long
 repeated calls are held back, by default and for one tool; the cleanup's
 schedule and the days of log kept; the machine's resources; the update check
-and its channel; the skills for voice calls; and that assistant's own
+and its channel; the skills for voice calls and whether they are measured; and that assistant's own
 instructions, which you read whole, now and as proposed. Text for every
 assistant is a shared memory instead.
 
@@ -748,6 +748,14 @@ you first until you give them another level, as any tool does. If you
 are in a call, you hear a change from the next thing said; you need not hang
 up. What you chose in the app itself wins over it.
 A voice is optional in PCP: with none set, the app chooses one.
+
+How long your phone and PCP wait in a call, and how certain they have to be,
+is under **Settings → Voice → Tuning**, each value with its range and what it
+was before. Turn on **Measure my calls** there to see how your calls went, day
+by day: how long after your last word your words were sent, when the answer
+came and began, and how often you were cut off. It is off until you turn it on,
+keeps only numbers and never what was said, and stays in your PCP as long as
+your log does. You can delete it there at any time.
 
 For Orq, once it is added or when it is one of your API endpoints, you choose
 the model from Orq's own list, with each model's provider and price. Those

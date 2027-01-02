@@ -1,26 +1,29 @@
 import { z } from "zod"
 
 import type { VaultContext } from "../context"
-import { invalid } from "../errors"
 import { getSetting, setSetting } from "../settings"
 import { checkModel, readChatGateways, requireChatGateway } from "./chat-config"
 import { CHAT_GATEWAY_ID } from "./chat-kinds"
 import { inTurn, parsed } from "./config"
 import { noteConfigChanged } from "./channel"
-import { DEFAULT_BARS, MAX_BAR, MIN_BAR } from "./line-bars"
 import { MAX_CHAT_MODEL_CHARS } from "./limits"
+import {
+  changeTuning,
+  readTuning,
+  SETTING_LINES,
+  type Tuner,
+  type Tuning,
+} from "./tuning"
 
 /**
- * What decides about a line that waits while the owner says more, the vault's
- * sealed setting `voiceLines`. Two layers, each with a bar: how certain it has
- * to be before its word counts. The phone goes first (`phoneBar`, which it
- * reads in `hello`); what it is not certain of goes to a small, fast model at
- * one of the owner's chat gateways (`line-check.ts`), where they chose one.
- * That choice is the owner's alone, since what is said in a call then goes
- * there; the bars are not.
+ * What decides about a line that waits while the owner says more, in two
+ * layers, each with a bar: how certain it has to be before its word counts.
+ * The phone goes first (`phoneBar`, which it reads in `hello`); what it is not
+ * certain of goes to a small, fast model at one of the owner's chat gateways
+ * (`line-check.ts`), where they chose one: the vault's sealed setting
+ * `voiceLines`. That choice is the owner's alone, since what is said in a call
+ * then goes there; the bars are not, and are two of the values of tuning.ts.
  */
-
-const SETTING_LINES = "voiceLines"
 
 export type LineSettings = {
   /** The model that is asked; null: none, and only the phone decides. */
@@ -29,10 +32,8 @@ export type LineSettings = {
   modelBar: number
 }
 
-const bar = (fallback: number) =>
-  z.number().min(MIN_BAR).max(MAX_BAR).catch(fallback)
-
-const SCHEMA = z.object({
+// Loose: bars from before tuning.ts stay until its first change.
+const SCHEMA = z.looseObject({
   check: z
     .object({
       gatewayId: z.string().regex(CHAT_GATEWAY_ID),
@@ -40,34 +41,28 @@ const SCHEMA = z.object({
     })
     .nullable()
     .catch(null),
-  phoneBar: bar(DEFAULT_BARS.phoneBar),
-  modelBar: bar(DEFAULT_BARS.modelBar),
+})
+
+const readStored = async (ctx: VaultContext) =>
+  SCHEMA.parse(parsed(await getSetting(ctx, SETTING_LINES)) ?? {})
+
+const barsOf = ({ pcp: { phoneBar, modelBar } }: Tuning) => ({
+  phoneBar,
+  modelBar,
 })
 
 export async function readLineSettings(
   ctx: VaultContext,
 ): Promise<LineSettings> {
-  const lines = SCHEMA.parse(parsed(await getSetting(ctx, SETTING_LINES)) ?? {})
-  if (!lines.check) return lines
+  const { check } = await readStored(ctx)
+  const bars = barsOf(await readTuning(ctx))
+  if (!check) return { check, ...bars }
 
   // The gateway may have been removed since.
-  const { gatewayId } = lines.check
-  const there = (await readChatGateways(ctx)).some(({ id }) => id === gatewayId)
-  return there ? lines : { ...lines, check: null }
-}
-
-async function change(
-  ctx: VaultContext,
-  next: (was: LineSettings) => LineSettings,
-): Promise<{ was: LineSettings; now: LineSettings }> {
-  const answer = await inTurn(ctx, async () => {
-    const was = await readLineSettings(ctx)
-    const now = next(was)
-    await setSetting(ctx, SETTING_LINES, JSON.stringify(now))
-    return { was, now }
-  })
-  noteConfigChanged(ctx.vaultId, "voice")
-  return answer
+  const there = (await readChatGateways(ctx)).some(
+    ({ id }) => id === check.gatewayId,
+  )
+  return { check: there ? check : null, ...bars }
 }
 
 /** The owner's own choice of who is asked; no gateway turns it off. */
@@ -77,21 +72,27 @@ export async function chooseLineModel(
 ): Promise<void> {
   if (gatewayId) await requireChatGateway(ctx, gatewayId)
   const check = gatewayId ? { gatewayId, model: checkModel(model) } : null
-  await change(ctx, (was) => ({ ...was, check }))
+  await inTurn(ctx, async () => {
+    const was = await readStored(ctx)
+    await setSetting(ctx, SETTING_LINES, JSON.stringify({ ...was, check }))
+  })
+  noteConfigChanged(ctx.vaultId, "voice")
 }
 
-export function changeLineBars(
+type Bars = { phoneBar: number; modelBar: number }
+
+export async function changeLineBars(
   ctx: VaultContext,
-  bars: { phoneBar?: number; modelBar?: number },
-): Promise<{ was: LineSettings; now: LineSettings }> {
-  for (const value of [bars.phoneBar, bars.modelBar]) {
-    if (value !== undefined && !(value >= MIN_BAR && value <= MAX_BAR)) {
-      throw invalid(`A bar is from ${MIN_BAR} to ${MAX_BAR}.`)
-    }
-  }
-  return change(ctx, (was) => ({
-    ...was,
-    phoneBar: bars.phoneBar ?? was.phoneBar,
-    modelBar: bars.modelBar ?? was.modelBar,
-  }))
+  { phoneBar, modelBar }: Partial<Bars>,
+  by: Tuner,
+): Promise<{ was: Bars; now: Bars }> {
+  const { was, now } = await changeTuning(
+    ctx,
+    {
+      ...(phoneBar === undefined ? {} : { phone_bar: phoneBar }),
+      ...(modelBar === undefined ? {} : { model_bar: modelBar }),
+    },
+    by,
+  )
+  return { was: barsOf(was), now: barsOf(now) }
 }

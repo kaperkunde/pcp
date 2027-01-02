@@ -4,6 +4,7 @@ import { createApiToken, resolveApiToken } from "./api-tokens"
 import { grantSecretUse } from "./browser-secrets"
 import { storeTools } from "./catalogue"
 import { db } from "./db"
+import { newId } from "./ids"
 import { createDeviceKey, unlockWithDeviceKey } from "./device-keys"
 import { receiveFile } from "./file-links"
 import { getHostJson, setHostJson } from "./host-settings"
@@ -319,6 +320,15 @@ async function populate() {
     data: { id: "chat1", vaultId, voiceKey: "k", sealed: new Uint8Array([1]) },
   })
   // A search vector cached for the owner's embeddings provider.
+  await db().voiceTurn.create({
+    data: {
+      id: newId(),
+      vaultId: ctx.vaultId,
+      voiceKey: "key",
+      n: 1,
+      sealed: Buffer.from("x"),
+    },
+  })
   await db().embeddingVector.create({
     data: {
       id: "vec1",
@@ -371,6 +381,7 @@ describe("deleteVault", { timeout: 30_000 }, () => {
     expect(before.api_token_tool_group_access).toBe(1)
     expect(before.vault_tool_group_access).toBe(1)
     expect(before.embedding_vector).toBe(1)
+    expect(before.voice_turn).toBe(1)
     expect(before.oauth_account).toBe(1)
     expect(before.oauth_account_state).toBe(1)
     expect(before.browser_persistent_profile).toBe(1)

@@ -86,6 +86,7 @@ import {
 } from "./updates/state"
 import { readCallSkills, writeCallSkills } from "./voice/call-skills"
 import { MAX_CALL_SKILLS } from "./voice/limits"
+import { readTuning, setMeasuring } from "./voice/tuning"
 import {
   checkWebSearchConfig,
   readWebSearchConfig,
@@ -160,6 +161,7 @@ export const SETTINGS_CHANGE_KEYS = [
   "update_check",
   "update_channel",
   "voice_call_skills",
+  "voice_measure_calls",
   "own_instructions",
 ] as const
 
@@ -233,6 +235,8 @@ type State = {
   updates: UpdateConfig
   /** The skills chosen for voice calls, by name. */
   callSkills: string[]
+  /** Whether voice calls are measured (voice/measure.ts). */
+  measureCalls: boolean
   /** The shared skills the asking token sees: the ones it may name. */
   seenSkills: Set<string>
   /** The asking token's own instructions; null for none. */
@@ -617,6 +621,15 @@ const FIELDS: Record<SettingsKey, FieldDef> = {
       "The owner chose a skill for voice calls that this assistant does not see. Only the owner changes the choice, on Settings → Voice.",
     check: (value) => skillNames(value).join(", ") || null,
   },
+  voice_measure_calls: {
+    area: "voice",
+    label: "Measure voice calls",
+    affects:
+      "Whether PCP and your phone note how each turn of your voice calls went, in numbers: how long everything took, what decided, and whether it went wrong. Never what was said. It stays in this PCP as long as your request log does.",
+    type: "boolean",
+    nullable: false,
+    read: (state) => state.measureCalls,
+  },
   own_instructions: {
     area: "instructions",
     label: "Instructions",
@@ -735,6 +748,7 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     updates,
     instructions,
     callSkills,
+    tuning,
     seen,
     secrets,
   ] = await Promise.all([
@@ -749,6 +763,7 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     getUpdateConfig(),
     getTokenInstructions(ctx, tokenId),
     readCallSkills(ctx),
+    readTuning(ctx),
     tokenSkills(ctx, tokenId).then(({ all, skillIds }) =>
       skillsFor(ctx, all ? null : skillIds, null),
     ),
@@ -767,6 +782,7 @@ async function readState(ctx: VaultContext, tokenId: string): Promise<State> {
     picks: automaticResources(resources, readMachine()),
     updates,
     callSkills: callSkills.map((skill) => skill.name),
+    measureCalls: tuning.measure,
     seenSkills: new Set(seen.map((skill) => skill.name)),
     // PCP's suggestion, shown on the token's page until the owner saves
     // one, is not given to the assistant: it has none.
@@ -1258,6 +1274,11 @@ async function planWrites(
     }
 
     writes.push(() => writeCallSkills(ctx, ids))
+  }
+
+  if (has(values, "voice_measure_calls")) {
+    const on = values.voice_measure_calls === true
+    writes.push(() => setMeasuring(ctx, on))
   }
 
   if (has(values, "own_instructions")) {
