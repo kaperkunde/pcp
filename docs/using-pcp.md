@@ -875,6 +875,19 @@ gateway is busy, PCP tries again a few times; if it still fails, the app says
 so. An assistant can change the model a chat starts with when you ask it to
 (`change_chat_model`, which asks you first), never the gateway or its key.
 
+If you say more while an answer of the assistant waits to be said, that answer
+may be wrong by then, and throwing it away leaves you in silence. Your phone
+decides where it is certain, if your version of the app can. For the rest you can
+let a small, fast model decide, under **When you add something in a call**:
+choose one of your chat gateways and a model there that answers in well under a
+second. It gets the waiting answer and what you said before and after it, and
+says whether the answer is said as it is, shorter, a little differently, or not
+at all. Without a model, or when it is late or not certain, the assistant
+answers anew, and its first answer is said after ten seconds if nothing else
+comes. The page shows how often each happened. How certain both have to be is
+there too, and an assistant can change that for you (`change_line_bars`, which
+asks you first), but not who is asked.
+
 When you delete a conversation in the app, PCP deletes it too: a call that is
 on ends, what PCP still holds of it goes, and requests of it that still wait
 for you are taken back. The Claude session behind it is archived, since Claude

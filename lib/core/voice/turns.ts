@@ -71,6 +71,16 @@ export const TURN_BODY = z.object({
   // The `n` of the turn this one takes the place of: only a plain chat takes
   // that back (chat.ts).
   edits: z.number().int().min(1).max(1_000_000).nullish(),
+  // What the phone itself made of these words for the lines that wait: that
+  // they change nothing, or that they do. It counts from the owner's bar for
+  // it on (line-config.ts). Read leniently, as `fallback` is.
+  waiting: z
+    .object({
+      verdict: z.enum(["keep", "drop"]),
+      certainty: z.number().min(0).max(1),
+    })
+    .nullish()
+    .catch(null),
   // What the owner sent along, each stored before this (files.ts).
   files: z
     .array(
@@ -142,6 +152,23 @@ export const SESSION_TURN = z.object({
     .describe(
       "How lines of yours began that they did not hear, since they spoke first: answer both in one line.",
     ),
+  changes_nothing: z
+    .literal(true)
+    .optional()
+    .describe(
+      "Their phone is certain that this changes nothing of what you were saying: your lines go on.",
+    ),
+  still_said: z
+    .array(
+      z.object({
+        text: z.string(),
+        how: z.enum(["kept", "trimmed", "adapted"]),
+      }),
+    )
+    .optional()
+    .describe(
+      "Lines of yours they had not heard as they said this, which still fit and are said all the same: how each began, or all of it where PCP cut it shorter (trimmed) or put it a little differently (adapted). Do not say them again.",
+    ),
 })
 
 export type SessionTurn = z.infer<typeof SESSION_TURN>
@@ -163,6 +190,17 @@ export type KeptTurn = {
   files?: TurnFile[]
   /** The start of each line taken back, since they spoke before it began. */
   not_said?: string[]
+  /** And of each that is said all the same, since it still fits. */
+  still_said?: StillSaid[]
+  /** The phone is certain that these words change no line that waits. */
+  changes_nothing?: true
+  /** And that they do: no model need be asked. */
+  changes_something?: true
+}
+
+export type StillSaid = {
+  text: string
+  how: "kept" | "trimmed" | "adapted"
 }
 
 /**
@@ -198,9 +236,17 @@ export function keptTurn(
         ? { id: body.option_id, label }
         : null,
     go_ahead: body.go_ahead,
+    ...(body.waiting?.verdict === "keep" ? { changes_nothing: true } : {}),
+    ...(body.waiting?.verdict === "drop" ? { changes_something: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   }
 }
+
+/** What the phone made of it counts only from the owner's bar on. */
+export const withBar = (body: TurnBody, bar: number): TurnBody =>
+  body.waiting && body.waiting.certainty < bar
+    ? { ...body, waiting: null }
+    : body
 
 /** A turn as the session's structured answer has it. */
 export function sessionTurn(turn: KeptTurn): SessionTurn {
@@ -217,5 +263,7 @@ export function sessionTurn(turn: KeptTurn): SessionTurn {
     ...(turn.option ? { option: turn.option } : {}),
     ...(turn.files ? { files: turn.files } : {}),
     ...(turn.not_said ? { not_said: turn.not_said } : {}),
+    ...(turn.changes_nothing ? { changes_nothing: true } : {}),
+    ...(turn.still_said ? { still_said: turn.still_said } : {}),
   }
 }

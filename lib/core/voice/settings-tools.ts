@@ -12,6 +12,7 @@ import {
   MAX_VOICE_ID_CHARS,
   MAX_VOICE_MODEL_CHARS,
 } from "./limits"
+import { MAX_BAR, MIN_BAR } from "./line-bars"
 import { VOICE_KINDS } from "./providers"
 
 /**
@@ -25,6 +26,7 @@ export const LIST_VOICES = "list_voices"
 export const CHANGE_VOICE = "change_voice"
 export const LIST_CHAT_MODELS = "list_chat_models"
 export const CHANGE_CHAT_MODEL = "change_chat_model"
+export const CHANGE_LINE_BARS = "change_line_bars"
 
 const provider = z.string().trim().min(1).max(200)
 
@@ -103,6 +105,16 @@ const CHATS_LISTED = z.object({
       default_model: z.string().nullable(),
     }),
   ),
+  /** What decides about a line of a call when the owner says more first. */
+  waiting_lines: z.object({
+    /** Who is asked where the phone is not certain; null: nobody. */
+    gateway: z.string().nullable(),
+    model: z.string().nullable(),
+    phone_bar: z.number(),
+    model_bar: z.number(),
+    /** How often each came, of the newest checks still in the request log. */
+    outcomes: z.record(z.string(), z.number()),
+  }),
   /** For the one gateway asked about. */
   models: z
     .array(Named.extend({ context_tokens: z.number().nullable() }))
@@ -116,6 +128,11 @@ const CHAT_CHANGED = z.object({
   after: z.string().nullable(),
 })
 
+const Bars = z.object({ phone_bar: z.number(), model_bar: z.number() })
+const BARS_CHANGED = z.object({ before: Bars, after: Bars })
+const bar = z.number().min(MIN_BAR).max(MAX_BAR).optional()
+
+export type BarsChanged = z.infer<typeof BARS_CHANGED>
 export type ChatsListed = z.infer<typeof CHATS_LISTED>
 export type ChatChanged = z.infer<typeof CHAT_CHANGED>
 export type VoicesListed = z.infer<typeof LISTED>
@@ -189,7 +206,7 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
       name: LIST_CHAT_MODELS,
       title: "List chat gateways and models",
       description:
-        "Lists the gateways the owner's plain voice chats in PCP Voice go to (a chat with a model alone, without any of PCP's tools), with the model each starts with and whether it is ready. Pass gateway for the models to choose from there, which PCP asks the gateway for. Read it before change_chat_model. Never a key, and nothing of what was said in a chat.",
+        "Lists the gateways the owner's plain voice chats in PCP Voice go to (a chat with a model alone, without any of PCP's tools), with the model each starts with and whether it is ready. Pass gateway for the models to choose from there, which PCP asks the gateway for. Also says what decides whether a waiting line of a call is still said when the owner says more first (waiting_lines), and how its checks came out. Read it before change_chat_model and change_line_bars. Never a key, and nothing of what was said in a chat.",
       input: z.object({
         gateway: provider
           .optional()
@@ -224,6 +241,29 @@ const TOOLS: ReadonlyMap<string, InnerTool> = new Map(
           ),
       }),
       output: CHAT_CHANGED,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    }),
+    defineInnerTool({
+      name: CHANGE_LINE_BARS,
+      title: "Change when a waiting line is still said",
+      description:
+        "Changes how certain something has to be before it decides, in a voice call, whether a line that waits is still said after the owner said more: the phone first (phone_bar), then the small model the owner chose for what the phone is not certain of (model_bar). Below both, the line goes back to the session. Higher: fewer wrong choices, more lines that go back. list_chat_models has the values now and how the checks came out. Answers with the values before and after; pass the ones before to take it back. Which model is asked is the owner's alone, on Settings → Voice.",
+      input: z.object({
+        phone_bar: bar.describe("The phone's bar. What you leave out stays."),
+        model_bar: bar.describe("The model's bar."),
+      }),
+      rules: [
+        atLeastOne(
+          ["phone_bar", "model_bar"],
+          "Pass phone_bar, model_bar or both: what to change.",
+        ),
+      ],
+      output: BARS_CHANGED,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

@@ -194,7 +194,9 @@ How to talk
 - They may say more while you write. Pass "turn" with speak and ask: the newest N you have read of
   what they said ([voice N], or n in "turns"). When they said more, your line is not said and
   "not_spoken" in the answer tells you so: make one line that answers all of it, with what still
-  matters of the one before. A turn with "not_said" means the same.
+  matters of the one before. A turn with "not_said" means the same. Where your line still fits what
+  they said it is said all the same, and "still_spoken" or a turn's "still_said" tells you so: do
+  not say it again, and speak only if it leaves something open.
 - After you speak, call listen. If listen answers "silence" and you have nothing running, end
   your turn: their next words arrive as a message, [voice N] and what they said, where N counts
   their turns. It says no more than that: answer it as you answer them here, with speak and the

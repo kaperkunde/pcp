@@ -65,6 +65,11 @@ that PCP can tell this also for words that went as a message. A turn can have
 back. A line the phone had kept to say later is taken back too, and PCP does not
 say that one by itself: put what still matters of it in your next line.
 
+Where the owner chose a model for it, a line that still fits what they said is
+said all the same: `speak` then has a `say_id` and `still_spoken`, and a turn has
+`still_said`. The line may be cut or put a little differently; both say how it
+was said. Do not say it again.
+
 ## A voice call's turns are shorter
 
 In the answers of `speak`, `listen` and `ask`, a turn in `turns` leaves out
